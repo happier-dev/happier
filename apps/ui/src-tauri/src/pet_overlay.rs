@@ -229,13 +229,17 @@ fn finalize_desktop_pet_overlay_apply<R: Runtime>(
 fn configure_pet_overlay_native_mouse_polling<R: Runtime + 'static>(
     app: AppHandle<R>,
     state: &DesktopPetOverlayState,
+    expected_teardown_generation: u64,
     enabled: bool,
 ) {
     let effective = match state.0.lock() {
         Ok(guard) => {
-            let effective = !guard.suspended && enabled;
-            state.2.set_enabled(effective);
-            effective
+            if guard.suspended || guard.teardown_generation != expected_teardown_generation {
+                false
+            } else {
+                state.2.set_enabled(enabled);
+                enabled
+            }
         }
         Err(_) => {
             state.2.set_enabled(false);
@@ -251,6 +255,7 @@ fn configure_pet_overlay_native_mouse_polling<R: Runtime + 'static>(
 fn configure_pet_overlay_native_mouse_polling<R: Runtime + 'static>(
     _app: AppHandle<R>,
     _state: &DesktopPetOverlayState,
+    _expected_teardown_generation: u64,
     _enabled: bool,
 ) {
 }
@@ -596,6 +601,7 @@ pub async fn sync_desktop_pet_overlay_state<R: Runtime>(
     configure_pet_overlay_native_mouse_polling(
         app.clone(),
         state.inner(),
+        expected_teardown_generation,
         should_enable_pet_overlay_native_mouse_polling(Some(&payload)),
     );
 
@@ -673,6 +679,7 @@ pub async fn desktop_pet_overlay_sync_element_metrics<R: Runtime>(
     configure_pet_overlay_native_mouse_polling(
         app.clone(),
         state.inner(),
+        expected_teardown_generation,
         should_enable_pet_overlay_native_mouse_polling(Some(&sync_payload)),
     );
     app.emit(PET_OVERLAY_STATE_EVENT, window_state)
@@ -692,7 +699,7 @@ pub async fn desktop_pet_overlay_set_input_locked<R: Runtime>(
     )?;
 
     let _apply_guard = state.1.lock().await;
-    let native_mouse_polling_enabled = {
+    let (expected_teardown_generation, native_mouse_polling_enabled) = {
         let mut guard = state
             .0
             .lock()
@@ -711,13 +718,21 @@ pub async fn desktop_pet_overlay_set_input_locked<R: Runtime>(
             guard.active_pointer_id = None;
             guard.momentum_generation = guard.momentum_generation.wrapping_add(1);
         }
-        should_enable_pet_overlay_native_mouse_polling(guard.last_sync_payload.as_ref())
+        (
+            guard.teardown_generation,
+            should_enable_pet_overlay_native_mouse_polling(guard.last_sync_payload.as_ref()),
+        )
     };
     if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
         let _ =
             window.set_ignore_cursor_events(resolve_pet_overlay_ignore_cursor_events(input.locked));
     }
-    configure_pet_overlay_native_mouse_polling(app, state.inner(), native_mouse_polling_enabled);
+    configure_pet_overlay_native_mouse_polling(
+        app,
+        state.inner(),
+        expected_teardown_generation,
+        native_mouse_polling_enabled,
+    );
     Ok(())
 }
 
