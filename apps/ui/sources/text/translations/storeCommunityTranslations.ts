@@ -73,6 +73,7 @@ export type StoreCommunityTranslation = Readonly<{
     primary: string;
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
+    openListing: string;
     openMyListings: string;
     sourceLinkFailed: string;
     errors: Readonly<{
@@ -239,6 +240,7 @@ const en: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `“${name}” is live`,
     liveSubtitle:
       'Anyone can find, use and remix it. Change its details any time in My listings; changing the content publishes a new version.',
+    openListing: 'Open listing',
     openMyListings: 'Edit in My listings',
     sourceLinkFailed: 'The listing is live. The source item could not be linked to it.',
     errors: {
@@ -409,6 +411,7 @@ const ca: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» ja és en línia`,
     liveSubtitle:
       'Tothom el pot trobar, fer servir i remesclar. Canvia’n els detalls quan vulguis a Els meus anuncis; si en canvies el contingut, es publica una versió nova.',
+    openListing: 'Obre l’anunci',
     openMyListings: 'Edita a Els meus anuncis',
     sourceLinkFailed: 'La publicació és activa. No s’ha pogut enllaçar l’element d’origen.',
     errors: {
@@ -578,6 +581,7 @@ const de: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `„${name}“ ist online`,
     liveSubtitle:
       'Jeder kann es finden, nutzen und remixen. Ändere die Details jederzeit unter Meine Einträge; ändert sich der Inhalt, wird eine neue Version veröffentlicht.',
+    openListing: 'Eintrag öffnen',
     openMyListings: 'Unter Meine Einträge bearbeiten',
     sourceLinkFailed: 'Der Eintrag ist online. Das Quellelement konnte nicht verknüpft werden.',
     errors: {
@@ -747,6 +751,7 @@ const es: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» ya está publicado`,
     liveSubtitle:
       'Cualquiera puede encontrarlo, usarlo y remezclarlo. Cambia sus detalles cuando quieras en Mis publicaciones; si cambias el contenido, se publica una versión nueva.',
+    openListing: 'Abrir publicación',
     openMyListings: 'Editar en Mis publicaciones',
     sourceLinkFailed: 'La publicación está activa. No se pudo vincular el elemento de origen.',
     errors: {
@@ -916,6 +921,7 @@ const fr: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `« ${name} » est en ligne`,
     liveSubtitle:
       'Tout le monde peut le trouver, l’utiliser et le remixer. Modifiez ses détails à tout moment dans Mes fiches ; changer le contenu publie une nouvelle version.',
+    openListing: 'Ouvrir la fiche',
     openMyListings: 'Modifier dans Mes fiches',
     sourceLinkFailed: 'La fiche est en ligne. L’élément source n’a pas pu y être associé.',
     errors: {
@@ -1085,6 +1091,7 @@ const it: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» è online`,
     liveSubtitle:
       'Chiunque può trovarlo, usarlo e remixarlo. Cambia i dettagli quando vuoi in Le mie schede; modificare il contenuto pubblica una nuova versione.',
+    openListing: 'Apri la scheda',
     openMyListings: 'Modifica in Le mie schede',
     sourceLinkFailed: 'La scheda è pubblicata. Impossibile collegare l’elemento di origine.',
     errors: {
@@ -1254,6 +1261,7 @@ const ja: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `「${name}」を公開しました`,
     liveSubtitle:
       '誰でも見つけて、使って、リミックスできます。詳細は「自分の掲載」からいつでも変更できます。内容を変更すると新しいバージョンが公開されます。',
+    openListing: '掲載を開く',
     openMyListings: '「自分の掲載」で編集',
     sourceLinkFailed: '掲載は公開済みです。元の項目に掲載先を記録できませんでした。',
     errors: {
@@ -1423,6 +1431,7 @@ const pl: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
     liveSubtitle:
       'Każdy może to znaleźć, używać i remiksować. Zmieniaj szczegóły w dowolnej chwili w Moich wpisach; zmiana treści publikuje nową wersję.',
+    openListing: 'Otwórz wpis',
     openMyListings: 'Edytuj w Moich wpisach',
     sourceLinkFailed: 'Wpis jest opublikowany. Nie udało się dodać do źródła odnośnika do wpisu.',
     errors: {
@@ -1620,6 +1629,7 @@ const pt: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `“${name}” está no ar`,
     liveSubtitle:
       'Qualquer pessoa pode encontrar, usar e remixar. Altere os detalhes quando quiser em Minhas listagens; mudar o conteúdo publica uma nova versão.',
+    openListing: 'Abrir listagem',
     openMyListings: 'Editar em Minhas listagens',
     sourceLinkFailed: 'A listagem está publicada. Não foi possível vinculá-la ao item de origem.',
     errors: {
@@ -1789,6 +1799,7 @@ const ru: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `«${name}» опубликовано`,
     liveSubtitle:
       'Каждый может найти, использовать и ремиксовать. Меняйте детали в любое время в разделе «Мои публикации»; изменение содержимого публикует новую версию.',
+    openListing: 'Открыть публикацию',
     openMyListings: 'Изменить в «Моих публикациях»',
     sourceLinkFailed: 'Публикация доступна. Не удалось связать её с исходным элементом.',
     errors: {
@@ -1978,6 +1989,7 @@ const zhHans: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `「${name}」已上线`,
     liveSubtitle:
       '任何人都能找到、使用和二次创作。可随时在“我的条目”中修改详情；修改内容会发布新版本。',
+    openListing: '打开条目',
     openMyListings: '在“我的条目”中编辑',
     sourceLinkFailed: '条目已发布。无法将其关联到原始项目。',
     errors: {
@@ -2137,6 +2149,7 @@ const zhHant: StoreCommunityTranslation = {
     liveTitle: ({ name }) => `「${name}」已上線`,
     liveSubtitle:
       '任何人都能找到、使用和二次創作。可隨時在「我的項目」中修改詳細資料；修改內容會發佈新版本。',
+    openListing: '開啟項目',
     openMyListings: '在「我的項目」中編輯',
     sourceLinkFailed: '項目已發布。無法將它連結至原始項目。',
     errors: {

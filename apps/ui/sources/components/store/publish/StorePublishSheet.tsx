@@ -39,6 +39,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
+import { StorePublishedListingActions, usePublishedListingTarget } from '../community/StorePublishedListingActions';
 import { StorePayloadPreview } from '../catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload } from '../catalog/storePayloadPreview';
 import { storeKindWord } from '../catalog/storeKindCopy';
@@ -236,6 +237,7 @@ export function StorePublishSheet(
   const published = phase.kind === 'published';
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
+  const listingTarget = usePublishedListingTarget(published ? { ...phase, listingKind: publication.registryKind } : null);
   const canPublish = phase.kind === 'draft' && consent && (existingListing !== undefined || input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
@@ -252,7 +254,8 @@ export function StorePublishSheet(
       footer: (
         <CorePluginUiPresentationScope inherit>
         {published ? (
-        <ModalCardFooterActions>
+        <ModalCardFooterActions lead={listingTarget ? <StorePublishedListingActions target={listingTarget}
+            canCopy onNavigate={onClose} testIDPrefix="store.publish" /> : null}>
           {publishedSlug && publishedDestinationId ? (
             <RoundButton
               display="secondary"
@@ -316,6 +319,7 @@ export function StorePublishSheet(
     published,
     publisherFacts,
     publishedDestinationId,
+    listingTarget,
     publishedSlug,
     router,
     setChrome,

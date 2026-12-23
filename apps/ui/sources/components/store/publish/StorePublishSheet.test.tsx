@@ -52,10 +52,10 @@ afterEach(async () => {
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }) {
+async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test') {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
+    homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
     route: (request) => {
       if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
       if (request.path !== '/v1/community-index/listings') return undefined;
@@ -84,6 +84,29 @@ async function fillAndConsent(
 }
 
 describe('Publish to Store', () => {
+  it('opens the returned official listing at the existing website address', async () => {
+    const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
+    const home = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
+    const openWebsite = vi.fn();
+    vi.stubGlobal('open', openWebsite);
+    try {
+      const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+        undefined, null, undefined, home);
+      try {
+        await fillAndConsent(screen);
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+        expect(screen.findByTestId('store.publish.openListing')).not.toBeNull();
+        await screen.pressByTestIdAsync('store.publish.openListing');
+        expect(openWebsite).toHaveBeenCalledWith('https://happier.dev/store#page-community-line-icons', '_blank', 'noopener,noreferrer');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('refreshes a conflicting Workflow version and requires consent before publishing to the new head', async () => {
     const listingId = 'release-notes';
     const indexUrl = 'https://home.example.test';
@@ -323,6 +346,9 @@ describe('Publish to Store', () => {
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(screen.getTextContent()).toContain('line-icons');
       expect(screen.findByTestId('store.publish.primary')).toBeNull();
+      expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
+      expect(screen.findByTestId('store.publish.openListing')).toBeNull();
+      expect(screen.findByTestId('store.publish.copyLink')).toBeNull();
     } finally {
       await screen.unmount();
     }

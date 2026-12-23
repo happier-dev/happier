@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import {
   serveActionHomes,
@@ -44,6 +44,7 @@ const { buildPluginsHomeRoute } = await import('@/components/settings/plugins/mo
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const accountId = 'account-publisher';
+const PUBLISHER_HOME = 'https://home.example.test';
 const listing = (overrides: Record<string, unknown>) => ({
   id: 'l1',
   slug: 'warm-paper',
@@ -113,6 +114,7 @@ async function open(
   host: (page: React.ReactElement) => React.ReactElement = (page) => page,
   listings = LISTINGS,
   index?: (request: ServedHomeRequest) => Promise<Response>,
+  accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null>,
 ) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
@@ -124,10 +126,14 @@ async function open(
   const serverIdentityId = 'srv_community_publisher';
   served = await serveActionHomes({
     homes: [
-      { key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true },
+      { key: 'home', serverUrl: PUBLISHER_HOME, accountId, currentAccount: true },
       ...(remote ? [{ key: 'community', serverUrl: endpoint, serverIdentityId, accountId: 'publisher-at-service', currentAccount: true }] : []),
     ],
-    route: (request) => {
+    route: async (request) => {
+      if (request.home === 'home' && accountCatalog && request.method === 'GET') {
+        const response = await accountCatalog(request.path);
+        if (response) return response;
+      }
       if (request.path === '/v1/features') return Response.json(features);
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
@@ -184,6 +190,40 @@ async function open(
 }
 
 describe('Store → My listings', () => {
+  it('opens the exact live version through the Registry source saved for this custom Home', async () => {
+    const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+    const { communityIndexCatalogUrlV1 } = await import('@happier-dev/protocol/registries');
+    const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { readStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const catalogUrl = communityIndexCatalogUrlV1(PUBLISHER_HOME);
+    const sourceId = deriveMarketplaceSourceId(catalogUrl);
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: {
+      v: 2, disabledSourceIds: [],
+      sources: [{ id: sourceId, title: 'This Home', url: catalogUrl, format: 'happier-catalog',
+        kinds: ['designSystem'], enabled: true, addedAt: 1 }],
+    } }] });
+    const push = vi.fn();
+    const { screen } = await open('warm-paper', false, page => (
+      <DestinationInstanceHost tabId="my-listing" phone={false} ref={{ kind: 'store', params: {} }}
+        pathname="/plugins" focused visible navigation={{ push, replace: vi.fn(), back: vi.fn(), canGoBack: () => false }}>
+        {page}
+      </DestinationInstanceHost>
+    ), LISTINGS, undefined, catalog.handle);
+    try {
+      const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.mine.detail.header'), 'listing detail').not.toBeNull();
+        expect(screen.findByTestId('store.mine.detail.openListing'), 'open the saved Registry listing').not.toBeNull();
+      });
+      await screen.pressByTestIdAsync('store.mine.detail.openListing');
+      expect(readStoreListingRoute(push.mock.lastCall?.[0]?.params)).toEqual({ kind: 'store', reference: {
+        type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm-paper', version: '6',
+      } });
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('lists every listing with its status and reports, and names a restricted one once with its appeal', async () => {
     const { screen, reads } = await open(null);
     try {

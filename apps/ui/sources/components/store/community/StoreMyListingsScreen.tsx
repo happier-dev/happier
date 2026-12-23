@@ -65,6 +65,7 @@ import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
 import { EMPTY_STORE_LISTING_GALLERY, storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { showStoreAppealSheet } from './StoreAppealSheet';
+import { StorePublishedListingActions, usePublishedListingTarget } from './StorePublishedListingActions';
 
 type MyListing = Extract<
   Awaited<ReturnType<typeof readMyCommunityListings>>,
@@ -603,6 +604,9 @@ function ListingDetail(
   const patch = patchOf(listing, draft);
   const current = currentVersion(listing);
   const live = listing.status === 'live';
+  const listingTarget = usePublishedListingTarget(live && current ? {
+    destination, slug: listing.slug, version: current.version, listingKind: listing.kind,
+  } : null);
   const storedImageUrl = live ? (key: string) => storeListingGalleryImageUrl(destination, listing.slug, key) : undefined;
   const coverUri = listing.cover ? storedImageUrl?.(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
@@ -713,6 +717,7 @@ function ListingDetail(
             kicker={t('capabilities.store.community.mine.title')}
             alwaysShowTitle
             alwaysShowBack
+            actions={listingTarget ? <StorePublishedListingActions target={listingTarget} testIDPrefix="store.mine.detail" /> : undefined}
             leading={
               <PageHeaderMarkSlot>
                 {coverUri ? <SafeExpoImage source={{ uri: coverUri }} contentFit="cover"
