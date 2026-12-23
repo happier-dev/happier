@@ -129,9 +129,8 @@ transports opaque blobs without receiving the opened Session key or owner metada
   Account whose content you trust your application's backend and page code to access.
 </Callout>
 
-The signed-in Happier app delivers current Session keys for Sessions covered by
-an Embed. If the Embed key predates delivery, create a new key in Settings and
-update your backend. Forward `session_key_pending` from the SDK so your user can
+In 0.3 development, Happier doesn't yet deliver current Session keys to an
+embed. Encrypted Sessions that need one stay waiting. Forward `session_key_pending` from the SDK so your user can
 see when the Session is waiting for its key.
 
 Sessions encrypted directly with the Account secret or stored with layout-0
@@ -182,7 +181,7 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | `origin_not_allowed` | Check the exact host origin and any exposed ancestor origins against the embed's allowed sites. |
 | `credential_unavailable` | Restore the host credential endpoint and retry without discarding the draft. |
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
-| `session_key_pending` | Open Happier as the Session’s key holder so it can deliver the key, then retry. |
+| `session_key_pending` | Happier can't deliver this Session's key to an embed yet. Choose another Session. |
 | `session_key_not_transferable` | Choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
 | `listing_filter_required` | Configure a folder or tags before listing through the embed helper. |

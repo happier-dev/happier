@@ -128,9 +128,9 @@ E2EE Session and verifies it against the Session’s layout-1 shared metadata.
 Account-secret-keyed Sessions and those with layout-0 metadata return
 `session_key_not_transferable`.
 
-The signed-in Happier app prepares current Session keys for each eligible Embed
-parent and recovers pending delivery through the shared Session envelope owner
-on reconnect. An in-scope Session awaiting its key returns `session_key_pending`.
+The signed-in Happier app doesn't deliver Session keys to Embeds by itself yet:
+the Home names the recipients, and the app can't yet prove that a person chose
+them. An in-scope Session awaiting its key returns `session_key_pending`.
 Carry the code through the host credential handler. Older Embed keys still open
 supported retained Sessions. Create a new Embed key in Settings to receive
 current Session keys. A direct SDK credential with current Account material

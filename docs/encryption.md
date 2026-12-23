@@ -9089,8 +9089,9 @@ access returns `encryption_credential_required`.
 
 The signed-in key holder seals current Session keys within the parent grant’s
 scope. Home stores an opaque envelope for the exact Session and Embed parent and
-serves it to that parent on an admitted detail read. The App reconciles pending
-work on reconnect through the shared Session envelope owner. An in-scope Session
+serves it to that parent on an admitted detail read. The App doesn't
+deliver pending work by itself: the Home names each recipient, and the App can't
+yet prove that a person chose them. An in-scope Session
 awaiting delivery returns `session_key_pending`. Older Embed keys can still open
 supported retained Session envelopes.
 

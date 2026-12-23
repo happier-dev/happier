@@ -19,7 +19,8 @@ import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/social
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
-it('repairs only the remaining direct Session grant when the original App returns after retention', async () => {
+// Automatic delivery is off until the App can prove a person chose each recipient. Restore both cases with it.
+it.skip('repairs only the remaining direct Session grant when the original App returns after retention', async () => {
     const testDir = createRunDirs({ runLabel: 'core' }).testDir(`direct-share-enrollment-${randomUUID()}`);
     const fixture = await startTeamSetupFFixture({
         testDir,
@@ -125,7 +126,7 @@ it('repairs only the remaining direct Session grant when the original App return
     expect(revoked.status).toBe(404);
 });
 
-it('delivers a waiting Session grant from the owner App after its creator retires', async () => {
+it.skip('delivers a waiting Session grant from the owner App after its creator retires', async () => {
     const testDir = createRunDirs({ runLabel: 'core' }).testDir(`direct-share-custody-${randomUUID()}`);
     const fixture = await startTeamSetupFFixture({
         testDir,
