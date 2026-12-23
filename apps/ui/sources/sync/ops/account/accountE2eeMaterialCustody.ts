@@ -36,8 +36,8 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
 }
 
 /**
- * The one decision point for an explicit sign-in on a device that still holds this Account's keys as
- * active: true when the Home itself reports the Account as Plain. Only that case reads the Home, once.
+ * An explicit sign-in on a device that still holds this Account's keys as active: true when the Home
+ * reports the Account as Plain, which the person is then asked about. Only that case reads the Home, once.
  * An unreadable Home leaves the keys active, so the device keeps refusing instead of guessing.
  */
 export async function verifyPlainAccountForExplicitSignIn(params: Readonly<{

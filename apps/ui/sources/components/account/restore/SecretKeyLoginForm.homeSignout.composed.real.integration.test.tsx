@@ -24,7 +24,9 @@ import { db } from '../../../../../server/sources/storage/db';
 
 const navigation = vi.hoisted(() => ({ dismissTo: vi.fn(), push: vi.fn(), params: {} as Record<string, string> }));
 installTokenStorageWebPlatformMocks();
+const modal = vi.hoisted(() => ({ confirm: vi.fn(async (..._args: unknown[]) => true) }));
 installRestoreRouteCommonModuleMocks({
+    modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module,
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         params: () => navigation.params, router: { dismissTo: navigation.dismissTo, push: navigation.push },
     }).module,
@@ -166,7 +168,22 @@ it.each([
     }
     requests.length = 0;
     await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', restoredKey); });
+    modal.confirm.mockClear().mockResolvedValue(prior === 'signed-out');
     await screen.pressByTestIdAsync('restore-manual-submit');
+    if (prior !== 'signed-out') {
+        // Re-entering a genuine key cannot let a Home's Plain report retire this
+        // device's existing E2EE pin when the person does not expect it.
+        await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledOnce(), { timeout: integrationTimeout });
+        await vi.dynamicImportSettled();
+        const pinned = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+        expect(pinned).toEqual(credentials);
+        const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: home.id, credentials: pinned! });
+        await expect(fetchAccountEncryptionCurrentness(pinned!, { request }))
+            .rejects.toBeInstanceOf(AccountModeDowngradeUnverifiedError);
+        expect(navigation.dismissTo).not.toHaveBeenCalled();
+        expect(requests.filter(row => row.path === '/v1/account/encryption/migrate')).toEqual([]);
+        return;
+    }
     await vi.waitFor(async () => {
         await act(async () => {});
         expect(screen!.findByTestId('restore-manual-secret-error')?.props.children ?? null).toBeNull();
@@ -185,17 +202,6 @@ it.each([
     } else {
         await vi.dynamicImportSettled();
         expect(enrollmentWrites()).toEqual([]);
-    }
-    if (prior !== 'signed-out') {
-        // Re-entering a genuine key cannot let a Home's Plain report retire this
-        // device's existing E2EE pin without the explicit Keep-key action.
-        const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: home.id, credentials: retained! });
-        await expect(fetchAccountEncryptionCurrentness(retained!, { request }))
-            .rejects.toBeInstanceOf(AccountModeDowngradeUnverifiedError);
-        expect(retained).toEqual({ ...credentials, token: retained!.token });
-        expect(getCurrentAuth()?.credentials).toEqual(retained);
-        expect(requests.filter(row => row.path === '/v1/account/encryption/migrate')).toEqual([]);
-        return;
     }
     if (mode === 'plain') {
         // A reload must read the restored material from the same scoped store,

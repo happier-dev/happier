@@ -12,7 +12,7 @@ import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnroll
 import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
-import { withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, TokenStorage, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     resolveCurrentVerifiedServerFeaturesSnapshotForTarget,
@@ -27,6 +27,7 @@ import { recordRecoveryKeyEntered } from '@/components/account/useRecoveryKeyRem
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { SecretKeyEntryForm, type SecretKeyEntrySubmitResult } from './SecretKeyEntryForm';
+import { confirmUnencryptedAccountSignIn } from '@/components/account/confirmAccountKeyDiscard';
 import {
     presentFirstKeyCredentialLifecycle,
 } from '@/components/account/presentFirstKeyCredentialLifecycle';
@@ -189,6 +190,15 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
                 ...(recoveryHomeId ? { usage: 'fresh-authority' as const, includeIdentity: true as const } : {}),
             });
+            if (mode === 'plain' && !input.createAccount) {
+                // This device holds nothing of the Account to compare with, but a typed key is a reason to ask.
+                // Active keys are asked about where the sign-in is saved; historical keys were already answered.
+                const held = await TokenStorage.getCredentialsForServerUrl(home, { serverId: persistenceTarget.serverId });
+                const holdsAccountKeys = held !== null && holdsAccountE2eeMaterial(held)
+                    && parseToken(held.token) === parseToken(authenticated.token);
+                if (!holdsAccountKeys && !await confirmUnencryptedAccountSignIn()) return { kind: 'cancelled' };
+                if (!isCurrent()) return { kind: 'cancelled' };
+            }
             let legacyContentKey: string | undefined;
             if (recoveryHomeId && mode === 'e2ee' && identity) {
                 const { ensureRecoveryAccountPqRecipientAtHome } = await import('@/auth/flows/enrollCreatedAccountPq');

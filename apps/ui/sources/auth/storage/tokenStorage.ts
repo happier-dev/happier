@@ -96,8 +96,8 @@ export type ServerCredentialLookupOptions = Readonly<{
     /** Ordinary authentication refresh retains genuine keys for the same Account. Exact replacement remains the default. */
     preserveHistoricalEncryption?: boolean;
     /**
-     * An explicit sign-in verified that the Home reports this Account as Plain. Genuine same-Account
-     * keys this device holds as active then become history; an implicit refresh never sets this.
+     * The Home reports this Account as Plain and the person accepted it at an explicit sign-in. Genuine
+     * same-Account keys this device holds as active then become history; an implicit refresh never sets this.
      */
     verifiedPlainAccount?: boolean;
 }>;

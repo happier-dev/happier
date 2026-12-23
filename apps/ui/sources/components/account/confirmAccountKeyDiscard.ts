@@ -59,3 +59,9 @@ export async function confirmAccountKeyReplacement(
         confirmText: t('settingsAccount.accountKeyReplacement.confirm'),
     });
 }
+
+/** The Home reports a key's Account as unencrypted. Only the person can accept that; the words are the Home card's own. */
+export async function confirmUnencryptedAccountSignIn(): Promise<boolean> {
+    return await Modal.confirm(t('server.homes.accountModeDowngradeUnverifiedTitle'), t('server.homes.accountModeDowngradeUnverifiedDescription'),
+        { cancelText: t('common.cancel'), confirmText: t('settingsAccount.keepEncryptionKeyAction') });
+}

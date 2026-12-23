@@ -52,13 +52,15 @@ const router = vi.hoisted(() => ({ dismissTo: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const modal = vi.hoisted(() => ({ confirm: vi.fn(async (..._args: unknown[]) => true) }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module);
 
 let restore: () => void;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
     restore = installLocalStorageMock().restore;
     router.dismissTo.mockClear();
+    modal.confirm.mockClear().mockResolvedValue(true);
     boundary.request.mockReset();
     nativeBoundary.protectedOrigin = '';
     setRuntimeFetch(async (input, init) => {
@@ -138,7 +140,9 @@ it.each(['focused-unmount', 'exact-unmount', 'exact-retarget'] as const)(
     },
 );
 
-it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before completion while Stack and focus remain A', async (mode) => {
+it.each(['plain', 'e2ee', 'plain declined'] as const)('commits exact Home B %s credentials before completion while Stack and focus remain A', async (scenario) => {
+    const mode = scenario === 'e2ee' ? 'e2ee' : 'plain';
+    modal.confirm.mockResolvedValue(scenario !== 'plain declined');
     const fixture = createDirectoryHttpFixture();
     const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
         homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
@@ -192,6 +196,12 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
         expect(getActiveServerId()).toBe(activeHomeA);
         expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toBeNull();
     } finally { await act(async () => { release(); await submission; }); }
+    expect(modal.confirm).toHaveBeenCalledTimes(mode === 'plain' ? 1 : 0);
+    if (scenario === 'plain declined') {
+        expect(completed).toBeNull();
+        expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toBeNull();
+        return;
+    }
     await vi.waitFor(() => expect(completed).toEqual({ token: fixture.token, secret: 'A'.repeat(43),
         ...(mode === 'plain' ? { custody: 'historical' } : {}) }));
     expect(getActiveServerId()).toBe(activeHomeA);
@@ -277,6 +287,7 @@ it.each([
     expect(entry === 'welcome' ? router.dismissTo.mock.calls.length > 0 : completed).toBe(true);
     const stored = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: identity });
     expect(stored).toMatchObject({ token: fixture.token, secret: key, custody: 'historical' });
+    expect(modal.confirm).toHaveBeenCalledOnce();
 });
 
 it('reopens the original content key after redeeming a tagged backup on the selected Home', async () => {
@@ -505,6 +516,8 @@ it('refuses an unknown recovery key on a signup-enabled Home and creates an Acco
     await screen.pressByTestIdAsync('restore-manual-create-account');
     await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: 'A'.repeat(43), custody: 'historical' }));
     expect(provisioned).toHaveLength(1);
+    // A new Account has nothing that was ever encrypted.
+    expect(modal.confirm).not.toHaveBeenCalled();
 });
 
 it.each([

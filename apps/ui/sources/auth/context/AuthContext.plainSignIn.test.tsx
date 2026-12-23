@@ -34,6 +34,8 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         async isEndpointListening() { return true; },
     },
 }));
+const modal = vi.hoisted(() => ({ confirm: vi.fn(async (..._args: unknown[]) => true) }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { dismissTo: vi.fn() } }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
@@ -43,6 +45,7 @@ let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
 beforeEach(() => {
     restore = installLocalStorageMock().restore;
     boundary.request.mockReset();
+    modal.confirm.mockClear().mockResolvedValue(true);
     nativeBoundary.protectedOrigin = '';
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
@@ -79,16 +82,28 @@ async function arrange(mode: 'plain' | 'e2ee', options: Readonly<{ storedToken?:
 it.each([
     ['a recovery-key sign-in', 'key_challenge', (token: string) => ({ token, secret: key, custody: 'historical' as const })],
     ['a password sign-in', 'email_password', (token: string) => ({ token })],
-])('%s on a Plain Account turns this device\'s active keys into history', async (_name, signInMethodId, build) => {
+])('%s on a Plain Account asks once, then turns this device\'s active keys into history', async (_name, signInMethodId, build) => {
     const { fixture, target, stored } = await arrange('plain');
     await act(async () => { await getCurrentAuth()!.loginWithCredentials(build(fixture.token), { target, signInMethodId }); });
     expect(await stored()).toMatchObject({ token: fixture.token, secret: key, custody: 'historical' });
+    expect(modal.confirm).toHaveBeenCalledOnce();
+});
+
+it('keeps the saved sign-in and its active keys when the person does not expect a Plain Account', async () => {
+    const { fixture, target, stored } = await arrange('plain');
+    modal.confirm.mockResolvedValue(false);
+    const newToken = createAccountTokenForTests(parseToken(fixture.token), { currentAccount: true, signInId: 'declined-sign-in' });
+    await act(async () => {
+        expect(await getCurrentAuth()!.loginWithCredentials({ token: newToken }, { target, signInMethodId: 'email_password' })).toEqual({ kind: 'kept' });
+    });
+    expect(await stored()).toEqual({ token: fixture.token, secret: key });
 });
 
 it('keeps the keys active when the Home reports the Account as E2EE', async () => {
     const { fixture, target, stored } = await arrange('e2ee');
     await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: fixture.token }, { target, signInMethodId: 'email_password' }); });
     expect(await stored()).toEqual({ token: fixture.token, secret: key });
+    expect(modal.confirm).not.toHaveBeenCalled();
 });
 
 it('retains active keys as history when a certificate-protected Plain password sign-in completes', async () => {
