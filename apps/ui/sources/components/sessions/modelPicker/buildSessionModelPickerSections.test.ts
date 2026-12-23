@@ -8,6 +8,7 @@ import { projectAccountProviderModelsV1 } from '@happier-dev/protocol/providers/
 
 import {
     buildSessionModelPickerSections,
+    oneEndpointPerConnectedAccountModel,
     resolveSessionModelSourceDescriptor,
     buildSessionModelSelectedTriggerPresentation,
     hiddenModelVisibilityKeys,
@@ -122,6 +123,31 @@ describe('buildSessionModelPickerSections', () => {
         expect(options).toHaveLength(3);
         expect(new Set(options.map(option => sessionModelSelectionKey(option.value))).size).toBe(3);
         expect(resolveSessionModelSourceDescriptor({ selected: ref, providerGroups })?.name).toBe('Responses');
+    });
+
+    it('lists one connected account once, under its own name, though several endpoints reach it', () => {
+        const purpose = { consumer: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, purpose: 'openrouter-upstream' };
+        const target = { kind: 'account' as const, account: {
+            service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }, accountId: 'mine' } };
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const refFor = (endpointTemplateId: string, modelId: string) => ({
+            source: 'connected_account' as const, purpose, endpointTemplateId, agentTargetKey, modelId });
+        const endpointGroup = (endpointTemplateId: string) => {
+            const base = providerGroup({ connectionId: `connected-source:${endpointTemplateId}`, modelId: 'gpt', providerName: 'Broker',
+                connectionName: 'OpenRouter API key' });
+            return { ...base, connectedAccountTarget: target, rows: ['gpt', 'opus'].map(modelId => ({ ...base.rows[0]!,
+                ref: refFor(endpointTemplateId, modelId), descriptor: { id: modelId, name: modelId }, gatewaySlots: [{ purpose, target }] })) };
+        };
+        const providerGroups = [endpointGroup('responses'), endpointGroup('chat')];
+        const sectionsFor = (kept: readonly ReturnType<typeof refFor>[], connectedAccountTitle?: () => string | null) =>
+            buildSessionModelPickerSections({ declarationContext: { kind: 'account' }, agentTargetKey, nativeModels: [],
+                hiddenNativeModelKeys: new Set(), providerProjectionAuthoritative: true, connectedAccountTitle,
+                providerGroups: oneEndpointPerConnectedAccountModel(providerGroups, { keptKeys: new Set(kept.map(sessionModelSelectionKey)) }) })
+                .map(section => [section.title, section.options.map(option => option.value)]);
+        expect(sectionsFor([])).toEqual([['OpenRouter API key', [refFor('responses', 'gpt'), refFor('responses', 'opus')]]]);
+        // The endpoint a person already chose or saved stays the one that is listed, in the same group.
+        expect(sectionsFor([refFor('chat', 'opus')], () => 'OpenRouter work')).toEqual([
+            ['OpenRouter work', [refFor('responses', 'gpt'), refFor('chat', 'opus')]]]);
     });
 
     it('offers credential recovery instead of counting a gateway that rejected its API key', () => {

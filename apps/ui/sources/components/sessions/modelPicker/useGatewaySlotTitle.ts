@@ -33,7 +33,7 @@ function slotHeading(serviceTitle: string, primaryLabel: string): string {
 export function useGatewaySlotTitle(
     groups: readonly Pick<SessionModelProjectionGroup, 'rows'>[],
     serverId: string | null,
-): ((slot: SessionModelGatewaySlot) => string | null) | undefined {
+): ((slot: Pick<SessionModelGatewaySlot, 'target'>) => string | null) | undefined {
     const targets = React.useMemo(() => {
         const byKey = new Map<string, ProjectedQualifiedConnectedAccountTarget>();
         for (const group of groups) {

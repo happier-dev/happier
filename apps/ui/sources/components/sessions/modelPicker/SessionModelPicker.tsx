@@ -60,7 +60,9 @@ import {
     findSessionModelProjectionRow,
     resolveSessionModelSourceDescriptor,
     isSessionModelGatewaySlotSection,
+    oneEndpointPerConnectedAccountModel,
     sessionModelConnectionTitle,
+    type ConnectedAccountTitle,
     withSessionModelSourceSuffixes,
     type SessionModelPickerOption,
     type SessionModelPickerSection,
@@ -657,12 +659,27 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const hostNativeSourceLabel = React.useContext(SessionModelNativeSourceLabelContext);
     const hostApplyTiming = React.useContext(SessionModelApplyTimingContext);
     const nativeSourceLabel = props.nativeSourceLabel ?? hostNativeSourceLabel;
+    const connectedAccountGroups = React.useMemo(() => {
+        const connected = props.providerGroups.filter(group => group.connectedAccountTarget !== undefined);
+        return connected.length > 0 ? connected : EMPTY_PROJECTION_GROUPS;
+    }, [props.providerGroups]);
+    const connectedAccountSlotTitle = useGatewaySlotTitle(connectedAccountGroups, props.sourceBrowse?.serverId ?? null);
+    const connectedAccountTitle = React.useCallback<ConnectedAccountTitle>(group => group.connectedAccountTarget
+        ? connectedAccountSlotTitle?.({ target: group.connectedAccountTarget }) ?? null : null, [connectedAccountSlotTitle]);
+    const listedGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(props.providerGroups, {
+        providerProtocols: props.providerProtocols,
+        keptKeys: new Set([
+            ...(props.selected ? [sessionModelSelectionKey(props.selected)] : []),
+            ...(props.reportedModel ? [sessionModelSelectionKey(props.reportedModel.ref)] : []),
+            ...(props.favoriteEntries ?? []).map(entry => sessionModelSelectionKey(sessionModelPickerValueFromRef(entry.ref))),
+        ]),
+    }), [props.favoriteEntries, props.providerGroups, props.providerProtocols, props.reportedModel, props.selected]);
     const baseSections = React.useMemo(() => buildSessionModelPickerSections({
         purpose: props.purpose,
         agentTargetKey: props.agentTargetKey,
         declarationContext,
         nativeModels: props.nativeModels,
-        providerGroups: props.providerGroups,
+        providerGroups: listedGroups,
         providerProtocols: props.providerProtocols,
         hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? new Set<string>(),
         canConfirmExperimental,
@@ -683,7 +700,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         recoverMissingSelection: props.scope === undefined,
         nativeCatalogPending: props.probe?.phase === 'loading',
         gatewaySlotTitle: props.gatewaySlotTitle,
+        connectedAccountTitle,
     }), [
+        connectedAccountTitle,
         props.probe?.phase,
         props.purpose,
         props.agentTargetKey,
@@ -697,7 +716,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.hiddenNativeModelKeys,
         props.nativeModels,
         canConfirmExperimental,
-        props.providerGroups,
+        listedGroups,
         props.providerProtocols,
         props.providerProjectionAuthoritative,
         props.selected,
@@ -1199,7 +1218,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const failureSubject = (connectionId: string | undefined): string | null => {
         if (!connectionId) return null;
         const group = props.providerGroups.find((candidate) => candidate.connectionId === connectionId);
-        if (group) return sessionModelConnectionTitle(group);
+        if (group) return sessionModelConnectionTitle(group, connectedAccountTitle);
         const view = sourceConnectionViews?.find((candidate) => candidate.connectionId === connectionId);
         return view
             ? providerConnectionSourceLabel({ providerName: view.providerName, connectionName: view.displayName,

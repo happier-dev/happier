@@ -5,6 +5,7 @@ import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId }
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import type { ProviderWireProtocol } from '@happier-dev/protocol/providers/capabilities/v1';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { DaemonProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -160,8 +161,51 @@ export function hiddenModelVisibilityKeys(
     return new Set(Object.keys(settings.modelVisibilityByRef));
 }
 
-export function sessionModelConnectionTitle(group: SessionModelProjectionGroup): string {
-    return providerConnectionSourceLabel(group);
+/** A connected account heads its models under its own name; the service that forwards to it is not the person's choice. */
+export type ConnectedAccountTitle = (group: SessionModelProjectionGroup) => string | null;
+
+export function sessionModelConnectionTitle(group: SessionModelProjectionGroup, connectedAccountTitle?: ConnectedAccountTitle): string {
+    return group.connectedAccountTarget
+        ? connectedAccountTitle?.(group) ?? group.connectionName
+        : providerConnectionSourceLabel(group);
+}
+
+/**
+ * The Machine offers a connected account once per endpoint that can reach it. A person picks the account, so each
+ * of its models is listed once: through an endpoint they already chose or saved, else the first the Agent can use,
+ * in the Machine's order. Rows keep their own group, whose identity their selection and confirmation need.
+ */
+export function oneEndpointPerConnectedAccountModel(
+    groups: readonly SessionModelProjectionGroup[],
+    input: Readonly<{ keptKeys: ReadonlySet<string>; providerProtocols?: readonly ProviderWireProtocol[] }>,
+): readonly SessionModelProjectionGroup[] {
+    type Row = SessionModelProjectionGroup['rows'][number];
+    const modelKey = (group: SessionModelProjectionGroup, row: Row) => group.connectedAccountTarget
+        && 'source' in row.ref && row.ref.source === 'connected_account'
+        ? JSON.stringify([group.connectedAccountTarget, qualifiedPurposeKey(row.ref.purpose), row.ref.modelId]) : null;
+    const rank = (row: Row) => (input.keptKeys.has(sessionModelSelectionKey(row.ref)) ? 4 : 0)
+        + (row.compatibility.result.status !== 'incompatible'
+            && sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref) ? 2 : 0)
+        + (row.compatibility.confirmed ? 1 : 0);
+    const listed = new Map<string, Row>();
+    let repeated = false;
+    for (const group of groups) {
+        for (const row of group.rows) {
+            const key = modelKey(group, row);
+            if (key === null) continue;
+            const previous = listed.get(key);
+            if (previous) repeated = true;
+            if (!previous || rank(row) > rank(previous)) listed.set(key, row);
+        }
+    }
+    if (!repeated) return groups;
+    return groups.flatMap(group => {
+        const rows = group.rows.filter(row => {
+            const key = modelKey(group, row);
+            return key === null || listed.get(key) === row || input.keptKeys.has(sessionModelSelectionKey(row.ref));
+        });
+        return rows.length > 0 || group.rows.length === 0 ? [{ ...group, rows }] : [];
+    });
 }
 
 function nativeModelRef(agentTargetKey: string, modelId: string): ProviderBoundModelRef {
@@ -213,6 +257,8 @@ export function buildSessionModelPickerSections(input: Readonly<{
      * sits under the first one it can name; a model with no nameable slot stays under the source.
      */
     gatewaySlotTitle?: (slot: SessionModelGatewaySlot) => string | null;
+    /** The person's own name for a connected account; its models are headed by it. */
+    connectedAccountTitle?: ConnectedAccountTitle;
 }>): readonly SessionModelPickerSection[] {
     const nativeSource = { label: input.nativeSourceLabel || t('settingsProviders.models.builtIn'), native: true };
     const shouldShowDescriptions = input.nativeModels.some((model) => (
@@ -274,8 +320,10 @@ export function buildSessionModelPickerSections(input: Readonly<{
             availability: 'available', unavailableReason: null }];
     });
 
+    // One connected account is one group, also when its models come through different endpoints.
+    const optionsByAccount = new Map<string, SessionModelPickerOption[]>();
     const providerSections = input.providerGroups.flatMap((group): SessionModelPickerSection[] => {
-        const source = { label: sessionModelConnectionTitle(group), native: false };
+        const source = { label: sessionModelConnectionTitle(group, input.connectedAccountTitle), native: false };
         const entries = group.rows.flatMap((row): { row: typeof row; option: SessionModelPickerOption }[] => {
             if (!sessionModelProtocolEligible(input.providerProtocols, row.compatibility.result, row.ref)) return [];
             const hiddenCurrentSelection = row.visibility === 'hidden_current_selection';
@@ -325,7 +373,12 @@ export function buildSessionModelPickerSections(input: Readonly<{
         const sections: SessionModelPickerSection[] = [...bySlot].map(([title, options]) => ({
             id: `${gatewaySlotSectionIdPrefix(group.connectionId)}${title}`, title, options,
         }));
-        if (unclassified.length > 0) {
+        const accountKey = group.connectedAccountTarget ? JSON.stringify(group.connectedAccountTarget) : null;
+        const accountOptions = accountKey === null ? undefined : optionsByAccount.get(accountKey);
+        if (accountOptions) {
+            accountOptions.push(...unclassified);
+        } else if (unclassified.length > 0) {
+            if (accountKey !== null) optionsByAccount.set(accountKey, unclassified);
             sections.push({ id: `connection:${group.connectionId}`, title: source.label, options: unclassified });
         }
         return sections;
