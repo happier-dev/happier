@@ -1,5 +1,6 @@
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import {
   NonBlankOpaqueIdentifierSchema,
   readNonBlankOpaqueIdentifier,
@@ -220,9 +221,8 @@ const ExecutionRunResumeHandleProviderSessionV1SchemaCore = lazyZodSchema(() => 
 }).check(z.superRefine((value, ctx) => {
   if (hasLegacyCustomAcpConcreteBackendId(value.backendTarget)) {
     ctx.addIssue({
-      code: "custom",
-      message: 'backendTarget must identify a concrete backend',
-      path: ['backendTarget'],
+      code: 'custom',
+      ...actionInputRefinementMessage('backendTarget must identify a concrete backend', ['backendTarget']),
     });
   }
 })));
@@ -237,9 +237,8 @@ const ExecutionRunResumeHandleVoiceAgentSessionsV1SchemaCore = lazyZodSchema(() 
 }).check(z.superRefine((value, ctx) => {
   if (hasLegacyCustomAcpConcreteBackendId(value.backendTarget)) {
     ctx.addIssue({
-      code: "custom",
-      message: 'backendTarget must identify a concrete backend',
-      path: ['backendTarget'],
+      code: 'custom',
+      ...actionInputRefinementMessage('backendTarget must identify a concrete backend', ['backendTarget']),
     });
   }
 })));
@@ -587,9 +586,8 @@ export function refineExecutionRunStartRequest(
 ): void {
   if (Object.prototype.hasOwnProperty.call(value, 'prompt')) {
     ctx.addIssue({
-      code: "custom",
-      message: 'Use instructions to pass execution run start text',
-      path: ['prompt'],
+      code: 'custom',
+      ...actionInputRefinementMessage('Use instructions to pass execution run start text', ['prompt']),
     });
   }
   const origin = value.launchOrigin;
@@ -605,9 +603,8 @@ export function refineExecutionRunStartRequest(
       || (origin?.kind === 'discussion' && origin.draftCorrelationId !== undefined));
   if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim() && !awaitsComposerInput) {
     ctx.addIssue({
-      code: "custom",
-      message: 'Delegate and plan runs require non-empty instructions',
-      path: ['instructions'],
+      code: 'custom',
+      ...actionInputRefinementMessage('Delegate and plan runs require non-empty instructions', ['instructions']),
     });
   }
   const modelTarget = value.runnerAgentTarget ?? value.backendTarget;
@@ -618,13 +615,12 @@ export function refineExecutionRunStartRequest(
     (!taskSelectsRunner && (value.intent !== 'side_question' || value.sessionId === null)) || value.runnerAgentTarget !== undefined
     || value.modelId !== undefined || value.modelSelection !== undefined || value.teamCredentialModel !== undefined
   )) {
-    ctx.addIssue({ code: 'custom', message: 'Backend target is required', path: ['backendTarget'] });
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('Backend target is required', ['backendTarget']) });
   }
   if (value.resultContract && !value.localInputId) {
     ctx.addIssue({
-      code: "custom",
-      message: 'resultContract requires exact localInputId correspondence',
-      path: ['localInputId'],
+      code: 'custom',
+      ...actionInputRefinementMessage('resultContract requires exact localInputId correspondence', ['localInputId']),
     });
   }
   if (
@@ -634,9 +630,8 @@ export function refineExecutionRunStartRequest(
       !== modelTargetKey
   ) {
     ctx.addIssue({
-      code: "custom",
-      message: 'modelSelection must target the execution-run model Agent',
-      path: ['modelSelection', 'agentTargetKey'],
+      code: 'custom',
+      ...actionInputRefinementMessage('modelSelection must target the execution-run model Agent', ['modelSelection', 'agentTargetKey']),
     });
   }
   if (
@@ -646,16 +641,14 @@ export function refineExecutionRunStartRequest(
       !== modelTargetKey
   ) {
     ctx.addIssue({
-      code: "custom",
-      message: 'teamCredentialModel must target the execution-run model Agent',
-      path: ['teamCredentialModel', 'agentTargetKey'],
+      code: 'custom',
+      ...actionInputRefinementMessage('teamCredentialModel must target the execution-run model Agent', ['teamCredentialModel', 'agentTargetKey']),
     });
   }
   if (value.teamCredentialModel && value.modelSelection !== undefined) {
     ctx.addIssue({
-      code: "custom",
-      message: 'Select exactly one Provider model source',
-      path: ['teamCredentialModel'],
+      code: 'custom',
+      ...actionInputRefinementMessage('Select exactly one Provider model source', ['teamCredentialModel']),
     });
   }
   if (value.teamCredentialSessionBindingConsent) {
@@ -668,9 +661,8 @@ export function refineExecutionRunStartRequest(
       || consent.expectedResourceRevision !== selection.expectedResourceRevision
     ) {
       ctx.addIssue({
-        code: "custom",
-        message: 'Session binding consent must exactly match the selected Team resource revision',
-        path: ['teamCredentialSessionBindingConsent'],
+        code: 'custom',
+        ...actionInputRefinementMessage('Session binding consent must exactly match the selected Team resource revision', ['teamCredentialSessionBindingConsent']),
       });
     }
   }
@@ -681,34 +673,30 @@ export function refineExecutionRunStartRequest(
     && (value.modelSelection ?? value.teamCredentialModel)?.modelId !== value.chatModelId
   ) {
     ctx.addIssue({
-      code: "custom",
-      message: 'Voice chat modelSelection modelId must match chatModelId',
-      path: ['modelSelection', 'modelId'],
+      code: 'custom',
+      ...actionInputRefinementMessage('Voice chat modelSelection modelId must match chatModelId', ['modelSelection', 'modelId']),
     });
   }
   if (value.intent === 'voice_agent') {
     const parsedInput = ExecutionRunVoiceAgentIntentInputV1Schema.safeParse(value.intentInput ?? {});
     if (!parsedInput.success) {
       ctx.addIssue({
-        code: "custom",
-        message: 'Invalid voice_agent intentInput',
-        path: ['intentInput'],
+        code: 'custom',
+        ...actionInputRefinementMessage('Invalid voice_agent intentInput', ['intentInput']),
       });
     } else {
       const commitSelection = parsedInput.data.commitModelSelection ?? parsedInput.data.commitTeamCredentialModel;
       const commitSelectionKey = parsedInput.data.commitTeamCredentialModel ? 'commitTeamCredentialModel' : 'commitModelSelection';
       if (parsedInput.data.commitModelSelection && parsedInput.data.commitTeamCredentialModel) {
-        ctx.addIssue({ code: 'custom', message: 'Select exactly one commit Provider model source',
-          path: ['intentInput', 'commitTeamCredentialModel'] });
+        ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('Select exactly one commit Provider model source', ['intentInput', 'commitTeamCredentialModel']) });
       }
       if (
         commitSelection && !options?.presetTargetPending && (!value.backendTarget || commitSelection.agentTargetKey
           !== buildBackendTargetKeyV2(value.backendTarget))
       ) {
         ctx.addIssue({
-          code: "custom",
-          message: 'Voice commit model selection must target the execution-run backend',
-          path: ['intentInput', commitSelectionKey, 'agentTargetKey'],
+          code: 'custom',
+          ...actionInputRefinementMessage('Voice commit model selection must target the execution-run backend', ['intentInput', commitSelectionKey, 'agentTargetKey']),
         });
       }
       if (
@@ -716,9 +704,8 @@ export function refineExecutionRunStartRequest(
         || commitSelection.modelId !== value.commitModelId)
       ) {
         ctx.addIssue({
-          code: "custom",
-          message: 'Voice commit model selection modelId must match commitModelId',
-          path: ['intentInput', commitSelectionKey, 'modelId'],
+          code: 'custom',
+          ...actionInputRefinementMessage('Voice commit model selection modelId must match commitModelId', ['intentInput', commitSelectionKey, 'modelId']),
         });
       }
     }
@@ -727,48 +714,42 @@ export function refineExecutionRunStartRequest(
     const instructions = typeof value.instructions === 'string' ? value.instructions.trim() : '';
     if ((!taskSelectsRunner && !instructions) || instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
       ctx.addIssue({
-        code: "custom",
-        message: `task instructions must be between 1 and ${EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS} characters`,
-        path: ['instructions'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`task instructions must be between 1 and ${EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS} characters`, ['instructions']),
       });
     }
     const parsedInput = ExecutionRunTaskIntentInputV1Schema.safeParse(value.intentInput ?? {});
     if (!parsedInput.success) {
       ctx.addIssue({
-        code: "custom",
-        message: 'Invalid task intentInput',
-        path: ['intentInput'],
+        code: 'custom',
+        ...actionInputRefinementMessage('Invalid task intentInput', ['intentInput']),
       });
     } else if ((task === 'voice_cleanup' && !VoiceCleanupTaskInputV1Schema.safeParse(parsedInput.data.input).success)
       || (task === 'session_title' && !SessionTitleTaskInputV1Schema.safeParse(parsedInput.data.input).success)) {
-      ctx.addIssue({ code: 'custom', message: 'Invalid declared task input', path: ['intentInput', 'input'] });
+      ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('Invalid declared task input', ['intentInput', 'input']) });
     }
     if (value.permissionMode !== 'no_tools' && value.permissionMode !== 'read_only') {
       ctx.addIssue({
-        code: "custom",
-        message: 'task runs do not allow write-capable permission modes',
-        path: ['permissionMode'],
+        code: 'custom',
+        ...actionInputRefinementMessage('task runs do not allow write-capable permission modes', ['permissionMode']),
       });
     }
     if (value.retentionPolicy !== 'ephemeral') {
       ctx.addIssue({
-        code: "custom",
-        message: 'task runs must use ephemeral retention',
-        path: ['retentionPolicy'],
+        code: 'custom',
+        ...actionInputRefinementMessage('task runs must use ephemeral retention', ['retentionPolicy']),
       });
     }
     if (value.runClass !== 'bounded') {
       ctx.addIssue({
-        code: "custom",
-        message: 'task runs must use bounded runClass',
-        path: ['runClass'],
+        code: 'custom',
+        ...actionInputRefinementMessage('task runs must use bounded runClass', ['runClass']),
       });
     }
     if (value.ioMode !== 'request_response') {
       ctx.addIssue({
-        code: "custom",
-        message: 'task runs must use request_response ioMode',
-        path: ['ioMode'],
+        code: 'custom',
+        ...actionInputRefinementMessage('task runs must use request_response ioMode', ['ioMode']),
       });
     }
   }
@@ -777,9 +758,8 @@ export function refineExecutionRunStartRequest(
     const defersToSessionPending = value.initialInput?.kind === 'deferred_session_pending';
     if (!defersToSessionPending && !instructions) {
       ctx.addIssue({
-        code: "custom",
-        message: 'agent instructions must be non-empty',
-        path: ['instructions'],
+        code: 'custom',
+        ...actionInputRefinementMessage('agent instructions must be non-empty', ['instructions']),
       });
     } else if (!defersToSessionPending && instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
       ctx.addIssue({
@@ -793,9 +773,8 @@ export function refineExecutionRunStartRequest(
     if (defersToSessionPending) {
       if (value.instructions !== undefined) {
         ctx.addIssue({
-          code: "custom",
-          message: 'deferred Session Pending input must not include start instructions',
-          path: ['instructions'],
+          code: 'custom',
+          ...actionInputRefinementMessage('deferred Session Pending input must not include start instructions', ['instructions']),
         });
       }
       if (
@@ -827,34 +806,31 @@ export function refineExecutionRunStartRequest(
     const parsedInput = ExecutionRunAgentIntentInputV1Schema.safeParse(value.intentInput ?? {});
     if (!parsedInput.success) {
       ctx.addIssue({
-        code: "custom",
-        message: 'Invalid agent intentInput',
-        path: ['intentInput'],
+        code: 'custom',
+        ...actionInputRefinementMessage('Invalid agent intentInput', ['intentInput']),
       });
     } else if (
       value.resultContract
       && (parsedInput.data.resultContract || parsedInput.data.resultSchema)
     ) {
       ctx.addIssue({
-        code: "custom",
-        message: 'agent initial result contract must have one owner',
-        path: ['resultContract'],
+        code: 'custom',
+        ...actionInputRefinementMessage('agent initial result contract must have one owner', ['resultContract']),
       });
     }
   }
   if (value.initialInput !== undefined && value.intent === 'scm_diff_summary') {
     if (value.instructions !== undefined || value.localInputId !== undefined || value.resultContract !== undefined || value.structuredInput !== undefined) {
-      ctx.addIssue({ code: "custom", message: 'deferred SCM narration must not embed initial turn content or correspondence', path: ['initialInput'] });
+      ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('deferred SCM narration must not embed initial turn content or correspondence', ['initialInput']) });
     }
     if (value.runClass !== 'long_lived' || value.retentionPolicy !== 'resumable') {
-      ctx.addIssue({ code: "custom", message: 'deferred SCM narration requires a resumable long-lived Run', path: ['initialInput'] });
+      ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('deferred SCM narration requires a resumable long-lived Run', ['initialInput']) });
     }
   }
   if (value.initialInput !== undefined && value.intent !== 'agent' && value.intent !== 'scm_diff_summary') {
     ctx.addIssue({
-      code: "custom",
-      message: 'deferred Session Pending input is available only for Agent and SCM narration runs',
-      path: ['initialInput'],
+      code: 'custom',
+      ...actionInputRefinementMessage('deferred Session Pending input is available only for Agent and SCM narration runs', ['initialInput']),
     });
   }
   if (
@@ -863,9 +839,8 @@ export function refineExecutionRunStartRequest(
     && value.modelSelection.modelId !== value.modelId
   ) {
     ctx.addIssue({
-      code: "custom",
-      message: 'modelSelection modelId must match modelId',
-      path: ['modelSelection', 'modelId'],
+      code: 'custom',
+      ...actionInputRefinementMessage('modelSelection modelId must match modelId', ['modelSelection', 'modelId']),
     });
   }
   if (
@@ -874,16 +849,14 @@ export function refineExecutionRunStartRequest(
     && value.teamCredentialModel.modelId !== value.modelId
   ) {
     ctx.addIssue({
-      code: "custom",
-      message: 'teamCredentialModel modelId must match modelId',
-      path: ['teamCredentialModel', 'modelId'],
+      code: 'custom',
+      ...actionInputRefinementMessage('teamCredentialModel modelId must match modelId', ['teamCredentialModel', 'modelId']),
     });
   }
   if (Object.prototype.hasOwnProperty.call(value, 'agentSessionStartupInstructionsV1')) {
     ctx.addIssue({
-      code: "custom",
-      message: 'Agent-session startup instructions are not supported for execution runs',
-      path: ['agentSessionStartupInstructionsV1'],
+      code: 'custom',
+      ...actionInputRefinementMessage('Agent-session startup instructions are not supported for execution runs', ['agentSessionStartupInstructionsV1']),
     });
   }
   if (Boolean(value.profileId) !== Boolean(value.profileSourceCustody)) {
@@ -901,61 +874,53 @@ export function refineExecutionRunStartRequest(
     })
   ) {
     ctx.addIssue({
-      code: "custom",
-      message: 'backendTarget must identify a concrete backend',
-      path: ['backendTarget'],
+      code: 'custom',
+      ...actionInputRefinementMessage('backendTarget must identify a concrete backend', ['backendTarget']),
     });
   }
   if (value.kind === EXECUTION_RUN_KIND_BY_INTENT.scm_commit_message || value.intent === 'scm_commit_message') {
     const kind = EXECUTION_RUN_KIND_BY_INTENT.scm_commit_message;
     if (value.kind !== kind) {
       ctx.addIssue({
-        code: "custom",
-        message: `kind must be ${kind} for scm_commit_message runs`,
-        path: ['kind'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`kind must be ${kind} for scm_commit_message runs`, ['kind']),
       });
     }
     if (value.intent !== 'scm_commit_message') {
       ctx.addIssue({
-        code: "custom",
-        message: `intent must be scm_commit_message for ${kind} runs`,
-        path: ['intent'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`intent must be scm_commit_message for ${kind} runs`, ['intent']),
       });
     }
     if (value.permissionMode !== 'no_tools' && value.permissionMode !== 'read_only') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} does not allow write-capable permission modes`,
-        path: ['permissionMode'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} does not allow write-capable permission modes`, ['permissionMode']),
       });
     }
     if (value.retentionPolicy !== 'ephemeral') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} must use ephemeral retention`,
-        path: ['retentionPolicy'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} must use ephemeral retention`, ['retentionPolicy']),
       });
     }
     if (value.runClass !== 'bounded') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} must use bounded runClass`,
-        path: ['runClass'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} must use bounded runClass`, ['runClass']),
       });
     }
     if (value.ioMode !== 'request_response') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} must use request_response ioMode`,
-        path: ['ioMode'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} must use request_response ioMode`, ['ioMode']),
       });
     }
     const parsedInput = ExecutionRunScmCommitMessageInputV1Schema.safeParse(value.intentInput ?? {});
     if (!parsedInput.success) {
       ctx.addIssue({
-        code: "custom",
-        message: `Invalid ${kind} intentInput`,
-        path: ['intentInput'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`Invalid ${kind} intentInput`, ['intentInput']),
       });
     }
   }
@@ -963,52 +928,45 @@ export function refineExecutionRunStartRequest(
     const kind = EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary;
     if (value.kind !== kind) {
       ctx.addIssue({
-        code: "custom",
-        message: `kind must be ${kind} for scm_diff_summary runs`,
-        path: ['kind'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`kind must be ${kind} for scm_diff_summary runs`, ['kind']),
       });
     }
     if (value.intent !== 'scm_diff_summary') {
       ctx.addIssue({
-        code: "custom",
-        message: `intent must be scm_diff_summary for ${kind} runs`,
-        path: ['intent'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`intent must be scm_diff_summary for ${kind} runs`, ['intent']),
       });
     }
     if (value.permissionMode !== 'no_tools' && value.permissionMode !== 'read_only') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} does not allow write-capable permission modes`,
-        path: ['permissionMode'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} does not allow write-capable permission modes`, ['permissionMode']),
       });
     }
     if (value.retentionPolicy !== 'resumable') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} must use resumable retention`,
-        path: ['retentionPolicy'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} must use resumable retention`, ['retentionPolicy']),
       });
     }
     if (value.runClass !== 'long_lived') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} must use long_lived runClass`,
-        path: ['runClass'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} must use long_lived runClass`, ['runClass']),
       });
     }
     if (value.ioMode !== 'request_response' && value.ioMode !== 'streaming') {
       ctx.addIssue({
-        code: "custom",
-        message: `${kind} must use request_response or streaming ioMode`,
-        path: ['ioMode'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`${kind} must use request_response or streaming ioMode`, ['ioMode']),
       });
     }
     const parsedInput = ExecutionRunScmDiffSummaryInputV1Schema.safeParse(value.intentInput ?? {});
     if (!parsedInput.success) {
       ctx.addIssue({
-        code: "custom",
-        message: `Invalid ${kind} intentInput`,
-        path: ['intentInput'],
+        code: 'custom',
+        ...actionInputRefinementMessage(`Invalid ${kind} intentInput`, ['intentInput']),
       });
     }
   }

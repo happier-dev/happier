@@ -33,6 +33,7 @@ import {
   defaultExecutionRunPermissionMode,
 } from '../executionRunActionPermissionMode.js';
 import { actionCliDerivedDefault, type ActionCliProjection } from '../actionCliProjection.js';
+import { actionInputRefinementMessage } from '../executor/actionInputValidation.js';
 
 import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 
@@ -91,9 +92,9 @@ export function readExecutionRunCliBackendTarget(raw: string): BackendTargetRefV
   }
 }
 
-const ExecutionRunCliAgentSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => readExecutionRunCliBackendTarget(value) !== null, { message: 'Agent must identify one concrete execution target' })));
+const ExecutionRunCliAgentSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => readExecutionRunCliBackendTarget(value) !== null, actionInputRefinementMessage('Agent must identify one concrete execution target'))));
 
-const ExecutionRunCliPermissionModeSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => ExecutionRunActionPermissionModeSchema.safeParse(value).success, { message: 'Invalid execution run permission mode' })));
+const ExecutionRunCliPermissionModeSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.refine((value) => ExecutionRunActionPermissionModeSchema.safeParse(value).success, actionInputRefinementMessage('Invalid execution run permission mode'))));
 
 export const ExecutionRunStartCliInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.nullable(SessionSelectorSchema)),
