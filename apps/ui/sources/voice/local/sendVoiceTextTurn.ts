@@ -17,7 +17,7 @@ import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutput
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
-import { readOrCreateVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readOrCreateVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
   createDurableVoiceTextTurnError,
@@ -44,6 +44,7 @@ type VoicePlaybackControllerLike = Readonly<{
 }>;
 
 type VoiceAgentSessionsLike = Readonly<{
+  readVoiceAgentHandle?: (sessionId: string) => import('@/voice/agent/types').VoiceAgentHandle | undefined;
   commitUserTranscript?: (sessionId: string, userText: string, localId: string) => Promise<void>;
   stop?: (sessionId: string) => Promise<void>;
   sendTurn: (
@@ -241,6 +242,10 @@ async function dispatchVoiceTextTurn(
     const canonicalOutputTurnIds = new Set<string>();
     let streamingPlaybackError: unknown = null;
     let disposeStreamingSpeech = async () => {};
+    const resolveTurnDecisionLedger = () => readOrCreateVoiceSpokenDecisionLedger(
+      params.voiceAgentSessions.readVoiceAgentHandle?.(sessionId) ?? params.voiceAgentSessions,
+    );
+    const unregisterTurnDecisionLedger = registerActiveVoiceDecisionLedger(resolveTurnDecisionLedger());
     try {
       throwIfAborted();
       let currentOutputTurnId: string | null = null;
@@ -297,12 +302,14 @@ async function dispatchVoiceTextTurn(
         });
       };
 
+      let pendingReadoutAtStreamStart: ReadonlySet<string> | null = null;
       const beginOutputTurn = (turnId: string) => {
         if (currentOutputTurnId === turnId) return;
         currentOutputTurnId = turnId;
         canonicalOutputTurnIds.add(turnId);
         canonicalTurnFinalized = false;
         canonicalTurnCancelled = false;
+        pendingReadoutAtStreamStart = null;
         speakHandle = null;
         streamingGroupId = `${sessionId}#${playbackEpoch}#${turnId}`;
         queuedChunkCount = 0;
@@ -370,6 +377,7 @@ async function dispatchVoiceTextTurn(
         if (params.signal?.aborted || canonicalTurnCancelled || streamingPlaybackError !== null) return;
         const trimmed = chunkText.trim();
         if (!trimmed) return;
+        pendingReadoutAtStreamStart ??= resolveTurnDecisionLedger().snapshotPendingReadout();
         queuedChunkCount += 1;
         pendingChunks.push(trimmed);
         // Emit eagerly (no terminal marker) so audio starts as deltas stream;
@@ -387,6 +395,7 @@ async function dispatchVoiceTextTurn(
           // Nothing was ever enqueued (no speakable text): nothing to await.
           return;
         }
+        const pendingAtEnd = pendingReadoutAtStreamStart ?? resolveTurnDecisionLedger().snapshotPendingReadout();
         // If an interrupt already advanced the playback epoch (barge-in/abort),
         // abort the queue handle directly so `done` resolves instead of draining
         // no-op chunks. Mirrors the old chain's epoch short-circuit.
@@ -408,7 +417,11 @@ async function dispatchVoiceTextTurn(
           if (streamingPlaybackError !== null) {
             throw streamingPlaybackError;
           }
+          if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch) && pendingAtEnd.size > 0) {
+            resolveTurnDecisionLedger().markObservedRequestsReadOut(pendingAtEnd);
+          }
         } finally {
+          pendingReadoutAtStreamStart = null;
           speakHandle = null;
           clearStreamingStopper();
         }
@@ -418,6 +431,7 @@ async function dispatchVoiceTextTurn(
         if (canonicalTurnCancelled) return;
         canonicalTurnCancelled = true;
         canonicalTurnFinalized = true;
+        pendingReadoutAtStreamStart = null;
         pendingChunks.splice(0, pendingChunks.length);
         const handle = speakHandle;
         if (handle) {
@@ -475,17 +489,13 @@ async function dispatchVoiceTextTurn(
             queueSpokenChunk(toSpeechText(assistantText));
           }
           await finalizeStreamedTurn();
-          if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch)) {
-            readOrCreateVoiceSpokenDecisionLedger(
-              params.voiceAgentSessions.readVoiceAgentHandle?.(sessionId) ?? params.voiceAgentSessions,
-            ).markObservedRequestsReadOut();
-          }
           return;
         }
 
         if (await params.waitForPendingReadout?.()) return;
         throwIfAborted();
         if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
+        const pendingAtSpeakStart = resolveTurnDecisionLedger().snapshotPendingReadout();
         await speakAssistantText({
           sessionId,
           text: assistantText,
@@ -497,10 +507,8 @@ async function dispatchVoiceTextTurn(
             voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
           },
         });
-        if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch)) {
-          readOrCreateVoiceSpokenDecisionLedger(
-            params.voiceAgentSessions.readVoiceAgentHandle?.(sessionId) ?? params.voiceAgentSessions,
-          ).markObservedRequestsReadOut();
+        if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch) && pendingAtSpeakStart.size > 0) {
+          resolveTurnDecisionLedger().markObservedRequestsReadOut(pendingAtSpeakStart);
         }
       };
 
@@ -583,6 +591,7 @@ async function dispatchVoiceTextTurn(
       }
       throw error instanceof Error ? error : new Error('send_failed');
     } finally {
+      unregisterTurnDecisionLedger();
       await disposeStreamingSpeech();
       for (const turnId of canonicalOutputTurnIds) {
         voiceOutputStatusStore.clear({ sessionId, turnId });

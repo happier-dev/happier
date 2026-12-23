@@ -19,9 +19,11 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   beginPersonTurn(): number;
   currentPersonTurnSeq(): number;
   /** Records a request observed by Voice at the current turn; still unanswerable until read-out completes. */
-  recordRequestObserved(requestKey: string): void;
-  /** Host-only: called only when the spoken reply after observation finishes without interruption. */
-  markObservedRequestsReadOut(): void;
+  recordRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void;
+  /** Host-only: captures which pending requests exist when a spoken reply starts. */
+  snapshotPendingReadout(): ReadonlySet<string>;
+  /** Host-only: called only when the spoken reply finishes audio playback without interruption. */
+  markObservedRequestsReadOut(keys?: ReadonlySet<string>): void;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
   consumeDecision(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
 }>;
@@ -54,24 +56,27 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     currentPersonTurnSeq() {
       return currentTurnSeq;
     },
-    recordRequestObserved(requestKey) {
+    recordRequestObserved(requestKey, options) {
       if (!requestKey) return;
-      // Always bind observation to the current turn when the request appears
-      // (never a stale turn from when an async tool call started).
-      if (!presentedAtTurn.has(requestKey)) {
-        pendingReadout.add(requestKey);
-      } else {
-        // Re-observing a newly created request requires a fresh read-out + reply.
+      // Re-reading an already-presented request in list/get must not reset it;
+      // only an unknown request or a newly created one starts as pending read-out.
+      if (options?.created) {
         presentedAtTurn.delete(requestKey);
+        pendingReadout.add(requestKey);
+      } else if (!presentedAtTurn.has(requestKey)) {
         pendingReadout.add(requestKey);
       }
     },
-    markObservedRequestsReadOut() {
+    snapshotPendingReadout() {
+      return new Set(pendingReadout);
+    },
+    markObservedRequestsReadOut(keys) {
       if (pendingReadout.size === 0) return;
-      for (const key of pendingReadout) {
+      const targets = keys ? [...keys].filter(key => pendingReadout.has(key)) : [...pendingReadout];
+      for (const key of targets) {
         presentedAtTurn.set(key, currentTurnSeq);
+        pendingReadout.delete(key);
       }
-      pendingReadout.clear();
     },
     canDecide,
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
@@ -160,7 +165,7 @@ export function recordVoiceSpokenDecisionRequestsFromResult(
   const result = readRecord(execution.result);
   if (result.kind === 'approval_request_created') {
     const artifactId = readTrimmedId(result.artifactId);
-    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`);
+    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`, { created: true });
     return;
   }
   if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) {

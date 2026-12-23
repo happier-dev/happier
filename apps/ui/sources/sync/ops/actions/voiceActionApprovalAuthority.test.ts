@@ -110,4 +110,38 @@ describe('VoiceSpokenDecisionLedger', () => {
       unregister();
     }
   });
+
+  it('does not reset an already-presented request when re-read via list/get and scopes read-out to the reply snapshot', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    ledger.beginPersonTurn();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+      ok: true,
+      result: { artifactId: 'ask-early', request: { status: 'open' } },
+    });
+
+    // Reply starts: snapshot captures ask-early only.
+    const snapshot = ledger.snapshotPendingReadout();
+    // Another request arrives mid-reply.
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+      ok: true,
+      result: { artifactId: 'ask-late', request: { status: 'open' } },
+    });
+
+    // Reply finishes audio playback: only ask-early is marked read out.
+    ledger.markObservedRequestsReadOut(snapshot);
+
+    // Next person turn re-reads ask-early via list/get before deciding; must NOT reset it.
+    const turn2 = ledger.beginPersonTurn();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+      ok: true,
+      result: { artifactId: 'ask-early', request: { status: 'open' } },
+    });
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
+      ok: true,
+      result: { items: [{ artifactId: 'ask-early', status: 'open' }] },
+    });
+    expect(ledger.canDecide('approval:ask-early', 'person', turn2)).toBe(true);
+    expect(ledger.canDecide('approval:ask-late', 'person', turn2)).toBe(false);
+    expect(ledger.consumeDecision('approval:ask-early', 'person', turn2)).toBe(true);
+  });
 });

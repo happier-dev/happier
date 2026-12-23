@@ -673,4 +673,39 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     expect(expoSpeechStop).toHaveBeenCalledOnce();
   });
 
+  it('marks pre-existing pending requests read out when streamed speech finishes without marking mid-stream arrivals', async () => {
+    await establishProductionBinding();
+    const {
+      readOrCreateVoiceSpokenDecisionLedger,
+      recordActiveVoiceSpokenRequestObserved,
+    } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const controller = makePlaybackController();
+    streamDeltas.current = ['First sentence. ', 'Second sentence.'];
+
+    const releaseFirst = speechBoundary.holdNextPlayback('device');
+    onInterruptDuringStream.current = () => {
+      void releaseFirst.started.then(() => {
+        // Arrives mid-stream after the first chunk already started playing.
+        recordActiveVoiceSpokenRequestObserved('permission:sess-stream:perm-mid');
+        releaseFirst();
+      });
+    };
+
+    const handle = voiceAgentSessions.readVoiceAgentHandle?.(VOICE_AGENT_GLOBAL_SESSION_ID);
+    const ledger = readOrCreateVoiceSpokenDecisionLedger(handle ?? voiceAgentSessions);
+    ledger.recordRequestObserved('permission:sess-stream:perm-before');
+
+    await sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings: buildAccountSettings(),
+      userText: 'check approvals',
+      playbackController: controller,
+      voiceAgentSessions,
+    });
+
+    const nextTurn = ledger.beginPersonTurn();
+    expect(ledger.canDecide('permission:sess-stream:perm-before', 'person', nextTurn)).toBe(true);
+    expect(ledger.canDecide('permission:sess-stream:perm-mid', 'person', nextTurn)).toBe(false);
+  });
+
 });

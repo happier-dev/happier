@@ -268,7 +268,30 @@ type Attempt = {
   decisionLedger: VoiceSpokenDecisionLedger;
   unregisterDecisionLedger: () => void;
   currentResponseInterrupted: boolean;
+  pendingReadoutForReply: ReadonlySet<string> | null;
+  replyFinishedForReadout: boolean;
+  outputStoppedForReadout: boolean;
 };
+
+function invalidatePendingReadout(attempt: Attempt): void {
+  attempt.currentResponseInterrupted = true;
+  attempt.pendingReadoutForReply = null;
+  attempt.replyFinishedForReadout = false;
+  attempt.outputStoppedForReadout = false;
+}
+
+function maybeMarkPendingReadoutComplete(attempt: Attempt): void {
+  if (
+    attempt.currentResponseInterrupted
+    || !attempt.replyFinishedForReadout
+    || !attempt.outputStoppedForReadout
+    || !attempt.pendingReadoutForReply?.size
+  ) {
+    return;
+  }
+  attempt.decisionLedger.markObservedRequestsReadOut(attempt.pendingReadoutForReply);
+  attempt.pendingReadoutForReply = null;
+}
 
 function clearInputOrigins(attempt: Attempt): void {
   attempt.pendingResponseInput = null;
@@ -560,6 +583,7 @@ export function createVoiceConversationController(
 
     const reconnectPromise = (async () => {
     attempt.reconnecting = true;
+    invalidatePendingReadout(attempt);
     void attempt.heldInput?.cancel().catch(() => undefined);
     const previousConnection = attempt.connection;
     try {
@@ -781,6 +805,7 @@ export function createVoiceConversationController(
             return;
           }
           if (event.type === 'provider_error') {
+            invalidatePendingReadout(attempt);
             if (event.terminal) {
               await settleReconnectFailure(attempt, event.code, event.providerCode, event.failureCause);
               return;
@@ -832,8 +857,18 @@ export function createVoiceConversationController(
             }
             continue;
           }
+          if (event.type === 'input_speech_started') {
+            invalidatePendingReadout(attempt);
+          }
+          if (event.type === 'assistant_output_stopped') {
+            attempt.outputStoppedForReadout = true;
+            maybeMarkPendingReadoutComplete(attempt);
+          }
           if (event.type === 'response_created') {
             attempt.currentResponseInterrupted = false;
+            attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotPendingReadout();
+            attempt.replyFinishedForReadout = false;
+            attempt.outputStoppedForReadout = false;
             if (!attempt.responseInputs.has(event.responseId)) {
               attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
               attempt.pendingResponseInput = null;
@@ -843,8 +878,11 @@ export function createVoiceConversationController(
           if (event.type === 'response_finished') {
             // Decoder order admits this response's tool batch before retirement.
             attempt.responseInputs.delete(event.responseId);
-            if (!attempt.currentResponseInterrupted && !attempt.activeToolResponseIds.has(event.responseId)) {
-              attempt.decisionLedger.markObservedRequestsReadOut();
+            if (attempt.activeToolResponseIds.has(event.responseId)) {
+              attempt.pendingReadoutForReply = null;
+            } else {
+              attempt.replyFinishedForReadout = true;
+              maybeMarkPendingReadoutComplete(attempt);
             }
             continue;
           }
@@ -997,6 +1035,9 @@ export function createVoiceConversationController(
       })(),
       unregisterDecisionLedger: () => {},
       currentResponseInterrupted: false,
+      pendingReadoutForReply: null,
+      replyFinishedForReadout: false,
+      outputStoppedForReadout: false,
     };
     attempt.unregisterDecisionLedger = registerActiveVoiceDecisionLedger(attempt.decisionLedger);
     const claiming = claimAttemptOwnership(attempt);
@@ -1256,8 +1297,8 @@ export function createVoiceConversationController(
     }
     const encoded = deps.adapter.encodeTurnControl(action, payload);
     if (encoded === null) return { status: 'unavailable', code: 'voice_turn_action_unsupported' };
-    if (action === 'interrupt' || action === 'cancel_response') {
-      attempt.currentResponseInterrupted = true;
+    if (action === 'cancel_response' || action === 'truncate_playback') {
+      invalidatePendingReadout(attempt);
     }
     const connection = attempt.connection;
     await connection.sendControl(encoded);

@@ -19,6 +19,7 @@ import {
 } from '@/voice/runtime/input/recordedAudioTranscriptionController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { voiceAgentSessions } from '@/voice/agent/voiceAgentSessions';
+import { readOrCreateVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { VoiceRunStopUnconfirmedError } from '@/voice/runtime/execution/voiceRunStopReconciliation';
 import { speakAssistantText } from '@/voice/output/speakAssistantText';
 import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
@@ -958,6 +959,10 @@ async function resumeNativeVoiceListening(
 
 function startNativePermissionInput(admission: LocalVoiceCaptureAdmission, captureAttempt: LocalVoiceCaptureAttempt): void {
   const sessionId = captureAttempt.controlSessionId;
+  const unregisterLocalDecisionLedger = registerActiveVoiceDecisionLedger(
+    readOrCreateVoiceSpokenDecisionLedger(voiceAgentSessions.readVoiceAgentHandle(sessionId) ?? voiceAgentSessions),
+  );
+  admission.captureAbortController.signal.addEventListener('abort', unregisterLocalDecisionLedger, { once: true });
   activeNativePermissionInput?.dispose();
   activeNativePermissionInput = null;
   activeNativePermissionInput = createNativeVoicePermissionInput({
