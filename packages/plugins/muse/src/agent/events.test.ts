@@ -18,6 +18,27 @@ const recording = JSON.parse(readFileSync(new URL('./testkit/fixtures/login-smok
 const nativeTurnId = '01a1bf87-e037-7cc3-ad73-d6ffffa47b13';
 
 describe('Muse event projection', () => {
+  it.each([{ sessionId: 'host' }, {}])('reports the MSP subscription quota and reset for %j', options => {
+    const projection = createMuseEventProjection(options);
+    const observed: unknown[] = [];
+    projection.watch(event => observed.push(event));
+    projection.admit({ inputIds: ['app-input'], input: { text: 'prompt' },
+      delivery: { kind: 'newTurn', turnId: 'host-turn' } }, 'native-command');
+    projection.accept('native-command', { status: 'accepted', turnId: 'native-turn' });
+    projection.observe({ method: 'turn/completed', params: {
+      turnId: 'native-turn', terminal: 'failed',
+      error: { kind: 'modelError', message: 'Your subscription quota is exhausted.', retryable: false,
+        quota: { limitKind: 'tierLimit', resetsAtMs: 1_800_000_000_000 } },
+    } });
+    expect(observed).toContainEqual(expect.objectContaining({
+      kind: 'turn-failed', turnId: 'host-turn',
+      diagnostic: expect.objectContaining({ code: 'provider_usage_limit', details: expect.objectContaining({
+        usageLimit: expect.objectContaining({ limitCategory: 'usage_limit', quotaScope: 'account', resetAtMs: 1_800_000_000_000 }),
+      }) }),
+    }));
+    projection.dispose();
+  });
+
   it('durably consumes the native identity of an admitted user echo before resume can replay its scaffold', async () => {
     const consumed: string[] = [];
     const projection = createMuseEventProjection({ sessionId: 'host',

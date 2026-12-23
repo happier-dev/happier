@@ -1,7 +1,7 @@
 import { questionInput, readMuseNativeJson, readMuseRecord } from './nativeInput.js';
 export { readMuseNativeJson, readMuseRecord } from './nativeInput.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionRunConversationEventV1, AgentSessionCompactRequest, AgentSessionRuntimeEvent, AgentSessionSendRequest, AgentSessionSubagentObservation } from '@happier-dev/plugin-sdk/agents/runtime';
 import { SESSION_WORKFLOW_RUN_SNAPSHOT_TITLE_MAX, SESSION_WORKFLOW_RUN_SNAPSHOT_SUMMARY_MAX,
   type SessionWorkflowRunSnapshotV1, type SessionWorkflowAgentStatusV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
@@ -474,10 +474,20 @@ export function createMuseEventProjection<SessionId extends string | undefined =
         publish({ kind: 'turn-cancelled', ...owner, cause: admission.cancelCause ?? 'providerInterrupted' });
       } else if (params.terminal === 'failed') {
         const error = readMuseRecord(params.error);
+        // MSP TurnError.quota exists only for a provider quota failure. The
+        // published reset is already in epoch milliseconds.
+        const quota = readMuseRecord(error.quota);
         // MSP reports this key refusal in the terminal message. The status from a
         // separate connection check is not part of the turn's native evidence.
         const rejectedApiKey = error.message === 'your API key from META_API_KEY was rejected — update or unset it';
-        publish({ kind: 'turn-failed', ...owner, diagnostic: {
+        publish({ kind: 'turn-failed', ...owner, diagnostic: typeof quota.limitKind === 'string' && quota.limitKind
+          ? buildAgentProviderLimitDiagnostic({
+            message: typeof error.message === 'string' ? error.message : 'Muse quota exhausted.',
+            limitCategory: 'usage_limit',
+            quotaScope: quota.limitKind === 'tierLimit' ? 'account' : 'unknown',
+            resetAtMs: typeof quota.resetsAtMs === 'number' ? quota.resetsAtMs : null,
+          })
+          : {
           code: rejectedApiKey ? 'provider_endpoint_auth_required' : 'PLUGIN_EXEC_FAILED', severity: 'error',
           ...(typeof error.message === 'string' ? { message: error.message } : {}),
           ...(rejectedApiKey ? { details: { failureCause: {
