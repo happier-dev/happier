@@ -737,6 +737,41 @@ describe('session.spawn_new canonical execution', () => {
       : choice === 'otherAgent' || choice === 'otherMachine' ? undefined : explicit);
   });
 
+  it.each(['reviewer', 'other'] as const)('opens the Preset a Session child takes over from its parent (%s Agent)', async localId => {
+    const profileId = 'parent-preset';
+    const envVarRequirements = [{ name: 'REVIEW_KEY', kind: 'secret' as const, required: false }];
+    const row = { revision: 1, record: ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true,
+      secretBindings: { REVIEW_KEY: 'review-secret' },
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
+        name: 'Parent', createdAt: 1, updatedAt: 1, envVarRequirements } } }) };
+    const target = { kind: 'agent' as const, identity: { pluginId: 'acme.agents', localId } };
+    const sessionSpawnNew = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({ sessionSpawnNew,
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null,
+          controlRevision: 'absent', referenceGuardRevision: 1, diagnostics: [], records: [row] }),
+        writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+        deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+      }) }) } satisfies Partial<ActionExecutorDeps>);
+    const result = await executor.execute('session.spawn_new', { ...canonicalInput, agentTarget: target }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
+      defaultSessionId: 'parent-session', actionCaller: agentStartContext.caller,
+      agentStartContext: { ...agentStartContext, baseline: { ...agentStartContext.baseline,
+        machineId: canonicalInput.executionTarget.machineId, configuration: {
+          agentTarget: { ...target, identity: { ...target.identity, localId: 'reviewer' } }, profileId } } },
+      callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: 'parent-session', sourceTurnId: 'parent-turn-1', via: 'action' },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    const [input] = sessionSpawnNew.mock.calls[0]!;
+    expect(input.profileId).toBe(localId === 'reviewer' ? profileId : undefined);
+    if (localId === 'reviewer') expect(JSON.stringify(input.context?.admittedPresetSecretBindingsV1)).toContain('review-secret');
+    else expect(input.context?.admittedPresetSecretBindingsV1).toBeUndefined();
+  });
+
   it('carries attestation only for the host-stamped plugin spawn caller', async () => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
       type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',

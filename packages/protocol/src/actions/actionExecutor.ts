@@ -4646,6 +4646,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                     startContext!.caller.kind === 'session' ? startContext!.baseline
                       : { machineId: startContext!.baseline.machineId, directory: startContext!.baseline.directory })
                 : startInput;
+            // A child that names no Preset takes over its parent's, which is only known now. Its launch needs it opened too.
+            if (start.kind === 'spawn_new' && startInput.profileId === undefined && typeof stampedInput.profileId === 'string'
+              && !ctx.admittedPresetSecretBindingsV1) {
+              const taken = await openSessionStartPresetV1({ profileId: stampedInput.profileId }, deps, ctx);
+              if (!taken.ok) return taken;
+              ctx = { ...ctx, admittedPresetSecretBindingsV1: taken.admittedPresetSecretBindingsV1 };
+            }
             if (reviewRoster && reviewerIndex !== undefined && reviewer) {
               if (reviewer.kind === 'model') reviewRoster[reviewerIndex] = { ...reviewer, launch: { ...reviewer.launch, ...stampedInput } };
               else if (reviewer.kind === 'engine') {
