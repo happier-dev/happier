@@ -138,7 +138,8 @@ test('Vite and Node resolve the same public and private subpaths through the gen
           `@happier-dev/protocol/${subpath.slice(2)}`, join(root, 'importer.ts'));
         return resolved ? `./${relative(realPackageRoot, resolved.id).replaceAll('\\', '/')}` : null;
       } catch (error) {
-        if (String(error?.message).includes('Missing "')) return null;
+        // Vite words a private subpath differently from one release to the next.
+        if (/Missing "|is not exported under/u.test(String(error?.message))) return null;
         throw error;
       }
     };

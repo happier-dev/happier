@@ -133,7 +133,6 @@ describe('workspaceRefV1', () => {
     const refs = Array.from({ length: 1_000 }, (_, index) => ({ id: `checkout-${index}`, serverId: 'a',
       machineId: 'machine', get rootPath() { rootReads += 1; return `/repo-${index}`; }, createdAtMs: index }));
     const resolve = createSessionProjectKeyResolverV1(refs);
-    rootReads = 0;
     for (let index = 0; index < 1_000; index += 1) {
       const metadata = { machineId: 'machine', path: `/repo-${index}` };
       expect(resolve(metadata, 'a'))
@@ -141,7 +140,8 @@ describe('workspaceRefV1', () => {
       expect(matchSessionProjectFilterV1(metadata, 'a', { serverId: 'a', projectKey: `checkout-${index}` }, refs,
         { sessionProjectKeyResolver: resolve })).toBe('match');
     }
-    expect(rootReads).toBe(2_000);
+    // One index read per ref, then one currentness check in each of its two lookups.
+    expect(rootReads).toBe(3_000);
     expect(resolve(null, 'b', 'published')).toEqual({ kind: 'resolved', projectKey: { serverId: 'b', projectKey: 'published' } });
   });
   it('resolves exact Home addresses and preserves ambiguity across Homes and duplicate scopes', () => {

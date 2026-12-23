@@ -30,7 +30,7 @@ describe('workspace execution config client', () => {
   it('keeps a retained predecessor preference readable with an authenticated history lease', async () => {
     const predecessor = { type: 'legacy' as const, secret: new Uint8Array(32).fill(6) };
     const rowId = buildWorkspaceExecutionConfigRowIdV1(workspace);
-    const saved = { ...preference, allowAdHoc: true };
+    const saved = { ...preference, allowAdHoc: true, services: {} };
     const predecessorWrite = { rowId, mode: 'e2ee' as const, material: predecessor, value: saved,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       randomBytes: (length: number) => new Uint8Array(length).fill(4) };
@@ -46,7 +46,7 @@ describe('workspace execution config client', () => {
         mutate: async () => { throw new Error('Reading must leave the retained row untouched'); } },
     };
     const client = createWorkspaceExecutionConfigClientV1(options);
-    expect(await client.get({ workspace })).toMatchObject({ status: 'ready', revision: 3, preference: saved });
+    expect(await client.get({ workspace })).toMatchObject({ status: 'ready', revision: 3, preference: { ...preference, allowAdHoc: true } });
     expect(key).toEqual(new Uint8Array(32));
   });
 

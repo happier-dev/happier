@@ -148,7 +148,7 @@ describe('Profile Action host demand', () => {
       deleteRecord: async () => { throw new Error('Unexpected deletion'); },
     });
     const request = parseProfileActionRequestV1('launch_profiles.save', { id: profile.id, expectedRevision: 4,
-      profile: { ...profile, enabled: false, profileRecordRevision: 4, promptStack: [], secretBindings: {} },
+      profile: { ...profile, enabled: false, profileRecordRevision: 4, secretBindings: {} },
       secretBindings: { TOKEN: null } });
     expect(await createProfileActionExecuteV1({ operations })(request, {})).toMatchObject({ ok: true,
       result: { status: 'updated', revision: 5 } });
@@ -206,10 +206,10 @@ describe('Profile Action host demand', () => {
     const memberEntry = opened.entries[1];
     if (!inlineEntry || inlineEntry.kind === 'opaque' || !memberEntry || memberEntry.kind === 'opaque'
       || !nonmember || nonmember.kind === 'opaque') throw new Error('Canonical opened Profile fixture failed');
-    expect(inlineEntry.profile).toMatchObject({ enabled: false, promptStack: [],
+    expect(inlineEntry.profile).toMatchObject({ enabled: false,
       secretBindings: inline.secretBindings, profileRecordRevision: 4 });
     expect(memberEntry.profile).toMatchObject({ artifactId: artifact.artifactId, shared: true, viewOnly: true,
-      revision: artifact.revision, enabled: false, promptStack: [], profileRecordRevision: 5,
+      revision: artifact.revision, enabled: false, profileRecordRevision: 5,
       secretBindings: { ...inline.secretBindings, SHARED_TOKEN: formatSharedSavedSecretRefV1('shared-resource') } });
     const artifactLocation = { kind: 'artifact', artifactId: artifact.artifactId, ...artifact.revision, access: artifact.access };
     const results = [

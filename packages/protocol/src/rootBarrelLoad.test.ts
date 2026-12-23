@@ -46,10 +46,8 @@ describe('protocol root barrel', () => {
     const layout = home.normalizeHomeHubLayoutV1(undefined);
     expect(widgets.readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_capacity' }))
       .toMatchObject({ definition: { kind: 'builtin', id: 'usage_capacity' } });
-    expect(layout.items).toMatchObject([{ kind: 'widget', instance: {
-      id: 'default:builtin:usage_capacity', definition: { kind: 'builtin', id: 'usage_capacity' },
-    } }, { kind: 'widget', instance: { id: 'default:builtin:machine_fleet', definition: { kind: 'builtin', id: 'machine_fleet' } } },
-      { kind: 'widget', instance: { id: 'default:builtin:local_services_app', definition: { kind: 'builtin', id: 'local_services_app' } } }]);
+    expect(layout.items).toMatchObject(['usage_parallel', 'usage_capacity', 'your_home', 'local_services_app', 'usage_daily']
+      .map(id => ({ kind: 'widget', instance: { id: `default:builtin:${id}`, definition: { kind: 'builtin', id } } })));
     expect(home.normalizeHomeHubLayoutV1(undefined)).toBe(layout);
   }, 60_000);
 
@@ -143,11 +141,13 @@ describe('protocol root barrel', () => {
       challengeId: 'challenge-123',
       publicKey: 'signing-public-key',
       signature: 'signature',
+      proofSuite: 'ed25519',
       admission,
     })).toEqual({
       challengeId: 'challenge-123',
       publicKey: 'signing-public-key',
       signature: 'signature',
+      proofSuite: 'ed25519',
       admission,
     });
   }, 60_000);
