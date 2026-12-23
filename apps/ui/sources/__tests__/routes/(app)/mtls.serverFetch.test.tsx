@@ -214,6 +214,18 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe(home.serverUrl);
     });
+    it('goes back to where the person started when they keep the key this certificate sign-in would replace', async () => {
+        const stored = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'earlier-account' })).toString('base64url')}.sig`,
+            secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, stored)).toBe(true);
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        await mountRoute();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        await expect(login.mock.results[0]?.value).resolves.toEqual({ kind: 'kept' });
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(stored);
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+        expect(getActiveServerUrl()).toBe('https://other.example.test');
+    });
     it('claims at the address the person kept and signs in to the same Home', async () => {
         const kept = 'https://kept.example.test';
         await adoptHomeProfile({ descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },

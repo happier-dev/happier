@@ -319,6 +319,12 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 const credentials: AuthCredentials = recoverySecret
                     ? { token: json.token, secret: encodeBase64(recoverySecret, 'base64url') }
                     : { token: json.token };
+                let kept = false;
+                const signIn = async (...args: Parameters<typeof loginWithCredentials>) => {
+                    const result = await loginWithCredentials(...args);
+                    kept = result.kind === 'kept';
+                    return result;
+                };
                 const finishCredentialCustody = async () => {
                     if (!await ownsContinuation()) return;
                     if (!retainPostAuthInvitation) {
@@ -364,18 +370,20 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         outcome: { credentials, recoverySecret },
                         signInMethodId: 'mtls',
                         target,
-                        loginWithCredentials,
+                        loginWithCredentials: signIn,
                         signal: controller.signal,
                         onCompleted: finishCredentialCustody,
                     });
-                    return;
-                }
-                await presentFirstKeyCredentialLifecycle({
+                } else await presentFirstKeyCredentialLifecycle({
                     run: async () =>
-                        await loginWithCredentials(credentials, { target, signInMethodId: 'mtls' }),
+                        await signIn(credentials, { target, signInMethodId: 'mtls' }),
                     onCompleted: finishCredentialCustody,
                     onFinishCompleted: finishCredentialCustody,
                 });
+                if (!kept || !mounted) return;
+                // The person kept the sign-in this device has. The certificate link is spent, so go back to where they started.
+                await clearExact();
+                if (mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
             } catch (error) {
                 if (!mounted) return;
                 const enrollmentFailure = readHomeEnrollmentTransportFailure(error);
