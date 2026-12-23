@@ -163,8 +163,7 @@ const RESTRICTED_SESSION = {
     thinking: false,
     thinkingAt: 0,
     presence: 'online',
-    access: { ownerAccountId: 'self', accessLevel: 'owner' },
-    accessLevel: 'owner',
+    access: { role: 'owner' },
 } as unknown as Session;
 
 const WORKTREES = [
@@ -290,7 +289,6 @@ export default function BrowserWorkflowsDevScreen() {
                     <SessionExternalRestrictedBanner
                         session={RESTRICTED_SESSION}
                         serverId="server-local"
-                        sourceLabel="an external webhook"
                     />
                 </View>
             ) : null}

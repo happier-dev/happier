@@ -15,6 +15,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
@@ -259,19 +260,19 @@ function StoreArtifactListing({ kind, reference, openRoute, children }: Readonly
             {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}
                     likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
+            {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
+                ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
+                    exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}
+            <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
             {item.listingDetails?.markdownDescription.trim() ? <View style={styles.listingDetails}>
                 <Text variant="meta">{t('capabilities.store.community.publish.descriptionLabel')}</Text>
-                <Text>{item.listingDetails.markdownDescription}</Text>
+                <MarkdownView markdown={item.listingDetails.markdownDescription} profile="document" />
             </View> : null}
             {item.listingDetails && item.listingDetails.tags.length > 0 ? <View style={styles.listingDetails}>
                 <Text variant="meta">{t('capabilities.store.community.publish.tagsLabel')}</Text>
                 <View style={styles.tags}>{item.listingDetails.tags.map((tag, index) =>
                     <StatusPill key={`${tag}-${index}`} variant="neutral" hideDot label={tag} />)}</View>
             </View> : null}
-            {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
-                ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
-                    exact={isStoreExactDocumentPayload(item.payload)} /></View> : null}
-            <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
         </>,
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => ({
             provenance: <Text variant="meta" style={styles.consequence}>{t(item.payload.kind === 'asset'

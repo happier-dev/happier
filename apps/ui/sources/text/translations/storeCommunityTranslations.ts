@@ -270,7 +270,7 @@ const en: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 report' : `${count} reports`),
     restrictedTitle: ({ name }) => `${name} is restricted`,
     restrictedBody: ({ reason }) =>
-      `${reason} Followers keep their copies. You can ask an operator to look again.`,
+      `${reason}\nFollowers keep their copies. You can ask an operator to look again.`,
     appeal: 'Submit appeal or counter-notice',
     appealTitle: 'Appeal this restriction',
     appealHint:
@@ -439,7 +439,7 @@ const ca: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 informe' : `${count} informes`),
     restrictedTitle: ({ name }) => `${name} està restringit`,
     restrictedBody: ({ reason }) =>
-      `${reason} Els seguidors conserven les seves còpies. Pots demanar a un operador que ho revisi de nou.`,
+      `${reason}\nEls seguidors conserven les seves còpies. Pots demanar a un operador que ho revisi de nou.`,
     appeal: 'Envia una apel·lació o contranotificació',
     appealTitle: 'Apel·la aquesta restricció',
     appealHint:
@@ -608,7 +608,7 @@ const de: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 Meldung' : `${count} Meldungen`),
     restrictedTitle: ({ name }) => `${name} ist eingeschränkt`,
     restrictedBody: ({ reason }) =>
-      `${reason} Follower behalten ihre Kopien. Du kannst einen Operator bitten, noch einmal hinzusehen.`,
+      `${reason}\nFollower behalten ihre Kopien. Du kannst einen Operator bitten, noch einmal hinzusehen.`,
     appeal: 'Einspruch oder Gegendarstellung einreichen',
     appealTitle: 'Einspruch gegen diese Einschränkung',
     appealHint:
@@ -777,7 +777,7 @@ const es: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 denuncia' : `${count} denuncias`),
     restrictedTitle: ({ name }) => `${name} está restringido`,
     restrictedBody: ({ reason }) =>
-      `${reason} Quienes lo siguen conservan sus copias. Puedes pedir a un operador que lo revise de nuevo.`,
+      `${reason}\nQuienes lo siguen conservan sus copias. Puedes pedir a un operador que lo revise de nuevo.`,
     appeal: 'Enviar apelación o contranotificación',
     appealTitle: 'Apelar esta restricción',
     appealHint:
@@ -946,7 +946,7 @@ const fr: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 signalement' : `${count} signalements`),
     restrictedTitle: ({ name }) => `${name} est restreint`,
     restrictedBody: ({ reason }) =>
-      `${reason} Les abonnés gardent leurs copies. Vous pouvez demander à un opérateur de réexaminer la fiche.`,
+      `${reason}\nLes abonnés gardent leurs copies. Vous pouvez demander à un opérateur de réexaminer la fiche.`,
     appeal: 'Envoyer un recours ou une contre-notification',
     appealTitle: 'Contester cette restriction',
     appealHint:
@@ -1115,7 +1115,7 @@ const it: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 segnalazione' : `${count} segnalazioni`),
     restrictedTitle: ({ name }) => `${name} è limitato`,
     restrictedBody: ({ reason }) =>
-      `${reason} Chi lo segue conserva le proprie copie. Puoi chiedere a un operatore di riesaminarlo.`,
+      `${reason}\nChi lo segue conserva le proprie copie. Puoi chiedere a un operatore di riesaminarlo.`,
     appeal: 'Invia ricorso o contronotifica',
     appealTitle: 'Contesta questa limitazione',
     appealHint:
@@ -1284,7 +1284,7 @@ const ja: StoreCommunityTranslation = {
     reports: ({ count }) => `報告 ${count} 件`,
     restrictedTitle: ({ name }) => `${name} は制限されています`,
     restrictedBody: ({ reason }) =>
-      `${reason} フォロワーはコピーをそのまま使えます。運営者に再確認を依頼できます。`,
+      `${reason}\nフォロワーはコピーをそのまま使えます。運営者に再確認を依頼できます。`,
     appeal: '異議申し立てまたは反対通知を送る',
     appealTitle: 'この制限に異議を申し立てる',
     appealHint:
@@ -1460,7 +1460,7 @@ const pl: StoreCommunityTranslation = {
     },
     restrictedTitle: ({ name }) => `${name} jest ograniczony`,
     restrictedBody: ({ reason }) =>
-      `${reason} Obserwujący zachowują swoje kopie. Możesz poprosić operatora o ponowne sprawdzenie.`,
+      `${reason}\nObserwujący zachowują swoje kopie. Możesz poprosić operatora o ponowne sprawdzenie.`,
     appeal: 'Wyślij odwołanie lub sprzeciw',
     appealTitle: 'Odwołaj się od tego ograniczenia',
     appealHint:
@@ -1650,7 +1650,7 @@ const pt: StoreCommunityTranslation = {
     reports: ({ count }) => (count === 1 ? '1 denúncia' : `${count} denúncias`),
     restrictedTitle: ({ name }) => `${name} está restrito`,
     restrictedBody: ({ reason }) =>
-      `${reason} Quem o segue mantém suas cópias. Você pode pedir a um operador que analise de novo.`,
+      `${reason}\nQuem o segue mantém suas cópias. Você pode pedir a um operador que analise de novo.`,
     appeal: 'Enviar recurso ou contranotificação',
     appealTitle: 'Recorrer desta restrição',
     appealHint:
@@ -1825,7 +1825,7 @@ const ru: StoreCommunityTranslation = {
     },
     restrictedTitle: ({ name }) => `${name} ограничено`,
     restrictedBody: ({ reason }) =>
-      `${reason} У подписчиков остаются их копии. Вы можете попросить оператора посмотреть ещё раз.`,
+      `${reason}\nУ подписчиков остаются их копии. Вы можете попросить оператора посмотреть ещё раз.`,
     appeal: 'Отправить апелляцию или встречное уведомление',
     appealTitle: 'Оспорить это ограничение',
     appealHint:
@@ -2005,7 +2005,7 @@ const zhHans: StoreCommunityTranslation = {
     reports: ({ count }) => `${count} 条举报`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
-      `${reason} 关注者会保留他们的副本。你可以请运营人员再看一看。`,
+      `${reason}\n关注者会保留他们的副本。你可以请运营人员再看一看。`,
     appeal: '提交申诉或反通知',
     appealTitle: '对此限制提出申诉',
     appealHint:
@@ -2164,7 +2164,7 @@ const zhHant: StoreCommunityTranslation = {
     reports: ({ count }) => `${count} 則檢舉`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
-      `${reason} 追蹤者會保留他們的副本。你可以請營運人員再看一看。`,
+      `${reason}\n追蹤者會保留他們的副本。你可以請營運人員再看一看。`,
     appeal: '提交申訴或反通知',
     appealTitle: '對此限制提出申訴',
     appealHint:

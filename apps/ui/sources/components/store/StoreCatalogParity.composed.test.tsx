@@ -970,7 +970,7 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
 });
 
-it('renders a published Workflow description as text and its tags from the exact version read', async () => {
+it('renders a published Workflow description as formatted Markdown and its tags from the exact version read', async () => {
     const { serve, sourceId, serverUrl } = await setup('workflow-listing-details', 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const version = '2';
@@ -988,7 +988,9 @@ it('renders a published Workflow description as text and its tags from the exact
     const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId, version } as const;
     const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.payload.preview')).not.toBeNull());
-    expect(screen.getTextContent()).toContain(details.markdownDescription);
+    // The publisher writes Markdown, so the shared Markdown reader draws it, not plain text.
+    await waitForHomeGovernance(() => expect(screen.findAllByType('EnrichedMarkdownText').map(node => node.props.markdown))
+        .toEqual([details.markdownDescription]));
     for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
 });
 

@@ -918,7 +918,7 @@ const styles = StyleSheet.create((theme) => ({
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s4, paddingTop: theme.space.s2 },
   detailCover: { width: HEADER_MARK_PX, height: HEADER_MARK_PX, borderRadius: theme.borderRadius.md },
   inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
-  rowFacts: { alignItems: 'flex-end', gap: theme.space.s2 },
+  rowFacts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   quiet: { color: theme.colors.text.secondary },
   saveRow: {
     flexDirection: 'row',
