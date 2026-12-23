@@ -358,6 +358,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
             <>
             <ConnectedAccountActionApprovalNotice execution={groups.execution} testID="connected-pool-create-approval-pending" />
             <QualifiedPoolDraft
+                service={service}
                 serviceLabel={props.title}
                 accounts={accounts}
                 accountLabels={accountLabels}
