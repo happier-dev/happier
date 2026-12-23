@@ -7,7 +7,7 @@ import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackin
 export { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, type RequesterSessionCredentialBinding, requesterSessionCredentialPath, readRequesterSessionCredentialsForChild } from './requesterSessionCustody';
 import { readRequesterHomeWithinActionLifetime, recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterSessionCustodyRefusalCode } from './requesterCurrentness';
-import { restoreLocalRequesterAccountContentRoot } from './restoreLocalRequesterAccountContentRoot';
+import { restoreCustodianRequesterContentRoot } from './restoreLocalRequesterAccountContentRoot';
 
 import { basename, dirname, join } from 'node:path';
 import { readdir, rm } from 'node:fs/promises';
@@ -20,7 +20,7 @@ import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/wor
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, hasStoredSessionCredentialProvenance, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, preserveStoredCredentialsHostContext, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -978,15 +978,12 @@ export async function resolveRequesterSessionBootstrap(input: RequesterSessionCr
         && !signal?.aborted && boundary.isHomeCurrent()
         && boundary.readInstallation()?.installationId === input.attribution.installationId;
       if (!await isCurrent()) return null;
-      credentials = await restoreLocalRequesterAccountContentRoot({
+      credentials = await restoreCustodianRequesterContentRoot({
         requester: credentials,
         requesterAccountId: machineAdmission.actorAccountId,
-        readInstalledCredentials: async () => {
-          const installed = await readInstalled();
-          return hasStoredSessionCredentialProvenance(installed) ? installed : null;
-        },
-        resolveInstalledAccountId: async installed => (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
-          () => fetchAccountProfile({ token: installed.token, projection: 'self', signal }))).id,
+        readInstalledCredentials: readInstalled,
+        serverHttpBaseUrl: input.serverHttpBaseUrl,
+        ...(signal ? { signal } : {}),
       });
       if (!await isCurrent()) return null;
     }

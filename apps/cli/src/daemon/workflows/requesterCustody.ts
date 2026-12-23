@@ -8,8 +8,7 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
-import { hasStoredSessionCredentialProvenance, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
-import { fetchAccountProfile } from '@/api/accountProfile';
+import { readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -25,7 +24,7 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import { replacePrivateBearerFile } from '../privateBearerFile';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
-import { restoreLocalRequesterAccountContentRoot } from '../sessionEncryption/restoreLocalRequesterAccountContentRoot';
+import { restoreCustodianRequesterContentRoot } from '../sessionEncryption/restoreLocalRequesterAccountContentRoot';
 import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
@@ -572,15 +571,12 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     // Retained custody never stores the Account content root. When Home names this requester as the Machine's
     // custodian, their own sign-in here completes it. Another person's Run keeps its typed refusal.
     if (access.data.custodian.accountId === stored.value.attribution.accountId) {
-      credentials = await restoreLocalRequesterAccountContentRoot({
+      credentials = await restoreCustodianRequesterContentRoot({
         requester: credentials,
         requesterAccountId: stored.value.attribution.accountId,
-        readInstalledCredentials: async () => {
-          const installed = await readStoredCredentialsForServerId(input.serverId);
-          return hasStoredSessionCredentialProvenance(installed) ? installed : null;
-        },
-        resolveInstalledAccountId: async installed => (await runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
-          () => fetchAccountProfile({ token: installed.token, projection: 'self', signal: input.signal }))).id,
+        readInstalledCredentials: () => readStoredCredentialsForServerId(input.serverId),
+        serverHttpBaseUrl: input.serverHttpBaseUrl,
+        ...(input.signal ? { signal: input.signal } : {}),
       });
       input.signal?.throwIfAborted();
     }
