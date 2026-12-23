@@ -59,6 +59,8 @@ export function useSessionAgentInputRoutingControls(params: Readonly<{
      * Targets that carry `runIntent` decide this themselves.
      */
     walkthroughConversation?: boolean;
+    /** `false` where the Run takes the message directly and no delivery choice applies. */
+    showExecutionRunRequestedAction?: boolean;
     sessionId?: string | null;
     serverId?: string | null;
 }>): SessionAgentInputRoutingControls {
@@ -140,7 +142,7 @@ export function useSessionAgentInputRoutingControls(params: Readonly<{
     }, [params.participantTargets, params.recipientState.recipient]);
 
     const deliveryChip = React.useMemo<AgentInputExtraActionChip | undefined>(() => {
-        if (params.isReadOnly) return undefined;
+        if (params.isReadOnly || params.showExecutionRunRequestedAction === false) return undefined;
         // A walkthrough's discussion admits the message itself and takes no delivery mode.
         if (walkthroughRecipient || params.walkthroughConversation) return undefined;
         // Targeted Run input now travels through the canonical Session Pending
@@ -154,6 +156,7 @@ export function useSessionAgentInputRoutingControls(params: Readonly<{
         });
     }, [
         params.isReadOnly,
+        params.showExecutionRunRequestedAction,
         params.walkthroughConversation,
         walkthroughRecipient,
         participantRoutingDescriptor,
