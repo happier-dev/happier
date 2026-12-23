@@ -89,7 +89,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             select: { id: true, triggers: { select: { id: true } } } });
         const triggerId = automation.triggers[0]!.id;
         const now = new Date();
-        const queued = await db.automationRun.create({ data: { accountId: guest.id, automationId: automation.id,
+        const queued = await db.automationRun.create({ data: { accountId: guest.id, linkedAccountId: guest.id, automationId: automation.id,
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId,
                 triggerKind: 'schedule', triggerRevision: 0, occurredAt: now.getTime(),
                 occurrenceKey: createHash('sha256').update(randomUUID()).digest('base64url'),
@@ -98,12 +98,12 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             executionInputEnvelope: 'private definition must never be replayed',
             assignments: { create: { machineId: machine.id, admittedMachineInstallationId: machine.installationId } },
         } });
-        const running = await db.automationRun.create({ data: { accountId: guest.id, originKind: 'direct',
+        const running = await db.automationRun.create({ data: { accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct',
             causeKind: null, workflowAcceptedSnapshotEnvelope: 'private accepted snapshot',
             workflowCustodyState: 'pending', state: 'running', scheduledAt: new Date(), dueAt: new Date(),
             assignments: { create: { machineId: machine.id, admittedMachineInstallationId: machine.installationId } },
         } });
-        const manual = await db.automationRun.create({ data: { accountId: guest.id, automationId: automation.id,
+        const manual = await db.automationRun.create({ data: { accountId: guest.id, linkedAccountId: guest.id, automationId: automation.id,
             ...encodeAutomationRunCause({ kind: 'manual', invokedAt: now.getTime() }),
             workflowCustodyState: 'pending', state: 'queued', scheduledAt: now, dueAt: now,
             assignments: { create: { machineId: machine.id, admittedMachineInstallationId: machine.installationId } },
@@ -114,7 +114,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             ['succeeded', 'settled', machine.installationId],
             ['queued', 'settled', machine.installationId],
             ['queued', 'pending', 'retired-installation'],
-        ] as const) await db.automationRun.create({ data: { accountId: guest.id, originKind: 'direct',
+        ] as const) await db.automationRun.create({ data: { accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct',
             causeKind: null, workflowAcceptedSnapshotEnvelope: 'private accepted snapshot',
             ...(state === 'succeeded' && custody === 'pending' ? { id: terminalPendingId } : {}),
             workflowCustodyState: custody, state, scheduledAt: new Date(), dueAt: new Date(),

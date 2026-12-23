@@ -818,7 +818,7 @@ describe("Automation Event CRUD database contract", () => {
             data: {
                 id: retainedRunId,
                 automationId: created.id,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "failed",
                 triggerId: trigger.id,
                 causeKind: "trigger",

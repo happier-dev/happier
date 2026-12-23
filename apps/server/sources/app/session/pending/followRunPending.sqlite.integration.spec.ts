@@ -61,7 +61,7 @@ describe('Run original Follow input at Pending admission and provider acceptance
         const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.account.id, runId }, acceptedSnapshot,
         }));
-        const run = await db.automationRun.create({ data: { id: runId, accountId: f.account.id, originKind: 'direct', causeKind: null,
+        const run = await db.automationRun.create({ data: { id: runId, accountId: f.account.id, linkedAccountId: f.account.id, originKind: 'direct', causeKind: null,
             state: 'succeeded', revision: 2, scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'settled',
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope } });
         const source = { kind: 'workflow_run' as const, runId: run.id };

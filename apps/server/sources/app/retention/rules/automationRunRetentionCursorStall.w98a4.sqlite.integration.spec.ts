@@ -137,7 +137,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     state: 'succeeded',
                     workflowCustodyState: 'settled',
@@ -156,7 +156,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         await db.automationRun.create({
             data: {
                 id: liveChildId,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 state: 'running',
                 workflowCustodyState: 'pending',
@@ -180,7 +180,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     state: 'succeeded',
                     causeKind: 'manual',
@@ -202,7 +202,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     state: 'succeeded',
                     causeKind: 'manual',
@@ -322,7 +322,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id,
-                    accountId: fencedAccount.id,
+                    accountId: fencedAccount.id, linkedAccountId: fencedAccount.id,
                     automationId: null,
                     originKind: 'direct',
                     causeKind: null,
@@ -343,7 +343,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id,
-                    accountId: healthyAccount.id,
+                    accountId: healthyAccount.id, linkedAccountId: healthyAccount.id,
                     automationId: null,
                     originKind: 'direct',
                     causeKind: null,
@@ -364,7 +364,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id,
-                    accountId: healthyAccount.id,
+                    accountId: healthyAccount.id, linkedAccountId: healthyAccount.id,
                     automationId: null,
                     originKind: 'direct',
                     causeKind: null,
@@ -721,7 +721,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         await db.automationRun.create({
             data: {
                 id: 'w98a4-stranded-05-soft-deleted-tail-run',
-                accountId: seeded.account.id,
+                accountId: seeded.account.id, linkedAccountId: seeded.account.id,
                 automationId: laterBatchSoftDeletedId,
                 state: 'succeeded',
                 causeKind: 'manual',
@@ -894,7 +894,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
             await db.automationRun.create({
                 data: {
                     id: row.id,
-                    accountId: row.accountId,
+                    accountId: row.accountId, linkedAccountId: row.accountId,
                     automationId: null,
                     originKind: 'direct',
                     causeKind: null,
@@ -1007,7 +1007,7 @@ describe('W98A-4: automationRunRetentionRule keyset cursor stall regression (SQL
         await db.automationRun.create({
             data: {
                 id: guardRunId,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: null,
                 originKind: 'direct',
                 causeKind: null,

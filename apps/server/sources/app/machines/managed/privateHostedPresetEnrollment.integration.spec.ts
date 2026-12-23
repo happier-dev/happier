@@ -91,7 +91,7 @@ describe('Private hosted preset enrollment', () => {
                 recipientBindingDigest: base64(randomBytes(32)),
             } } });
             await db.automationRun.create({ data: {
-                id: runId, accountId, automationId, scheduledAt: new Date(scheduledAt), dueAt: new Date(scheduledAt),
+                id: runId, accountId, linkedAccountId: accountId, automationId, scheduledAt: new Date(scheduledAt), dueAt: new Date(scheduledAt),
                 triggerId: arm.triggerId, causeTriggerKind: 'schedule', causeTriggerRevision: 1,
                 causeScheduledFor: new Date(scheduledAt), causeOccurredAt: new Date(scheduledAt),
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: arm.triggerId, evidence: occurrence }),

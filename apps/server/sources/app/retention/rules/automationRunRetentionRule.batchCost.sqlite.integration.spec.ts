@@ -106,7 +106,7 @@ describe('Automation run retention sweep batch SQL cost contract (SQLite integra
         for (let i = 0; i < 16; i += 1) {
             const run = await db.automationRun.create({
                 data: {
-                    accountId: owner.id,
+                    accountId: owner.id, linkedAccountId: owner.id,
                     automationId: automation.id,
                     state: 'succeeded',
                     causeKind: 'manual',
@@ -126,7 +126,7 @@ describe('Automation run retention sweep batch SQL cost contract (SQLite integra
         for (let i = 0; i < 16; i += 1) {
             const run = await db.automationRun.create({
                 data: {
-                    accountId: owner.id,
+                    accountId: owner.id, linkedAccountId: owner.id,
                     automationId: null,
                     originKind: 'direct',
                     causeKind: null,
@@ -153,7 +153,7 @@ describe('Automation run retention sweep batch SQL cost contract (SQLite integra
 
         const survivor = await db.automationRun.create({
             data: {
-                accountId: owner.id,
+                accountId: owner.id, linkedAccountId: owner.id,
                 automationId: automation.id,
                 state: 'succeeded',
                 causeKind: 'manual',

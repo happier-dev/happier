@@ -20,7 +20,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('lost Workflow o
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, originKind: 'direct', causeKind: null, state: 'interrupted',
+            accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null, state: 'interrupted',
             scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
             workflowAcceptedSnapshotEnvelope: '{}', attempt: 1, claimedByMachineId: null,
             assignments: { create: { machineId: machine.id, priority: 0 } },

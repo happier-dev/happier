@@ -405,7 +405,7 @@ describe("W77-ARTIFACT-HEARTBEAT-PRODUCER-P1: ArtifactRevision & heartbeat/tick 
         const run = await db.automationRun.create({
             data: {
                 automationId: automation.id,
-                accountId: owner.id,
+                accountId: owner.id, linkedAccountId: owner.id,
                 state: "succeeded",
                 originKind: "automation",
                 causeKind: "conversation",

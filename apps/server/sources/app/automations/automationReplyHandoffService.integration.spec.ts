@@ -102,7 +102,7 @@ describe("Automation reply handoff service", () => {
             data: {
                 id: RUN_ID,
                 automationId: AUTOMATION_ID,
-                accountId: ACCOUNT_ID,
+                accountId: ACCOUNT_ID, linkedAccountId: ACCOUNT_ID,
                 state: "succeeded",
                 causeKind: "conversation",
                 causeOccurredAt: NOW,
@@ -490,7 +490,7 @@ describe("Automation reply handoff service", () => {
             return {
                 id: `run-reply-handoff-ordering-invalid-${orderingSuffix}`,
                 automationId: inconsistentAutomationId,
-                accountId: inconsistentAccountId,
+                accountId: inconsistentAccountId, linkedAccountId: inconsistentAccountId,
                 state: "succeeded" as const,
                 causeKind: "conversation" as const,
                 causeOccurredAt: inconsistentDueAt,
@@ -519,7 +519,7 @@ describe("Automation reply handoff service", () => {
                 {
                     id: healthyRunId,
                     automationId: healthyAutomationId,
-                    accountId: healthyAccountId,
+                    accountId: healthyAccountId, linkedAccountId: healthyAccountId,
                     state: "succeeded",
                     causeKind: "conversation",
                     causeOccurredAt: inconsistentDueAt,
@@ -544,7 +544,7 @@ describe("Automation reply handoff service", () => {
                 {
                     id: secondaryHealthyRunId,
                     automationId: healthyAutomationId,
-                    accountId: healthyAccountId,
+                    accountId: healthyAccountId, linkedAccountId: healthyAccountId,
                     state: "succeeded",
                     causeKind: "conversation",
                     causeOccurredAt: inconsistentDueAt,

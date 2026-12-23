@@ -122,7 +122,7 @@ async function seedCrossMachineRun() {
     const run = await db.automationRun.create({
         data: {
             automationId: automation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: "running",
             ...encodeAutomationRunCause(cause),
             scheduledAt: scheduledFor,

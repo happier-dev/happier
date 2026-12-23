@@ -132,7 +132,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: runId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 originKind: "direct",
                 causeKind: null,
                 state: "running",
@@ -174,7 +174,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: plainRunId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 originKind: "direct",
                 causeKind: null,
                 state: "running",
@@ -205,7 +205,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: e2eeRunId,
-                accountId: e2eeOwnerId,
+                accountId: e2eeOwnerId, linkedAccountId: e2eeOwnerId,
                 originKind: "direct",
                 causeKind: null,
                 state: "running",
@@ -236,7 +236,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: sealedTeamRunId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 originKind: "direct",
                 causeKind: null,
                 state: "running",
@@ -263,7 +263,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: unsealedTeamRunId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 automationId,
                 originKind: "automation",
                 causeKind: "manual",
@@ -306,7 +306,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: runId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 originKind: "direct",
                 causeKind: null,
                 state: "succeeded",
@@ -410,7 +410,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
         await db.automationRun.create({
             data: {
                 id: nonDeliveryRunId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 originKind: "direct",
                 causeKind: null,
                 state: "succeeded",

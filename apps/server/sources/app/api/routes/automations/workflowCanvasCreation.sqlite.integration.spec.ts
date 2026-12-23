@@ -36,7 +36,7 @@ it('creates once through signed requester storage on a foreign Machine and refus
     if (!artifact.ok) throw new Error(artifact.error);
     const canvas = { ref: { serverId: 'test-home', artifactId: artifact.artifact.id },
         revision: { headerVersion: artifact.artifact.headerVersion, bodyVersion: artifact.artifact.bodyVersion } };
-    const run = await db.automationRun.create({ data: { accountId: requester.id, originKind: 'direct', causeKind: null,
+    const run = await db.automationRun.create({ data: { accountId: requester.id, linkedAccountId: requester.id, originKind: 'direct', causeKind: null,
         scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: machineId,
         workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending',
         assignments: { create: { machineId, admittedMachineInstallationId: installationId, admittedMachineRole: 'member' } } } });

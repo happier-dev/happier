@@ -80,7 +80,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
         });
         await db.automationRun.createMany({ data: runIds.map((id, index) => {
             const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: owner.id, runId: id, acceptedSnapshot });
-            return { id, accountId: owner.id,
+            return { id, accountId: owner.id, linkedAccountId: owner.id,
                 originKind: 'direct' as const, causeKind: null, sourceArtifactId: artifact.id, visibleTeamId: teamIds[index]!,
                 state: 'succeeded' as const, workflowCustodyState: 'settled' as const,
                 workflowAcceptedSnapshotEnvelope: sealed.acceptedEnvelope,

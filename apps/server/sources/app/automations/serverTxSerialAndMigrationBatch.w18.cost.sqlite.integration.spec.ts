@@ -211,7 +211,7 @@ describe("W18-3 server Prisma tx serialization and Account encryption migration 
             await db.automationRun.create({
                 data: {
                     id: runId,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     originKind: "direct",
                     causeKind: null,
                     state: "running",

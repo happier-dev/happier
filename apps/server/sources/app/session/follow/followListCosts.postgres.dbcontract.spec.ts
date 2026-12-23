@@ -103,7 +103,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Follow list dem
         if (!first.result.ok) throw new Error(first.result.error);
         expect(first.result.value.continuation).toBeUndefined();
 
-        const workflow = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct',
+        const workflow = await db.automationRun.create({ data: { accountId: f.accountId, linkedAccountId: f.accountId, originKind: 'direct',
             automationId: null, causeKind: null, causeOccurredAt: null, workflowAcceptedSnapshotEnvelope: '{}',
             state: 'running', workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date(), revision: 1 } });
         const workflowSource = { kind: 'workflow_run' as const, runId: workflow.id };

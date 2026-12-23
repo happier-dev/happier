@@ -200,7 +200,7 @@ describe('managed query selection on disposable databases', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
-        const run = await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct', causeKind: null,
+        const run = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, originKind: 'direct', causeKind: null,
             originSessionId: session.id, originDeliveryAckRevision: 0, revision: 1, state: 'succeeded',
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', scheduledAt: new Date(), dueAt: new Date() } });
         const accountIds = [...Array.from({ length: 1_000 }, () => randomUUID()), owner.id];
@@ -208,7 +208,7 @@ describe('managed query selection on disposable databases', () => {
         expect(candidates.map(candidate => candidate.id)).toEqual([run.id]);
         const otherSession = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
-        await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct', causeKind: null,
+        await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, originKind: 'direct', causeKind: null,
             originSessionId: otherSession.id, originDeliveryAckRevision: 0, revision: 2, state: 'succeeded',
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', scheduledAt: new Date(), dueAt: new Date() } });
         const originSessionIds = [...Array.from({ length: 1_000 }, () => randomUUID()), session.id];
@@ -320,7 +320,7 @@ describe('managed query selection on disposable databases', () => {
         }
         const automation = await db.automation.create({ data: { accountId: custodian.id,
             name: 'Reconnect queued assignment', templateCiphertext: '{}' } });
-        const run = await db.automationRun.create({ data: { accountId: custodian.id, state: 'queued',
+        const run = await db.automationRun.create({ data: { accountId: custodian.id, linkedAccountId: custodian.id, state: 'queued',
             originKind: 'automation', automationId: automation.id, causeKind: 'manual', causeOccurredAt: new Date(),
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: [{ machineId: guest.id }] } } });
         const result = await measureManagedRows(() => readManagedWakeTargets({ actorAccountId: custodian.id,
@@ -388,7 +388,7 @@ describe('managed query selection on disposable databases', () => {
         }));
         for (const chunk of portableQueryChunks({ values: assignments, bindingsPerValue: 9 })) {
             await db.automationRun.createMany({ data: chunk.map(({ runId }) => ({
-                id: runId, accountId: custodian.id, state: 'queued', originKind: 'automation', automationId: automation.id,
+                id: runId, accountId: custodian.id, linkedAccountId: custodian.id, state: 'queued', originKind: 'automation', automationId: automation.id,
                 causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now,
             })) });
         }

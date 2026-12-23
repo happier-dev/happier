@@ -201,7 +201,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   if (census.encryptionMode === 'plain') {
     return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'plain' } } };
   }
-  if (!census.dataEncryptionKey) return { kind: 'unavailable', reason: 'history_not_readable' };
+  // An erased owner's receipt has no owner envelope. A member who already holds one still opens it.
+  if (!census.dataEncryptionKey && !census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'history_not_readable' };
   if (params.encryption.witness.mode !== 'e2ee' || !('material' in params.encryption)) return { kind: 'unavailable', reason: 'encryption_setup_required' };
   if (!census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'waiting_for_keys' };
   try {
@@ -230,6 +231,9 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
   params.signal?.throwIfAborted();
   const census = await params.readCensus();
   params.signal?.throwIfAborted();
+  // Without its owner's envelope the Run accepts no new recipient.
+  if (census.runId === params.runId && census.dataEncryptionKey === null
+    && census.callerDataEncryptionKey === params.openedDataEncryptionKey) return empty;
   if (census.runId !== params.runId || census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey
     || !census.callerDataEncryptionKey || census.callerDataEncryptionKey !== params.openedDataEncryptionKey) {
     throw Object.assign(new Error('workflow_run_key_changed'), { code: 'currentness_conflict' });

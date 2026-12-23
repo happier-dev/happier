@@ -314,7 +314,7 @@ it('Proof 1: opt-out revokes start authority immediately while delete-only copyD
     const queuedRun = await db.automationRun.create({
         data: {
             automationId: automation.id,
-            accountId: account.id,
+            accountId: account.id, linkedAccountId: account.id,
             state: 'queued',
             attempt: 0,
             workflowCustodyState: 'pending',

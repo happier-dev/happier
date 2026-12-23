@@ -213,7 +213,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
             await db.automationRun.create({
                 data: {
                     id: runId,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     originKind: "automation",
                     automationId: cappedAutomation.id,
                     causeKind: "manual",
@@ -280,7 +280,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         await db.automationRun.create({
             data: {
                 id: wfRunId,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 originKind: "automation",
                 automationId: wfAutomation.id,
                 causeKind: "manual",

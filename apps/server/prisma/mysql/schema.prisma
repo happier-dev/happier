@@ -3930,8 +3930,13 @@ model AutomationRun {
     originDeliveryAckRevision Int?
     /// Owner acknowledgement of the failed terminal occurrence, independent of operational revision.
     attentionSeenFailureAt DateTime?
+    /// Immutable admitted owner and encryption binding. It outlives the Account, so it is not a foreign key.
     accountId          String
-    account            Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    /// Carries the Account cascade. Equal to accountId until erasure detaches a Team-owned Workflow's receipt.
+    linkedAccountId    String?
+    account            Account?           @relation(fields: [linkedAccountId], references: [id], onDelete: Cascade)
+    /// The erased owner's last AutomationAccountCurrentnessWitnessV1. Only a detached receipt has one.
+    detachedOwnerCurrentness Json?
     state              AutomationRunState @default(queued)
     triggerId          String?
     causeKind          AutomationRunCauseKind? @default(trigger)
@@ -4012,6 +4017,7 @@ model AutomationRun {
     accountFollows AccountSessionFollow[] @relation("AccountFollowWorkflowRunSource")
     sessionFollowEdges SessionFollowEdge[] @relation("WorkflowRunFollowSource")
 
+    @@index([linkedAccountId])
     @@index([accountId, state, dueAt])
     @@index([cloudJobKind, state, dueAt], map: "AutomationRun_cloud_due_idx")
     @@index([cloudJobKind, state, leaseExpiresAt], map: "AutomationRun_cloud_lease_idx")

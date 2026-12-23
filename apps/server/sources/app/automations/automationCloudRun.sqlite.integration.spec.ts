@@ -696,7 +696,7 @@ describe('Cloud Automation occurrence', () => {
         }, include: { triggers: true } });
         const trigger = automation.triggers[0]!;
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
             cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
             triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
             causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
@@ -817,7 +817,7 @@ describe('Cloud Automation occurrence', () => {
             }, include: { triggers: true } });
             const trigger = automation.triggers[0]!;
             return db.automationRun.create({ data: {
-                accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
+                accountId, linkedAccountId: accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
                 cloudDataViewId: view.id, cloudDataViewRevision: 1,
                 triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule',
                 causeTriggerRevision: trigger.revision, causeOccurredAt: now,
@@ -867,7 +867,7 @@ describe('Cloud Automation occurrence', () => {
         }, include: { triggers: true } });
         const trigger = automation.triggers[0]!;
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
             cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
             triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
             causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
@@ -905,7 +905,7 @@ describe('Cloud Automation occurrence', () => {
             }, include: { triggers: true } });
             const trigger = automation.triggers[0]!;
             const run = await db.automationRun.create({ data: {
-                accountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
+                accountId: account.id, linkedAccountId: account.id, automationId: automation.id, cloudJobKind: 'data_view_run',
                 cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
                 triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
                 causeOccurredAt: now, causeScheduledFor: new Date(now.getTime() - 1_000),
@@ -934,7 +934,7 @@ describe('Cloud Automation occurrence', () => {
 
         const deleted = await createRun();
         const completed = await db.automationRun.create({ data: {
-            accountId: deleted.run.accountId, automationId: deleted.run.automationId,
+            accountId: deleted.run.accountId, linkedAccountId: deleted.run.accountId, automationId: deleted.run.automationId,
             cloudJobKind: 'data_view_run', cloudDataViewId: deleted.run.cloudDataViewId,
             cloudDataViewRevision: deleted.run.cloudDataViewRevision,
             triggerId: deleted.run.triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule',

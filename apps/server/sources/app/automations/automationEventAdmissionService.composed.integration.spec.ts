@@ -721,7 +721,7 @@ function pluginEventCapacityRunSeed(params: Readonly<{
     return {
         id: params.id,
         automationId: params.automationId,
-        accountId: ACCOUNT_ID,
+        accountId: ACCOUNT_ID, linkedAccountId: ACCOUNT_ID,
         state: "queued" as const,
         triggerId: params.triggerId,
         causeKind: "trigger" as const,
@@ -3024,7 +3024,7 @@ describe("Automation Event admission", () => {
             data: {
                 id: existingRunId,
                 automationId: AUTOMATION_ID,
-                accountId: ACCOUNT_ID,
+                accountId: ACCOUNT_ID, linkedAccountId: ACCOUNT_ID,
                 state: "queued",
                 triggerId: TRIGGER_ID,
                 causeKind: "trigger",

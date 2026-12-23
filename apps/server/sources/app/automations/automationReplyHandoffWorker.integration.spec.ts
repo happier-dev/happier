@@ -123,7 +123,7 @@ describe("Automation reply handoff worker", () => {
             data: {
                 id: RUN_ID,
                 automationId: AUTOMATION_ID,
-                accountId: ACCOUNT_ID,
+                accountId: ACCOUNT_ID, linkedAccountId: ACCOUNT_ID,
                 state: "succeeded",
                 triggerId: null,
                 causeKind: "conversation",

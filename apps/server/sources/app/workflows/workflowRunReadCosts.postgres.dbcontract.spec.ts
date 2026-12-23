@@ -71,7 +71,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         children = Array.from({ length: 500 }, () => randomUUID());
         latestId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: ownerId, metadata: "{}" } });
-        await db.automationRun.create({ data: { id: runId, accountId: ownerId, originKind: "direct", causeKind: null,
+        await db.automationRun.create({ data: { id: runId, accountId: ownerId, linkedAccountId: ownerId, originKind: "direct", causeKind: null,
             state: "running", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "unopened-accepted",
             claimedByMachineId: machineId, attempt: 1, scheduledAt: new Date(), dueAt: new Date(),
             assignments: { create: { machineId, priority: 0 } } } });
@@ -198,7 +198,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         const selectedRunId = randomUUID();
         const queuedRunId = randomUUID();
         for (const id of [selectedRunId, queuedRunId]) await db.automationRun.create({ data: {
-            id, accountId: guest.id, originKind: 'direct', causeKind: null, state: 'queued',
+            id, accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct', causeKind: null, state: 'queued',
             workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: 'private accepted content',
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: [
                 { machineId, admittedMachineInstallationId: installationId },
@@ -247,7 +247,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             [randomUUID(), 'succeeded', 'settled', installationId],
             [randomUUID(), 'succeeded', 'pending', 'different-installation'],
         ] as const) await db.automationRun.create({ data: {
-            id, accountId: guest.id, originKind: 'direct', causeKind: null, state,
+            id, accountId: guest.id, linkedAccountId: guest.id, originKind: 'direct', causeKind: null, state,
             workflowCustodyState: custody, workflowAcceptedSnapshotEnvelope: 'private accepted content',
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: {
                 machineId, admittedMachineInstallationId: installation,
@@ -283,7 +283,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         await db.automationRun.createMany({ data: runIds.map((id, index) => {
             const selectedTriggerId = [triggerId, siblingTriggerId, triggerId, null][index];
             const occurredAt = Date.UTC(2026, 10, 1, 0, 0, index);
-            return { id, accountId: ownerId, automationId: automation.id, originKind: "automation", state: "failed",
+            return { id, accountId: ownerId, linkedAccountId: ownerId, automationId: automation.id, originKind: "automation", state: "failed",
                 ...encodeAutomationRunCause(selectedTriggerId ? { kind: "trigger", triggerId: selectedTriggerId,
                     triggerKind: "schedule", triggerRevision: 0, occurredAt,
                     occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: selectedTriggerId,
@@ -331,7 +331,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         try {
             await db.automationRun.createMany({ data: runIds.map((id, index) => {
                 const timestamp = new Date(Date.UTC(2026, 10, 1, 0, index));
-                return { id, accountId: ownerId, automationId: automation.id, originKind: "automation",
+                return { id, accountId: ownerId, linkedAccountId: ownerId, automationId: automation.id, originKind: "automation",
                     ...encodeAutomationRunCause({ kind: "manual", invokedAt: timestamp.getTime() }),
                     state: id === activeId ? "queued" : "succeeded",
                     workflowCustodyState: id === activeId || id === terminalPendingId ? "pending" : "settled",
@@ -608,7 +608,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
     it("selects exact recovery custody before reading a fleet of pending Runs", async () => {
         const ids = Array.from({ length: 1_000 }, () => randomUUID());
         const createdAt = new Date();
-        await db.automationRun.createMany({ data: ids.map(id => ({ id, accountId: ownerId, originKind: "direct", causeKind: null,
+        await db.automationRun.createMany({ data: ids.map(id => ({ id, accountId: ownerId, linkedAccountId: ownerId, originKind: "direct", causeKind: null,
             state: "succeeded", workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "unopened-accepted",
             claimedByMachineId: machineId, attempt: 3, scheduledAt: createdAt, dueAt: createdAt, createdAt })) });
         await db.automationRunAssignment.createMany({ data: ids.map(runId => ({ runId, machineId, priority: 0 })) });
@@ -1043,7 +1043,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             await db.automationRun.createMany({ data: [
                 { id: startedId, state: AutomationRunState.failed, createdAt, startedAt },
                 { id: unstartedId, state: AutomationRunState.cancelled, createdAt: new Date(startedAt.getTime() + 1_000), startedAt: null },
-            ].map(row => ({ ...row, accountId: ownerId, automationId, sourceArtifactId: sourceId,
+            ].map(row => ({ ...row, accountId: ownerId, linkedAccountId: ownerId, automationId, sourceArtifactId: sourceId,
                 originKind: "automation", causeKind: "manual", causeOccurredAt: createdAt, scheduledAt: createdAt, dueAt: createdAt,
                 workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "unopened private content" })) });
             statements.length = 0;

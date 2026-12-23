@@ -137,7 +137,7 @@ describe("W7-04 pure-read server functions use inReadSnapshot (real SQLite)", ()
         await db.automationRun.create({
             data: {
                 id: runId,
-                accountId: ownerId,
+                accountId: ownerId, linkedAccountId: ownerId,
                 originKind: "direct",
                 causeKind: null,
                 sourceArtifactId: artifactId,

@@ -30,7 +30,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "mysql")("Workflow selected 
         const runId = randomUUID();
         const rootId = randomUUID();
         const children = [randomUUID(), randomUUID()];
-        await db.automationRun.create({ data: { id: runId, accountId, originKind: "direct", causeKind: null,
+        await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, originKind: "direct", causeKind: null,
             state: "running", scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending",
             workflowAcceptedSnapshotEnvelope: "unopened accepted" } });
         for (const [sequence, id] of [rootId, ...children].entries()) {

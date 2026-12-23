@@ -185,7 +185,7 @@ describe.skipIf(provider !== "mysql")("MySQL AutomationRun occurrence identity c
         });
         const firstRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 triggerId,
                 causeKind: "trigger",
@@ -206,7 +206,7 @@ describe.skipIf(provider !== "mysql")("MySQL AutomationRun occurrence identity c
         });
         const secondRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 triggerId,
                 causeKind: "trigger",
@@ -229,7 +229,7 @@ describe.skipIf(provider !== "mysql")("MySQL AutomationRun occurrence identity c
         try {
             await db.automationRun.create({
                 data: {
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     triggerId,
                     causeKind: "trigger",

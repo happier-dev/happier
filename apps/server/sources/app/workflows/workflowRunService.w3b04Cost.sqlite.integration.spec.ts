@@ -400,7 +400,7 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
         const triggerRun = await db.automationRun.create({
             data: {
                 id: randomUUID(),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 originKind: "automation",
                 automationId: automation.id,
                 triggerId,
@@ -503,7 +503,7 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
             await db.automationRun.create({
                 data: {
                     id: convRunId,
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     originKind: "automation",
                     automationId: automation.id,
                     causeKind: "conversation",

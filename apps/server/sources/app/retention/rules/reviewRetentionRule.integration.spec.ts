@@ -144,7 +144,7 @@ describe('Review retention through the shared sweep and Artifact deletion', () =
             acceptedSnapshot: materialized.snapshot,
         }));
         const run = await db.automationRun.create({ data: {
-            id: runId, accountId: owner.id, originKind: 'direct', causeKind: null, state: 'succeeded',
+            id: runId, accountId: owner.id, linkedAccountId: owner.id, originKind: 'direct', causeKind: null, state: 'succeeded',
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: accepted, executionInputEnvelope: accepted,
             scheduledAt: old, dueAt: old, finishedAt: old,
         } });

@@ -950,6 +950,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             automationScopeCaptured: true,
             automationScopeSessionId: automation.scopeSessionId,
             accountId: params.accountId,
+            linkedAccountId: params.accountId,
             ...(workflowDefinitionEnvelope !== null || automation.cloudJobKind === 'workflow_template' ? {
                 originKind: "automation",
                 sourceArtifactId,

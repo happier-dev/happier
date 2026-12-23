@@ -739,7 +739,7 @@ describe('signed Account Action transport purpose', () => {
     }, include: { triggers: true } });
     const trigger = automation.triggers[0]!;
     const run = await db.automationRun.create({ data: {
-      accountId: account.id, automationId: automation.id, scheduledAt: now, dueAt: now, state: 'succeeded',
+      accountId: account.id, linkedAccountId: account.id, automationId: automation.id, scheduledAt: now, dueAt: now, state: 'succeeded',
       cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
       triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
       causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: crypto.randomUUID(),

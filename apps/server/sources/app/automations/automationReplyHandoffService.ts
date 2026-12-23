@@ -162,6 +162,7 @@ function isDispatchableCandidate(
     originKind: "automation";
     automationId: string;
     causeKind: NonNullable<AutomationReplyHandoffCandidate["causeKind"]>;
+    account: NonNullable<AutomationReplyHandoffCandidate["account"]>;
 }> {
     if (!isAutomationCauseRow(candidate)) return false;
     const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
@@ -957,7 +958,7 @@ export async function settleAutomationReplyHandoff(params: Readonly<{
             });
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(candidate.account);
-        if (!currentness) return { applied: false };
+        if (!currentness || !candidate.account) return { applied: false };
         if (!parkOffline && outcome !== null && outcome.success && outcome.data.kind === "staleClaim") {
             // The daemon may only make this claim when its fresh witness or
             // the server's later reread proves it. A fabricated stale result

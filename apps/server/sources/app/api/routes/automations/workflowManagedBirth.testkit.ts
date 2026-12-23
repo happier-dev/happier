@@ -106,7 +106,7 @@ export async function exerciseManagedWorkflowBirth(options: Readonly<{
             accountId: account.id, tag: randomUUID(), metadata: 'unrelated private Session',
         })) });
         await db.automationRun.createMany({ data: Array.from({ length: 1_000 }, () => ({
-            accountId: account.id, originKind: 'direct', causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+            accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
             workflowAcceptedSnapshotEnvelope: 'unrelated private Run', workflowCustodyState: 'settled',
         })) });
         // A Session born on the same Machine never overrides the workflow birth.

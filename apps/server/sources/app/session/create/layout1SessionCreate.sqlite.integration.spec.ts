@@ -777,7 +777,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         const now = new Date();
         const automation = await db.automation.create({ data: { accountId: owner.id, name: "Ordinary automation", templateCiphertext: "{}" } });
         const ordinary = await db.automationRun.create({ data: {
-            accountId: owner.id, automationId: automation.id, state: "succeeded",
+            accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, state: "succeeded",
             causeKind: "manual", causeOccurredAt: now, scheduledAt: now, dueAt: now,
         } });
         for (const runId of [ordinary.id, "missing-workflow-run"]) {

@@ -135,7 +135,7 @@ describe("W87 Pass #5 — Server Channels/Webhooks, Automations & Workflows cost
         for (let i = 0; i < 8; i += 1) {
             const run = await db.automationRun.create({
                 data: {
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     originKind: "automation",
                     triggerId: trigger.id,
@@ -158,7 +158,7 @@ describe("W87 Pass #5 — Server Channels/Webhooks, Automations & Workflows cost
         for (let i = 0; i < 4; i += 1) {
             const run = await db.automationRun.create({
                 data: {
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     originKind: "automation",
                     triggerId: trigger.id,
@@ -187,7 +187,7 @@ describe("W87 Pass #5 — Server Channels/Webhooks, Automations & Workflows cost
         for (let i = 0; i < 2; i += 1) {
             const run = await db.automationRun.create({
                 data: {
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     originKind: "automation",
                     triggerId: trigger.id,
@@ -329,7 +329,7 @@ describe("W87 Pass #5 — Server Channels/Webhooks, Automations & Workflows cost
             expectedSessionIds.push(session.id);
             const run = await db.automationRun.create({
                 data: {
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     originKind: "automation",
                     triggerId: trigger.id,
@@ -353,7 +353,7 @@ describe("W87 Pass #5 — Server Channels/Webhooks, Automations & Workflows cost
         for (let i = 0; i < 6; i += 1) {
             const run = await db.automationRun.create({
                 data: {
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     automationId: automation.id,
                     originKind: "automation",
                     triggerId: trigger.id,
@@ -389,7 +389,7 @@ describe("W87 Pass #5 — Server Channels/Webhooks, Automations & Workflows cost
         // 2 negative cases: missing existingSession & unparsed/non-matching envelope
         const missingRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 originKind: "automation",
                     triggerId: trigger.id,

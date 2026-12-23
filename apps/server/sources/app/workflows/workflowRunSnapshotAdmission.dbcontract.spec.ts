@@ -75,7 +75,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("Scheduled Work
         const occurredAt = Date.now();
         const runId = randomUUID();
         const definitionEnvelope = JSON.stringify({ t: "plain", v: { definition, source: { definitionId: artifact.id, revision: "1" } } });
-        await db.automationRun.create({ data: { id: runId, accountId: owner.id, originKind: "automation", automationId: automation.id,
+        await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, originKind: "automation", automationId: automation.id,
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({ kind: "trigger", triggerId: trigger.id, triggerKind: "schedule", triggerRevision: 0,
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id,
                     evidence: { v: 1, kind: "schedule", scheduledFor: occurredAt } }),

@@ -56,7 +56,7 @@ describe('Workflow run key lifecycle', () => {
     expect(opened).toMatchObject({ kind: 'available', encryption: { runCrypto: { mode: 'e2ee', runDataKey: new Uint8Array(runDataKey) } } });
     expect(await resolveWorkflowRunDataKeyV1({ encryption: { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }, census }))
       .toEqual({ kind: 'unavailable', reason: 'encryption_setup_required' });
-    expect(await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: null } }))
+    expect(await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: null, callerDataEncryptionKey: null } }))
       .toEqual({ kind: 'unavailable', reason: 'history_not_readable' });
     const wrong = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
       material: { type: 'legacy', secret: randomBytes(32) } });

@@ -32,7 +32,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow Run re
         const automation = await db.automation.create({ data: { accountId: account.id, name: "Retained target",
             targetType: "existing_session", templateVersion: 1, templateCiphertext } });
         const invokedAt = Date.now();
-        const run = await db.automationRun.create({ data: { accountId: account.id, automationId: automation.id,
+        const run = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
             ...encodeAutomationRunCause({ kind: "manual", invokedAt }), state: "running", attempt: 1,
             scheduledAt: new Date(invokedAt), dueAt: new Date(invokedAt), startedAt: new Date(invokedAt),
             assignments: { create: { machineId: machine.id, priority: 0 } },
@@ -97,7 +97,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow Run re
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
         const run = await db.automationRun.create({ data: {
-            accountId: account.id, originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
+            accountId: account.id, linkedAccountId: account.id, originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
             workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}", claimedByMachineId: machine.id,
             attempt: 1, assignments: { create: { machineId: machine.id, priority: 0 } },
         } });

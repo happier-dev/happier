@@ -170,6 +170,7 @@ const workflowRunListSelect = {
     ...workflowRunProjectionSelect,
     workflowAcceptedSnapshotEnvelope: true,
     startedAt: true,
+    detachedOwnerCurrentness: true,
 } satisfies Prisma.AutomationRunSelect;
 const workflowRunTransitionRowSelect = {
     ...workflowRunProjectionSelect,
@@ -686,6 +687,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
                 data: {
                     id: params.runId,
                     accountId: params.accountId,
+                    linkedAccountId: params.accountId,
                     managedCreationId: params.managedCreation?.managedId ?? null,
                     sourceArtifactId: params.sourceArtifactId ?? null,
                     visibleTeamId,
@@ -4886,7 +4888,7 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
                 where: { id: params.runId, accountId: params.accountId },
                 select: { id: true, state: true, workflowCustodyState: true, revision: true,
                     automationId: true, triggerId: true, causeKind: true, scheduledAt: true, startedAt: true, finishedAt: true,
-                    updatedAt: true, claimedByMachineId: true, attempt: true, account: { select: { seq: true } } },
+                    updatedAt: true, claimedByMachineId: true, attempt: true },
             });
             if (!exists) throw new WorkflowRunServiceError("run_not_found");
             if (exists.workflowCustodyState === "pending") {
@@ -4896,9 +4898,10 @@ export async function deleteWorkflowRun(params: Readonly<{ accountId: string; ru
                     // A person retrying Delete can rejoin custody observation after
                     // storage recovers. Preserve the outcome and deletion guard;
                     // only the admitted Machine may prove that custody settled.
+                    const { seq } = await tx.account.findUniqueOrThrow({ where: { id: params.accountId }, select: { seq: true } });
                     await publishWorkflowRunMachineWakeInTx(tx, { accountId: params.accountId,
                         run: { ...exists, state: terminalState },
-                        cursor: { resolveCursor: () => exists.account.seq } });
+                        cursor: { resolveCursor: () => seq } });
                     // Commit the wake before returning the existing typed refusal.
                     return null;
                 }

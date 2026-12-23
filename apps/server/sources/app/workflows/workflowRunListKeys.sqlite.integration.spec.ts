@@ -101,7 +101,7 @@ it('reads the REST Run disposition trail only on the first page and preserves it
     const observedAt = new Date(Date.UTC(2026, 10, 1));
     await db.automationRun.createMany({ data: runIds.map((id, index) => {
         const time = new Date(observedAt.getTime() + index);
-        return { id, accountId: account.id, automationId: automation.id, originKind: 'automation', state: 'failed',
+        return { id, accountId: account.id, linkedAccountId: account.id, automationId: automation.id, originKind: 'automation', state: 'failed',
             ...encodeAutomationRunCause({ kind: 'manual', invokedAt: time.getTime() }),
             createdAt: time, scheduledAt: time, dueAt: time };
     }) });
@@ -166,7 +166,7 @@ it("filters trigger history before paging and binds continuation to that trigger
     await db.automationRun.createMany({ data: runIds.map((id, index) => {
         const selectedTriggerId = [triggerId, siblingTriggerId, triggerId, null][index];
         const occurredAt = Date.UTC(2026, 10, 1, 0, 0, index);
-        return { id, accountId: owner.id, automationId: automation.id, originKind: "automation", state: "failed",
+        return { id, accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, originKind: "automation", state: "failed",
             sourceArtifactId: artifact.id, visibleTeamId: index === 2 ? team.id : null,
             ...encodeAutomationRunCause(selectedTriggerId ? { kind: "trigger", triggerId: selectedTriggerId,
                 triggerKind: "schedule", triggerRevision: 0, occurredAt,
@@ -275,7 +275,7 @@ it('shows all five bodyless trigger outcomes only to the selected Workflow Team 
         const envelope = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({ material, writePolicy, evidence, randomBytes: tweetnacl.randomBytes });
         if (envelope.t !== 'encrypted') throw new Error('Expected encrypted Event evidence');
         eventCiphertexts.push(envelope.c);
-        return { ...run, accountId: owner.id, automationId: automation.id, originKind: 'automation',
+        return { ...run, accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id, originKind: 'automation',
             sourceArtifactId: artifact.id, visibleTeamId: team.id,
             ...encodeAutomationRunCause({ kind: 'trigger', triggerId, triggerKind: 'pluginEvent', triggerRevision: 0,
                 occurredAt: time.getTime(), evidence: { eventRef, sourceSelectorId },
@@ -423,7 +423,7 @@ it("reports only actually started Runs as last run for Library and Habits, prese
         { id: crypto.randomUUID(), automationId: neverStarted.id, state: "skipped",
             createdAt: new Date(createdAt.getTime() + 120_000), startedAt: null },
     ] satisfies Pick<Prisma.AutomationRunCreateManyInput, "id" | "automationId" | "state" | "createdAt" | "startedAt">[];
-    await db.automationRun.createMany({ data: retainedRuns.map(row => ({ ...row, accountId: owner.id, sourceArtifactId: source.id, originKind: "automation",
+    await db.automationRun.createMany({ data: retainedRuns.map(row => ({ ...row, accountId: owner.id, linkedAccountId: owner.id, sourceArtifactId: source.id, originKind: "automation",
         causeKind: "manual", causeOccurredAt: row.createdAt, scheduledAt: row.createdAt, dueAt: row.createdAt,
         workflowCustodyState: row.state === "queued" ? "pending" : "settled",
         workflowAcceptedSnapshotEnvelope: "unopened private content" } satisfies Prisma.AutomationRunCreateManyInput)) });
@@ -444,7 +444,7 @@ it("reports a legacy started Run through the same public Automation summary", as
     const automation = await db.automation.create({ data: { accountId: owner.id, name: "Legacy started",
         targetType: null, templateCiphertext: "{}" } });
     const startedAt = new Date("2026-10-30T08:01:00.000Z");
-    const run = await db.automationRun.create({ data: { id: crypto.randomUUID(), accountId: owner.id, automationId: automation.id,
+    const run = await db.automationRun.create({ data: { id: crypto.randomUUID(), accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id,
         originKind: "automation", causeKind: "manual", causeOccurredAt: startedAt,
         state: "failed", startedAt, scheduledAt: startedAt, dueAt: startedAt } });
     const result = await summarizeWorkflowRuns({ accountId: owner.id, automationIds: [automation.id], pageByteLimit: 1_000_000 });
@@ -459,7 +459,7 @@ it("projects the summary-derived Automation timestamp for existing definition cl
         targetType: "new_session", templateVersion: 1, lastRunAt: retainedTimestamp,
         templateCiphertext: JSON.stringify({ kind: "happier_automation_template_plain_v1", payload: { prompt: "Legacy work" } }) } });
     const startedAt = new Date("2026-10-30T08:01:00.000Z");
-    await db.automationRun.create({ data: { id: crypto.randomUUID(), accountId: owner.id, automationId: automation.id,
+    await db.automationRun.create({ data: { id: crypto.randomUUID(), accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id,
         originKind: "automation", causeKind: "manual", causeOccurredAt: startedAt,
         state: "failed", startedAt, scheduledAt: startedAt, dueAt: startedAt } });
     const app = createAuthenticatedTestApp();
@@ -481,7 +481,7 @@ it("applies terminal consequences without rewriting the authored Automation time
     const automation = await db.automation.create({ data: { accountId: owner.id, name: "Terminal consequences",
         targetType: null, templateCiphertext: "{}", lastRunAt: retainedTimestamp } });
     const now = new Date("2026-10-30T08:00:00.000Z");
-    const run = await db.automationRun.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+    const run = await db.automationRun.create({ data: { id: crypto.randomUUID(), accountId: owner.id, linkedAccountId: owner.id,
         automationId: automation.id, originKind: "automation", causeKind: "manual", causeOccurredAt: now,
         state: "failed", startedAt: now, finishedAt: now, scheduledAt: now, dueAt: now,
         workflowCustodyState: "settled" } });
@@ -504,7 +504,7 @@ it.each(["mode", "change-cursor", "deletion"] as const)("retains admitted public
     const owner = await db.account.create({ data: { encryptionMode: "plain" } });
     const automation = await db.automation.create({ data: { accountId: owner.id, name: "Latest status", targetType: null, templateCiphertext: "{}" } });
     const runId = crypto.randomUUID();
-    await db.automationRun.create({ data: { id: runId, accountId: owner.id, automationId: automation.id,
+    await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, automationId: automation.id,
         originKind: "automation", causeKind: "manual", causeOccurredAt: new Date(), state: "failed",
         startedAt: new Date(), scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "unopened" } });
     let changed = false;
@@ -536,7 +536,7 @@ it("keeps summary queries set-oriented for 1129 requested ids without acquiring 
     const owner = await db.account.create({ data: { encryptionMode: "plain" } });
     const automationIds = Array.from({ length: 129 }, () => crypto.randomUUID());
     await db.automation.createMany({ data: automationIds.map(id => ({ id, accountId: owner.id, name: "Status", targetType: null, templateCiphertext: "{}" })) });
-    await db.automationRun.createMany({ data: automationIds.map(automationId => ({ id: crypto.randomUUID(), automationId, accountId: owner.id,
+    await db.automationRun.createMany({ data: automationIds.map(automationId => ({ id: crypto.randomUUID(), automationId, accountId: owner.id, linkedAccountId: owner.id,
         originKind: "automation", causeKind: "manual", causeOccurredAt: new Date(), state: "succeeded", startedAt: new Date(), workflowCustodyState: "settled",
         scheduledAt: new Date(), dueAt: new Date(), workflowAcceptedSnapshotEnvelope: "unopened accepted", workflowCheckpointEnvelope: "unopened checkpoint" })) });
     // Initialize the storage-owned SQLite read connection before observing domain queries.
@@ -613,7 +613,7 @@ it("selects no unused checkpoint for public list availability while exact detail
     const accepted = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId: owner.id, runId }, acceptedSnapshot: snapshot,
     }));
-    await db.automationRun.create({ data: { id: runId, accountId: owner.id, originKind: "direct", causeKind: null,
+    await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null,
         state: "paused", scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending",
         workflowAcceptedSnapshotEnvelope: accepted, workflowCheckpointEnvelope: checkpoint,
         assignments: { create: { machineId: machine.id, priority: 0 } } } });
@@ -659,7 +659,7 @@ it.each(["membership", "automation-status"] as const)("retains admitted Team %s 
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "test" } });
     const runId = crypto.randomUUID();
     const automation = await db.automation.create({ data: { accountId: owner.id, name: "Team status", targetType: null, templateCiphertext: "{}" } });
-    await db.automationRun.create({ data: { id: runId, accountId: owner.id, sourceArtifactId: artifact.id, visibleTeamId: team.id,
+    await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, sourceArtifactId: artifact.id, visibleTeamId: team.id,
         originKind: "automation", automationId: automation.id, causeKind: "manual", causeOccurredAt: new Date(), state: "failed", scheduledAt: new Date(), dueAt: new Date(),
         startedAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "unopened private content",
         assignments: { create: { machineId: machine.id, priority: 0 } } } });
@@ -707,7 +707,7 @@ it.each(["plain", "e2ee"] as const)("serves access-only %s membership through th
         accessLevel: "view", createdByAccountId: owner.id } });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "test" } });
     const runId = crypto.randomUUID();
-    await db.automationRun.create({ data: { id: runId, accountId: owner.id, sourceArtifactId: artifact.id,
+    await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, sourceArtifactId: artifact.id,
         visibleTeamId: team.id, originKind: "direct", causeKind: null, state: "failed",
         workflowCustodyState: "settled", scheduledAt: new Date(), dueAt: new Date(),
         workflowAcceptedSnapshotEnvelope: "unopened retained private content",
@@ -775,7 +775,7 @@ it.each(["plain", "e2ee"] as const)("projects %s collection keys without per-Run
             origin: { kind: "direct" }, authorization: { principal: { kind: "host" } } },
     });
     await db.automationRun.createMany({ data: runs.map(({ id, dataKey }) => ({
-        id, accountId: owner.id, originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
+        id, accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
         workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
             ...(mode === "plain" ? { mode: "plain" as const }
                 : { mode: "e2ee" as const, runDataKey: dataKey, randomBytes: tweetnacl.randomBytes }),
@@ -823,7 +823,7 @@ it.each((["mode", "change-cursor", "deletion"] as const).flatMap(change => [
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "test" } });
     const runId = crypto.randomUUID();
     await db.automationRun.create({ data: {
-        id: runId, accountId: owner.id, originKind: "direct", causeKind: null, state: "failed",
+        id: runId, accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null, state: "failed",
         scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending",
         workflowAcceptedSnapshotEnvelope: "malformed retained content",
         assignments: { create: { machineId: machine.id, priority: 0 } },
@@ -878,7 +878,7 @@ it.each(['grant', 'mode'] as const)('retains one admitted authority across inter
     // Existing continuation coverage establishes 129 Runs crosses the owner's
     // 128-row database transport page without imposing a result limit.
     const runIds = Array.from({ length: 129 }, () => crypto.randomUUID());
-    await db.automationRun.createMany({ data: runIds.map(id => ({ id, accountId: owner.id,
+    await db.automationRun.createMany({ data: runIds.map(id => ({ id, accountId: owner.id, linkedAccountId: owner.id,
         sourceArtifactId: artifact.id, visibleTeamId: team.id, originKind: 'direct', causeKind: null,
         state: 'queued', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'pending',
         workflowAcceptedSnapshotEnvelope: 'malformed retained content' })) });
@@ -914,7 +914,7 @@ it.each([undefined, "membership"] as const)("keeps %s exact list continuation ac
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "test" } });
     const runIds = Array.from({ length: 129 }, () => crypto.randomUUID());
     await db.automationRun.createMany({ data: runIds.map(id => ({
-        id, accountId: owner.id, originKind: "direct", causeKind: null, state: "failed",
+        id, accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null, state: "failed",
         scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending",
         workflowAcceptedSnapshotEnvelope: "malformed retained content",
     })) });
@@ -954,7 +954,7 @@ it("pages only selected parent histories through SQLite JSON membership, retaini
     const firstReply = crypto.randomUUID();
     const secondReply = crypto.randomUUID();
     const retriedReply = crypto.randomUUID();
-    await db.automationRun.create({ data: { id: runId, accountId: owner.id, originKind: "direct", causeKind: null,
+    await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null,
         state: "running", scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending",
         workflowAcceptedSnapshotEnvelope: "unopened accepted" } });
     const rows = [[rootId, null, 0], [firstParentId, rootId, 1], [secondParentId, rootId, 2],
@@ -1073,7 +1073,7 @@ it("SQL-filters projection 'activity' to activity-eligible Runs and pages cleanl
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "{}" } });
     for (const row of createdRuns) {
         await db.automationRun.create({ data: {
-            id: row.id, accountId: owner.id, sourceArtifactId: artifact.id, originKind: row.originKind,
+            id: row.id, accountId: owner.id, linkedAccountId: owner.id, sourceArtifactId: artifact.id, originKind: row.originKind,
             automationId: row.automationId, state: row.state, scheduledAt: row.createdAt, dueAt: row.createdAt,
             createdAt: row.createdAt, updatedAt: row.createdAt, finishedAt: row.finishedAt,
             workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "unopened retained content",
@@ -1106,7 +1106,7 @@ it("bounds listWorkflowRuns when limit is omitted instead of scanning unbounded 
         const at = new Date(baseMs + index * 1_000);
         return {
             id,
-            accountId: owner.id, sourceArtifactId: artifact.id, originKind: "direct", causeKind: null,
+            accountId: owner.id, linkedAccountId: owner.id, sourceArtifactId: artifact.id, originKind: "direct", causeKind: null,
             state: "succeeded" as const, scheduledAt: at, dueAt: at, createdAt: at, updatedAt: at, finishedAt: at,
             workflowCustodyState: "settled" as const, workflowAcceptedSnapshotEnvelope: "unopened retained content",
         };

@@ -507,7 +507,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const now = new Date();
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 const run = await db.automationRun.create({ data: {
-                    accountId, automationId: automationId, cloudJobKind: 'data_view_run',
+                    accountId, linkedAccountId: accountId, automationId: automationId, cloudJobKind: 'data_view_run',
                     cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
                     triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
                     causeOccurredAt: now, causeScheduledFor: new Date(scheduledFor),
@@ -2560,7 +2560,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         // Seed a completed first Run with a stopped hosted ManagedMachine + enrolled Machine.
         const firstRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 state: 'succeeded',
                 causeKind: 'manual',
@@ -3022,7 +3022,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         // Seed a completed first Run with a stopped hosted ManagedMachine + enrolled Machine.
         const firstRun = await db.automationRun.create({
             data: {
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 state: 'succeeded',
                 causeKind: 'manual',

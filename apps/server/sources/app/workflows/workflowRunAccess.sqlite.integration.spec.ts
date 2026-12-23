@@ -107,7 +107,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     steps: [{ actionId: 'machines.setup.apply', input: { machineId: machine.id, setup: {} } }],
                 } } : {}) },
         });
-        await db.automationRun.create({ data: { id: runId, accountId: owner.id, originKind: "direct", causeKind: null,
+        await db.automationRun.create({ data: { id: runId, accountId: owner.id, linkedAccountId: owner.id, originKind: "direct", causeKind: null,
             sourceArtifactId: artifact.id, visibleTeamId: team.id, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
             ...subjectIndex,
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope, workflowCustodyState: "pending",
@@ -292,7 +292,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             await tx.$executeRaw`PRAGMA ignore_check_constraints = ON`;
             try {
                 await tx.automationRun.create({ data: {
-                    id: incompleteRunId, accountId: f.owner.id, originKind: "automation", causeKind: "trigger",
+                    id: incompleteRunId, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: "automation", causeKind: "trigger",
                     causeTriggerKind: "runLifecycle", state: "queued", scheduledAt: now, dueAt: now,
                     workflowCustodyState: "pending", workflowDisplaySummaryEnvelope: f.displayEnvelope,
                     assignments: { create: { machineId: f.machine.id, priority: 0 } },
@@ -452,7 +452,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await db.automationRun.update({ where: { id: f.runId }, data: { state: 'failed', startedAt: now, finishedAt: now } });
         for (const outcome of outcomes) {
             await db.automationRun.create({ data: {
-                ...outcome, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
+                ...outcome, automationId: automation.id, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'automation',
                 causeKind: 'manual', causeOccurredAt: now, workflowCustodyState: 'settled',
                 scheduledAt: now, dueAt: now, finishedAt: now,
                 assignments: { create: { machineId: f.machine.id, priority: 0 } },
@@ -464,7 +464,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         ] as const;
         for (const run of unsealed) {
             await db.automationRun.create({ data: {
-                ...run, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
+                ...run, automationId: automation.id, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'automation',
                 causeKind: 'manual', causeOccurredAt: now, workflowCustodyState: 'pending',
                 scheduledAt: now, dueAt: now,
                 assignments: { create: { machineId: f.machine.id, priority: 0 } },
@@ -472,7 +472,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }
         const unreadableRunId = crypto.randomUUID();
         await db.automationRun.create({ data: {
-            id: unreadableRunId, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
+            id: unreadableRunId, automationId: automation.id, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'automation',
             causeKind: 'manual', causeOccurredAt: now, state: 'failed', workflowCustodyState: 'settled',
             scheduledAt: now, dueAt: now, finishedAt: now, workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope,
             assignments: { create: { machineId: f.machine.id, priority: 0 } },
@@ -633,7 +633,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: f.runId } }))
             .toMatchObject({ originDeliveryAckRevision: null, originDiscussionId: discussionId });
         const unrelatedId = crypto.randomUUID();
-        await db.automationRun.create({ data: { id: unrelatedId, accountId: f.owner.id, originKind: 'direct', causeKind: null,
+        await db.automationRun.create({ data: { id: unrelatedId, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'direct', causeKind: null,
             state: 'queued', scheduledAt: new Date(), dueAt: new Date(), createdAt: new Date(Date.now() + 1000),
             workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope, workflowCustodyState: 'pending',
             assignments: { create: { machineId: f.machine.id, priority: 0 } } } });
@@ -853,7 +853,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const f = await fixture();
         const runIds = [f.runId, ...Array.from({ length: 128 }, () => crypto.randomUUID())];
         await db.automationRun.createMany({ data: runIds.slice(1).map(id => ({
-            id, accountId: f.owner.id, sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id,
+            id, accountId: f.owner.id, linkedAccountId: f.owner.id, sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id,
             originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(), dueAt: new Date(),
             workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope,
         })) });
@@ -900,7 +900,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             { id: otherOwnerRunId, accountId: f.viewer.id, sourceArtifactId: f.artifact.id, visibleTeamId: f.team.id },
             { id: otherTeamRunId, accountId: f.owner.id, sourceArtifactId: f.artifact.id, visibleTeamId: otherTeam.id },
             { id: otherSourceRunId, accountId: f.owner.id, sourceArtifactId: otherSource.id, visibleTeamId: f.team.id },
-        ].map(row => ({ ...row, originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(),
+        ].map(row => ({ ...row, linkedAccountId: row.accountId, originKind: "direct", causeKind: null, state: "queued", scheduledAt: new Date(),
             dueAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: f.acceptedEnvelope })) });
         const read = (runIds: string[]) => inTx(tx => readWorkflowRunKeyProjectionsInTx(tx, { actorAccountId: f.viewer.id, runIds }));
         const page = await read([f.runId, otherOwnerRunId, otherTeamRunId]);
@@ -1125,7 +1125,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const definitionEnvelope = JSON.stringify({ t: "plain", v: { definition: { version: 1, inputs: [], defaults: {}, blocks: [
             { kind: "wait", id: "answer", document: { text: "Answer", references: [], attachments: [] }, result: { kind: "text" } },
         ] }, source: { definitionId: f.artifact.id, revision: "1" } } });
-        await db.automationRun.create({ data: { id: f.runId, accountId: f.owner.id, originKind: "automation",
+        await db.automationRun.create({ data: { id: f.runId, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: "automation",
             automationId: automation.id, state: "claimed", causeKind: "manual", causeOccurredAt: new Date(),
             scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: f.machine.id,
             executionInputEnvelope: definitionEnvelope, workflowCustodyState: "pending",
@@ -1175,7 +1175,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             { kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } },
         ] }, source: { definitionId: f.artifact.id, revision: '1' } } });
         await db.automationRun.delete({ where: { id: f.runId } });
-        await db.automationRun.create({ data: { id: f.runId, accountId: f.owner.id, originKind: 'automation',
+        await db.automationRun.create({ data: { id: f.runId, accountId: f.owner.id, linkedAccountId: f.owner.id, originKind: 'automation',
             automationId: automation.id, state: 'claimed', causeKind: 'manual', causeOccurredAt: new Date(),
             scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: f.machine.id,
             executionInputEnvelope: definitionEnvelope, workflowCustodyState: 'pending',

@@ -2175,7 +2175,7 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect((await send({ machineId: receiver.id },
                 { path: `/v3/automations/runs/${runId}/requester-custody-unavailable` })).statusCode).toBe(401);
             const otherAccount = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
-            await db.automationRun.create({ data: { id: runId, accountId: otherAccount.id, originKind: 'direct', causeKind: null,
+            await db.automationRun.create({ data: { id: runId, accountId: otherAccount.id, linkedAccountId: otherAccount.id, originKind: 'direct', causeKind: null,
                 workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date(),
                 assignments: { create: { machineId: receiver.id, admittedMachineInstallationId: receiver.installationId } } } });
             try {

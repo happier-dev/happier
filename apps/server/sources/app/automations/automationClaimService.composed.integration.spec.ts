@@ -388,7 +388,7 @@ describe("automationClaimService (integration)", () => {
         const dueAt = new Date();
         const run = await db.automationRun.create({
             data: {
-                accountId, automationId: automation.id, state: 'queued', dueAt, scheduledAt: dueAt,
+                accountId, linkedAccountId: accountId, automationId: automation.id, state: 'queued', dueAt, scheduledAt: dueAt,
                 executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
                 assignments: frozenRunAssignments([machineId]),
                 ...scheduleRunCause(automation.triggerId),
@@ -487,7 +487,7 @@ describe("automationClaimService (integration)", () => {
             } });
             const now = new Date();
             const run = await db.automationRun.create({ data: {
-                accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
+                accountId, linkedAccountId: accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
                 executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
                 assignments: frozenRunAssignments([machineId]),
                 ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
@@ -505,7 +505,7 @@ describe("automationClaimService (integration)", () => {
         }
         const now = new Date();
         const scheduled = await db.automationRun.create({ data: {
-            accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
+            accountId, linkedAccountId: accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
             executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
             assignments: frozenRunAssignments([machineId]), ...scheduleRunCause(automation.triggerId),
         } });
@@ -514,7 +514,7 @@ describe("automationClaimService (integration)", () => {
         expect(toAutomationV3WorkerClaimResponse(result).run).toMatchObject({ id: scheduled.id, causeWorkDepth: 0 });
         await db.automationRun.update({ where: { id: scheduled.id }, data: { state: "succeeded" } });
         const missingSource = await db.automationRun.create({ data: {
-            accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
+            accountId, linkedAccountId: accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
             // A previous dispatch refusal created no native run; its queued
             // retry is still pre-effect work when the firing turn disappears.
             executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
@@ -595,7 +595,7 @@ describe("automationClaimService (integration)", () => {
                 occurredAt: now, occurrenceKey: createHash('sha256').update('retained-first-freeze').digest('base64url'),
                 evidence: { scheduledFor: now } });
         const run = await db.automationRun.create({ data: {
-            accountId, automationId: automation.id, ...encodeAutomationRunCause(cause), state: 'queued',
+            accountId, linkedAccountId: accountId, automationId: automation.id, ...encodeAutomationRunCause(cause), state: 'queued',
             scheduledAt: new Date(now), dueAt: new Date(now), executionInputEnvelope: null,
             assignments: frozenRunAssignments([machineId]),
         } });
@@ -657,7 +657,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 1_000),
                 dueAt: new Date(Date.now() - 1_000),
@@ -671,7 +671,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 500),
                 dueAt: new Date(Date.now() - 500),
@@ -796,7 +796,7 @@ describe("automationClaimService (integration)", () => {
         const definitionEnvelope = JSON.stringify({ t: "encrypted", c: "frozen-definition" });
         const acceptedEnvelope = JSON.stringify({ t: "encrypted", c: "admitted-snapshot" });
         const run = await db.automationRun.create({ data: {
-            automationId: automation.id, ...scheduleRunCause(automation.triggerId), accountId,
+            automationId: automation.id, ...scheduleRunCause(automation.triggerId), accountId, linkedAccountId: accountId,
             state: "queued", scheduledAt: new Date(Date.now() - 1_000), dueAt: new Date(Date.now() - 1_000),
             executionInputEnvelope: definitionEnvelope, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
             workflowCheckpointEnvelope: JSON.stringify({ t: "encrypted", c: "root-checkpoint" }),
@@ -958,7 +958,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: params.state,
                 scheduledAt: new Date(now - 60_000),
                 dueAt: new Date(now - 50_000),
@@ -1002,7 +1002,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1018,7 +1018,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "claimed",
                 scheduledAt: new Date(Date.now() - 60_000),
                 dueAt: new Date(Date.now() - 50_000),
@@ -1098,7 +1098,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1172,7 +1172,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1263,7 +1263,7 @@ describe("automationClaimService (integration)", () => {
         await db.automationRun.create({
             data: {
                 automationId: automation.id,
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 ...encodeAutomationRunCause(cause),
                 scheduledAt: occurredAt,
@@ -1318,7 +1318,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1510,7 +1510,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1580,7 +1580,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1645,7 +1645,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1754,7 +1754,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 10_000),
                 dueAt: new Date(Date.now() - 5_000),
@@ -1797,7 +1797,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -1859,7 +1859,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -2016,7 +2016,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -2068,7 +2068,7 @@ describe("automationClaimService (integration)", () => {
                 data: {
                     automationId: automation.id,
                     ...scheduleRunCause(automation.triggerId),
-                    accountId: account.id,
+                    accountId: account.id, linkedAccountId: account.id,
                     state: "queued",
                     scheduledAt: new Date(Date.now() - 2_000),
                     dueAt: new Date(Date.now() - 1_000),
@@ -2122,7 +2122,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 30_000),
                 dueAt: new Date(Date.now() - 20_000),
@@ -2172,7 +2172,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(Date.now() - 10_000),
                 dueAt: new Date(Date.now() - 5_000),
@@ -2249,7 +2249,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "claimed",
                 scheduledAt: new Date(Date.now() - 60_000),
                 dueAt: new Date(Date.now() - 50_000),
@@ -2309,7 +2309,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "running",
                 scheduledAt: new Date(Date.now() - 120_000),
                 dueAt: new Date(Date.now() - 110_000),
@@ -2364,7 +2364,7 @@ describe("automationClaimService (integration)", () => {
                 data: {
                     automationId: automation.id,
                     ...scheduleRunCause(automation.triggerId),
-                    accountId,
+                    accountId, linkedAccountId: accountId,
                     state: "claimed",
                     scheduledAt: new Date(Date.now() - 60_000),
                     dueAt: new Date(Date.now() - 50_000),
@@ -2514,7 +2514,7 @@ describe("automationClaimService (integration)", () => {
                 data: {
                     automationId: automation.id,
                     ...scheduleRunCause(automation.triggerId),
-                    accountId,
+                    accountId, linkedAccountId: accountId,
                     state: "queued",
                     scheduledAt: new Date(now - 90_000),
                     dueAt: new Date(now - 80_000),
@@ -2529,7 +2529,7 @@ describe("automationClaimService (integration)", () => {
                 data: {
                     automationId: automation.id,
                     ...scheduleRunCause(automation.triggerId),
-                    accountId,
+                    accountId, linkedAccountId: accountId,
                     state: "queued",
                     scheduledAt: new Date(now - 50_000),
                     dueAt: new Date(now - 40_000),
@@ -2546,7 +2546,7 @@ describe("automationClaimService (integration)", () => {
                 data: Array.from({ length: 25 }, (_, index) => ({
                     automationId: automation.id,
                     ...scheduleRunCause(automation.triggerId),
-                    accountId,
+                    accountId, linkedAccountId: accountId,
                     state: "queued" as const,
                     scheduledAt: new Date(now - 79_000 + index),
                     dueAt: new Date(now - 79_000 + index),
@@ -2622,7 +2622,7 @@ describe("automationClaimService (integration)", () => {
                 data: {
                     automationId: automation.id,
                     ...scheduleRunCause(automation.triggerId),
-                    accountId,
+                    accountId, linkedAccountId: accountId,
                     state: "queued",
                     scheduledAt: new Date(now - 120_000 + index),
                     dueAt: new Date(now - 120_000 + index),
@@ -2640,7 +2640,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 scheduledAt: new Date(now - 60_000),
                 dueAt: new Date(now - 60_000),
@@ -2718,7 +2718,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(triggerId),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "running",
                 executionInputEnvelope: strictPlainRecipeForAssignments([
                     "machine-ambiguous-execution-dispatch",
@@ -3162,7 +3162,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "running",
                 executionInputEnvelope: strictPlainRecipeForAssignments([
                     "machine-live-dispatch-claimant",
@@ -3218,7 +3218,7 @@ describe("automationClaimService (integration)", () => {
             data: {
                 automationId: automation.id,
                 ...scheduleRunCause(automation.triggerId),
-                accountId,
+                accountId, linkedAccountId: accountId,
                 state: "queued",
                 executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
                 scheduledAt: new Date(Date.now() - 5_000),

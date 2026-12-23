@@ -2453,7 +2453,7 @@ describe('ordinary Account managed Action origination', () => {
         // No lifecycle trigger or after-idle authority is involved in this immediate Delete.
         const originSession = await db.session.create({ data: { accountId: selected.account.id,
             tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-        const run = await db.automationRun.create({ data: { accountId: selected.account.id, originKind: 'direct', originSessionId: originSession.id,
+        const run = await db.automationRun.create({ data: { accountId: selected.account.id, linkedAccountId: selected.account.id, originKind: 'direct', originSessionId: originSession.id,
             causeKind: null, state: 'running', claimedByMachineId: selected.controller.machineId,
             workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}',
             scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: selected.controller.machineId } } } });

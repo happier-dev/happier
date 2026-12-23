@@ -68,10 +68,12 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
     }, select: { run: { select: {
         id: true, accountId: true, automationId: true, triggerId: true, causeKind: true, state: true,
         scheduledAt: true, startedAt: true, finishedAt: true, updatedAt: true,
-        claimedByMachineId: true, leaseExpiresAt: true, attempt: true, account: { select: { seq: true } },
+        claimedByMachineId: true, leaseExpiresAt: true, attempt: true,
         automation: { select: { scopeSessionId: true, armedWorkflowGrant: true } },
     } } } });
     const now = new Date();
+    const cursors = new Map((await db.account.findMany({ where: { id: { in: [...new Set(assignments.map(({ run }) => run.accountId))] } },
+        select: { id: true, seq: true } })).map(account => [account.id, account.seq]));
     const routes = assignments.map(({ run }) => ({
         run, teamArmed: run.accountId !== input.custodianAccountId && isTeamArmedRule(run.automation),
     }));
@@ -80,10 +82,12 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
     const approvedContinuations = await readApprovedFirstStartIds(db, firstStartCandidates.map(({ run }) => run.id));
     for (const { run, teamArmed } of routes) {
         if (!input.socket.connected) return;
+        const cursor = cursors.get(run.accountId);
+        if (cursor === undefined) continue;
         if (run.state === 'queued') log({ event: 'workflow_run_phase', runId: run.id, phase: 'dispatch_publication',
             timestamp: new Date().toISOString(), machineId: input.machineId });
         input.socket.emit('update', buildAutomationRunMachineWakeUpdate({ accountId: input.custodianAccountId,
-            machineId: input.machineId, run, cursor: run.account.seq,
+            machineId: input.machineId, run, cursor,
             ...requesterCustodyWake(run, run.accountId, input.custodianAccountId, teamArmed
                 && ((run.attempt === 0 && run.state === 'queued') || approvedContinuations.has(run.id))),
         }));

@@ -3219,7 +3219,7 @@ describe("pendingMessageService (shared sessions)", () => {
                 rootLocalId: string; start?: false; afterStart?: () => Promise<void> }>,
             deliveryKind: 'wake' | 'next_turn' = 'wake') => {
             // Each wake comes from a distinct stored Run's real terminal frontier.
-            const run = await db.automationRun.create({ data: { accountId: owner.id, originKind: 'direct', automationId: null,
+            const run = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, originKind: 'direct', automationId: null,
                 causeKind: null, causeOccurredAt: null, workflowAcceptedSnapshotEnvelope: '{}', state: 'running', workflowCustodyState: 'pending',
                 revision: 1, scheduledAt: new Date(), dueAt: new Date() } });
             const source = { kind: 'workflow_run' as const, runId: run.id };
@@ -4523,7 +4523,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const cancelledRun = await db.automationRun.create({
             data: {
                 automationId: automation.id,
-                accountId: owner.id,
+                accountId: owner.id, linkedAccountId: owner.id,
                 state: "cancelled",
                 triggerId: null,
                 causeKind: "manual",
@@ -4611,7 +4611,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const uncertainRun = await db.automationRun.create({
             data: {
                 automationId: automation.id,
-                accountId: owner.id,
+                accountId: owner.id, linkedAccountId: owner.id,
                 state: "outcome_uncertain",
                 triggerId: null,
                 causeKind: "manual",

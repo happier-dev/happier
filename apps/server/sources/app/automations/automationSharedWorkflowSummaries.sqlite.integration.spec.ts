@@ -314,7 +314,7 @@ describe('Team workflow schedule summaries', () => {
             expect(await db.accountChange.count({ where: { accountId: personal.id, kind: 'artifact', entityId: artifact.id } })).toBe(0);
             const priorWake = await db.accountChange.findFirstOrThrow({ where: { accountId: viewer.id, kind: 'artifact', entityId: artifact.id } });
             const trigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: shared.id } });
-            const occurrence = await db.automationRun.create({ data: { accountId: owner.id, automationId: shared.id,
+            const occurrence = await db.automationRun.create({ data: { accountId: owner.id, linkedAccountId: owner.id, automationId: shared.id,
                 state: 'succeeded', scheduledAt: nextRunAt, dueAt: nextRunAt,
                 ...encodeAutomationRunCause({ kind: 'trigger', triggerId: AutomationTriggerIdSchema.parse(trigger.id), triggerKind: 'schedule',
                     triggerRevision: trigger.revision, occurredAt: nextRunAt.getTime(),

@@ -64,7 +64,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted SQL adm
         }, include: { triggers: true } });
         const trigger = automation.triggers[0]!;
         return db.automationRun.create({ data: {
-            accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
+            accountId, linkedAccountId: accountId, automationId: automation.id, cloudJobKind: 'data_view_run',
             cloudDataViewId: view.id, cloudDataViewRevision: 1,
             triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule',
             causeTriggerRevision: trigger.revision, causeOccurredAt: dueAt,

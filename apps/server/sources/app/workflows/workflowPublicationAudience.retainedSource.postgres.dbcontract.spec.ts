@@ -118,7 +118,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')(
       const sourceRun = await db.automationRun.create({
         data: {
           id: randomUUID(),
-          accountId: sourceOwner.id,
+          accountId: sourceOwner.id, linkedAccountId: sourceOwner.id,
           originKind: 'direct',
           causeKind: null,
           state: 'queued',

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import * as privacyKit from "privacy-kit";
 import { parseEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { AutomationAccountCurrentnessWitnessV1Schema, projectAutomationAccountCurrentnessWitnessV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactCoarseKindV1Schema, getArtifactTeamResourceStoredKindsV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
@@ -114,11 +114,7 @@ export interface WorkflowRunAccess {
 }
 const runAccessFactsSelect = {
     accountId: true, sourceArtifactId: true, visibleTeamId: true,
-    workflowCustodyState: true,
-} as const;
-const runAccessFactsWithAccountModeSelect = {
-    ...runAccessFactsSelect,
-    account: { select: { encryptionMode: true } },
+    workflowCustodyState: true, detachedOwnerCurrentness: true,
 } as const;
 /** Consent is structural server data, never an audience choice supplied by a caller. */
 export const workflowRunConsentSourceSelect = {
@@ -135,11 +131,9 @@ const runCensusFactsSelect = { ...runAccessFactsSelect, workflowAcceptedSnapshot
 async function readRunFactsInTx(tx: Tx, runId: string) {
     return tx.automationRun.findUnique({ where: { id: runId }, select: runAccessFactsSelect });
 }
-async function readRunFactsWithAccountModeInTx(tx: Tx, runId: string) {
-    return tx.automationRun.findUnique({ where: { id: runId }, select: runAccessFactsWithAccountModeSelect });
-}
 type RunFacts = NonNullable<Awaited<ReturnType<typeof readRunFactsInTx>>>;
 type RunAudienceFacts = Pick<RunFacts, 'accountId' | 'workflowCustodyState' | 'sourceArtifactId' | 'visibleTeamId'>;
+type RunKeyFacts = RunAudienceFacts & Pick<RunFacts, 'detachedOwnerCurrentness'>;
 
 function readFrozenRunAudience(row: RunAudienceFacts) {
     if (row.workflowCustodyState === null || !row.sourceArtifactId || !row.visibleTeamId) return null;
@@ -531,24 +525,35 @@ type RunKeyEnvelope = Readonly<{
     recipientAccountId: string; recipientContentPublicKeyFingerprint: string; encryptedDataKey: Uint8Array;
 }>;
 
-/** Both key-census and control/revision reads enforce the same owner Account currentness contract. */
-function projectOwnerAccountCurrentness(account: RunKeyOwnerAccount | null | undefined) {
-    if (!account) throw new WorkflowRunAccessError("content_unavailable");
+function deriveOwnerAccountCurrentness(account: RunKeyOwnerAccount): AutomationAccountCurrentnessWitnessV1 | null {
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
-    if (currentness.status !== "ready") throw new WorkflowRunAccessError("content_unavailable");
-    const ownerAccountCurrentness = projectAutomationAccountCurrentnessWitnessV1({ mode: currentness.currentness.encryptionMode,
+    if (currentness.status !== "ready") return null;
+    return projectAutomationAccountCurrentnessWitnessV1({ mode: currentness.currentness.encryptionMode,
         version: account.seq, contentKeyFingerprint: deriveAccountEncryptionMigrationKeyFingerprints(account).contentKeyFingerprint });
-    if (!ownerAccountCurrentness) throw new WorkflowRunAccessError("content_unavailable");
-    return ownerAccountCurrentness;
+}
+
+/** Both key-census and control/revision reads enforce the same owner Account currentness contract.
+ * A receipt detached by its owner's erasure carries the last witness that owner had. */
+function projectOwnerAccountCurrentness(account: RunKeyOwnerAccount | null | undefined,
+    detachedOwnerCurrentness?: RunFacts['detachedOwnerCurrentness']): AutomationAccountCurrentnessWitnessV1 {
+    const witness = account ? deriveOwnerAccountCurrentness(account)
+        : AutomationAccountCurrentnessWitnessV1Schema.safeParse(detachedOwnerCurrentness).data;
+    if (!witness) throw new WorkflowRunAccessError("content_unavailable");
+    return witness;
+}
+
+/** The witness erasure saves on a receipt it detaches. Null when the owner's content was already unreadable. */
+export async function readWorkflowRunOwnerCurrentnessInTx(tx: Tx, accountId: string): Promise<AutomationAccountCurrentnessWitnessV1 | null> {
+    const [owner] = await readRecipientReadinessAccountsInTx(tx, [accountId]);
+    return owner ? deriveOwnerAccountCurrentness(owner) : null;
 }
 
 type RunKeyProjectionInput = Readonly<{ actorAccountId: string; runId: string; prospective?: true }>;
 
 /** Single and collection reads share the exact currentness, recipient and envelope decision. */
 function projectKeys(input: RunKeyProjectionInput, access: WorkflowRunAccess,
-    account: RunKeyOwnerAccount | null | undefined, accounts: readonly RecipientReadinessRow[],
+    ownerAccountCurrentness: AutomationAccountCurrentnessWitnessV1, accounts: readonly RecipientReadinessRow[],
     envelopes: readonly RunKeyEnvelope[], admissions?: ReadonlyMap<string, AccountResourceRecipientAdmission>): WorkflowRunRecipientCensusResponseV1 {
-    const ownerAccountCurrentness = projectOwnerAccountCurrentness(account);
     const byAccount = new Map<string, RunKeyEnvelope>();
     for (const envelope of envelopes) byAccount.set(envelope.recipientAccountId, envelope);
     const plain = ownerAccountCurrentness.mode === "plain";
@@ -630,7 +635,7 @@ async function readRecipientReadinessAccountsInTx(
 async function projectKeysInTx(
     tx: Tx,
     input: RunKeyProjectionInput,
-    row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId">,
+    row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId"> & Partial<Pick<RunFacts, "detachedOwnerCurrentness">>,
     access: WorkflowRunAccess,
     prefetchedOwnerAccount?: (RecipientReadinessRow & Readonly<{ seq: number }>) | null,
 ): Promise<WorkflowRunRecipientCensusResponseV1> {
@@ -645,7 +650,7 @@ async function projectKeysInTx(
         ? [prefetchedOwnerAccount]
         : await readRecipientReadinessAccountsInTx(tx, audience);
     const ownerAccount = accounts.find(account => account.id === access.ownerAccountId);
-    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount);
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount, row.detachedOwnerCurrentness);
     const envelopes = ownerAccountCurrentness.mode === "plain"
         ? []
         : await tx.workflowRunDataKeyEnvelope.findMany({
@@ -654,7 +659,7 @@ async function projectKeysInTx(
         });
     const currentRecipientIds = audience;
     const currentRecipients = currentRecipientIds.length ? await readAccountResourceRecipientAdmissionsInTx(tx, currentRecipientIds) : undefined;
-    return projectKeys(input, access, ownerAccount, accounts, envelopes, currentRecipients);
+    return projectKeys(input, access, ownerAccountCurrentness, accounts, envelopes, currentRecipients);
 }
 
 /** Projects key census for a caller that already owns and fenced the Run's owner Account. */
@@ -682,7 +687,7 @@ export async function readWorkflowRunKeyProjectionsInTx(tx: Tx, input: Readonly<
 }>): Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
     const runIds = [...new Set(input.runIds)];
     if (runIds.length === 0) return new Map();
-    const rows: Array<RunAudienceFacts & { id: string }> = [];
+    const rows: Array<RunKeyFacts & { id: string }> = [];
     for (const chunk of portableQueryChunks({ values: runIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.automationRun.findMany({ where: { id: { in: [...chunk] } }, select: { id: true, ...runAccessFactsSelect } }));
     }
@@ -693,7 +698,7 @@ export async function readWorkflowRunKeyProjectionsInTx(tx: Tx, input: Readonly<
 /** Use the Run facts captured in this page's snapshot; retain admitted authority and Account identity across pages. */
 export function createWorkflowRunKeyProjectionReader(actorAccountId: string, recipients: "audience" | "caller" = "audience",
     authentication?: SessionAccessAuthentication):
-    (tx: Tx, rows: readonly (RunAudienceFacts & { id: string })[]) => Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
+    (tx: Tx, rows: readonly (RunKeyFacts & { id: string })[]) => Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
     const authorityByFacts = new Map<string, Promise<{ access: WorkflowRunAccess; audience: Set<string> }>>();
     const accountsById = new Map<string, RecipientReadinessRow & { seq: number }>();
     return async (tx, rows) => {
@@ -801,15 +806,10 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
         const unreadRecipientIds = recipientIds.filter(id => !accountsById.has(id));
         const accounts = await readRecipientReadinessAccountsInTx(tx, unreadRecipientIds);
         for (const account of accounts) accountsById.set(account.id, account);
+        const currentnessByRunId = new Map(admitted.map(({ row, access }) => [row.id,
+            projectOwnerAccountCurrentness(accountsById.get(access.ownerAccountId), row.detachedOwnerCurrentness)]));
         // Plain-mode Runs never store WorkflowRunDataKeyEnvelope rows; skip the query when all owners are plain.
-        const envelopeRunIds = admitted
-            .filter(({ access }) => {
-                const owner = accountsById.get(access.ownerAccountId);
-                if (!owner) return false;
-                const currentness = deriveAccountEncryptionCurrentnessFromRow(owner);
-                return currentness.status === "ready" && currentness.currentness.encryptionMode !== "plain";
-            })
-            .map(({ row }) => row.id);
+        const envelopeRunIds = admitted.flatMap(({ row }) => currentnessByRunId.get(row.id)!.mode === "plain" ? [] : [row.id]);
         const envelopes: Array<RunKeyEnvelope & { runId: string }> = [];
         for (const chunk of portableQueryChunks({ values: envelopeRunIds, bindingsPerValue: 1, fixedBindings: 4 })) {
             envelopes.push(...await tx.workflowRunDataKeyEnvelope.findMany({
@@ -827,7 +827,7 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
         const currentRecipients = currentRecipientIds.length
             ? await readAccountResourceRecipientAdmissionsInTx(tx, currentRecipientIds) : undefined;
         return new Map(admitted.map(({ row, access, audience }) => [row.id, projectKeys(
-            { actorAccountId, runId: row.id }, access, accountsById.get(access.ownerAccountId),
+            { actorAccountId, runId: row.id }, access, currentnessByRunId.get(row.id)!,
             [...audience].flatMap(id => {
                 const account = accountsById.get(id);
                 return account ? [account] : [];
@@ -879,11 +879,9 @@ export async function readWorkflowRunControlAccessInTx<S extends Prisma.Automati
     }>,
     select: S,
 ) {
-    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, {
-        ...select,
-        account: { select: runControlAccessAccountSelect },
-    });
-    const ownerAccountCurrentness = projectOwnerAccountCurrentness(run.account);
+    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, select);
+    const [ownerAccount] = await readRecipientReadinessAccountsInTx(tx, [access.ownerAccountId]);
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount, run.detachedOwnerCurrentness);
     return {
         run,
         access,
@@ -1173,10 +1171,11 @@ export async function replaceWorkflowRunKeyEnvelopesInTx(tx: Tx, input: Readonly
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<void> {
     validateEnvelopeInputs(input.recipientKeyEnvelopes);
-    const row = await readRunFactsWithAccountModeInTx(tx, input.runId);
-    if (!row || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");
+    const row = await readRunFactsInTx(tx, input.runId);
+    const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } });
+    if (!row || !account || row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("currentness_conflict");
     const owner = await tx.workflowRunDataKeyEnvelope.findUnique({ where: { runId_recipientAccountId: { runId: input.runId, recipientAccountId: row.accountId } } });
-    const sourceMode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
+    const sourceMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
     if (sourceMode.status !== "ready" || sourceMode.mode === "e2ee" && !owner) throw new WorkflowRunAccessError("content_unavailable");
     if (owner ? input.expectedDataEncryptionKey == null || !isDeepStrictEqual(new Uint8Array(owner.encryptedDataKey), privacyKit.decodeBase64(input.expectedDataEncryptionKey)) : input.expectedDataEncryptionKey != null) {
         throw new WorkflowRunAccessError("currentness_conflict");

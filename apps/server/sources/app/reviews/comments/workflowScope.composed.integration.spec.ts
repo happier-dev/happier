@@ -186,7 +186,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
                     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
                         binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId: run.runId }, acceptedSnapshot: accepted.snapshot }));
-                    await db.automationRun.create({ data: { id: run.runId, accountId: account.id,
+                    await db.automationRun.create({ data: { id: run.runId, accountId: account.id, linkedAccountId: account.id,
                         originKind: 'direct', causeKind: null, originSessionId, scheduledAt: new Date(), dueAt: new Date(),
                         workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
                         state: 'running', workflowCustodyState: 'pending', claimedByMachineId: machineId, assignments: { create: {
@@ -539,7 +539,7 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                 const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                     ...runSealMode, binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId }, acceptedSnapshot: accepted.snapshot,
                 }));
-                await db.automationRun.create({ data: { id: runId, accountId: account.id, originKind: 'direct', causeKind: null,
+                await db.automationRun.create({ data: { id: runId, accountId: account.id, linkedAccountId: account.id, originKind: 'direct', causeKind: null,
                     ...(origin !== 'originless' ? { originSessionId: originId } : {}), scheduledAt: new Date(), dueAt: new Date(),
                     workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: envelope, assignments: { create: { machineId } },
                     workflowDataKeyEnvelopes: { create: runKeys.recipientKeyEnvelopes.map(entry => ({

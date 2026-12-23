@@ -506,7 +506,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             accountId: recipient.id, tag: 'direct-review-unrelated', metadata: '{}', encryptionMode: 'plain',
         } });
         const createWorkflow = (originSessionId: string | null, visibleTeamId: string | null = null) => db.automationRun.create({ data: {
-            id: crypto.randomUUID(), accountId: recipient.id, originKind: 'direct', causeKind: null,
+            id: crypto.randomUUID(), accountId: recipient.id, linkedAccountId: recipient.id, originKind: 'direct', causeKind: null,
             originSessionId, visibleTeamId, claimedByMachineId: worker.id, state: 'running',
             scheduledAt: new Date(0), dueAt: new Date(0),
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',

@@ -287,7 +287,7 @@ describe("Automations v3 and MCP catalog ETag / 304 (real SQLite + real auth)", 
             });
             const runA = await db.automationRun.create({
                 data: {
-                    accountId: accountA.id,
+                    accountId: accountA.id, linkedAccountId: accountA.id,
                     automationId: automationA.id,
                     causeKind: "manual",
                     causeOccurredAt: now,
@@ -309,7 +309,7 @@ describe("Automations v3 and MCP catalog ETag / 304 (real SQLite + real auth)", 
             });
             const runB = await db.automationRun.create({
                 data: {
-                    accountId: accountB.id,
+                    accountId: accountB.id, linkedAccountId: accountB.id,
                     automationId: automationB.id,
                     causeKind: "manual",
                     causeOccurredAt: now,

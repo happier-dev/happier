@@ -196,7 +196,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             await fallbackWorker.settled();
             connection.emit('close');
             const queued = await db.automationRun.create({ data: {
-                accountId: account.id, automationId: automation.id, state: 'queued',
+                accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued',
                 causeKind: 'manual', causeOccurredAt: new Date(),
                 scheduledAt: new Date(), dueAt: new Date(),
             } });
@@ -210,7 +210,7 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
             expect(requests).toHaveLength(2);
         } finally { await fallbackWorker.stop(); }
         const unavailableRun = await db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, state: 'queued',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued',
             causeKind: 'manual', causeOccurredAt: new Date(),
             scheduledAt: new Date(), dueAt: new Date(),
         } });
@@ -262,7 +262,7 @@ it('binds a later Account Run while another Account is waiting on its provider',
         const automation = await db.automation.create({ data: { accountId: account.id, name: 'Hosted Run',
             enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
         return db.automationRun.create({ data: {
-            accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
             admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
             causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
         } });
@@ -343,7 +343,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         enabled: true, templateVersion: 2, templateCiphertext: recipe({ presetId, controllerMachineId }) } });
     const due = new Date(Date.now() - 3_600_000);
     await db.automationRun.createMany({ data: Array.from({ length: 32 }, () => ({
-        accountId: account.id, automationId: controller.id, state: 'queued', causeKind: 'manual',
+        accountId: account.id, linkedAccountId: account.id, automationId: controller.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'controller', homeId, presetId, controllerMachineId, controllerInstallationId: randomUUID() },
         causeOccurredAt: due, scheduledAt: due, dueAt: due,
     })) });
@@ -353,7 +353,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     if (eligible.kind !== 'admitted') throw new Error(`Fixture not admitted: ${eligible.kind}`);
     const rejected = Array.from({ length: 32 }, () => randomUUID());
     await db.automationRun.createMany({ data: rejected.map(id => ({
-        id, accountId: account.id, automationId: failing.id, state: 'queued', causeKind: 'manual',
+        id, accountId: account.id, linkedAccountId: account.id, automationId: failing.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
         causeOccurredAt: due, scheduledAt: due, dueAt: due,
     })) });
@@ -1328,7 +1328,7 @@ it('settles deterministic ManagedMachineError invalid_request refusals once with
         enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
     const dueAt = new Date();
     const run = await db.automationRun.create({ data: {
-        accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+        accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
         causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
     } });
@@ -1383,7 +1383,7 @@ it('admits and binds a hosted preset saved without wakeOnAcceptedMessage', async
         enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
     const dueAt = new Date();
     const run = await db.automationRun.create({ data: {
-        accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+        accountId: account.id, linkedAccountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
         admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
         causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
     } });

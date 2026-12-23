@@ -5246,7 +5246,7 @@ describe('Team credential Provider broker admission', () => {
         }))).resolves.toMatchObject({ kind: 'saved' });
         const createWorkflow = (session: typeof origin, assignmentInstallationId: string, state: 'running' | 'succeeded' = 'running') =>
             db.automationRun.create({ data: {
-                id: crypto.randomUUID(), accountId: session.accountId, originKind: 'direct', causeKind: null,
+                id: crypto.randomUUID(), accountId: session.accountId, linkedAccountId: session.accountId, originKind: 'direct', causeKind: null,
                 originSessionId: session.id, claimedByMachineId: fixture.worker.id, state,
                 scheduledAt: new Date(0), dueAt: new Date(0),
                 workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}',
@@ -5257,7 +5257,7 @@ describe('Team credential Provider broker admission', () => {
             accountId: fixture.requester.id, name: 'Account-scoped Automation', templateCiphertext: '{}',
         } });
         const automationWithoutOrigin = await db.automationRun.create({ data: {
-            id: crypto.randomUUID(), accountId: fixture.requester.id, automationId: automation.id,
+            id: crypto.randomUUID(), accountId: fixture.requester.id, linkedAccountId: fixture.requester.id, automationId: automation.id,
             originKind: 'automation', causeKind: 'manual', causeOccurredAt: new Date(0),
             claimedByMachineId: fixture.worker.id, state: 'running',
             scheduledAt: new Date(0), dueAt: new Date(0),

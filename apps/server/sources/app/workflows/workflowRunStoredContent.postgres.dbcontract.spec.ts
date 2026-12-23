@@ -70,7 +70,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow Run st
         const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
             ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: snapshot,
         }));
-        await db.automationRun.create({ data: { id: runId, accountId, originKind: 'direct', causeKind: null,
+        await db.automationRun.create({ data: { id: runId, accountId, linkedAccountId: accountId, originKind: 'direct', causeKind: null,
             state: 'running', attempt: 1, claimedByMachineId: machineId, scheduledAt: new Date(), dueAt: new Date(),
             originSessionId: session.id, originDeliveryAckRevision: 0, workflowCustodyState: 'pending',
             workflowAcceptedSnapshotEnvelope: acceptedEnvelope, assignments: { create: { machineId, priority: 0 } },

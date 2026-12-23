@@ -16,6 +16,7 @@ import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './c
 
 import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChangesBatch, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
+import { deleteErasedAccountRunsInTx, detachTeamOwnedWorkflowReceiptsInTx } from '@/app/workflows/workflowRunErasure';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { writeCommunityIndexCatalogRevisionInTx } from '@/app/communityIndex/catalogRevision';
@@ -1132,6 +1133,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             return stopped({ status: "failed", code: deploymentCleanup.code, blocker: deploymentCleanup.blocker });
         }
         await publishAccountNativeCredentialPolicyChangesInTx(tx, input.accountId);
+        // Before the Sessions and Automations these receipts point to are deleted.
+        await detachTeamOwnedWorkflowReceiptsInTx(tx, input.accountId);
         await withdrawErasedAccountAccessInTx(tx, { accountId: input.accountId,
             machineIds: admission.erasureScope.machineIds, machineAccountIds: admission.erasureScope.machineAccountIds });
         await eraseProjectSourceAccountReferencesInTx(tx, input.accountId);
@@ -1249,6 +1252,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.artifactGrant.deleteMany({
                 where: { createdByAccountId: deletedAccountId, artifact: { accountId: { not: null } } },
             });
+            await deleteErasedAccountRunsInTx(publicationTx, deletedAccountId);
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

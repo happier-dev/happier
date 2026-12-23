@@ -165,7 +165,7 @@ describe('W95A-2 Session Follow N+1 elimination, duplicate-read removal & tx ser
         return await db.automationRun.create({
             data: {
                 id: randomUUID(),
-                accountId: input.accountId,
+                accountId: input.accountId, linkedAccountId: input.accountId,
                 originKind: 'direct',
                 causeKind: null,
                 sourceArtifactId: input.sourceArtifactId ?? null,
@@ -227,7 +227,7 @@ describe('W95A-2 Session Follow N+1 elimination, duplicate-read removal & tx ser
         const nonWorkflowRun = await db.automationRun.create({
             data: {
                 id: randomUUID(),
-                accountId: owner.id,
+                accountId: owner.id, linkedAccountId: owner.id,
                 automationId: nonWorkflowAutomation.id,
                 originKind: 'automation',
                 causeKind: 'manual',

@@ -2590,7 +2590,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         const sourceRun = await db.automationRun.create({
             data: {
                 id: runId,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 automationId: automation.id,
                 state: "succeeded",
                 triggerId: null,
@@ -4567,7 +4567,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             }, (_, index) => ({
                 id: `route-account-encryption-too-large-${index}`,
                 automationId: automation.id,
-                accountId: account.id,
+                accountId: account.id, linkedAccountId: account.id,
                 state: "queued" as const,
                 triggerId: automation.triggers[0]!.id,
                 causeKind: "trigger" as const,
