@@ -215,6 +215,18 @@ describe('sessions domain: thinking grace', () => {
         secondDecay?.callback();
         expect(get().sessions.s1?.resumingAt ?? null).toBeNull();
 
+        // The runtime's first turn can be published before this device observes it online.
+        const beforeWake = get().sessions.s1;
+        domain.markSessionResuming('s1');
+        domain.applySessions([{ ...beforeWake, active: true, activeAt: nowMs, presence: undefined }]);
+        expect(get().sessions.s1?.resumingAt).toBe(nowMs);
+        nowMs += 500;
+        domain.applySessions([{ ...get().sessions.s1, active: true, activeAt: nowMs, presence: undefined,
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: nowMs }]);
+        expect(get().sessions.s1?.resumingAt ?? null).toBeNull();
+        domain.applySessions([{ ...beforeWake, active: true, activeAt: nowMs, presence: 'online',
+            latestTurnStatus: 'completed', latestTurnStatusObservedAt: nowMs }]);
+
         for (const activity of ['status', 'ready', 'meaningful'] as const) {
             const previousSession = get().sessions.s1;
             domain.markSessionOptimisticThinking('s1');

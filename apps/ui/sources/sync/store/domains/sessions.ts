@@ -134,6 +134,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { createKeyedTimeoutScheduler } from '@/utils/time/keyedTimeoutScheduler';
 import {
+    hasProjectedActiveTurn,
     hasTerminalPrimaryTurnStatus,
     resolveSessionRuntimePresenceFields,
     SESSION_RESUMING_PRESENTATION_TIMEOUT_MS,
@@ -1328,6 +1329,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 });
                 const existingLastTurnCompletedAt = previousSession?.lastTurnCompletedAt ?? null;
                 const hasTerminalPrimaryTurnProjection = hasTerminalPrimaryTurnStatus(session.latestTurnStatus);
+                const isPrimaryTurnInProgress = hasProjectedActiveTurn(session.latestTurnStatus);
                 const incomingLastTurnCompletedAt = typeof session.lastTurnCompletedAt === 'number'
                     && Number.isFinite(session.lastTurnCompletedAt)
                     ? session.lastTurnCompletedAt
@@ -1381,6 +1383,9 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     if (
                         runtimePresence.thinking === true
                         || (isLiveOwner && activityAdvanced)
+                        // A turn started since: its runtime is there even before this device observes it online.
+                        || (session.active === true && isPrimaryTurnInProgress
+                            && (session.latestTurnStatusObservedAt ?? 0) > (previousSession?.latestTurnStatusObservedAt ?? 0))
                         || connectedIdleWithoutPendingWork
                     ) {
                         mergedResumingAt = null;
