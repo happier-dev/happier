@@ -150,9 +150,9 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
       <View testID="project-deployments.promote" style={deploymentSheetStyles.body}>
         <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.promotion.lead', { name: props.name, version: props.version })}
           {effect ? <Text testID="project-deployments.promote.effect">{` ${effect}`}</Text> : null}</Text>
-        {/* Promoting a build preview: its address and health first, from the Environment's own owners (U9). */}
-        {production?.source.purpose === 'preview' ? <DeploymentReviewPreview
-          controller={props.controller} environmentId={props.sourceEnvironmentId} demand={SHEET_DEMAND}
+        {/* Going to Production: the source's address and health first, from the Environment's own owners (U9). */}
+        {production ? <DeploymentReviewPreview
+          controller={props.controller} environmentId={props.sourceEnvironmentId} deploymentId={props.sourceDeploymentId} demand={SHEET_DEMAND}
           onOpenAddress={(url) => { void requestOpenExternalUrl(url, { serverId: props.serverId, expectedAccountId: props.controller.scope.accountId }); }} />
           : null}
         <DeploymentEnvironmentChooser controller={props.controller} testID="project-deployments.promote.destination"

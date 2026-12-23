@@ -64,14 +64,14 @@ function previewController(input: Readonly<{ attachedDomain: boolean; health: 'u
     readReceipt: async () => { reads.receipt++; return { ok: true, value: serving }; },
     listDomains: async () => { reads.domains++; return { ok: true, value: { items: input.attachedDomain ? [domain] : [], nextCursor: null } }; },
   };
-  return { controller: createDeploymentReadControllerV1({ scope, transport }), environmentId: detail.environment.id, reads };
+  return { controller: createDeploymentReadControllerV1({ scope, transport }), environmentId: detail.environment.id, deploymentId: servingId, reads };
 }
 
 describe('Review preview (deploy auto-mode U9)', () => {
   it("shows the build preview's address, which opens, and its health from the Environment's own owners", async () => {
-    const { controller, environmentId, reads } = previewController({ attachedDomain: true, health: 'up' });
+    const { controller, environmentId, deploymentId, reads } = previewController({ attachedDomain: true, health: 'up' });
     const open = vi.fn();
-    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId}
+    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId} deploymentId={deploymentId}
       demand={shown} onOpenAddress={open} />);
     try {
       await waitForTestEvent(screen.subscribe, () => row(screen, 'project-deployments.review.preview.address'),
@@ -85,9 +85,9 @@ describe('Review preview (deploy auto-mode U9)', () => {
 
   it('opens a provider receipt URL without reading its Environment Domains', async () => {
     const providerUrl = 'https://build.example.test/';
-    const { controller, environmentId, reads } = previewController({ attachedDomain: true, health: 'up', providerUrl });
+    const { controller, environmentId, deploymentId, reads } = previewController({ attachedDomain: true, health: 'up', providerUrl });
     const open = vi.fn();
-    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId}
+    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId} deploymentId={deploymentId}
       demand={shown} onOpenAddress={open} />);
     try {
       await waitForTestEvent(screen.subscribe, () => row(screen, 'project-deployments.review.preview.address'),
@@ -99,9 +99,9 @@ describe('Review preview (deploy auto-mode U9)', () => {
   });
 
   it('shows an observed failure independently of address availability', async () => {
-    const { controller, environmentId } = previewController({ attachedDomain: false, health: 'down' });
+    const { controller, environmentId, deploymentId } = previewController({ attachedDomain: false, health: 'down', purpose: 'standard' });
     const open = vi.fn();
-    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId}
+    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId} deploymentId={deploymentId}
       demand={shown} onOpenAddress={open} />);
     try {
       await waitForTestEvent(screen.subscribe, () => row(screen, 'project-deployments.review.preview.health'),
@@ -111,26 +111,26 @@ describe('Review preview (deploy auto-mode U9)', () => {
     } finally { await screen.unmount(); controller.retire(); await standardCleanup(); }
   });
 
-  it('leaves unknown health quiet for a preview without a domain', async () => {
-    const { controller, environmentId } = previewController({ attachedDomain: false, health: null });
-    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId}
+  it('says unread health is not checked for a preview without a domain', async () => {
+    const { controller, environmentId, deploymentId } = previewController({ attachedDomain: false, health: null });
+    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId} deploymentId={deploymentId}
       demand={shown} onOpenAddress={vi.fn()} />);
     try {
       await waitForTestEvent(screen.subscribe, () => row(screen, 'project-deployments.review.preview.health'),
-        (node) => node?.props.title === '—');
+        (node) => node?.props.title === t('projects.deployments.monitoring.notChecked'));
       await waitForTestEvent(screen.subscribe, () => row(screen, 'project-deployments.review.preview.address'),
         (node) => node?.props.title === t('projects.sources.noAddress'));
     } finally { await screen.unmount(); controller.retire(); await standardCleanup(); }
   });
 
-  it('shows nothing for an Environment that is not a preview (an ordinary promotion keeps its sheet)', async () => {
-    const { controller, environmentId } = previewController({ attachedDomain: true, health: 'up', purpose: 'standard' });
-    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId}
+  it('shows nothing when an older version is promoted: the address and health belong to the one running now', async () => {
+    const { controller, environmentId } = previewController({ attachedDomain: true, health: 'up' });
+    const screen = await renderScreen(<DeploymentReviewPreview controller={controller} environmentId={environmentId} deploymentId="older-version"
       demand={shown} onOpenAddress={vi.fn()} />);
     try {
       const record = controller.acquireEnvironment(environmentId, shown);
       await record.refresh();
-      expect(record.getSnapshot().value?.environment.purpose).toBe('standard');
+      expect(record.getSnapshot().value?.runtimeTargetLink?.activeDeploymentId).toBeTruthy();
       record.release();
       expect(screen.findByTestId('project-deployments.review.preview')).toBeNull();
     } finally { await screen.unmount(); controller.retire(); await standardCleanup(); }

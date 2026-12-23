@@ -12,28 +12,30 @@ import { deploymentHealthFact } from './deploymentPresentation';
 import { useDeploymentEnvironmentDomains, useDeploymentEnvironmentHealthRecord, useReceiptRead } from './useDeploymentReads';
 
 /**
- * The build preview a person checks before Production (deploy auto-mode U9): its address and health, read from the
- * Environment's own owners (the live-address owner, the health aggregate and its word). Shown only when the
- * Environment is a preview; it decides nothing itself.
+ * What a person checks before Production (deploy auto-mode U9): the source Environment's address and health, read from
+ * its own owners (the live-address owner, the health aggregate and its word). They describe the version that is running
+ * there, so an older version being promoted shows neither. It decides nothing itself.
  */
 export const DeploymentReviewPreview = React.memo(function DeploymentReviewPreview(props: Readonly<{
   controller: DeploymentReadControllerV1 | null;
   environmentId: string;
+  /** The version being promoted. */
+  deploymentId: string;
   demand: DeploymentReadDemandV1;
   onOpenAddress: (url: string) => void;
 }>) {
   const { theme } = useUnistyles();
   const record = useDeploymentEnvironmentHealthRecord(props.controller, props.environmentId, props.demand);
   const detail = record.snapshot.value;
-  const preview = detail?.environment.purpose === 'preview';
-  const activeId = preview ? detail.runtimeTargetLink?.activeDeploymentId ?? null : null;
-  const serving = useReceiptRead(props.controller, preview ? props.environmentId : null, activeId, props.demand);
+  const activeId = detail?.runtimeTargetLink?.activeDeploymentId ?? null;
+  const shown = detail !== null && (activeId === null || activeId === props.deploymentId);
+  const serving = useReceiptRead(props.controller, shown ? props.environmentId : null, shown ? activeId : null, props.demand);
   const value = serving.snapshot.value;
   const active = value?.content ? value : null;
-  const needsDomains = deploymentLiveAddressDemand(active, preview);
+  const needsDomains = deploymentLiveAddressDemand(active, shown);
   const domains = useDeploymentEnvironmentDomains(needsDomains ? props.controller : null,
     needsDomains ? props.environmentId : null, props.demand);
-  if (!preview) return null;
+  if (!shown) return null;
   const address = active ? resolveDeploymentLiveAddress(active, domains.result.items, true) : null;
   const health = deploymentHealthFact(detail.healthAggregate);
   const toneColor = health.tone === 'danger' ? theme.colors.state.danger.textForeground

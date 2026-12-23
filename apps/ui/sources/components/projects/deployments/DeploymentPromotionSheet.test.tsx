@@ -48,26 +48,28 @@ const sourceDeploymentId = 'receipt-61';
 const confirm = 'project-deployments.promote.confirm';
 const destinationRow = 'project-deployments.promote.destination:production';
 
-async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; preview?: boolean }> = {}) {
+async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; preview?: boolean; buildPreview?: boolean }> = {}) {
   const serverId = await homes.addHome({
     name: 'Promotion', serverUrl: 'https://promotion-sheet.test', serverIdentityId: homeIdentity,
     accountId: 'account-owner', currentAccount: true,
   });
   const account = await captureLazyActionAccountContext(serverId);
   const scope = { ...account.accountLifetime.scope, projectSourceId };
-  const sourceId = options.preview ? 'preview-12' : 'staging';
-  const previewLink = options.preview ? createDeploymentTargetLinkHeaderV1({
-    environmentId: sourceId, activeDeploymentId: undefined,
+  const toProduction = options.preview || options.buildPreview;
+  const sourceId = options.preview ? 'preview-12' : options.buildPreview ? 'build-preview' : 'staging';
+  const sourceName = options.preview ? 'Preview 12' : options.buildPreview ? 'Build Preview' : 'Staging';
+  const sourceLink = toProduction ? createDeploymentTargetLinkHeaderV1({
+    environmentId: sourceId, activeDeploymentId: sourceDeploymentId,
   }) : null;
   const source = createDeploymentEnvironmentHeaderV1({
     serverId: homeIdentity, projectSourceId, id: sourceId, contentArtifactId: 'artifact-promotion-source',
-    runtimeTargetLinkId: previewLink?.id,
-    ...(previewLink ? { purpose: 'preview', previewTemplateEnvironmentId: 'production',
-      previewRepositoryId: projectSourceId, previewPullRequestId: 'pr:12', previewTargetLinkId: previewLink.id } : {}),
+    runtimeTargetLinkId: sourceLink?.id,
+    ...(options.preview && sourceLink ? { purpose: 'preview', previewTemplateEnvironmentId: 'production',
+      previewRepositoryId: projectSourceId, previewPullRequestId: 'pr:12', previewTargetLinkId: sourceLink.id } : {}),
   });
   const destination = createDeploymentEnvironmentHeaderV1({
     serverId: homeIdentity, projectSourceId, id: 'production', contentArtifactId: 'artifact-promotion-destination',
-    runtimeTargetLinkId: undefined, ...(options.preview ? { protection: 'production' } : {}),
+    runtimeTargetLinkId: undefined, ...(toProduction ? { protection: 'production' } : {}),
   });
   const sourceBindings = options.sourceHasToken ? [createDeploymentSecretVariableBindingV1({
     name: 'TOKEN', phase: 'runtime', resourceId: 'token', resourceRevision: 1,
@@ -75,7 +77,7 @@ async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; pre
   const fixture = createDeploymentEnvironmentV1();
   if (fixture.content.t !== 'plain') throw new Error('Expected a plaintext Environment fixture');
   for (const [environment, name, bindings] of [
-    [source, options.preview ? 'Preview 12' : 'Staging', sourceBindings],
+    [source, sourceName, sourceBindings],
     [destination, 'Production', []],
   ] as const) {
     await account.createArtifactDocument({
@@ -84,7 +86,7 @@ async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; pre
       body: JSON.stringify({ ...fixture.content.v, name, bindings }),
     });
     homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, {
-      body: { ok: true, environment, targetLinks: environment === source && previewLink ? [previewLink] : [] },
+      body: { ok: true, environment, targetLinks: environment === source && sourceLink ? [sourceLink] : [] },
     });
   }
   homes.answer(serverId, 'GET /v1/deployments/environments', {
@@ -101,8 +103,8 @@ async function renderPromotion(options: Readonly<{ sourceHasToken?: boolean; pre
   const open = (overrides: Partial<Parameters<typeof showDeploymentPromotionSheet>[0]> = {}) => act(async () => {
     showDeploymentPromotionSheet({
       controller, serverId, sourceEnvironmentId: source.id, sourceDeploymentId, target: { kind: 'ownServer' },
-      ...(options.preview ? { production: { source } } : {}),
-      name: options.preview ? 'Preview 12' : 'Staging', version: '7f3e2b1', promote: actions.promote, review, onOpenReceipt,
+      ...(toProduction ? { production: { source } } : {}),
+      name: sourceName, version: '7f3e2b1', promote: actions.promote, review, onOpenReceipt,
       ...overrides,
     });
   });
@@ -278,13 +280,23 @@ describe('Promote', () => {
     } finally { await mounted.dispose(); }
   });
 
-  it('promoting a build preview shows its address and health above the destinations (deploy auto-mode U9)', async () => {
-    const mounted = await renderPromotion({ preview: true });
+  it('shows the Build Session Environment address and health when reviewing its active receipt for Production', async () => {
+    const mounted = await renderPromotion({ buildPreview: true });
     const { screen, open } = mounted;
     try {
       await open();
       await waitForRow(screen, 'project-deployments.review.preview.health');
       expect(screen.findByTestId('project-deployments.review.preview.address')).not.toBeNull();
+    } finally { await mounted.dispose(); }
+  });
+
+  it('keeps the ordinary Environment promotion focused on destination selection', async () => {
+    const mounted = await renderPromotion();
+    const { screen, open } = mounted;
+    try {
+      await open();
+      await waitForRow(screen, destinationRow);
+      expect(screen.findByTestId('project-deployments.review.preview')).toBeNull();
     } finally { await mounted.dispose(); }
   });
 });
