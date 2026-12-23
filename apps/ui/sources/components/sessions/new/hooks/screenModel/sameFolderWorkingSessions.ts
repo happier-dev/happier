@@ -14,10 +14,12 @@ type SameFolderWorkingTarget = Readonly<{
 function isWorkingSessionInSameFolder(session: Session | undefined, input: SameFolderWorkingTarget): boolean {
     if (!session) return false;
     if (input.serverId && session.serverId && session.serverId !== input.serverId) return false;
-    if (getSessionStatus(session).bucket !== 'working') return false;
     const folder = readSessionFolder(session, true);
+    // The folder comes first: a Session's status reads its messages, so asking it for every Session made this
+    // check run again for each streamed token anywhere.
     return folder?.machineId === input.machineId
-        && pathsAreSameWorktree(folder.path, input.path, input.machineHomeDir, input.machinePlatform);
+        && pathsAreSameWorktree(folder.path, input.path, input.machineHomeDir, input.machinePlatform)
+        && getSessionStatus(session).bucket === 'working';
 }
 
 /** The Session status and path owners decide whether the selected local checkout is busy. */
