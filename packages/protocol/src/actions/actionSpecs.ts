@@ -2093,15 +2093,39 @@ function projectPublicActionOutputSchemas(
   })));
 }
 
-/** Runtime result projection for signed interactive root execution. */
-export const SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(
-  SIGNED_ROOT_ACTION_SPECS,
-  'signed-root',
-));
+function readActionInputSchemaFromSpec(spec: ActionSpecWithoutApproval): unknown {
+  const surfaceBindings = 'surfaceBindings' in spec ? spec.surfaceBindings : undefined;
+  const apiBinding = surfaceBindings && 'api' in surfaceBindings ? surfaceBindings.api : undefined;
+  return apiBinding?.inputSchema ?? spec.inputSchema;
+}
 
-export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionInputSchemaById> = lazyActionSpecRecord(() => projectPublicActionInputSchemas(
-  PUBLIC_ACTION_SPECS,
-));
+function readActionOutputSchemaFromSpec(spec: ActionSpecWithoutApproval): unknown {
+  const surfaceBindings = 'surfaceBindings' in spec ? spec.surfaceBindings : undefined;
+  const apiBinding = surfaceBindings && 'api' in surfaceBindings ? surfaceBindings.api : undefined;
+  const apiOutputSchema = apiBinding && 'outputSchema' in apiBinding ? apiBinding.outputSchema : undefined;
+  return apiOutputSchema ?? spec.outputSchema;
+}
+
+/** Runtime result projection for signed interactive root execution. */
+export const SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS = lazyActionSpecRecord(
+  () => projectPublicActionOutputSchemas(SIGNED_ROOT_ACTION_SPECS, 'signed-root'),
+  (actionId) => {
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec && isSignedRootActionSpec(spec)
+      ? { found: true, value: readActionOutputSchemaFromSpec(spec) }
+      : { found: false };
+  },
+);
+
+export const PUBLIC_ACTION_INPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionInputSchemaById> = lazyActionSpecRecord(
+  () => projectPublicActionInputSchemas(PUBLIC_ACTION_SPECS),
+  (actionId) => {
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec && isSignedRootActionSpec(spec) && spec.surfaces.api === true
+      ? { found: true, value: readActionInputSchemaFromSpec(spec) }
+      : { found: false };
+  },
+);
 
 type ExternalRequesterContentDemandInput = Readonly<{
   actionId: string;
@@ -2131,10 +2155,15 @@ export function doesExternalActionConsumeRequesterAccountContentV1(request: Exte
   return readExternalActionRequesterAccountContentDemandV1(request) === true;
 }
 
-export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = lazyActionSpecRecord(() => projectPublicActionOutputSchemas(
-  PUBLIC_ACTION_SPECS,
-  'public',
-));
+export const PUBLIC_ACTION_OUTPUT_SCHEMAS: ActionSchemaCarriersById<PublicActionOutputSchemaById> = lazyActionSpecRecord(
+  () => projectPublicActionOutputSchemas(PUBLIC_ACTION_SPECS, 'public'),
+  (actionId) => {
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec && isSignedRootActionSpec(spec) && spec.surfaces.api === true
+      ? { found: true, value: readActionOutputSchemaFromSpec(spec) }
+      : { found: false };
+  },
+);
 
 function readActionSpec(id: ActionId): ActionSpec | undefined {
   const cached = readCachedActionSpec(id);
