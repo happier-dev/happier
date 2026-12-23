@@ -160,7 +160,7 @@ it.each([
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
   const contentRoot = nacl.randomBytes(32);
   const sessionDataKey = nacl.randomBytes(32);
-  const birth: RestrictedSessionBirthV1 = { sessionDataKey: encodeBase64(sessionDataKey),
+  const birth: RestrictedSessionBirthV1 = { sessionId: 'member-session', sessionDataKey: encodeBase64(sessionDataKey),
     dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot,
       dataKey: sessionDataKey, randomBytes: nacl.randomBytes })),
     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,

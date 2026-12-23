@@ -270,7 +270,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       const key = await createResourceDataKey({ credentials: { encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } }, mode: 'e2ee', suite: 'self', purpose: 'session' });
       if (key.mode !== 'e2ee') throw new Error('Expected Session key');
       const dataKey = key.dataKey;
-      const birth = { sessionDataKey: encodeBase64(dataKey),
+      const birth = { sessionId: 'session', sessionDataKey: encodeBase64(dataKey),
         dataEncryptionKey: key.dataEncryptionKey,
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot },
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),

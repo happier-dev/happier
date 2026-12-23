@@ -1,4 +1,6 @@
 import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { SessionIdSchema } from '../idsV1.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
@@ -1682,6 +1684,8 @@ const SessionOwnerHandoffV1Schema = lazyZodSchema(() => z.strictObject({
 function createSessionOwnerMetadataV1Schema() {
   return z.strictObject({
     v: z.literal(SESSION_OWNER_METADATA_VERSION_V1),
+    // Only a writer that knows which Session it is creating can make this binding.
+    sessionId: z.optional(asProtocolZod<string, string>(SessionIdSchema)),
     workspace: z.optional(SessionOwnerWorkspaceV1Schema),
     nativeSession: z.optional(SessionOwnerNativeSessionV1Schema),
     runtime: z.optional(SessionOwnerRuntimeV1Schema),

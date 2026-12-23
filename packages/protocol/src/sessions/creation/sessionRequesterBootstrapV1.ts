@@ -1,3 +1,4 @@
+import { SessionIdSchema } from '../idsV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import type { ExternalActionEncryptionMaterialV2, ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../../providers/providerActionIdsV1.js';
@@ -473,6 +474,7 @@ const ExternalActionInvocationTransportKeyV1Schema = lazyZodSchema(() => {
   ]);
 });
 const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod<string, string>(SessionIdSchema),
   ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.check(z.refine(value => value.t === 'encrypted')),
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   sessionDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),

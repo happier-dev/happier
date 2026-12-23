@@ -68,6 +68,7 @@ import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1 } 
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -1048,10 +1049,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', contentRoot, dataKey, randomBytes: getRandomBytes }) });
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;
+                    const sessionId = randomUUID();
                     restrictedSessionBirth = {
-                        sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
+                        sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
                         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: ownerMaterial, writePolicy,
-                            ownerMetadata: projection.ownerMetadata, randomBytes: getRandomBytes }),
+                            ownerMetadata: { ...projection.ownerMetadata, sessionId }, randomBytes: getRandomBytes }),
                     };
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;

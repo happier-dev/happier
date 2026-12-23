@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
@@ -225,6 +226,8 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
 
   const initialAccessFields = buildSessionInitialAccessCreateFields(params, serverFeaturesSnapshot);
   const creationMetadata = addSessionInitialAccessShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
+  const preparedFinalSessionId = params.preparedFinalSessionId
+    ?? (desiredSessionEncryptionMode === 'e2ee' ? randomUUID() : undefined);
   const birthServerId = configuration.activeServerId;
   const { format, credentials } = await resolveSessionBirthEncryption({
     credentials: params.credentials, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
@@ -257,6 +260,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
             writePolicy: accountWritePolicy,
             metadata: creationMetadata,
             agentState: params.agentState,
+            ...(preparedFinalSessionId ? { preparedFinalSessionId } : {}),
             storedContentMode: 'e2ee',
             encryptionKey: sessionEncryptionContext.encryptionKey,
             encryptionVariant: sessionEncryptionContext.encryptionVariant,
@@ -297,7 +301,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
       ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),
     ...materializedInitialAccessFields,
     ...(params.initialTriggers !== undefined ? { initialTriggers: params.initialTriggers } : {}),
-    ...(params.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: params.preparedFinalSessionId } : {}),
+    ...(preparedFinalSessionId !== undefined ? { preparedFinalSessionId } : {}),
     ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
   };
   const response = await postSessionCreationRequest<unknown>({

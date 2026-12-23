@@ -560,7 +560,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
             material: input.accountOwnerContent.material,
             writePolicy: input.accountOwnerContent.writePolicy,
-            ownerMetadata: owner.ownerMetadata,
+            ownerMetadata: { ...owner.ownerMetadata, sessionId: binding.sessionId },
             randomBytes: getRandomBytes,
         });
         await input.encryption.initializeMachines(new Map([[binding.machineId, input.custody.machineContentKey]]));

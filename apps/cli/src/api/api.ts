@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { fetchAccountProfile } from './accountProfile';
@@ -718,6 +719,8 @@ export class ApiClient {
     } = encryptionModeResolution;
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
     const creationMetadata = addSessionInitialAccessShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
+    const preparedFinalSessionId = opts.preparedFinalSessionId
+      ?? (desiredSessionEncryptionMode === 'e2ee' ? randomUUID() : undefined);
     const requesterEncryption = this.credential.encryption;
     // The requester runtime supplies this Machine only after own-Account custody is admitted.
     const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined
@@ -840,6 +843,7 @@ export class ApiClient {
                 writePolicy: accountWritePolicy,
                 metadata: creationMetadata,
                 agentState: opts.state,
+                preparedFinalSessionId,
                 storedContentMode: 'e2ee',
                 encryptionKey: encryptionContext.encryptionKey,
                 encryptionVariant: encryptionContext.encryptionVariant,
@@ -862,7 +866,7 @@ export class ApiClient {
             ...(opts.manager !== undefined ? { manager: opts.manager } : {}),
             ...materializedInitialAccessCreateFields,
             ...(opts.initialTriggers !== undefined ? { initialTriggers: opts.initialTriggers } : {}),
-            ...(opts.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: opts.preparedFinalSessionId } : {}),
+            ...(preparedFinalSessionId !== undefined ? { preparedFinalSessionId } : {}),
             ...metadataEnvelopeFields,
             dataEncryptionKey: submittedDataEncryptionKey,
             ...(ownerRecipientFingerprint !== undefined

@@ -134,6 +134,11 @@ proved ([encryption](encryption.md#embed-key-handoff-development)). An in-scope 
 awaiting its key returns `session_key_pending`: the owner has to open Happier.
 Carry the code through the host credential handler.
 
+For a Machine target, Happier uses the Machine ID only when the sealed owner
+record names the Session being delivered. A Session without that binding can
+still be selected by its Session ID. Switching through plaintext drops the
+binding and keeps the rest of the owner record.
+
 An Embed key made before these proofs, or before the owner replaced their recovery key,
 still opens supported retained Sessions but receives no current Session keys, however
 long it waits. The Embed's settings page asks for a new key. Changing an Embed's targets

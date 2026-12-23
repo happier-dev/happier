@@ -719,7 +719,12 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
       createdOwnerMetadata.ownerMetadata,
       previousProjectedOwnerMetadata.ownerMetadata,
     );
-    if (ownerMetadataChanged) ownerMetadata = createdOwnerMetadata.ownerMetadata;
+    if (ownerMetadataChanged) {
+      const { sessionId } = ownerMetadata;
+      ownerMetadata = sessionId
+        ? { ...createdOwnerMetadata.ownerMetadata, sessionId }
+        : createdOwnerMetadata.ownerMetadata;
+    }
   }
   const sharedMetadata = projectSessionSharedMetadataV1({
     metadata: updatedMetadata,

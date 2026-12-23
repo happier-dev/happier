@@ -117,33 +117,62 @@ it('reads the due list once on a start with nothing to catch up on, and again af
 });
 
 it('delivers on return only to proved Embeds and named people, once per due grant', async () => {
-    const { Encryption } = await import('./encryption/encryption');
+    const [{ Encryption }, { createSessionCreateOrLoad }] = await Promise.all([
+        import('./encryption/encryption'), import('./domains/session/hostedSystemSession'),
+    ]);
     const serverIdentityId = 'srv_embed_due_fixture';
     const secret = new Uint8Array(32).fill(81);
     const contentRoot = deriveAccountContentRootV2(secret);
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
     const writer = await Encryption.create(secret);
-    const createSession = async (sessionId: string, fill: number, machineId: string | null, statement?: ShareStatementV1) => {
+    const createSession = async (sessionId: string, fill: number, machineId: string | null,
+        statement?: ShareStatementV1, includeOwnerMetadata = true) => {
         const dataKey = new Uint8Array(32).fill(fill);
         await writer.initializeSessions(new Map([[sessionId, dataKey]]));
         const detail = V2SessionByIdResponseSchema.parse({ session: {
             ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }),
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
             metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
-            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            ...(includeOwnerMetadata ? { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 ownerMetadata: { v: 1, ...(machineId ? { workspace: { machineId } } : {}) },
                 material: { type: 'legacy', secret }, randomBytes,
-            }),
+            }) } : {}),
             dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })),
         } });
         return { dataKey, detail };
     };
+    const created = await createSessionCreateOrLoad({
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
+        accountMode: 'e2ee', encryption: writer, ownDevicesOnly: true,
+        accountOwnerContent: { material: { type: 'legacy', secret },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) },
+        tag: 'laptop-session', metadata: { machineId: 'laptop' }, randomBytes,
+        assertCurrent() {},
+        async request(_path, init) {
+            const body = JSON.parse(String(init.body)) as {
+                preparedFinalSessionId?: string; sharedMetadata: { ciphertext: string };
+                ownerMetadata: unknown; dataEncryptionKey: string;
+            };
+            const id = body.preparedFinalSessionId ?? 'on-chosen-machine';
+            return Response.json({ created: true, session: {
+                ...createPlainSessionCurrentProjectionRecordFixture({ id }),
+                encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
+                metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+                dataEncryptionKey: body.dataEncryptionKey,
+            } });
+        },
+    });
+    const machineSessionId = created.session.id;
+    const machineDataKey = await writer.decryptEncryptionKey(created.session.dataEncryptionKey!, { dataKeyPurpose: 'session' });
+    expect(machineDataKey).not.toBeNull();
     const person = await createReadyPerson(serverIdentityId, 'person');
     const sharedWithPerson = { v: 1, teamIds: [], accountIds: ['person'] } satisfies ShareStatementV1;
     const sessions = new Map([
         ['chosen', await createSession('chosen', 11, null)],
-        ['on-chosen-machine', await createSession('on-chosen-machine', 12, 'laptop')],
+        [machineSessionId, { dataKey: machineDataKey, detail: { session: created.session } }],
+        ['legacy-machine', await createSession('legacy-machine', 12, 'laptop')],
+        ['child-no-owner', await createSession('child-no-owner', 16, 'laptop', undefined, false)],
         ['private', await createSession('private', 13, 'desktop')],
         ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', sharedWithPerson)],
         ['withdrawn', await createSession('withdrawn', 15, 'desktop', removeAccountFromShareStatementV1(sharedWithPerson, 'person') ?? undefined)],
@@ -165,7 +194,9 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     const page = {
         items: [
             due('chosen', owned),
-            due('on-chosen-machine', owned),
+            due(machineSessionId, owned),
+            due('legacy-machine', owned),
+            due('child-no-owner', owned),
             due('private', owned),
             // A key the binding doesn't cover, under the owner's Embed ID and under another one.
             due('chosen', { ...owned, recipientPublicKey: unproven.recipientPublicKey }),
@@ -211,7 +242,7 @@ it('delivers on return only to proved Embeds and named people, once per due gran
     await syncRuntime.resumeSync('socket-reconnect');
     await waitForHomeGovernance(() => expect(deliveries.length).toBeGreaterThanOrEqual(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', 'on-chosen-machine', 'shared-with-person']);
+    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', machineSessionId, 'shared-with-person'].sort());
     const kem = await loadXWingDraft11();
     for (const { sessionId, body } of deliveries) {
         const delivery = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(body);

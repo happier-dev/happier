@@ -665,9 +665,11 @@ async function buildSessionDirective(params: Readonly<{
                 `Session owner metadata is unavailable (${row.id})`,
             );
         }
+        // Crossing plaintext loses the Session birth proof, even when the owner record is retained.
+        const { sessionId: _birthProof, ...ownerMetadataForConversion } = ownerRead.ownerMetadata;
         const ownerMetadata = params.toMode === 'plain'
             ? createPlainSessionOwnerMetadataEnvelopeV1(
-                ownerRead.ownerMetadata,
+                ownerMetadataForConversion,
             )
             : (() => {
                 if (!targetMaterial) {
@@ -678,7 +680,7 @@ async function buildSessionDirective(params: Readonly<{
                 return sealSessionOwnerMetadataEnvelopeV1({
                     material: targetMaterial,
                     writePolicy: params.targetWritePolicy,
-                    ownerMetadata: ownerRead.ownerMetadata,
+                    ownerMetadata: ownerMetadataForConversion,
                     randomBytes: getRandomBytes,
                 });
             })();
@@ -702,7 +704,7 @@ async function buildSessionDirective(params: Readonly<{
                 )
                     !== encodeSessionOwnerMetadataEnvelopeV1(
                         createPlainSessionOwnerMetadataEnvelopeV1(
-                            ownerRead.ownerMetadata,
+                            ownerMetadataForConversion,
                         ),
                     )
             ) {
@@ -718,7 +720,7 @@ async function buildSessionDirective(params: Readonly<{
             metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
         }) : null;
         const ownerDisplay = currentDisplay?.ok ? sealSessionOwnerDisplayEnvelopeV1({
-            accountMode: params.toMode, display: projectSessionOwnerDisplayV1(ownerRead.ownerMetadata),
+            accountMode: params.toMode, display: projectSessionOwnerDisplayV1(ownerMetadataForConversion),
             material: targetMaterial, writePolicy: params.targetWritePolicy, randomBytes: getRandomBytes,
         }) : null;
         if (ownerDisplay && !ownerDisplay.ok) {

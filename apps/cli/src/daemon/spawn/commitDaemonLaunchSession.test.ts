@@ -409,12 +409,12 @@ describe('commitDaemonLaunchSession', () => {
           encryptedBirth = {
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
               material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-              ownerMetadata: { v: 1, workspace: { path: '/requester-only', host: 'requester' } }, randomBytes,
+              ownerMetadata: { v: 1, sessionId, workspace: { path: '/requester-only', host: 'requester' } }, randomBytes,
             }),
             dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32),
               purpose: 'session', dataKey, randomBytes })),
           };
-          const birth = { ...encryptedBirth, sessionDataKey: encodeBase64(dataKey) };
+          const birth = { ...encryptedBirth, sessionId, sessionDataKey: encodeBase64(dataKey) };
           const { requesterAccountContext } = sealManagedControllerActionCodecV1({
             authorization: admittedStart,
             material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
@@ -435,7 +435,8 @@ describe('commitDaemonLaunchSession', () => {
           const path = new URL(String(url)).pathname;
           if (path === '/v1/sessions') {
             order.push('birth');
-            expect(body).toMatchObject({ encryptionMode: mode, metadataLayoutVersion: 1, ...(encryptedBirth ?? {}) });
+            expect(body).toMatchObject({ encryptionMode: mode, metadataLayoutVersion: 1,
+              ...(encryptedBirth ? { ...encryptedBirth, preparedFinalSessionId: sessionId } : {}) });
             if (fixture === 'pending content root') {
               return { status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
             }

@@ -1110,7 +1110,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                     agentStateVersion: 8,
                     ownerMetadata: {
                         t: 'plain',
-                        v: { v: 1 },
+                        v: { v: 1, sessionId: 'session-active', workspace: { machineId: 'machine-1' } },
                     },
                 }],
                 ...emptyTransitionInventories,
@@ -1154,7 +1154,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 expectedAgentStateVersion: 8,
                 expectedOwnerMetadata: {
                     t: 'plain',
-                    v: { v: 1 },
+                    v: { v: 1, sessionId: 'session-active', workspace: { machineId: 'machine-1' } },
                 },
                 ownerMetadata: { t: 'encrypted' },
             }],
@@ -1169,7 +1169,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
                 type: 'legacy',
                 secret: new Uint8Array(32).fill(7),
             },
-        })).toEqual({ ok: true, ownerMetadata: { v: 1 } });
+        })).toEqual({ ok: true, ownerMetadata: { v: 1, workspace: { machineId: 'machine-1' } } });
         expect(result.machines.action === 'migrate'
             && result.machines.items[0]?.dataEncryptionKey)
             .not.toBe(MACHINE_PLAIN_DATA_KEY_MARKER);

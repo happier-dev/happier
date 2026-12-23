@@ -1058,11 +1058,11 @@ describe('requester bootstrap installation confidentiality', () => {
       restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
     } });
     const input = { authorization: signedStart('start'), material, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
-      restrictedSessionBirth: { sessionDataKey: encodeBase64(sessionDataKey),
+      restrictedSessionBirth: { sessionId: 'session', sessionDataKey: encodeBase64(sessionDataKey),
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot,
           dataKey: sessionDataKey, randomBytes: tweetnacl.randomBytes })),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: tweetnacl.randomBytes,
-          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1 } }) } };
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1, sessionId: 'session' } }) } };
     expect(() => bootstrap.sealManagedControllerActionCodecV1(input)).toThrow('installation_xwing_recipient_required');
 
     const sealed = bootstrap.sealManagedControllerActionCodecV1({ ...input, installationXWing: { publicKey: recipient.publicKey, kem } });

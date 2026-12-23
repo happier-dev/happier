@@ -18,6 +18,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { encodeBase64 } from '@/encryption/base64';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
+import { randomUUID } from '@/platform/randomUUID';
 import type { Encryptor } from '@/sync/encryption/encryptor';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createSessionDisplayCrypto, resolveSessionOwnerContentForWrite, type SessionOwnerWriteContent } from '@/sync/encryption/sessionDisplayCrypto';
@@ -98,6 +99,7 @@ export type HostedSystemSessionEnsureResult = Readonly<{
 
 type HostedSystemSessionCreateBody = Readonly<{
     tag: string;
+    preparedFinalSessionId?: string;
     recordAssociationKey?: SessionSpawnNewInputV2['recordAssociationKey'];
     organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'];
     initialAccess?: SessionInitialAccessMaterializedV1;
@@ -242,9 +244,11 @@ async function buildCreateBody(
         throw new Error('Hosted system session metadata encryption failed');
     }
 
+    const preparedFinalSessionId = randomUUID();
     return {
         ...await buildAccess(resourceKey.dataKey),
         tag: input.tag,
+        preparedFinalSessionId,
         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
         sharedMetadata: {
             ciphertext: encodeBase64(encryptedSharedMetadata, 'base64'),
@@ -252,7 +256,7 @@ async function buildCreateBody(
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
             material,
             writePolicy,
-            ownerMetadata: ownerMetadata.ownerMetadata,
+            ownerMetadata: { ...ownerMetadata.ownerMetadata, sessionId: preparedFinalSessionId },
             randomBytes: input.randomBytes,
         }),
         displayProjectionV1: await buildDisplayProjection(encryptor),

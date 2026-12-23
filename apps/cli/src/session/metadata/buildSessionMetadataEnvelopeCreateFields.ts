@@ -31,6 +31,7 @@ type SessionMetadataEnvelopeBuildBaseParams = Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
   metadata: unknown;
+  preparedFinalSessionId?: string;
   agentState: unknown | null;
   writePolicy: AdmittedAccountWritePolicy;
 }>;
@@ -85,9 +86,10 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
       ownerMetadata.unsupportedFields,
     );
   }
+  const sealedOwnerMetadata = params.storedContentMode === 'e2ee' && params.preparedFinalSessionId
+    ? { ...ownerMetadata.ownerMetadata, sessionId: params.preparedFinalSessionId }
+    : ownerMetadata.ownerMetadata;
   // Both full documents and display leaves describe this exact create tuple.
-  // Projection precedes crypto; the existing Session key is already available
-  // even though the Home has not assigned the final Session identity yet.
   let displayProjectionV1: SessionDisplayProjectionV1 | null = null;
   try {
     const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: ownerMetadata.ownerMetadata });
@@ -145,12 +147,12 @@ function buildSessionMetadataEnvelopeFieldsWithMaterial(
       : sealSessionOwnerMetadataEnvelopeV1({
           material,
           writePolicy: params.writePolicy,
-          ownerMetadata: ownerMetadata.ownerMetadata,
+          ownerMetadata: sealedOwnerMetadata,
           randomBytes: (length) => nodeRandomBytes(length),
         }),
     agentState: agentStateCiphertext,
     displayProjectionV1,
-    ownerMetadataValue: ownerMetadata.ownerMetadata,
+    ownerMetadataValue: sealedOwnerMetadata,
   };
 }
 

@@ -2174,15 +2174,17 @@ async function prepareOriginalAccountAction(
           return fail('requester_account_material_unavailable');
         }
         const key = await resolveSessionEncryptionContext(input.credentials, { suite: 'self' });
+        const sessionId = randomUUID();
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+          preparedFinalSessionId: sessionId,
           metadata: buildScopedSessionBirthMetadata(root.machineId, sessionInput.data), agentState: null,
           writePolicy: account.admittedWritePolicy,
           encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
         });
         if (ownerMetadata.t !== 'encrypted' || !key.dataEncryptionKey) return fail('requester_account_material_unavailable');
         restrictedSessionDataKey = key.encryptionKey;
-        restrictedSessionBirth = { ownerMetadata, dataEncryptionKey: encodeBase64(key.dataEncryptionKey),
+        restrictedSessionBirth = { sessionId, ownerMetadata, dataEncryptionKey: encodeBase64(key.dataEncryptionKey),
           sessionDataKey: encodeBase64(key.encryptionKey) };
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');

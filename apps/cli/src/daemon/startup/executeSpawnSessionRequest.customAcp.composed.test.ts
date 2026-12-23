@@ -5265,7 +5265,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
     if (!paired) throw new Error('Expected the installation binding');
     const dataKey = new Uint8Array(randomBytes(32));
-    const birth = { sessionDataKey: encodeBase64(dataKey),
+    const birth = { sessionId, sessionDataKey: encodeBase64(dataKey),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 }, randomBytes }),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })) };

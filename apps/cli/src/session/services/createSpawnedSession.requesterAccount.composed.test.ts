@@ -321,7 +321,7 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
     let birth: Parameters<typeof retainRestrictedSessionBirthCarrier>[1]['birth'] | undefined;
     let machineEnvelope: string | null = null;
     if (mode === 'e2ee') {
-      birth = { sessionDataKey: encodeBase64(dataKey),
+      birth = { sessionId: 'guest-session', sessionDataKey: encodeBase64(dataKey),
         dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', contentRoot: randomBytes(32), purpose: 'session', dataKey, randomBytes })),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
           writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),

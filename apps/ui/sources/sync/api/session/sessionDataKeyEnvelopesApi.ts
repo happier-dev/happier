@@ -99,6 +99,7 @@ async function runWithEnvelopeCollectionAuthority<TResult>(
 
 /** From the owner metadata only this Account can seal, never from the Home's own row. */
 function readOwnSessionMachineId(
+    sessionId: string,
     envelope: SessionOwnerMetadataEnvelopeV1 | null | undefined,
     credentials: AuthCredentials | null | undefined,
     contentRoot: Uint8Array | undefined,
@@ -109,7 +110,8 @@ function readOwnSessionMachineId(
             ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
             : contentRoot ? { type: 'contentRoot' as const, contentRoot } : null;
         const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope, material });
-        return opened.ok ? opened.ownerMetadata.workspace?.machineId ?? null : null;
+        return opened.ok && opened.ownerMetadata.sessionId === sessionId
+            ? opened.ownerMetadata.workspace?.machineId ?? null : null;
     } catch {
         return null;
     }
@@ -189,7 +191,7 @@ export function deliverDueSessionDataKeyEnvelopes(
                         const { dataKey: sessionDataKey, sharedMetadata } = opened;
                         const { ownerMetadata } = detail.body.session;
                         if (!isChosenByOwner(item, provenEmbeds, { shareStatement: sharedMetadata.teamShareStatementV1,
-                            readMachineId: () => readOwnSessionMachineId(ownerMetadata, credentials, contentRoot) })) return null;
+                            readMachineId: () => readOwnSessionMachineId(sessionId, ownerMetadata, credentials, contentRoot) })) return null;
                         switch (recipient.kind) {
                             case 'account': {
                                 const sealed = await sealCurrentSessionAccountRecipientV1({

@@ -61,7 +61,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
       fields = { metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
         sharedMetadata: { ciphertext: encodeBase64(encrypt(sessionKey, 'dataKey', sharedMetadata)) },
         agentState: encodeBase64(encrypt(sessionKey, 'dataKey', agentState)),
-        ownerMetadata: birth.ownerMetadata, dataEncryptionKey: birth.dataEncryptionKey };
+        preparedFinalSessionId: birth.sessionId, ownerMetadata: birth.ownerMetadata, dataEncryptionKey: birth.dataEncryptionKey };
     } finally { sessionKey.fill(0); }
   } else {
     return null;
