@@ -40,6 +40,7 @@ import {
 } from '../projection/registry/ui/generatedUiArtifactOwners';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
+import { buildPluginProjectionV2 } from '@/plugins/projection/registry/projection/v2';
 import { joinInstalledCatalogRuntimeIntrospection } from '@/plugins/projection/introspection/catalogSnapshot';
 import { evaluateManifestPluginDevelopmentCandidate } from '@/plugins/authoring/sourceModule';
 import { compactActionSchemas } from '../../../scripts/build-owned/bundledPlugins/actionSchemas';
@@ -491,6 +492,11 @@ describe('Collection candidate preparation runtime owner', () => {
                     })]),
                 },
             });
+            // The App's plugin page reads this projection, not the CLI catalog.
+            expect(buildPluginProjectionV2({ registry: runtime.contributes, generation: 1, installedPackages: entries,
+                pluginDiagnosticsByPluginId: runtime.pluginDiagnosticsByPluginId }).diagnostics)
+                .toEqual(expect.arrayContaining([expect.objectContaining({ plugin: expect.objectContaining({ id: pluginId }),
+                    data: expect.objectContaining({ code: 'database_transaction_timeout' }) })]));
             await runtime.dispose();
             acceptsPromotion = true;
             runtime = await openActionRuntime();

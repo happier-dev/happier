@@ -903,7 +903,9 @@ describe('Account Data Collection candidate preparation', () => {
                             status: 'updated', results: [{ rowId: 'task-secret', revision: 3, deleted: false }], changeCursor: 2,
                         } } : { status: 409, data: { error: 'collection_writer_contract_unavailable' } };
                     }
-                    return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                    return { status: 200, data: { row: JSON.parse(encoded).rowId === 'task-old-layout'
+                        ? { rowId: 'task-old-layout', revision: 1, content: { t: 'plain', v: {} },
+                            projection: { id: 'task-old-layout', title: 'old title' } } : null, absenceEpoch: 0 } };
                 } },
             });
             const definition = { ...targetContribution, migrations: [{ ...targetContribution.migrations[0]!,
@@ -931,9 +933,14 @@ describe('Account Data Collection candidate preparation', () => {
                 } : {}),
             });
 
+            // The stalled layout change explains a row the new version can't read.
+            const stalled = host.readWriterClaimDiagnostics([pluginId], () => true)[pluginId]![0]!;
+            const cause = { code: refusal.data.error, message: stalled.message };
+            await expect(collection.get('task-old-layout')).rejects.toMatchObject(cause);
+
             const save = () => collection.put({ id: 'task-secret', title: 'Updated', status: 'open' }, { expectedRevision: 2 });
             await expect(save()).rejects.toMatchObject({
-                code: refusal.data.error,
+                ...cause,
                 ...('dimension' in refusal.data ? {
                     details: expect.objectContaining({ dimension: refusal.data.dimension, effectiveMaximum: refusal.data.effectiveMaximum }),
                 } : {}),

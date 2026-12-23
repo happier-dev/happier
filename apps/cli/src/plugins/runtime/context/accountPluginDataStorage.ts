@@ -444,6 +444,15 @@ function collectionContractMatchesRef(
         && contract.contractDigest === ref.contractDigest;
 }
 
+/** What a person reads when a plugin version can't take over its stored data, on its page and on a refused operation. */
+function writerClaimLayoutRefusalMessage(refusal: Readonly<{ error: 'database_transaction_timeout' }>
+    | Readonly<{ error: 'collection_quota_incompatible'; dimension: string; effectiveMaximum: number }>): string {
+    if (refusal.error === 'database_transaction_timeout') return 'The plugin data update timed out. Try saving again.';
+    const limit = `${refusal.effectiveMaximum} ${refusal.dimension.endsWith('Rows') ? 'items' : 'bytes'}`;
+    return `This plugin version can't take over your saved data: it goes over a limit of ${limit}. Nothing was deleted. `
+        + 'Go back to the earlier plugin version, or delete data you no longer need and save again.';
+}
+
 function parseCandidatePreparationError(value: unknown): PluginError | null {
     const parsed = PluginCollectionCandidatePreparationErrorV1Schema.safeParse(value);
     if (!parsed.success) return null;
@@ -455,7 +464,9 @@ function parseCandidatePreparationError(value: unknown): PluginError | null {
         : undefined;
     return dataError(
         parsed.data.error,
-        `Account Collection candidate preparation was rejected: ${parsed.data.error}`,
+        parsed.data.error === 'collection_quota_incompatible' || parsed.data.error === 'database_transaction_timeout'
+            ? writerClaimLayoutRefusalMessage(parsed.data)
+            : `Account Collection candidate preparation was rejected: ${parsed.data.error}`,
         false,
         details,
     );
@@ -1445,13 +1456,22 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             if (refusal?.code === 'plugin_collection_contract_conflict') throw refusal;
             return refusal;
         };
-        const captureWriterClaimBeforeDelete = () => {
+        const currentWriterClaim = () => {
             const scopeKey = accountScopeKey();
-            const key = scopeKey === null ? null : writerClaimKey(accountBaseUrl(), scopeKey, lifecycle.pluginId);
-            const claim = key === null ? undefined : writerClaimsByScope.get(key);
+            const claim = scopeKey === null ? undefined
+                : writerClaimsByScope.get(writerClaimKey(accountBaseUrl(), scopeKey, lifecycle.pluginId));
+            return claim?.accountLifetimeToken === lifecycle.accountLifetimeToken
+                && claim.occurrenceId === lifecycle.occurrenceId ? claim : undefined;
+        };
+        /** While the stored rows keep their old layout, a row this version can't read has this cause. */
+        const readLayoutRefusal = (): PluginError | null => {
+            const result = currentWriterClaim()?.result;
+            return isPluginError(result) && isWriterClaimLayoutRefusal(result.code) ? result : null;
+        };
+        const captureWriterClaimBeforeDelete = () => {
+            const claim = currentWriterClaim();
             return () => {
-                if (!claim || key === null || writerClaimsByScope.get(key) !== claim || claim.accountLifetimeToken !== lifecycle.accountLifetimeToken
-                    || claim.occurrenceId !== lifecycle.occurrenceId || !isPluginError(claim.result)
+                if (!claim || currentWriterClaim() !== claim || !isPluginError(claim.result)
                     || claim.result.code !== 'collection_quota_incompatible') return;
                 // The committed delete changed the quota input of this exact claim.
                 // Keep the reason settled until the next real save consumes it.
@@ -1511,6 +1531,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             readStoredCollectionHistory,
             ensureWriterClaim,
             captureWriterClaimBeforeDelete,
+            readLayoutRefusal,
             prepareCollectionWriterClaim,
             post,
             request,
@@ -1559,9 +1580,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 diagnostics[pluginId] = [{
                     code,
                     stage: 'recovery',
-                    message: code === 'database_transaction_timeout'
-                        ? 'The plugin data update timed out. Try saving again.'
-                        : 'The plugin data update exceeds the Account collection quota. Delete data you no longer need, then try saving again.',
+                    message: claim.result.message,
                     ...(quota.success ? { details: { dimension: quota.data.dimension, effectiveMaximum: quota.data.effectiveMaximum } } : {}),
                 }];
             }
@@ -2288,6 +2307,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 readStoredCollectionHistory,
                 ensureWriterClaim,
                 captureWriterClaimBeforeDelete,
+                readLayoutRefusal,
                 post,
                 request,
             } = createBoundRequestContext(lifecycle, binding.requester);
@@ -2999,6 +3019,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     try {
                         decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
                             resourceDataKey: opened?.dataKey ?? undefined });
+                    } catch (error) {
+                        throw isPluginError(error) && error.code === COLLECTION_PROTOCOL_INVALID_CODE
+                            ? readLayoutRefusal() ?? error : error;
                     } finally {
                         if (opened?.mode === 'e2ee' && opened.historical) opened.dataKey.fill(0);
                     }

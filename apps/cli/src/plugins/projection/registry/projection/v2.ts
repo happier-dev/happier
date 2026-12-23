@@ -20,7 +20,7 @@ import { PluginSettingsProjectionError } from '@happier-dev/protocol/daemon/cont
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 
 import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
-import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
+import { isWriterClaimLayoutRefusal, type PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { PluginFinalPolicyCurrentRuntime } from '@/plugins/runtime/policy/facts';
 import { projectTargetActionPresentUserAuthorizationFacts } from '@/plugins/runtime/policy/evaluate';
 import type {
@@ -534,7 +534,7 @@ function projectAttributedPluginDiagnostics(params: Readonly<{
     const records: PluginDiagnosticRecordV1[] = [];
     for (const pluginId of Object.keys(params.diagnosticsByPluginId).sort()) {
         const diagnostics = (params.diagnosticsByPluginId[pluginId] ?? []).filter((diagnostic) => (
-            diagnostic.contribution !== undefined
+            diagnostic.contribution !== undefined || isWriterClaimLayoutRefusal(diagnostic.code)
         ));
         if (diagnostics.length === 0) continue;
         metadataByPluginId ??= collectPluginDiagnosticMetadata(params);

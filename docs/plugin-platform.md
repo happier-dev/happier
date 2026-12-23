@@ -4297,7 +4297,9 @@ staged rows. Reads and background publication leave the claim settled. The
 daemon records one warning per settled attempt with the plugin, affected
 Collection declarations, and any quota limit Home supplied. When Home confirms
 that a mutation lacks its exact writer, the host returns the settled layout
-refusal to the plugin.
+refusal to the plugin. A stored row the newer schema cannot decode while that
+refusal is settled fails with the same refusal, and the App's plugin projection
+carries it with the same message.
 Binding an Account storage service does not publish declarations: the daemon's
 publication lifecycle and real Collection demand use the same claim owner.
 Daemon startup sends its admitted set in a bulk writer claim using the existing

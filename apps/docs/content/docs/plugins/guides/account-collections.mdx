@@ -59,7 +59,7 @@ const reviewStatuses = defineAccountCollection({
   }],
 });
 
-export const { manifest, activate } = definePlugin({
+export const { manifest, activate, collectionMigrations } = definePlugin({
   id: 'com.example.review-statuses',
   version: '0.1.0',
   entrypoints: { daemon: './dist/index.js' },
@@ -172,7 +172,9 @@ A few rules keep that claim predictable:
   including when a static query only widens a string operand's byte bound.
   If Home refuses the layout change because of a quota or a database transaction
   timeout, the daemon logs the plugin, Collection, reason, and any reported limit.
-  Writes that need the newer layout receive that reason. After a quota refusal,
+  The plugin's page shows the same reason. Writes that need the newer layout
+  receive it, and so do reads of rows the newer schema can't accept yet. Going
+  back to the earlier plugin version keeps every row usable. After a quota refusal,
   a compatible newer plugin can delete rows it can already read. Its next save
   tries the layout change again. Reloading the plugin or restarting the daemon
   allows another attempt once it fits. After a
