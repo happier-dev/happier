@@ -202,6 +202,8 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       }
       if (path === '/session/status') return answer(turn && status.type !== 'idle' ? { [turn.sessionID]: status } : {});
       if (area === 'session' && action === 'message') return method === 'POST' ? prompt(server, id!, read<PromptBody>()) : answer(conversations.get(id!));
+      if (path === '/command') return answer([{ name: 'review', description: 'Review changes' }]);
+      if (area === 'session' && action === 'command') return prompt(server, id!, { parts: [{ type: 'text', text: read<{ arguments: string }>().arguments }] });
       if (area === 'session' && action === 'abort') return abort();
       if (area === 'session' && !action) return answer({ id, directory: cwd });
       if (area === 'permission' && action === 'reply') {

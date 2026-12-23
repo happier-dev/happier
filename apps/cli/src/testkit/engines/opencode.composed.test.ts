@@ -90,6 +90,17 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }
   }));
 
+  it('says that the sign-in failed when the provider refuses the key for a slash command', () => withOpenCodeEngine(async engine => {
+    engine.vendor.refuseKey();
+    const conversation = await start(engine, '/review the last change');
+    try {
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Authentication failed') });
+      expect(conversation.shown()).not.toContain('opencode_input_custody_unknown');
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+
   const refusalCases = [{ by: 'server' }, { by: 'model' },
     ...(surface === 'Session' ? [{ by: 'server' as const, resultOnly: true }] : [])] as const;
   for (const refusal of refusalCases) {

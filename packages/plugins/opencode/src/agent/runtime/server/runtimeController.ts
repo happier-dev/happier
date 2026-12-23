@@ -2918,9 +2918,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             nativeCommandTurnId = turnId;
             nativeCommandResponsePending = true;
           }
-          const retired = createDeferred<never>();
+          const retired = createDeferred<null>();
+          let failedByProvider = false;
           const retirePendingCallback = (event: OpenCodeRuntimeEvent): void => {
-            if ('turnId' in event && event.turnId === turnId && (event.kind === 'turn-cancelled' || event.kind === 'turn-failed')) {
+            // Only a command OpenCode has taken can fail with the provider's own error.
+            if (event.kind === 'turn-failed' && event.turnId === turnId && event.issue.code === 'opencode_provider_session_error') {
+              failedByProvider = true;
+              retired.resolve(null);
+            } else if ('turnId' in event && event.turnId === turnId && (event.kind === 'turn-cancelled' || event.kind === 'turn-failed')) {
               retired.reject(new OpenCodePromptIdentityUnresolvedError(
                 'OpenCode turn retired while dispatched input custody remained unresolved.',
               ));
@@ -2930,13 +2935,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           messageHandlers.add(retirePendingCallback);
           try {
             nativeInputDispatched = true;
-            await Promise.race([retired.promise, client.sessionCommand({ sessionId: providerSessionId, ...nativeCommand,
+            const response = await Promise.race([retired.promise, client.sessionCommand({ sessionId: providerSessionId, ...nativeCommand,
               parts: (meta?.promptParts ?? []).filter((part, index) => !(index === 0 && part.type === 'text' && part.text === prompt)),
               ...(modelForPrompt ? { model: modelForPrompt } : {}),
               ...(agentForPrompt ? { agent: agentForPrompt } : {}),
               ...(variantForPrompt ? { variant: variantForPrompt } : {}),
               ...(meta?.delivery ? { delivery: meta.delivery } : {}),
             })]);
+            const answer = selectTerminalAssistantFromHistory(normalizeOpenCodePromptResponseMessages(response), 'prompt-response');
+            if (answer?.providerError != null && ownsActiveHostTurn(turnId)) {
+              await failCurrentTurnForProviderSessionError(answer.providerError, { reconcileInputIdentity: false, providerId: answer.providerId });
+            }
+            if (failedByProvider) return { providerUserMessageId: null };
             if (meta?.delivery !== 'steer') assertPromptTurnStillOwnsDispatch();
             observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
           } finally {

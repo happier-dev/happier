@@ -970,8 +970,9 @@ describe('createOpenCodeServerRuntime', () => {
         { id: 'command-idle', type: 'idle', time: { created: Date.now() }, outcome: 'failed', error },
       ], 'ses-1'));
       await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error }));
+      // OpenCode ran the command, so its message arrived although the callback is still open.
+      await expect(send).resolves.toEqual({ providerUserMessageId: null });
       acceptCommand?.();
-      await send;
       expect(runtimeEvents.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toEqual([
         expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
           sanitizedPreview: expect.stringContaining(error.message),
