@@ -204,6 +204,9 @@ export const GEMINI_PLUGIN = definePlugin({
           { purpose: 'model_upstream', environmentKey: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey },
           { purpose: 'model_upstream', environmentKey: GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey },
         ],
+        environmentUnsetUses: GEMINI_PROVIDER_OWNED_ENV_KEYS
+          .filter(environmentKey => environmentKey !== 'GEMINI_MODEL')
+          .map(environmentKey => ({ purpose: 'model_upstream', environmentKey })),
         stateSharingDescriptor: geminiConnectedServiceStateSharingDescriptor,
         continuity: {
           generationApplicationScope: 'per_session_runtime',

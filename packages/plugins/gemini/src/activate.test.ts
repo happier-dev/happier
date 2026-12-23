@@ -105,6 +105,7 @@ describe('Gemini native runtime migration', () => {
 
       expect(Object.keys(launch ?? {}).sort()).toEqual([
         'continuity',
+        'environmentUnsetUses',
         'environmentUses',
         'fileEnvironmentUses',
         'stateSharingDescriptor',
@@ -122,6 +123,10 @@ describe('Gemini native runtime migration', () => {
         { purpose: 'model_upstream', environmentKey: 'GOOGLE_CLOUD_PROJECT' },
         { purpose: 'model_upstream', environmentKey: 'GOOGLE_CLOUD_LOCATION' },
       ]);
+      // A picked account's key must not go to an address set elsewhere; the model stays the person's choice.
+      const unsetKeys = launch?.environmentUnsetUses?.map(({ environmentKey }) => environmentKey);
+      expect(unsetKeys).toEqual(expect.arrayContaining(['GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL', 'GEMINI_CLI_CUSTOM_HEADERS']));
+      expect(unsetKeys).not.toContain('GEMINI_MODEL');
       expect(launch?.continuity?.runtimeAuthAdapter).toMatchObject({
         classifyRuntimeAuthFailure: expect.any(Function),
         verifyProviderOutcome: expect.any(Function),
