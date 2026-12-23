@@ -105,17 +105,15 @@ return {
       payload:{kind:'skill',skill:{ref:{kind:'gitTree',repo:repo.url,path,commit,treeSha},skillMarkdown,files}},fetchedAt};
   },
   async latest(ctx,items,options) {
-    const result = new Map<string,RegistryContentRefV1|'removed'>();
     const repos = new Map<string,RegistryRemoteProvenanceV1[]>();
     for (const item of items) { const group = repos.get(item.sourceUrl) ?? []; group.push(item); repos.set(item.sourceUrl,group); }
-    for (const [url,group] of repos) {
+    const readRepository = async ([url, group]: [string, RegistryRemoteProvenanceV1[]]) => {
       const source:RegistrySourceV1 = options ? {...options.source,url} : {id:group[0]!.sourceId,title:url,format:'git',kinds:['skill'],url,enabled:true,addedAt:0};
       const credentials = options?.source ?? source;
       if (!readGitHubRepositoryV1(url)) {
         if(options&&options.source.format!=='git')throw new RegistryFetchErrorV1({state:'invalid_source'});
         if (!ctx.git) throw new RegistryFetchErrorV1({state:'needs_machine'});
-        for (const [key,value] of await ctx.git.latest(ctx,group,{source})) result.set(key,value);
-        continue;
+        return ctx.git.latest(ctx,group,{source});
       }
       const resolved = await readRegistryGitHubCommitV1(ctx,source,undefined,credentials);
       const targetPath = (item: RegistryRemoteProvenanceV1) => registryRelativePathV1(options?.source.format==='git'
@@ -125,6 +123,7 @@ return {
         && item.ref.repo===resolved.repo.url && item.ref.path===targetPath(item);
       const changed = group.filter(item=>item.ref.kind==='gitTree' && !unchanged(item));
       const tree = changed.length ? (await readCommittedTree(ctx,resolved,credentials)).tree : undefined;
+      const result = new Map<string, RegistryContentRefV1 | 'removed'>();
       for (const item of group) {
         if (item.ref.kind !== 'gitTree') continue;
         const ref = item.ref;
@@ -135,6 +134,21 @@ return {
         result.set(item.itemId,sha && tree!.tree.some(entry=>entry.path===skillPath && entry.type==='blob')
           ? {kind:'gitTree',repo:resolved.repo.url,path,commit:resolved.commit,treeSha:sha} : 'removed');
       }
+      return result;
+    };
+    const result = new Map<string, RegistryContentRefV1 | 'removed'>();
+    const merge = (entries: ReadonlyMap<string, RegistryContentRefV1 | 'removed'>) => {
+      for (const [key, value] of entries) result.set(key, value);
+    };
+    const groups = [...repos];
+    if (groups.length > 1 && groups.every(([url]) => readGitHubRepositoryV1(url) !== null)) {
+      // Repositories within one admitted source are independent. Keep the source's ordering for results and refusals.
+      for (const outcome of await Promise.allSettled(groups.map(readRepository))) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+        merge(outcome.value);
+      }
+    } else {
+      for (const group of groups) merge(await readRepository(group));
     }
     return result;
   },

@@ -532,6 +532,40 @@ describe('registry upstream content observations', () => {
     expect(f.calls).toEqual([{ url: 'https://api.github.com/repos/a/b/commits/release', sourceId: source.id, token: 'private-token' }]);
   });
 
+  it('starts independent GitHub repositories together in one skills.sh update check', async () => {
+    const f = fixture();
+    const original = await imported(f.http);
+    f.calls.length = 0;
+    const skillsSh: RegistrySourceDescriptorV1 = { ...source, format: 'skills-sh', url: 'https://skills.sh', path: undefined };
+    const firstStarted = Promise.withResolvers<void>();
+    const firstResponse = Promise.withResolvers<void>();
+    const http: RegistryHttpV1 = { ...f.http, async getJson(url, options) {
+      const request = f.http.getJson(url, options);
+      if (url.includes('/a/b/')) {
+        firstStarted.resolve();
+        await firstResponse.promise;
+      }
+      return request;
+    } };
+    const items = ['a/b', 'c/d'].map(repo => ({ key: repo, provenance: {
+      ...original, format: skillsSh.format, sourceUrl: skillsSh.url, itemId: `${repo}/review`,
+      ref: { ...original.ref, repo: `https://github.com/${repo}` },
+    } }));
+    const pending = checkRegistryUpstreamV1({ http }, { sources: [skillsSh], items });
+    await firstStarted.promise;
+    const readsBeforeFirstResponse = [...f.calls];
+    firstResponse.resolve();
+
+    const result = await pending;
+    expect(readsBeforeFirstResponse).toEqual(['a/b', 'c/d'].map(repo => ({
+      url: `https://api.github.com/repos/${repo}/commits/release`, sourceId: skillsSh.id, token: 'private-token',
+    })));
+    expect(f.calls).toHaveLength(2);
+    for (const { key, provenance } of items) {
+      expect(result.get(key)).toEqual({ state: 'current', latest: provenance.ref });
+    }
+  });
+
   it('resolves a marketplace plugin branch while retaining the catalog token receiver', async () => {
     const market: RegistrySourceDescriptorV1 = { ...source, url: 'https://github.com/a/catalog', format: 'claude-marketplace', path: undefined, ref: 'catalog-main' };
     const calls: { url: string; credentialUrl?: string }[] = [];
