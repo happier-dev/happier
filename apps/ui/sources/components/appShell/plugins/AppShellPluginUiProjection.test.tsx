@@ -2516,8 +2516,10 @@ describe('AppShellPluginUiProjectionProvider', () => {
 
     it('runs a Machine client Action an agent calls while no surface presents its plugin', async () => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
-        const { createCurrentUiContributedActionRpcHandler } =
-            await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        await import('@/sync/syncEngine');
+        const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const defaultActionExecutor = await import('@/sync/ops/actions/defaultActionExecutor');
         const { resolveCurrentContributedAction } = await import('@/components/appShell/currentUiContext/contributedActionInvocation');
         storageState.machines = [createLiveMachine('machine-1')];
         persistentStorage.setState({ settingsScope: { serverId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId } });
@@ -2543,20 +2545,26 @@ describe('AppShellPluginUiProjectionProvider', () => {
         appShellClientExecutableRuntimeState.loaderBackend = { backendId: 'commonJs', available: true,
             loadInstalledBundle: vi.fn(async () => (api: PluginClientApi) => { api.actions.register(fixture.actionId, async () => 'opened'); }) };
         pluginExecutableHostState.override = getInstalledPluginUiExecutableModuleHost();
-        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        const registered = vi.spyOn(apiSocket, 'registerMachineScopedRpcHandler');
+        onTestFinished(() => registered.mockRestore());
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /><ClientActionReverseRuntime /></AppShellPluginUiProjectionProvider>);
         onTestFinished(() => screen.unmount());
         await flushHookEffects({ cycles: 6 });
         // A mounted Session presents no database page and no open Search, so the Machine was never asked.
         expect(deferredProjectionDescribe).not.toHaveBeenCalled();
-        const lifetime = captureActiveServerAccountScopeLifetime()!;
         const execute = vi.fn(async () => {
             // The mounted dispatcher reads this published value, so declaration and origin stay held while the Action runs.
             const published = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
             expect(resolveCurrentContributedAction(() => published, identity)).not.toBeNull();
             return { ok: true as const, result: 'opened' };
         });
-        const receive = createCurrentUiContributedActionRpcHandler({ machineId: 'machine-1', serverId: lifetime.scope.serverId,
-            accountId: lifetime.scope.accountId, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: () => lifetime.isCurrent(), execute });
+        // The Action front door has its own suites; this one proves what the App has published when it is entered.
+        const frontDoor = vi.spyOn(defaultActionExecutor, 'createDefaultActionExecutor')
+            .mockReturnValue({ ...defaultActionExecutor.createDefaultActionExecutor(), execute });
+        onTestFinished(() => frontDoor.mockRestore());
+        // Nothing is loaded and the App listens for this Machine anyway; the agent's call arrives through that registration.
+        const receive = registered.mock.calls.find(([id, method]) => id === 'machine-1' && method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE)?.[2];
+        if (!receive) throw new Error('The App never listened for contributed Actions');
         const request = { v: 1, action: identity, input: {}, surface: 'agent', expectedContributorOccurrenceId: action.occurrenceId };
         let reply: unknown;
         await act(async () => { reply = await receive(request); });

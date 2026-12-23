@@ -7786,10 +7786,10 @@ retain their own artifact/schema and plugin-occurrence lifecycle dispatch.
 Ordinary host Agent, MCP and CLI calls to a contributed client Action use
 `ui.actions.contributed.execute` through that same connected-client transport.
 The Account's Machine reverse runtime owns both client method families. It
-advertises contributed delivery only for a Machine supplying a current client
-Action; an app without such a declaration is not an answering receiver. Equivalent
-projection updates do not replace that Machine binding; the contributed receiver
-reads the current committed projection at invocation.
+advertises contributed delivery for every selectable Machine, whichever plugins are
+loaded: a call for a plugin nothing presents makes the receiver ask that Machine for
+its declaration. Projection updates do not replace that Machine binding; the
+contributed receiver reads the current committed projection at invocation.
 An agent's call runs only on its own Account's turn. The Session sends it over its
 authenticated daemon channel, which keeps the Session caller and the turn's admitted
 requester. When someone else in a shared Session sent the message, or the turn names no

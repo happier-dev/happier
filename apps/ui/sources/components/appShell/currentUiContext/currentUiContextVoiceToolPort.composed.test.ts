@@ -2030,9 +2030,10 @@ describe('current UI context Voice tool port', () => {
         try {
             // Membership follows the published presence observation, so registration settles after the mount.
             await vi.waitFor(() => expect(methods.has(`${machineId}:${RPC_METHODS.UI_ACTION_EXECUTE}`)).toBe(true));
-            // An app with no current contributed client declaration is not an
-            // answering receiver merely because it sees the Machine census.
-            expect(methods.has(`${machineId}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(false);
+            // An App with no plugin loaded still answers: the call is what asks its Machine for the plugin.
+            expect(await dispatch({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'agent',
+                expectedContributorOccurrenceId: fixture.action.occurrenceId }, {}))
+                .toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
             await runtime.update(React.createElement(Runtime, { projection: fixture.projection }));
             const { readCurrentAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
             expect(readCurrentAppShellPluginUiProjection()).toBe(fixture.projection);
@@ -2074,7 +2075,7 @@ describe('current UI context Voice tool port', () => {
             expect(await dispatch({ v: 1, action: CLIENT_ACTION_ID, input: null, surface: 'cli',
                 expectedContributorOccurrenceId: fixture.action.occurrenceId }, {}))
                 .toMatchObject({ ok: false, errorCode: 'plugin_action_client_target_unavailable' });
-            expect(deliveries).toBe(4);
+            expect(deliveries).toBe(5);
         } finally {
             await runtime.unmount(); emit.mockRestore(); unregisterPort();
             await fixture.composition.unload(); await connection.dispose();

@@ -793,15 +793,16 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
             const readProjection = scope
                 ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
+            // Resolving starts nothing: a read that fails here is a refusal, never "outcome unknown".
             const acquire = () => acquireCurrentContributedAction({
                 readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
                 scope, signal: context?.signal, isCurrent,
-            });
+            }).catch(() => null);
             let resolved = await acquire();
             if (!resolved && scope && isCurrent()) {
                 // Nothing on screen presents this plugin, so AppShell never read it. The calling Machine declares it.
                 const prepared = await prepareCurrentAppShellMachineAction({ scope, machineId: input.machineId,
-                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) });
+                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) })?.catch(() => null);
                 if (prepared && 'reasonCode' in prepared) return { ok: false, errorCode: prepared.reasonCode,
                     error: prepared.reasonCode, actionHandlerInvocation: 'notStarted' };
                 if (prepared) {

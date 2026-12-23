@@ -1137,17 +1137,14 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       expect(methods.has(`${machine.id}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(true);
       pendingNavigation.resolve({ status: 'none' });
       expect(await pending).toMatchObject({ execution: { ok: true, result: { status: 'none' } } });
-      for (const unavailableOrigin of [{ ...origin, phase: 'retainedOffline' as const },
-        { ...origin, interactionEnabled: false }, { ...origin, serverId: 'another-home' }]) {
-        await screen.update(render(value));
-        expect(methods.has(`${machine.id}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(true);
-        await screen.update(render({ ...value, pluginUiProjection: project(unavailableOrigin) }));
-        expect(methods.has(`${machine.id}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(false);
+      // Which plugins are loaded, and from where, decides the answer to a call, never whether the App listens.
+      for (const next of [project({ ...origin, phase: 'retainedOffline' }), project({ ...origin, interactionEnabled: false }),
+        project({ ...origin, serverId: 'another-home' }), EMPTY_PLUGIN_UI_PROJECTION, null]) {
+        await screen.update(render({ ...value, pluginUiProjection: next }));
       }
-      await screen.update(render({ ...value, pluginUiProjection: project({ ...origin, machineId: other.id,
-        executionOrigin: { ...executionOrigin, materializationRef: { ...executionOrigin.materializationRef, machineId: other.id } } }) }));
       expect(methods.has(`${other.id}:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}`)).toBe(true);
-      expect(bindingRenders).toBeGreaterThan(settledRenders);
+      expect(registrations).toEqual(settledRegistrations);
+      expect(bindingRenders).toBe(settledRenders);
       await act(async () => { storage.getState().clearProfileScope(); });
       expect(lifetime?.isCurrent()).toBe(false);
       expect(methods.size).toBe(0);
