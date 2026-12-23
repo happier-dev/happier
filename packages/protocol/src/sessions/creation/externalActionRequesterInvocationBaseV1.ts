@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkflowRunStartedByV1Schema } from '../../workflows/workflowRunStateV1.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
@@ -14,6 +15,8 @@ export const ExternalActionRequesterInvocationBaseV1Schema = lazyZodSchema(() =>
     z.strictObject({ kind: z.literal('plugin'), pluginId: asProtocolZod(PluginIdSchema),
       contributionLocalId: asProtocolZod(PluginContributionLocalIdSchema), occurrenceId: z.optional(z.string().check(z.minLength(1))),
       sourceCustody: z.optional(PluginSourceCustodyV1Schema), materialization: z.optional(PluginMachineMaterializationRefV1Schema),
+      /** Display fact of a plugin's Workflow Start. The person is always the verified request's Account. */
+      startedBy: z.optional(WorkflowRunStartedByV1Schema),
     }),
   ]),
   surface: z.enum(['ui', 'voice', 'agent', 'mcp', 'cli', 'rpc', 'api', 'plugin']),

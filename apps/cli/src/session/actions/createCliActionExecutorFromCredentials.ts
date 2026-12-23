@@ -177,7 +177,7 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema,
 import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
-import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { MachineAccessGrantsListResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { projectRequesterSessionCredentialDisclosure, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1526,7 +1526,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     // Signed children already belong to their receiving execution owner.
     const prepareHomeAdmittedPluginChild = (actionId: string, input: unknown, context: ActionExecutorContext,
       credentials: StoredCredentials, originalTarget: NonNullable<ActionExecutorContext['externalActionTarget']>) => {
-        const invocation = readExternalActionRequesterInvocation(context);
+        // The plugin stays the caller. Its Workflow Start also says that a person began it.
+        const invocation = readExternalActionRequesterInvocation(actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+          && context.actionCaller?.kind === 'plugin' && readInitiatingActionCallerV1(context.actionCaller)?.kind === 'host'
+          ? { ...context, actionCaller: { ...context.actionCaller, startedBy: 'user' } } : context);
         const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
         return { context, invocation: createOneShotPatInvocation(async () => {
           if (!invocation || !serverIdentityId) return actionFailure('admission_unavailable');

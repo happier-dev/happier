@@ -36,7 +36,7 @@ import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, Workflo
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
-import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
+import { materializeWorkflowAcceptedSnapshotV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
@@ -2068,9 +2068,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && !args.context.causalPermissionAuthority && !args.context.rpcSessionAuthorization;
       // Only the receiving host's privately admitted Account custody can stamp a
       // direct person. The worker bearer, Run owner and public inputs cannot.
+      // A plugin's Action that a person ran starts the Run for that person; it stays the plugin's call.
+      const personPluginStart = args.context.surface === 'plugin' && args.context.actionCaller?.kind === 'plugin'
+        && resolveWorkflowRunStartedByForActionCallerV1(args.context.actionCaller) === 'user'
+        && !args.context.sessionInputSource && !args.context.causalPermissionAuthority && !args.context.rpcSessionAuthorization;
       const directPerson = !args.context.actionRequestAttributionV1
-        && directPersonSurface
-        && args.context.actionCaller?.kind === 'host';
+        && (directPersonSurface && args.context.actionCaller?.kind === 'host' || personPluginStart);
       const authenticatedStarter = directPerson
         ? callerBinding?.actionId === (combined?.parent.actionId
           ?? readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId ?? 'workflow.run.start')

@@ -1068,15 +1068,13 @@ describe('createCliActionDeps workflow boundary', () => {
       });
       // The nested Start's policy surface is its plugin caller's.
       expect(accepted.content.origin?.actionPolicy).toMatchObject({ surface: actor === 'standalone_mcp' ? 'mcp' : accountAction ? 'plugin' : 'cli' });
-      // Person-start attribution is recorded for direct CLI starts only.
-      if (accountAction) return;
       if (actor === 'standalone_mcp') {
         expect(accepted.content.origin?.authenticatedStarterV1).toBeUndefined();
         expect(accepted.content.origin?.originSessionId).toBeUndefined();
         return;
       }
       expect(accepted.content.origin?.authenticatedStarterV1).toMatchObject({
-        requestRef: actor === 'compiled_cli' ? expect.any(String) : 'workflow-cli-person-start',
+        requestRef: actor === 'compiled_cli' || accountAction ? expect.any(String) : 'workflow-cli-person-start',
         requester: { serverId: 'srv_cli_person', accountId: requesterAccountId },
       });
       if (actor === 'compiled_cli') {

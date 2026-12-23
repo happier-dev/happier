@@ -35,6 +35,9 @@ import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/w
 import { WorkflowPluginSourceV1Schema } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 
 const definition = {
   version: 1 as const,
@@ -118,6 +121,56 @@ function withStoredRoot(runId: string, execute: Parameters<typeof createRunOwner
 }
 
 describe('workflow Run Actions', () => {
+  it.each([
+    { startedBy: 'user', person: true },
+    { startedBy: 'agent', person: false },
+    { startedBy: undefined, person: false },
+  ] as const)('lets a plugin Run begun by $startedBy on another Account’s Machine ask its requester for a save: $person', async ({ startedBy, person }) => {
+    const runId = '77777777-7777-4777-8777-777777777790';
+    const target = { kind: 'machine' as const, machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } };
+    let acceptedEnvelope: unknown;
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => 'account-1',
+      storage: { execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        acceptedEnvelope = operation.acceptedEnvelope;
+        return { kind: 'created', run: WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null,
+          attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+          ownerAccountId: 'account-1', visibleTeamId: null, origin: { kind: 'direct' }, state: 'queued', revision: 0,
+          machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+          availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
+          createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }) };
+      } },
+      definitions: { get: async () => { throw new Error('inline_definition_only'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...target.project, checkoutRootPath: '/repo' } } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+    });
+    // Home verified this request for account-1; another Account owns the Machine.
+    await owner.execute({ actionId: 'workflow.run.start', input: { runId, source: { kind: 'inline', definition: { version: 1, defaults: {},
+      blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } } }, context: {
+      surface: 'plugin', authority: 'account_automation', callerPermissionMode: 'default', serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'account-1', actionRequestId: 'plugin-start', externalActionTarget: target,
+      actionCaller: { kind: 'plugin', pluginId: 'acme.panel', contributionLocalId: 'start',
+        sourceCustody: { kind: 'development', registeredRootId: 'panel' }, ...(startedBy ? { startedBy } : {}) },
+      externalActionExecutionAuthorization: { v: 1, token: 'home-receipt', binding: {
+        actionId: 'workflow.run.start', requestId: 'plugin-start', accountId: 'account-1', custodianAccountId: 'machine-owner',
+        authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installed',
+        accountEncryptionMode: 'plain', admittedMachineRole: 'use', requestEnvelopeDigest: 'a'.repeat(43), target,
+      }, requesterAccountProjection: { accountId: 'account-1', accountEncryptionMode: 'plain', isCurrent: async () => true } as never },
+    } });
+    const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+    if (accepted.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+    const { authorization, origin } = accepted.content;
+    expect(authorization.principal).toMatchObject({ kind: 'plugin', pluginId: 'acme.panel' });
+    expect(origin?.authenticatedStarterV1?.requester).toEqual(person ? { serverId: 'home', accountId: 'account-1' } : undefined);
+    const step = buildWorkflowActionContext({ runId, authorization, origin });
+    expect(resolveApprovalRequesterConfirmationV1({ actionId: 'artifact.create', required: false, input: {},
+      context: { ...step, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account-1' } }).ok).toBe(person);
+  });
 
   it.each(['same-invocation', 'unchanged-replay', 'changed-replay'] as const)(
     'discloses effective child Team sources in parent review before storing exact child consent: %s', async mode => {
