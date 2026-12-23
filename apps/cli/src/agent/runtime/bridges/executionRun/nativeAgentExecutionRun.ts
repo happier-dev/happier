@@ -474,7 +474,9 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             ...(nativeHome ? { nativeHome } : {}),
             ...(params.start.readWorkflowInputImages ? { readVerifiedWorkflowImage: (image) => {
                 const batch = workflowImages;
-                if (!batch || readActiveTurnAdmissionWitness?.()?.inputId !== batch.localInputId) return null;
+                // Only a retained conversation has later turns to tell apart; a finite Run's one input owns the batch.
+                if (!batch || (readActiveTurnAdmissionWitness
+                    && readActiveTurnAdmissionWitness()?.inputId !== batch.localInputId)) return null;
                 const verified = batch.images.find(candidate => candidate.id === image.id && candidate.url === image.url
                     && candidate.mimeType === image.mimeType);
                 if (!verified) return null;

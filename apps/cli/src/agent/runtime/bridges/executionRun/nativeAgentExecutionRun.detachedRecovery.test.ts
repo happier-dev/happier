@@ -13,6 +13,7 @@ import type {
     AgentExecutionRunConversationRuntimeV1,
     AgentExecutionRunRuntimeContextV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentExecutionRunContextLeaseFactory, createNativeAgentExecutionRunHostRuntime, type NativeAgentSessionContextLeaseFactory } from './nativeAgentExecutionRun';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -906,6 +907,54 @@ it.each([
     try {
         await host.provisionRuntime({ initialPrompt: 'Complete the helper task' });
         await expect(host.waitForTurnCompletion?.()).rejects.toMatchObject({ executionRunErrorCode: 'execution_run_interaction_unavailable' });
+    } finally { await host.dispose(); }
+});
+
+it.each(['finite', 'retained'] as const)('hands a Workflow step’s captured images to a %s detached Agent', async lifetime => {
+    const runId = `workflow-images-${lifetime}`;
+    const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
+        localAgentId: 'default', occurrenceId: runId, isCurrent: () => true };
+    const image = { id: 'frame', url: 'data:image/png;base64,iVBORw0KGgo=', mimeType: 'image/png' } as const;
+    const consumed: unknown[] = [];
+    const start = { intent: 'delegate', runClass: lifetime === 'finite' ? 'bounded' : 'long_lived',
+        retentionPolicy: lifetime === 'finite' ? 'ephemeral' : 'resumable', ioMode: 'request_response',
+        readWorkflowInputImages: (localInputId: string) => localInputId === 'judge-input' ? async () => [image] : undefined,
+        recordWorkflowImageConsumption: (localInputId: string, count: number) => { consumed.push([localInputId, count]); },
+    } as const;
+    const received: unknown[] = [];
+    const factory = {
+        async openConversation(_request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1> {
+            let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+            return {
+                watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+                async send(request) {
+                    received.push(...await resolveVerifiedAgentInputImages(
+                        readAgentInputImageReferences(request.input.structuredInput), context.executionRun.services.inputFiles));
+                    listener?.({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+                    listener?.({ kind: 'turn-complete', turnId: request.delivery.turnId });
+                    return { status: 'admitted' };
+                },
+                async dispose() {},
+            };
+        },
+    };
+    const createExecutionRunContext = createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start, permissionMode: 'read-only',
+        controllerOccurrenceId: `${runId}-controller`, callId: `${runId}-call`, sidechainId: `${runId}-sidechain`,
+        runtimeRegistry: null, directory: '/repo', machineId: 'machine', accountSettings: null,
+    });
+    const host = createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { async open() { throw new Error('No Session identity'); }, executionRunContextV1: factory } },
+        executionRunContextV1: factory, lease, supportsResume: false, retainedConversation: lifetime === 'retained',
+        options: { cwd: '/repo', runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read-only', start },
+        createExecutionRunContext, resolveStructuredInputForDispatch: createExecutionRunContext.resolveStructuredInputForDispatch,
+    });
+    try {
+        const { runtimeId } = await host.provisionRuntime();
+        await host.deliverInput(runtimeId, { text: 'Compare the frames', structuredInput: { v: 1, workflowImageInputCount: 1 } },
+            { localId: 'judge-input' });
+        await host.waitForTurnCompletion?.();
+        expect(received).toEqual([expect.objectContaining({ url: image.url, mimeType: 'image/png' })]);
+        expect(consumed).toEqual([['judge-input', 1]]);
     } finally { await host.dispose(); }
 });
 
