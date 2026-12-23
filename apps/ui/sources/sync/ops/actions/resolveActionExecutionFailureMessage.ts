@@ -426,7 +426,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'account_settings_mutation_conflict') return t('settings.writeContextChanged');
     if (code === 'mcp_catalog_conflict' || code === 'acp_catalog_conflict' || code === 'revision_conflict'
         || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict'
-        || code === 'currentness_conflict') {
+        || code === 'currentness_conflict' || code === 'coach_remedy_unavailable' || code === 'coach_evidence_not_current') {
         return t('approvals.conflictFailure');
     }
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');

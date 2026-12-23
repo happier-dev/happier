@@ -59,6 +59,12 @@ describe('built-in approval decisions through the canonical owner', () => {
         expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: null });
         expect(presentApprovalFailure(failure, failure.error)).toEqual({ reason: t('approvals.conflictFailure'), code: null });
     });
+    it.each(['coach_remedy_unavailable', 'coach_evidence_not_current'])(
+        'says a Coach fix changed after it was reviewed, never that no reason was recorded (%s)', errorCode => {
+            const failure = { errorCode, error: errorCode };
+            expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: errorCode });
+            expect(presentApprovalFailure(failure, errorCode)).toEqual({ reason: t('approvals.conflictFailure'), code: errorCode });
+        });
     it.each([
         'database_transaction_conflict_exhausted',
         'project_requester_home_unavailable',
