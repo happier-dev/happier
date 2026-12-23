@@ -129,7 +129,7 @@ describe('Source audience ShareSheet controller', () => {
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', assertCurrent() {}, workflowArtifacts: { read: async () => null },
                 request: async () => Response.json({ ok: true, canManage: true, source: {
-                    id: 'source-identity', revision: 1, name: 'Repository', createdByAccountId: scope.accountId, repository,
+                    id: 'source-identity', revision: 1, name: 'Repository', createdByAccountId: scope.accountId, owner: { kind: 'account', accountId: scope.accountId }, repository,
                     audience: [{ principal, level: 'view' }, { principal: { kind: 'account', accountId: 'unknown-person-id' }, level: 'view' }],
                 } }),
             }),
@@ -218,7 +218,7 @@ describe('Source audience ShareSheet controller', () => {
             ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', assertCurrent() {}, workflowArtifacts: { read: async () => null },
                 request: async () => new Response(JSON.stringify({ ok: true, canManage: false, source: {
                     id: 'source-a', revision: 1, name: 'Repository', createdByAccountId: scope.accountId,
-                    repository,
+                    owner: { kind: 'account', accountId: 'another-owner' }, repository,
                     audience: [{ principal, level: 'view' }],
                 } })),
             }),

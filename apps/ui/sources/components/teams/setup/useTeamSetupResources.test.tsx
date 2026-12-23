@@ -43,6 +43,7 @@ it('reopens an exact held checkout on cold Team Setup entry without offering a f
     const summary = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, { v: 1, teamId: team.id });
     homes.answer(serverId, summary.path, { body: { teamId: team.id, kinds: [{ kind: 'projectSources', status: 'available', count: 2 }] } });
     const laterSource = { id: 'shared-later', revision: 1, name: 'Later checkout', audience: [], createdByAccountId: 'member',
+        owner: { kind: 'account', accountId: 'member' },
         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'team/later' }, protocol: 'https' } };
     const earlierSource = { ...laterSource, id: 'shared-earlier', name: 'Earlier checkout' };
@@ -163,8 +164,10 @@ it.each([
         repository: { nameWithOwner: 'team/application' }, protocol: 'https' };
     homes.answer(serverId, '/v1/projects/sources', { body: { ok: true, sources: [
         { id: 'shared-app', revision: 1, name: 'Team application', audience: [], createdByAccountId: 'member',
+            owner: { kind: 'account', accountId: 'member' },
             ...(firstRepository ? { repository } : {}) },
         { id: 'shared-tools', revision: 1, name: 'Team tools', audience: [], createdByAccountId: 'member',
+            owner: { kind: 'account', accountId: 'member' },
             ...(secondRepository ? { repository } : {}) },
     ], coverage: { complete: true, nextCursor: null } } });
     const { TeamJoinedCard } = await import('@/components/teams/join/TeamJoinedCard');
