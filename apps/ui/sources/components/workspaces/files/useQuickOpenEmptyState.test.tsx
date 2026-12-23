@@ -2,20 +2,19 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderHook, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 let listingPaths = ['shared.ts', 'bob.ts'];
-installSessionActionRpcBoundary(request => request.method.endsWith(RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST)
-    ? { ok: true, paths: listingPaths, truncated: false }
-    : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
+installSessionActionRpcBoundary(() => ({ success: false, errorCode: 'FEATURE_UNSUPPORTED' }));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { recentWorkspaceFilesState } = await import('@/sync/domains/state/filePaneUiState');
@@ -31,19 +30,35 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let serverId = '';
 const address = () => ({ serverId, machineId: 'recent-machine', rootPath: '/repo' });
 
-function admitMachine(accountId: string) {
-    const row = createPlainMachineRowFixture({ id: address().machineId, accountId });
+// A file listing travels through the Home to the Machine's daemon, which answers for the signed-in Account.
+async function admitMachine(accountId: string) {
+    const machine = createMachineFixture({ id: address().machineId, activeAt: Date.now(),
+        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() });
+    const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
     homes.answer(serverId, `/v1/machines/${row.id}`, { body: { machine: row } });
     homes.answer(serverId, 'POST /v1/machines/read-batch', {
         select: async input => ({ body: await createMachineReadBatchResponseFixture(input, id => id === row.id ? row : null).json() }),
     });
-    storage.getState().applyMachines([createMachineFixture({ id: row.id, access: row.access })]);
+    const actionId = FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles;
+    const relay = await createServedMachineActionRelay({
+        homes: [{ serverId, serverUrl, serverIdentityId: 'srv_recent_accounts', accountId }], machineIds: [row.id], actionIds: [actionId],
+        execute: () => ({ ok: true, paths: listingPaths, truncated: false }),
+    });
+    for (const path of [`/v1/actions/${actionId}`, `/v1/actions/${actionId}/execution-authorization`]) {
+        homes.answer(serverId, `POST ${path}`, { select: async (body, request) => {
+            const response = await relay.handle({ url: new URL(request.url), method: 'POST', headers: new Headers(request.init?.headers), body });
+            if (!response) throw new Error('Expected the Machine relay to handle the listing');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+    storage.getState().applyMachines([{ ...machine, access: row.access }]);
 }
 
 beforeEach(async () => {
     listingPaths = ['shared.ts', 'bob.ts'];
-    serverId = await homes.addHome({ name: 'Recent Home', serverUrl, serverIdentityId: 'srv_recent_accounts', accountId: 'alice' });
-    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_recent_accounts', accountId: 'alice', request: homes.request });
+    serverId = await homes.addHome({ name: 'Recent Home', serverUrl, serverIdentityId: 'srv_recent_accounts', accountId: 'alice', currentAccount: true });
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_recent_accounts', accountId: 'alice',
+        credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: homes.request });
     serverId = connection.serverId;
     workspaceFileSearchCache.clearAll();
     await vi.waitFor(() => expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('alice'));
@@ -78,7 +93,7 @@ describe('Account-owned Recent files', () => {
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         // Exercise the real list-response boundary, whose existing corpus page is 5,000 paths.
         listingPaths = Array.from({ length: 5_000 }, (_, index) => `src/file-${index}.ts`);
-        admitMachine('alice');
+        await admitMachine('alice');
         await searchWorkspaceFiles({ scope, query: '', accountLifetime: lifetime });
         const workspaceKey = buildWorkspaceCacheKey(scope);
         for (let index = 0; index < 20; index += 1) recordWorkspaceFileOpen(lifetime.scope, workspaceKey, listingPaths[index]!);
@@ -111,7 +126,7 @@ describe('Account-owned Recent files', () => {
             expect(hook.getCurrent().recent.map(file => file.fullPath)).toEqual(['shared.ts', 'alice-private.ts']);
             expect(readQuickOpenRecentFiles(scope).map(file => file.fullPath)).toEqual(['shared.ts', 'alice-private.ts']);
             const aliceLifetime = captureActiveServerAccountScopeLifetime()!;
-            await act(async () => homes.switchAccount(serverId, 'bob'));
+            await act(async () => homes.switchAccount(serverId, 'bob', { currentAccount: true }));
             await vi.waitFor(() => expect(hook.getCurrent().accountId).toBe('bob'));
             await vi.waitFor(() => expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('bob'));
             expect(aliceLifetime.isCurrent()).toBe(false);
@@ -120,7 +135,7 @@ describe('Account-owned Recent files', () => {
             expect(workspaceFileSearchCache.readFiles(scope, bobLifetime)).toBeNull();
             expect(hook.getCurrent().recent).toEqual([]);
             expect(readQuickOpenRecentFiles(scope)).toEqual([]);
-            admitMachine('bob');
+            await admitMachine('bob');
             await act(async () => { await searchWorkspaceFiles({ scope, query: '', accountLifetime: bobLifetime }); });
             expect(workspaceFileSearchCache.readFiles(scope, bobLifetime)?.map(file => file.fullPath)).toContain('bob.ts');
             await hook.rerender();
@@ -129,7 +144,7 @@ describe('Account-owned Recent files', () => {
             await act(async () => recordWorkspaceFileOpen(bobLifetime.scope, workspaceKey, 'bob.ts'));
             expect(hook.getCurrent().recent.map(file => file.fullPath)).toEqual(['bob.ts']);
             expect(readQuickOpenRecentFiles(scope).map(file => file.fullPath)).toEqual(['bob.ts']);
-            await act(async () => homes.switchAccount(serverId, 'alice'));
+            await act(async () => homes.switchAccount(serverId, 'alice', { currentAccount: true }));
             await vi.waitFor(() => expect(hook.getCurrent().accountId).toBe('alice'));
             expect(hook.getCurrent().recent.map(file => file.fullPath)).toEqual(['shared.ts', 'alice-private.ts']);
             expect(readQuickOpenRecentFiles(scope).map(file => file.fullPath)).toEqual(['shared.ts', 'alice-private.ts']);
