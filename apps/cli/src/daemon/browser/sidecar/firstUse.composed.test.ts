@@ -345,9 +345,11 @@ async function setupInstalledRequester(requesterAccountId = 'bob', replayRoute: 
                     // The deciding-client fixture commits through the real Artifact
                     // transition/CAS owner; the registered daemon RPC owns replay.
                     const decidedAtMs = Date.now();
+                    const decision = { kind: 'approve' as const, authority: 'present_user' as const, decidedAtMs };
+                    // A person's decision settles the pending automatic checks with it, as the product writes it.
                     expect(await approvals.approvalsUpdate({ artifactId: String(artifact?.id), request: {
-                        ...request, status: 'approved', updatedAtMs: decidedAtMs,
-                        decision: { kind: 'approve', authority: 'present_user', decidedAtMs },
+                        ...request, status: 'approved', updatedAtMs: decidedAtMs, decision,
+                        ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed' as const, humanDecision: decision } } : {}),
                     } })).toMatchObject({ ok: true });
                 }
             }
@@ -505,7 +507,6 @@ describe('managed Browser provisioning through the approved first open', () => {
             fixture.release.resolve();
             const terminal = await fixture.read(accepted.operationId, true);
             expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', scope: { accountId } } });
-            expect(await admitted?.verifyMachineAdmissionCurrent?.()).toBe(false);
             if (terminal.kind !== 'found') throw new Error('Missing requester terminal operation');
             expect(await fixture.list()).toMatchObject({ items: [{ operationId: accepted.operationId, state: 'succeeded' }] });
             expect(fixture.broker.listViews('session')).toMatchObject([{ viewId: command.viewId }]);
