@@ -2346,6 +2346,21 @@ describe('Growth → Social → New post', () => {
     expect(sent).toEqual([expect.objectContaining({ campaign: 'lumen', keywordListIds: ['copy-list'] })]);
   });
 
+  it('offers every Site for link tracking, also those after the first page', async () => {
+    const site = (id: string) => ({ id, displayName: `Site ${id}`, baseUrl: `https://${id}.example`, serverId: 'server-1',
+      environmentId: 'marketing', conversionGoalEvent: 'signup' });
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': input => (input as { cursor?: string }).cursor === 'page-2'
+        ? { items: [site('second')], nextCursor: null } : { items: [site('first')], nextCursor: 'page-2' },
+    }, { overlays: true });
+    await page.press(await page.findByRole('button', { name: 'Track links for a Site' }));
+    await vi.waitFor(() => expect(byTestId('social.compose.trackLinks')).toBeNull());
+    await page.press(await buttonNamed(page, 'Site'));
+    expect(await page.findByRole('menuitemradio', { name: 'Site first' })).toBeDefined();
+    expect(await page.findByRole('menuitemradio', { name: 'Site second' })).toBeDefined();
+  });
+
   it.each([
     ['disabled', 'denied', 'plugin_action_disabled'],
     ['not installed', 'unavailable', 'plugin_surface_action_projection_unavailable'],

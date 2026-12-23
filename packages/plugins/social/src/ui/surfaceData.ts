@@ -375,6 +375,13 @@ export type { SocialSeoSite } from '../siteSelection.js';
 
 /** Read the Sites eligible for the requested composer operation. */
 export async function readSeoSites(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialSeoSite[]> {
-  const result = await host.executeAction(seoSitesListRef, {}, { signal, machineAvailability: 'current' });
-  return readSitePage(result).items;
+  const sites: SocialSeoSite[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = readSitePage(await host.executeAction(seoSitesListRef, cursor === undefined ? {} : { cursor },
+      { signal, machineAvailability: 'current' }));
+    sites.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return sites;
 }
