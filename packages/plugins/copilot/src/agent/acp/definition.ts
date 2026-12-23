@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import { isRecord, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -13,21 +13,20 @@ import {
 import { COPILOT_ACP_MODEL_CONTROLS } from './modelControls.js';
 import { COPILOT_ACP_MANAGED_HOOK_FILES } from './managedHookFiles.js';
 
-export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?: string) {
+export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?: string): PluginDiagnosticData | null {
   const nativeText = text.trim();
   // Copilot CLI 1.0.129 appends the upstream code to its terminal error-as-answer.
   const coded = /^Error: ([45]\d{2}) [^\r\n]+ \(code: ([a-z0-9_]+)\)$/.exec(nativeText);
   if (coded) {
     const { category, quotaScope } = classifyProviderLimitEvidence({ code: coded[2] });
     if (category === 'usage_limit') {
-      const diagnostic = buildAgentProviderLimitDiagnostic({
+      return buildAgentProviderLimitDiagnostic({
         message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
         limitCategory: 'usage_limit',
+        usageLimitEvidence: 'terminal_text',
         quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
         ...(connectedServiceId ? { connectedServiceId } : {}),
       });
-      const details = isRecord(diagnostic.details) ? diagnostic.details : {};
-      return { ...diagnostic, details: { ...details, usageLimitEvidence: 'terminal_text' } };
     }
   }
   // Match a complete native diagnostic, never quoted examples or prose.

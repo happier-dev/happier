@@ -13,6 +13,8 @@ export type AgentProviderLimitDiagnosticInput = Readonly<{
   resetAtMs?: number | null;
   retryAfterMs?: number | null;
   providerLimitId?: string;
+  /** A native terminal text witness still needs a fresh selected-account quota reading. */
+  usageLimitEvidence?: 'terminal_text';
   /** Model service identity from the admitted native request. */
   connectedServiceId?: string;
 }>;
@@ -35,6 +37,7 @@ export function buildAgentProviderLimitDiagnostic(input: AgentProviderLimitDiagn
     details: {
       v: 1,
       source: status ? 'agent_status_error' : 'usage_limit',
+      ...(input.usageLimitEvidence ? { usageLimitEvidence: input.usageLimitEvidence } : {}),
       failureCause: { phase: 'turn', failureReason: status ?? 'usage_limit', providerErrorMessage: input.message },
       usageLimit: {
         v: 1,
