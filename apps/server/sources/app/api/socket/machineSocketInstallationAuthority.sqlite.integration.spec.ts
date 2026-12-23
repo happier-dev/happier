@@ -37,8 +37,8 @@ const PUBLISHED_METADATA = {
 };
 const authSeed = "machine-socket-installation-authority-test";
 
-async function createPredecessorSocketMachine(accountId?: string) {
-    const ownerId = accountId ?? (await db.account.create({ data: { encryptionMode: "e2ee" } })).id;
+async function createPredecessorSocketMachine(accountId?: string, encryptionMode: "e2ee" | "plain" = "e2ee") {
+    const ownerId = accountId ?? (await db.account.create({ data: { encryptionMode } })).id;
     const issuer = await createPersistentTokenGenerator({ service: "handy", seed: authSeed });
     const token = await issuer.new({ user: ownerId, extras: { session: randomUUID() } });
     const keys = tweetnacl.sign.keyPair();
@@ -46,6 +46,8 @@ async function createPredecessorSocketMachine(accountId?: string) {
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: ownerId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
         installationKeyIsPredecessor: true, metadata: "opaque-predecessor-metadata", active: false,
+        ...(encryptionMode === "plain" ? { metadata: encodePlainMachineStoredContent({ host: "retained" }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } : {}),
     } });
     const machineAuth = buildMachineScopedSocketAuth({
         token, machineId: machine.id, installationId,
@@ -162,8 +164,8 @@ describe("Machine installation authority through the Home socket", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("reconnects a retained predecessor Machine using its legacy credential and installation proof", () => withSocketIngress(async connect => {
-        const fixture = await createPredecessorSocketMachine();
+    it.each(["e2ee", "plain"] as const)("reconnects a retained predecessor Machine of a %s Account using its legacy credential and installation proof", mode => withSocketIngress(async connect => {
+        const fixture = await createPredecessorSocketMachine(undefined, mode);
         const admitted = await connect(fixture.machineAuth);
         const published = await admitted.timeout(5_000).emitWithAck(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
             machineId: fixture.machineId, capabilities: { sessionSpawn: { protocolVersions: [1] } },
@@ -174,10 +176,10 @@ describe("Machine installation authority through the Home socket", () => {
         admitted.disconnect();
     }));
 
-    it("upgrades released 0.2 terminal reach after proof of the retained Machine", () => withSocketIngress(async (connect, app) => {
-        const fixture = await createPredecessorSocketMachine();
+    it.each(["e2ee", "plain"] as const)("upgrades released 0.2 terminal reach of a %s Account after proof of the retained Machine", mode => withSocketIngress(async (connect, app) => {
+        const fixture = await createPredecessorSocketMachine(undefined, mode);
         const foreign = await createPredecessorSocketMachine();
-        const other = await createPredecessorSocketMachine(fixture.accountId);
+        const other = await createPredecessorSocketMachine(fixture.accountId, mode);
         const admitted = await connect(fixture.machineAuth);
         const drive = (token: string, machineId: string) => app.inject({
             method: "POST", url: `/test/drive/${machineId}`, headers: { authorization: `Bearer ${token}` },
@@ -208,8 +210,8 @@ describe("Machine installation authority through the Home socket", () => {
         admitted.disconnect();
     }));
 
-    it("requires the same Account and current predecessor installation proof for a legacy credential", () => withSocketIngress(async connect => {
-        const fixture = await createPredecessorSocketMachine();
+    it.each(["e2ee", "plain"] as const)("requires the same %s Account and current predecessor installation proof for a legacy credential", mode => withSocketIngress(async connect => {
+        const fixture = await createPredecessorSocketMachine(undefined, mode);
         const foreign = await createPredecessorSocketMachine();
         const denial = (socketAuth: Record<string, unknown>) => connect(socketAuth).then(socket => {
             socket.disconnect();

@@ -28,13 +28,15 @@ type PredecessorInstallation = Readonly<{
     installationPublicKey: Uint8Array;
 }>;
 
-function readIncumbentPredecessorRows(tx: Pick<Tx, "machine">, accountId: string, machineId?: string) {
+function readIncumbentPredecessorRows(
+    tx: Pick<Tx, "machine">, accountId: string, only: Readonly<{ id: string } | { encryptionMode: "e2ee" }>,
+) {
     return tx.machine.findMany({
         where: {
-            accountId, id: machineId, ...ownPersistentMachinePredecessorWhere,
+            accountId, ...("id" in only ? only : {}), ...ownPersistentMachinePredecessorWhere,
             signInId: null, installationKeyIsPredecessor: true,
             installationId: { not: null }, installationPublicKey: { not: null },
-            account: { status: "active", encryptionMode: "e2ee", legacySignInsRevoked: false },
+            account: { status: "active", ...("id" in only ? {} : only), legacySignInsRevoked: false },
         },
         select: { id: true, installationId: true, installationPublicKey: true, dataEncryptionKey: true },
     });
@@ -43,24 +45,26 @@ function readIncumbentPredecessorRows(tx: Pick<Tx, "machine">, accountId: string
 function readIncumbentPredecessor(
     row: Awaited<ReturnType<typeof readIncumbentPredecessorRows>>[number],
 ): PredecessorInstallation | null {
-    if (!row.installationId || row.installationPublicKey?.byteLength !== 32
-        || isPlainMachineDataKeyMarker(row.dataEncryptionKey)) return null;
+    if (!row.installationId || row.installationPublicKey?.byteLength !== 32) return null;
     return { machineId: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey };
 }
 
-/** Enrollment takes this finite set under the Account mutation fence. Presence is immaterial. */
+/** Enrollment of an encrypted Account takes this finite set under the Account mutation fence. Presence is immaterial. */
 export async function readMachinePredecessorInstallationsInTx(tx: Tx, accountId: string): Promise<PredecessorInstallation[]> {
-    return (await readIncumbentPredecessorRows(tx, accountId)).flatMap(row => {
-        const installation = readIncumbentPredecessor(row);
+    return (await readIncumbentPredecessorRows(tx, accountId, { encryptionMode: "e2ee" })).flatMap(row => {
+        const installation = isPlainMachineDataKeyMarker(row.dataEncryptionKey) ? null : readIncumbentPredecessor(row);
         return installation ? [installation] : [];
     });
 }
 
-/** Read one live member for an already admitted holder or installation. */
+/**
+ * The one live computer that keeps its 0.2 sign-in, for an already admitted holder or installation. That doesn't
+ * depend on the Account's encryption; `machineContentRootUpgradeInTx` decides who receives the content root.
+ */
 export async function readMachinePredecessorInstallationInTx(
     tx: Pick<Tx, "machine">, accountId: string, machineId: string,
 ): Promise<PredecessorInstallation | null> {
-    const [row] = await readIncumbentPredecessorRows(tx, accountId, machineId);
+    const [row] = await readIncumbentPredecessorRows(tx, accountId, { id: machineId });
     return row ? readIncumbentPredecessor(row) : null;
 }
 
