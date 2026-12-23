@@ -66,3 +66,22 @@ it('withdraws a previous Home immediately and ignores its page even when both Ho
     });
     expect(hook.getCurrent().collection.items.map(item => item.name)).toEqual(['Current Crew']);
 });
+
+it('keeps the Crews on screen when reading them again fails, and shows the failure when nothing was read yet', async () => {
+    let reachable = false;
+    const api = createCrewEditorActions(async () => reachable
+        ? { ok: true, result: { items: [{ crewId: 'delivery', name: 'Delivery', startable: false, marks: [], access: 'owner' }] } }
+        : { ok: false, errorCode: 'action_failed', error: 'Home did not answer' });
+    const hook = await renderHook(() => useCrewCollection(api, true));
+    expect(hook.getCurrent()).toMatchObject({ items: [], pending: false, failure: { errorCode: 'action_failed' } });
+
+    reachable = true;
+    await act(async () => hook.getCurrent().refresh());
+    expect(hook.getCurrent()).toMatchObject({ items: [{ name: 'Delivery' }], pending: false });
+    expect(hook.getCurrent().failure).toBeUndefined();
+
+    reachable = false;
+    await act(async () => hook.getCurrent().refresh());
+    expect(hook.getCurrent()).toMatchObject({ items: [{ name: 'Delivery' }], pending: false });
+    expect(hook.getCurrent().failure).toBeUndefined();
+});

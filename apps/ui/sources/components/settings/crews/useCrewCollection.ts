@@ -38,13 +38,14 @@ export function useCrewCollection(api: CrewEditorActions, enabled: boolean) {
         setLoaded(previous => ({
             api, page: { ...(previous?.api === api ? previous.page : emptyCatalog), pending: true, failure: undefined },
         }));
-        void api.list().then(result => {
-            if (!active) return;
-            setLoaded({ api, page: result.ok ? { items: result.value.items, cursor: result.value.nextCursor ?? undefined, pending: false }
-                : { items: [], pending: false, failure: result } });
-        }, error => {
-            if (active) setLoaded({ api, page: { items: [], pending: false, failure: { ok: false, errorCode: 'action_failed', error: String(error) } } });
-        });
+        // Crews on screen stay there when reading them again fails.
+        const settle = (result: Page) => {
+            if (active) setLoaded(previous => ({ api, page: result.ok
+                ? { items: result.value.items, cursor: result.value.nextCursor ?? undefined, pending: false }
+                : previous?.api === api && previous.page.items.length > 0 ? { ...previous.page, pending: false }
+                    : { items: [], pending: false, failure: result } }));
+        };
+        void api.list().then(settle, error => settle({ ok: false, errorCode: 'action_failed', error: String(error) }));
         return () => { active = false; };
     }, [api, enabled, refreshVersion]);
     const more = async () => {
