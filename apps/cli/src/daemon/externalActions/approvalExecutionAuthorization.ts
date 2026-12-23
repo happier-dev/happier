@@ -64,7 +64,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
             credentialId: binding.credentialId, actionId: binding.actionId,
             requestId: binding.requestId, target: binding.target } });
         if (!opened) return null;
-        openedOwnTransport = { ciphertext: originalActionEnvelope.payload.c, encryption };
+        openedOwnTransport = { encryption };
         actionInput = opened.input;
         access = opened.apiTokenContentAccess;
         const resolveAuthenticatedOwnAccountId = encryption.resolveAuthenticatedOwnAccountId;

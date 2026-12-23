@@ -707,7 +707,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       return refuseExternalActionEnvelope(request, 'response_seal_material_unusable');
     }
     if (resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
-      openedOwnTransport = { ciphertext: request.payload.c, encryption };
+      openedOwnTransport = { encryption };
     }
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;

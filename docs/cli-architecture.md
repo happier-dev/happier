@@ -8495,7 +8495,8 @@ contains token metadata only; the existing documented `--encryption` option
 explicitly requests the one-time encryption-capable credential output. Use that
 full credential with the SDK to act on your own Machine on an encrypted Account.
 The daemon admits the request when it opens the Action frame with the installed
-Account root. Approved requests reopen their original frame. Session input on
+Account keys: the Account root, or the content key while the Account still waits
+for a computer with an older version. Approved requests reopen their original frame. Session input on
 someone else's Machine retains its separate, one-time Session transport.
 Native email provisioning retains Account material locally and omits recovery keys
 from both human and JSON success output. Authentication error presentation uses

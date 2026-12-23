@@ -160,10 +160,9 @@ it.each(reads)('opens $actionId from the Account-root frame without looking up t
   });
 });
 
-it('refuses own Account custody to an older token frame even when its wrapper is available', async () => {
+it('opens content for a full token while the Account still waits for an older computer', async () => {
   expect(await sendCatalogRead(reads[1], 1, 'owner')).toMatchObject({
-    result: { ok: false, errorCode: 'client_required', details: { requiredFact: 'api_token_encryption_access' } },
-    accessReads: 0, successfulMachineReads: 0,
+    result: { ok: true, result: reads[1].result }, accessReads: 0, successfulMachineReads: 1,
   });
 });
 

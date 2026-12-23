@@ -1,5 +1,4 @@
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isExternalActionInvocationTransportFrameV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -242,13 +241,14 @@ async function openOwnAccountEncryptionForConsentedMcp(authorization: ExternalAc
 
 type OpenedOwnApiTokenAccountRoot = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']> }>;
 
-/** The root frame counts only after strict opening with the receiving daemon's own resolver. */
+/** Opening the frame with this daemon's own Account keys is the proof: only a full token holds them. An Account that
+ * still waits for an older computer uses the older frame, sealed with the Account's content key. */
 export async function admitOwnApiTokenAccountRoot(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1 | undefined;
   requesterAccountId?: string;
   installedAccountId?: string | null;
   admitPlainOwnAccount?: (accountId: string) => Promise<void>;
-  opened?: Readonly<{ ciphertext: string; encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
+  opened?: Readonly<{ encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
   signal?: AbortSignal;
 }>): Promise<OpenedOwnApiTokenAccountRoot | null | undefined> {
   const { binding, installedAccountId, opened } = input;
@@ -266,8 +266,7 @@ export async function admitOwnApiTokenAccountRoot(input: Readonly<{
   }
   if (binding.custodianAccountId !== binding.accountId || binding.accountEncryptionMode !== 'e2ee'
     || isApiTokenGrantRestrictedV1(binding.grant) || !opened?.encryption.accountContentEncryption
-    || !opened.encryption.material.contentRoot || opened.encryption.serverIdentityId !== binding.serverIdentityId
-    || !isExternalActionInvocationTransportFrameV2(opened.ciphertext, 'current')) return null;
+    || opened.encryption.serverIdentityId !== binding.serverIdentityId) return null;
   const accountId = installedAccountId ?? await opened.encryption.resolveAuthenticatedOwnAccountId?.(input.signal);
   return accountId === binding.accountId ? { encryption: opened.encryption.accountContentEncryption } : null;
 }

@@ -268,7 +268,7 @@ describe('private external Action origins with the real CLI executor', () => {
       }
     }));
 
-  it('refuses a legacy token frame without acquiring Account content', async () => {
+  it('refuses an older token frame when this computer holds no active Account keys', async () => {
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
     const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
