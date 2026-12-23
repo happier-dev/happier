@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMountedCurrentUiContextWrapper, renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
-import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { normalizeUsageQuery, resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
@@ -239,7 +239,8 @@ it('shows the same later Automation page in Today and the Usage page and removes
   const screen = await renderScreen(renderToday(true), {
     wrapper: await createMountedCurrentUiContextWrapper(),
   });
-  const scheduleReads = () => account.home.requestsFor('/v3/automations/query').length;
+  // The widget's own read names the hosted Site; other owners query the same route without it.
+  const scheduleReads = () => account.home.requestsFor(`/v3/automations/query?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`).length;
   const publishScheduleChange = (ids: string[]) => publishHomeAccountChange(lifetime.scope.serverId, ids,
     { source: 'socket', changeKinds: ['automation'] });
   let page: Awaited<ReturnType<typeof renderScreen>> | undefined;
