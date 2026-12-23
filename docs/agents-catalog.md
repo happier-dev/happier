@@ -3100,8 +3100,8 @@ declaration's `metadata.usageModelFamilies` (`connectedAccounts/usageModelFamili
 `isConnectedServiceQuotaMeterApplicableToModel` is the composer gauge's one meter-to-model
 predicate (exact `modelId`, else declared family, every family while the model's family is
 unknown). Pool candidate projection (`projectConnectedServiceAuthGroupQuotaSnapshot`) still
-matches exact `modelId` only, so family windows count against every model there. The CLIProxyAPI `antigravity-upstream` family is `explicitOptIn`: the
-managed runtime configures it only while an account is bound to it.
+matches exact `modelId` only, so family windows count against every model there. CLIProxyAPI declares the
+`antigravity-upstream` route by default and uses the account or pool selected for that purpose.
 
 agy subagents outlive the turn that launched them. The per-Session
 `createAntigravitySubagentWork` (`packages/plugins/antigravity/src/agent/runtime/subagents/`) keeps
