@@ -123,6 +123,7 @@ export function buildMachineResumeRequest(
     type: 'resume-session' as const,
     sessionId,
     directory: options.directory,
+    ...(options.directoryKind ? { directoryKind: options.directoryKind } : {}),
     ...(options.agentTarget ? { agentTarget: options.agentTarget } : {}),
     ...(options.backendTarget ? { backendTarget: options.backendTarget } : {}),
     ...(spawnNonce ? { spawnNonce } : {}),

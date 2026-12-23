@@ -305,6 +305,9 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
     }
     const workspaceAction = parsedWorkspaceAction?.data;
+    if (workspaceAction?.kind === 'copy_once' && !targetPath) {
+      return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+    }
     if (workspaceAction) Object.assign(privateStartInput, { workspaceAction });
     const parsedTargetReplacementApproval = rawInput.handoffTargetReplacementApproval === undefined
       ? null

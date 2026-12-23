@@ -286,7 +286,6 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         if (approvalId) openApproval();
     }, [approvalId, openApproval]);
     const sourceWithoutFolder = readSessionDirectoryKind(currentSessionMetadata) === 'managed';
-    const managedTargetWithoutWorkspace = sourceWithoutFolder && managedTarget !== null;
     const selectedMachine = React.useMemo(
         () => machines.find((machine: any) => normalizeId(machine?.id) === normalizeId(selectedMachineId)) ?? null,
         [machines, selectedMachineId],
@@ -325,7 +324,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const isSameMachine = Boolean(resolvedSourceMachineId && selectedMachineId === resolvedSourceMachineId);
     const [transferSessionData, setTransferSessionData] = React.useState(true);
     const existingStateAvailability = useSessionHandoffExistingStateAvailability({ serverId, sourceMachineId: resolvedSourceMachineId, targetMachineId: selectedMachineId });
-    const existingStateRequested = !managedTarget && !isSameMachine && !transferSessionData;
+    const canChooseExistingState = !sourceWithoutFolder && !managedTarget && !isSameMachine;
+    const existingStateRequested = canChooseExistingState && !transferSessionData;
     const transferChoiceDisabled = awaitingAdmission || existingStateAvailability !== 'available';
     const transferHintKey = existingStateAvailability === 'checking'
         ? 'sessionHandoff.transferSessionData.checking'
@@ -334,7 +334,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const normalizedTargetPath = normalizeLocalPathForComparison(resolvedTargetPath);
     const sameMachineDestinationAllowed = Boolean(normalizedSourcePath && normalizedTargetPath && normalizedTargetPath !== normalizedSourcePath);
     const [workspaceSyncModeOverride, setWorkspaceSyncMode] = React.useState<SessionHandoffWorkspaceMode | null>(null);
-    const workspaceSyncMode = managedTargetWithoutWorkspace ? 'none' : workspaceSyncModeOverride
+    const workspaceSyncMode = sourceWithoutFolder ? 'copy_once' : workspaceSyncModeOverride
         ?? (isSameMachine ? 'none' : managedTarget ? 'copy_once' : sessionHandoffDefaults.workspaceSyncMode);
     const [advancedExpanded, setAdvancedExpanded] = React.useState(
         sessionHandoffDefaults.workspaceSyncMode === 'mirror_exactly' || sessionHandoffDefaults.workspaceSyncMode === 'keep_both_in_sync',
@@ -418,20 +418,20 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
 
     const parsedWorkspaceAction = React.useMemo(() => {
         if (existingStateRequested) return HandoffWorkspaceActionV1Schema.parse({ kind: 'none' });
-        if (selectedLinkedWorkspace && linkedWorkspaceChoice) return HandoffWorkspaceActionV1Schema.parse({ kind: 'linked_workspace' });
+        if (!sourceWithoutFolder && selectedLinkedWorkspace && linkedWorkspaceChoice) return HandoffWorkspaceActionV1Schema.parse({ kind: 'linked_workspace' });
         const candidate = buildSessionHandoffWorkspaceAction({
-            workspaceSyncRelationshipId: selectedRelationshipSummary?.relationshipId,
+            workspaceSyncRelationshipId: sourceWithoutFolder ? undefined : selectedRelationshipSummary?.relationshipId,
             workspaceSyncMode,
-            contentSelection,
-            includeIgnoredMode,
-            ignoredIncludeGlobs,
+            contentSelection: sourceWithoutFolder ? 'all_files' : contentSelection,
+            includeIgnoredMode: sourceWithoutFolder ? 'exclude' : includeIgnoredMode,
+            ignoredIncludeGlobs: sourceWithoutFolder ? [] : ignoredIncludeGlobs,
         });
         if (!candidate) return null;
         const parsed = HandoffWorkspaceActionV1Schema.safeParse(candidate);
         return parsed.success ? parsed.data : null;
-    }, [contentSelection, existingStateRequested, ignoredIncludeGlobs, includeIgnoredMode, linkedWorkspaceChoice, selectedLinkedWorkspace, selectedRelationshipSummary?.relationshipId, workspaceSyncMode]);
+    }, [contentSelection, existingStateRequested, ignoredIncludeGlobs, includeIgnoredMode, linkedWorkspaceChoice, selectedLinkedWorkspace, selectedRelationshipSummary?.relationshipId, sourceWithoutFolder, workspaceSyncMode]);
 
-    const workspaceEngineRequired = !existingStateRequested && Boolean(selectedRelationshipSummary || selectedLinkedWorkspace || workspaceSyncMode !== 'none');
+    const workspaceEngineRequired = !sourceWithoutFolder && !existingStateRequested && Boolean(selectedRelationshipSummary || selectedLinkedWorkspace || workspaceSyncMode !== 'none');
     const sourceEngineReadiness = useWorkspaceSyncEngineReadiness(
         workspaceEngineRequired && resolvedSourceMachineId
             ? { serverId, machineId: resolvedSourceMachineId }
@@ -446,7 +446,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         targetMachineSelected: Boolean(selectedMachine || managedTarget),
         targetMachineAttemptable: canAttemptSelectedMachine,
         sourceMachineAttemptable: canAttemptSourceMachine,
-        relationshipRequested: !existingStateRequested && Boolean(selectedRelationshipId || selectedLinkedWorkspace),
+        relationshipRequested: !sourceWithoutFolder && !existingStateRequested && Boolean(selectedRelationshipId || selectedLinkedWorkspace),
         relationshipResolved: Boolean(selectedRelationshipSummary || (selectedLinkedWorkspace && linkedWorkspaceChoice)),
         workspaceActionResolved: Boolean(parsedWorkspaceAction),
         workspaceEngineRequired,
@@ -474,12 +474,12 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         if (!targetMachineId && !managedTarget) return;
         if (!canAttemptSelectedMachine) return;
         if (existingStateRequested && existingStateAvailability !== 'available') return;
-        if (!existingStateRequested && selectedRelationshipId && !selectedRelationshipSummary) return;
-        if (!existingStateRequested && selectedLinkedWorkspace && !linkedWorkspaceChoice) return;
+        if (!sourceWithoutFolder && !existingStateRequested && selectedRelationshipId && !selectedRelationshipSummary) return;
+        if (!sourceWithoutFolder && !existingStateRequested && selectedLinkedWorkspace && !linkedWorkspaceChoice) return;
         if (workspaceEngineRequired && !workspaceSourcePathSafety.allowed) return;
         if (workspaceEngineRequired && !sourceWithoutFolder && !workspaceTargetPathSafety.allowed) return;
         if (!parsedWorkspaceAction) return;
-        const reviewSummary = existingStateRequested ? null : selectedRelationshipSummary ?? (selectedLinkedWorkspace && linkedWorkspaceChoice
+        const reviewSummary = sourceWithoutFolder || existingStateRequested ? null : selectedRelationshipSummary ?? (selectedLinkedWorkspace && linkedWorkspaceChoice
             ? relationshipSummaries.find((summary) => linkedWorkspaceChoice.relationshipIds.includes(summary.relationshipId))
             : null);
         onResolve({
@@ -607,7 +607,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         { key: 'cancel', title: t(awaitingAdmission || sourceUnavailable ? 'common.close' : 'common.cancel'), invoke: handleCancel },
         ...(sourceUnavailable ? [{ key: 'continue', title: t('common.continue'), invoke: continueElsewhere }] : awaitingAdmission ? [] : [
             { key: 'machine', title: t('newSession.selectMachineTitle'), invoke: () => { requestMachineMenuOpen(); } },
-            ...(!isSameMachine && !managedTarget && !transferChoiceDisabled ? [{ key: 'transfer-data',
+            ...(canChooseExistingState && !transferChoiceDisabled ? [{ key: 'transfer-data',
                 title: t('sessionHandoff.transferSessionData.title'), invoke: toggleTransferSessionData }] : []),
         ]),
     ], { foregroundOverlay: true });
@@ -718,7 +718,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 accessibilityHint={t('sessionHandoff.transferSessionData.alwaysOnForNewMachine')} />}
                         />
                     </ItemGroup> : null}
-                    {!isSameMachine && !managedTarget ? <ItemGroup>
+                    {canChooseExistingState ? <ItemGroup>
                         <Item
                             title={t('sessionHandoff.transferSessionData.title')}
                             subtitle={t(existingStateAvailability === 'available' ? 'sessionHandoff.transferSessionData.subtitle' : transferHintKey)}
@@ -733,7 +733,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                         />
                         {inlineErrorCode === 'existing_session_state_unavailable' ? <Text testID="session-handoff-session-data-error" accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.colors.text.destructive }}>{t('sessionHandoff.transferSessionData.sessionMissing')}</Text> : null}
                     </ItemGroup> : null}
-                    {!managedTargetWithoutWorkspace ? <ItemGroup
+                    {!sourceWithoutFolder ? <ItemGroup
                         title={t('settingsSession.handoff.groupTitle')}
                     >
                         <WorkspaceActivationModeField

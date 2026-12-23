@@ -4851,8 +4851,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const handoffWorkspaceAction = actionId === 'session.handoff'
       ? data.workspaceAction as HandoffWorkspaceActionV1 | undefined
       : undefined;
-    const handoffMayReplaceTarget = handoffWorkspaceAction?.kind === 'copy_once'
-      || handoffWorkspaceAction?.kind === 'create_relationship';
+    // Copy with no destination path asks the source daemon to use the private
+    // folder transfer for a Session whose directory it owns.
+    const handoffMayReplaceTarget = handoffWorkspaceAction?.kind === 'create_relationship'
+      || (handoffWorkspaceAction?.kind === 'copy_once' && Boolean(normalizeId(data.targetPath)));
     // Both destination-choosing Action families reach the same target-daemon
     // inspection. Linking has no Session, so it carries its destination intent
     // and mode explicitly instead of a handoff workspace action.

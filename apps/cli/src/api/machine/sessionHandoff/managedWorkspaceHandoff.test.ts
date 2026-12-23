@@ -1,18 +1,32 @@
-import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
+import { resolvePreparedSessionDirectory } from '@/daemon/startup/resolvePreparedSessionDirectory';
+import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+import { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
+import { registerPrivateSpawnSessionRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
+import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
-import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
-import { prepareStartedState } from './prepareStartedState';
-import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
-import { createSessionHandoffCommitActionHandler } from './commit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { registerMachineSessionHandoffRpcHandlers } from './handlers';
 import type { HandoffPayloadTransport } from './prepareTransport';
-import { buildPrepareJobRecord, buildSourceExportOnlyPrepareJobId, buildStartPendingStatus, invalidRequest, readPersistedPrepareJob } from './prepareTargetState';
+
+const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+const workspaceAction = { kind: 'copy_once' as const, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
+const features = FeaturesResponseSchema.parse({
+  features: { sessions: { enabled: true, handoff: { enabled: true } }, machines: { enabled: true, transfer: { enabled: true } } },
+  capabilities: {},
+});
 
 describe('managed workspace handoff through real source and target owners', () => {
   let runtimeLease: PluginRuntimeRegistryLease | null = null;
@@ -32,45 +46,83 @@ describe('managed workspace handoff through real source and target owners', () =
       await ownerA.bind({ allocationId: originalA.allocationId, sessionId: 'session' });
       await writeFile(join(originalA.directory, 'notes.txt'), 'from A');
 
-      const transfer = async (sourceRoot: string, targetRoot: string, sourcePath: string, operationId: string) => {
-        const handoffId = `handoff_${operationId}`;
-        const jobId = `prepare_${operationId}`;
-        const sourceStore = createSessionHandoffSourceExportStore({ activeServerDir: sourceRoot });
-        // Only the peer network and the native Agent's export/import are substituted.
-        // Reopening the real source store proves the receiver needs no process-local snapshot closure.
+      const transfer = async (sourceRoot: string, targetRoot: string, sourcePath: string, operationId: string, directoryKind: 'managed' | 'path' = 'managed') => {
+        const sourceMachine = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain', logger: () => {} });
+        const targetMachine = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain', logger: () => {} });
+        const metadata = { machineId: 'source', path: sourcePath, sessionDirectoryV1: { v: 1, kind: directoryKind } };
+        let resumed: Readonly<{ sessionId: string; directory: string; directoryKind: string }> | undefined;
+        let sourceStopped = false;
+        // The peer transport reads from the source's real, on-disk export.
         const peer: HandoffPayloadTransport = {
           strategy: 'direct_peer',
           release: async () => {},
           requestPayload: async ({ transferId, destinationPath }) => {
-            const persisted = await createSessionHandoffSourceExportStore({ activeServerDir: sourceRoot }).load(handoffId);
+            const persisted = await createSessionHandoffSourceExportStore({ activeServerDir: sourceRoot }).load(`handoff_${operationId}`);
             const file = persisted?.agentBundle?.transferId === transferId ? persisted.agentBundle
               : persisted?.workspaceSeed?.files[transferId];
             if (!file) throw new Error('Network source rejected the requested transfer');
             await copyFile(file.filePath, destinationPath);
           },
         };
-        const started = await prepareStartedState({ activeServerDir: sourceRoot,
-          callInput: { handoffId, sourceStopState: 'stopped',
-            request: { sessionId: 'session', operationId, targetDirectory: { kind: 'managed' },
-              sourceMachineId: sourceRoot, targetMachineId: targetRoot, sessionStorageMode: 'persisted',
-              preferredTransportStrategies: ['direct_peer'], negotiatedTransportStrategy: 'direct_peer',
-            }, metadata: { path: sourcePath, sessionDirectoryV1: { v: 1, kind: 'managed' } },
-          }, sourceExportStore: sourceStore, buildStartPendingStatus,
+        const unexpectedWorkspaceSync = async (): Promise<never> => { throw new Error('Private folders should use the existing seed transfer'); };
+        const coordinate = createTrackedSessionHandoffCoordinator({
+          expectedAccountServerId: 'home',
+          readCredentials: async () => ({ token: 'token', encryption: null }),
+          resolveSource: async credentials => resolveSessionHandoffSourceAuthority({
+            credentials,
+            accountEncryptionMode: 'plain',
+            rawSession: { machineId: 'source', metadata: JSON.stringify(metadata), metadataLayoutVersion: 0, ownerMetadata: null, encryptionMode: 'plain' },
+          }),
+          callMachine: async ({ machineId, method, request, signal, reattachOnReconnect }) => {
+            const machine = machineId === 'target' ? targetMachine : sourceMachine;
+            let observation = request;
+            for (;;) {
+              const reply = await machine.invokeLocal(method, observation, { ...(signal ? { signal } : {}) });
+              if (!reattachOnReconnect || reattachOnReconnect.onResult?.(reply) !== false) return reply;
+              observation = reattachOnReconnect.readRequest();
+            }
+          },
+          workspaceSyncAdapter: { prepare: unexpectedWorkspaceSync, prepareBetween: unexpectedWorkspaceSync,
+            finalize: unexpectedWorkspaceSync, commit: unexpectedWorkspaceSync, abort: unexpectedWorkspaceSync },
+        });
+        registerMachineSessionHandoffRpcHandlers({
+          rpcHandlerManager: sourceMachine, localMachineId: 'source',
+          runtimeConfig: { activeServerDir: sourceRoot }, runtimeDependencies: { createUuid: () => operationId },
+          coordinateSessionHandoff: coordinate,
+          loadSessionMetadata: async () => metadata,
+          resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
+          stopSessionForHandoff: async () => { sourceStopped = true; return 'stopped'; },
           exportSessionBundle: async () => ({ targetPath: sourcePath,
             agentBundle: { agentId: 'claude', remoteSessionId: 'native-source', transcriptBase64: 'e30K' },
           }),
         });
-        const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir: targetRoot });
-        const targetStore = createSessionHandoffSourceExportStore({ activeServerDir: targetRoot });
-        await runSessionHandoffPrepareTargetJob({ activeServerDir: targetRoot,
-          handoffId, jobId, createdAtMs: 1,
-          request: { handoffId, operationId, sessionId: 'session', targetDirectory: { kind: 'managed' },
-            sourceMachineId: sourceRoot, targetMachineId: targetRoot, negotiatedTransportStrategy: 'direct_peer',
-            sourceSessionStorageMode: 'persisted', targetPath: '/client/cannot/select/path',
-            endpointCandidates: started.endpointCandidates, handoffMetadataV2: started.nextState.handoffMetadataV2,
-          }, actualTransportStrategy: 'direct_peer',
-          pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', transportStrategy: 'direct_peer', recoveryActions: [] },
-          prepareJobStore, sourceExportStore: targetStore, prepareTargetJobLeaseOwnerId: `cli-daemon:${process.pid}:round-trip`,
+        registerPrivateSpawnSessionRpcHandlers({
+          rpcHandlerManager: targetMachine,
+          handoffTargetResume: { prepareJobStore: createSessionHandoffPrepareTargetJobStore({ activeServerDir: targetRoot }), machineId: 'target' },
+          spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({
+            awaitAgentSessionOpen: async () => ({ status: 'opened' }),
+            stopSession: async () => true,
+            spawnSession: async options => {
+              const sessionId = options.existingSessionId;
+              if (!sessionId) throw new Error('Expected to resume the same Session');
+              const { directory, directoryKind: launchDirectoryKind } = resolvePreparedSessionDirectory({
+                options, normalizedExistingSessionId: sessionId, existingSessionWorkspacePath: sourcePath,
+                ownerMetadata: { v: 1, workspace: { path: sourcePath, sessionDirectoryV1: { v: 1, kind: directoryKind } } },
+              });
+              if (launchDirectoryKind === 'managed') {
+                expect(await createManagedSessionDirectories({ activeServerDir: targetRoot }).prepareForSpawn({
+                  existingSessionId: sessionId, directory,
+                })).toMatchObject({ ok: true, directory });
+              }
+              resumed = { sessionId, directory, directoryKind: launchDirectoryKind ?? 'path' };
+              return { type: 'success', sessionId };
+            },
+          }),
+        });
+        registerMachineSessionHandoffRpcHandlers({
+          rpcHandlerManager: targetMachine, localMachineId: 'target',
+          runtimeConfig: { activeServerDir: targetRoot },
+          resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
           acquirePayloadTransport: async () => peer,
           importSessionBundle: async (_bundle, targetPath) => ({ remoteSessionId: 'native-target',
             directSource: { kind: 'claudeConfig', configDir: join(targetRoot, 'native-config') },
@@ -78,16 +130,33 @@ describe('managed workspace handoff through real source and target owners', () =
               resume: 'native-target', transcriptStorage: 'persisted', approvedNewDirectoryCreation: true },
           }),
         });
-        const prepared = await prepareJobStore.read(jobId);
-        expect(prepared?.status.status, prepared?.lastErrorMessage).toBe('ready_for_cutover');
-        const targetPath = prepared!.prepareTargetResult!.resume.directory;
-        expect(targetPath.startsWith(join(targetRoot, 'session-directories'))).toBe(true);
-        await createSessionHandoffCommitActionHandler({ activeServerDir: targetRoot, prepareJobStore,
-          sourceExportStore: targetStore, readPersistedPrepareJob, buildPrepareJobRecord,
-          buildStartPendingStatus, buildSourceExportOnlyPrepareJobId, invalidRequest,
-        })({ handoffId, mode: 'target' });
-        await sourceStore.releaseTransferFiles(handoffId);
-        return targetPath;
+        const executor = createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          sessionHandoffTargetReplacementApprovalPreflight: async ({ targetPath }) => {
+            // The target cannot inspect an existing path when none was chosen.
+            if (targetPath) throw new Error('Unexpected caller-selected path');
+            return { type: 'error', result: { ok: false, errorCode: 'invalid_input', error: 'invalid_input' } };
+          },
+          sessionHandoffStart: async (request, context) =>
+            sourceMachine.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, request, {
+              localActionContext: { actionRequestId: context?.actionRequestId ?? operationId },
+              verifiedPeerAuthority: 'present_user',
+            }),
+        });
+        const result = await executor.execute('session.handoff', {
+          sessionId: 'session', targetMachineId: 'target', stateTransfer: 'transfer', workspaceAction,
+        }, { surface: 'ui', authority: 'present_user', actionRequestId: operationId });
+        if (directoryKind === 'path') {
+          expect(result).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+          expect(sourceStopped).toBe(false);
+          expect(resumed).toBeUndefined();
+          return '';
+        }
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+        expect(resumed).toMatchObject({ sessionId: 'session', directoryKind: 'managed' });
+        const directory = resumed!.directory;
+        expect(directory.startsWith(join(targetRoot, 'session-directories'))).toBe(true);
+        return directory;
       };
 
       const directoryB = await transfer(machineA, machineB, originalA.directory, 'a_to_b');
@@ -97,6 +166,7 @@ describe('managed workspace handoff through real source and target owners', () =
       expect(returnedA).not.toBe(originalA.directory);
       expect(await readFile(join(returnedA, 'notes.txt'), 'utf8')).toBe('continued on B');
       expect(await readFile(join(originalA.directory, 'notes.txt'), 'utf8')).toBe('from A');
+      await transfer(machineA, machineB, originalA.directory, 'ordinary_path', 'path');
       expect(await ownerA.resolveForSession({ sessionId: 'session', path: returnedA })).toMatchObject({ ok: true, directory: returnedA });
       await ownerA.removeForSession({ sessionId: 'session', stopSession: async () => ({ status: 'stopped' }) });
       await expect(access(originalA.directory)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -104,6 +174,11 @@ describe('managed workspace handoff through real source and target owners', () =
       expect(await readFile(join(directoryB, 'notes.txt'), 'utf8')).toBe('continued on B');
       await ownerB.removeForSession({ sessionId: 'session', stopSession: async () => ({ status: 'stopped' }) });
       await expect(access(directoryB)).rejects.toMatchObject({ code: 'ENOENT' });
+      const emptyA = await ownerA.materializeForFreshSpawn({ sessionCreationTag: 'empty' });
+      await ownerA.bind({ allocationId: emptyA.allocationId, sessionId: 'session' });
+      const emptyB = await transfer(machineA, machineB, emptyA.directory, 'empty_a_to_b');
+      expect(await readdir(emptyB)).toEqual([]);
+      expect(await readdir(emptyA.directory)).toEqual([]);
     } finally { await rm(machineA, { recursive: true, force: true }); await rm(machineB, { recursive: true, force: true }); }
   });
 });

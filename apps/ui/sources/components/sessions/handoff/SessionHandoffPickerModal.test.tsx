@@ -16,6 +16,7 @@ import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMac
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { installSessionHandoffCommonModuleMocks } from './sessionHandoffTestHelpers';
@@ -524,7 +525,11 @@ describe('SessionHandoffPickerModal', () => {
         const start = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ disabled: boolean; onPress: () => void }>;
         expect(start.props.disabled).toBe(false);
         await act(async () => { start.props.onPress(); });
-        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_source', targetSessionStorageMode: 'persisted', workspaceAction: { kind: 'none' } }));
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            targetMachineId: 'machine_source',
+            targetSessionStorageMode: 'persisted',
+            workspaceAction: expect.objectContaining({ kind: 'copy_once', contentPolicy: expect.objectContaining({ selection: 'all_files' }) }),
+        }));
         expect(onResolve.mock.calls[0]?.[0]).not.toHaveProperty('targetPath');
     });
 
@@ -811,6 +816,49 @@ describe('SessionHandoffPickerModal', () => {
                 contentPolicy: expect.objectContaining({ selection: 'all_files' }),
             }),
         }));
+    });
+
+    it('copies a private folder once to an enrolled machine even when the default is an ongoing relationship', async () => {
+        sessionsByIdState.sess_1.metadata.sessionDirectoryV1 = { v: 1, kind: 'managed' };
+        delete sessionsByIdState.sess_1.metadata.externalSessionV1;
+        settingsState.sessionHandoffDefaultsV1.workspaceSyncMode = 'keep_synced';
+        const onResolve = vi.fn();
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal
+            onClose={vi.fn()}
+            setChrome={(next) => { chrome = next; }}
+            onResolve={onResolve}
+            sessionId="sess_1"
+            sourceMachineId="machine_source"
+            serverId={homeA.id}
+        />);
+
+        await act(async () => {
+            invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', {
+                id: 'machine_target',
+                active: true,
+                metadata: { displayName: 'Target machine', homeDir: '/home/target' },
+            });
+        });
+
+        const startButton = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start');
+        expect((startButton?.props as { disabled?: boolean } | undefined)?.disabled).toBe(false);
+        await act(async () => {
+            await (startButton!.props as { onPress: () => unknown }).onPress();
+        });
+
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            targetMachineId: 'machine_target',
+            stateTransfer: 'transfer',
+            workspaceAction: expect.objectContaining({
+                kind: 'copy_once',
+                contentPolicy: expect.objectContaining({ selection: 'all_files', extraIncludePatterns: [] }),
+            }),
+        }));
+        expect(onResolve.mock.calls[0]?.[0]).not.toHaveProperty('targetPath');
+        expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+        expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
     });
 
     it('offers creation of the first persistent relationship without seeded settings state', async () => {
@@ -1849,6 +1897,43 @@ describe('SessionHandoffPickerModal', () => {
     });
 
     // After the lazy-load checks: opening the machine list loads the managed offers' modules.
+    it('sends the same private-folder copy policy when creating the receiving machine', async () => {
+        sessionsByIdState.sess_1.metadata.sessionDirectoryV1 = { v: 1, kind: 'managed' };
+        delete sessionsByIdState.sess_1.metadata.externalSessionV1;
+        const controller = { machineId: 'machine_source', installationId: 'installation' };
+        const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'New guest', choices: {} };
+        const retention = { kind: 'until-delete' as const };
+        const draft = createManagedMachineSelectionDraft({
+            selection: { kind: 'one-off', homeId: homeA.id, launch, controller, retention, wakeOnAcceptedMessage: false },
+            receipt: {
+                launch, controller, retention, wakeOnAcceptedMessage: false, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+            },
+        });
+        const onResolve = vi.fn();
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
+        const screen = await renderScreen(<SessionHandoffPickerModal onClose={vi.fn()} setChrome={next => { chrome = next; }}
+            onResolve={onResolve} sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id} />);
+        await screen.pressByTestIdAsync('session-handoff-machine-dropdown-trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-machine-list')).not.toBeNull());
+        await act(async () => { invokeTestInstanceHandler(screen.findByType(NewSessionMachineSelectionContent), 'onSelectManagedMachine', draft); });
+        const start = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ disabled: boolean; onPress: () => void }>;
+        expect(start.props.disabled).toBe(false);
+        await act(async () => { start.props.onPress(); });
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            managedTarget: expect.objectContaining({ draft }),
+            stateTransfer: 'transfer',
+            workspaceAction: expect.objectContaining({
+                kind: 'copy_once',
+                contentPolicy: expect.objectContaining({ selection: 'all_files' }),
+            }),
+        }));
+        expect(onResolve.mock.calls[0]?.[0]).not.toHaveProperty('targetPath');
+        expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+    });
+
     it('presents a preset\'s "New machine" review in the sheet\'s own place, not as a second dialog, and comes back on Back', async () => {
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
