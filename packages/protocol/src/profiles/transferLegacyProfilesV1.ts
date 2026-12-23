@@ -3,6 +3,7 @@ import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.j
 import { prepareRetainedProfileAttachmentsV1, hasRetainedProfileAttachmentsV1, type RetainedProfileAttachmentConversionV1 } from './convertRetainedProfileAttachmentsV1.js';
 import { retainAccountRoleArtifactV1 } from '../prompts/roles/accountRoleActions.js';
 import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
+import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { hasProfileTransferSourceV1, listTransferredProfileIdsV1, prepareLegacyProfileRecordsV1, readLegacyProfileRecordsV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeTransferredProfileSourcesV1,
   PROFILE_TRANSFERRED_SOURCE_ROOTS_V1, type LegacyProfileRecordPreparationV1 } from './read.js';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRecordV1, type ProfileRowMutationV1 } from './profileRecordV1.js';
@@ -119,6 +120,19 @@ function recordsEqual(left: ProfileRecordV1, right: ProfileRecordV1): boolean {
   return encode(left) === encode(right);
 }
 
+/** Personal Saved Secrets the document still holds; 0.2 let a person delete one that a Profile kept naming. */
+function listUnimportedSavedSecretIdsV1(raw: Readonly<Record<string, unknown>>): ReadonlySet<string> {
+  return new Set((Array.isArray(raw.secrets) ? raw.secrets : []).flatMap((secret: unknown) =>
+    secret && typeof secret === 'object' && 'id' in secret && typeof secret.id === 'string' ? [secret.id] : []));
+}
+
+/** A deleted secret must not hold back the Profiles beside it: its requirement stays, named and unfilled. */
+function withoutDeletedSecretBindings(record: ProfileRecordV1, personal: ReadonlySet<string>): ProfileRecordV1 {
+  const kept = Object.entries(record.secretBindings).filter(([, ref]) =>
+    ref === null || personal.has(ref) || parseSavedSecretRefV1(ref).kind !== 'personal');
+  return kept.length === Object.keys(record.secretBindings).length ? record : { ...record, secretBindings: Object.fromEntries(kept) };
+}
+
 /** Shared destination-first transition; admitted hosts retain transport and resource ownership. */
 export async function transferLegacyProfilesV1(input: LegacyProfileTransferInputV1): Promise<LegacyProfileTransferResultV1> {
   const pending = (reason: Extract<LegacyProfileTransferResultV1, { status: 'pending' }>['reason'], response?: ProfileTransferMutationResponseV1): LegacyProfileTransferResultV1 =>
@@ -163,7 +177,8 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
     if (input.providerContributions === null && requiresSourcePreparation) return pending('provider-classification-unavailable');
   }
 
-  const sourceRecords = prepared.records;
+  const personalSecretIds = listUnimportedSavedSecretIdsV1(source.raw);
+  const sourceRecords = prepared.records.map(record => withoutDeletedSecretBindings(record, personalSecretIds));
   const sourceRecordsById = new Map(sourceRecords.map(record => [record.id, record]));
   const convertedRecords: ProfileRecordV1[] = [];
   const roleArtifacts = [];

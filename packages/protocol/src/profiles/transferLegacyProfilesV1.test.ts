@@ -112,6 +112,24 @@ describe('consumed predecessor Profile transfer', () => {
     expect(h.mutations).toHaveLength(mutations);
   });
 
+  it.each(['plain', 'e2ee'] as const)('moves every Profile when one names a Saved Secret that was deleted in 0.2 (%s)', async mode => {
+    const requirement = { name: 'TOKEN', kind: 'secret', required: true };
+    const h = harness({ secrets: [], profiles: [{ ...source('broken'), envVarRequirements: [requirement] }, source('first'), source('second')],
+      secretBindingsByProfileId: { broken: { TOKEN: 'deleted-in-0.2' }, first: { TOKEN: 'happier:shared-secret:v1:token' } } }, mode);
+    expect(await transferLegacyProfilesV1(h.input)).toMatchObject({ status: 'active' });
+    // The requirement keeps its name, so the person sees which secret is missing and a start refuses it by name.
+    expect(h.read().records.map(({ record }) => [record.id, record.secretBindings])).toEqual([
+      ['broken', {}], ['first', { TOKEN: 'happier:shared-secret:v1:token' }], ['second', {}]]);
+    expect(h.read().records[0]?.record).toMatchObject({ definition: { profile: { envVarRequirements: [requirement] } } });
+  });
+
+  it('keeps Profiles in Settings while the Saved Secret one names is still there to import', async () => {
+    const h = harness({ secrets: [{ id: 'not-imported' }], profiles: [source('docs')],
+      secretBindingsByProfileId: { docs: { TOKEN: 'not-imported' } } });
+    expect(await transferLegacyProfilesV1(h.input)).toEqual({ status: 'pending', reason: 'resources-not-ready' });
+    expect(h.mutations).toEqual([]);
+  });
+
   it('retains the qualified Home of legacy Skills and refuses an unreadable match before converting the source', async () => {
     const startTransfer = (serverId: string) => harness({
       profiles: [source('docs')],
@@ -394,7 +412,8 @@ describe('consumed predecessor Profile transfer', () => {
     const future = harness({ profiles: [source('valid'), { v: 99, id: 'future' }] });
     expect(await transferLegacyProfilesV1(future.input)).toMatchObject({ status: 'incomplete' });
     expect(future.mutations).toEqual([]);
-    const secret = harness({ profiles: [source('old')], secretBindingsByProfileId: { old: { TOKEN: 'locked' } } });
+    const secret = harness({ profiles: [source('old')], secrets: [{ id: 'locked' }],
+      secretBindingsByProfileId: { old: { TOKEN: 'locked' } } });
     expect(await transferLegacyProfilesV1({ ...secret.input, readSavedSecretRevisions: async () => ({ status: 'partial' }) }))
       .toMatchObject({ status: 'pending', reason: 'resources-not-ready' });
     expect(secret.mutations).toEqual([]);
@@ -442,7 +461,8 @@ describe('consumed predecessor Profile transfer', () => {
     expect(await transferLegacyProfilesV1({ ...h.input, mutateTransfer: async () => { calls++; return { status: 'settings-conflict', revision: 13 }; } }))
       .toMatchObject({ status: 'pending', response: { status: 'settings-conflict', revision: 13 } });
     expect(calls).toBe(1);
-    const secret = harness({ profiles: [source('old')], secretBindingsByProfileId: { old: { TOKEN: 'unpromoted-personal-secret' } } });
+    const secret = harness({ profiles: [source('old')], secrets: [{ id: 'unpromoted-personal-secret' }],
+      secretBindingsByProfileId: { old: { TOKEN: 'unpromoted-personal-secret' } } });
     expect(await transferLegacyProfilesV1(secret.input)).toMatchObject({ status: 'pending', reason: 'resources-not-ready' });
     expect(secret.mutations).toEqual([]);
     const cancelled = new AbortController();
