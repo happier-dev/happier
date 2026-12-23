@@ -42,6 +42,8 @@ import { projectContributedActionFailure } from './contributedActionFailure';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
 
+const admittedProjectedActionDefinitions = new WeakSet<ActionDefinitionV1>();
+
 function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>,
   subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[]): ActionDefinitionV1 {
   const kind = readPluginActionApprovalScopeSubjectKindV1({ declaration: definition.approvalScope, pluginId: identity.pluginId, subjectKinds });
@@ -74,7 +76,9 @@ function projectDefinition(definition: ResolvedActionDefinition, identity: NonNu
     ...(definition.returnsContent === undefined ? {} : { returnsContent: definition.returnsContent }),
     ...(definition.operation === undefined ? {} : { operation: definition.operation }),
   } satisfies ActionDefinitionV1;
-  return Object.freeze({ ...projected, automation: projectActionAutomationChoices(projected) });
+  const result = Object.freeze({ ...projected, automation: projectActionAutomationChoices(projected) });
+  admittedProjectedActionDefinitions.add(result);
+  return result;
 }
 
 /** Projects an exact daemon declaration from the effective Account catalog without mounting a handler. */
@@ -405,8 +409,17 @@ export function createCommittedContributedActionSchemaReader(
     signal?.throwIfAborted();
     const identity = parseQualifiedPluginActionId(actionId);
     if (!identity) return null;
-    const selected = listDefinitions({ id: formatQualifiedPluginActionId(identity) })
-      .find(candidate => candidate.id === actionId);
+    const qualifiedId = formatQualifiedPluginActionId(identity);
+    const resolved = listDefinitions.resolveExact?.(qualifiedId);
+    const selected = resolved
+      ? (resolved.status === 'available' && resolved.definition.id === actionId ? resolved.definition : undefined)
+      : listDefinitions({ id: qualifiedId }).find(candidate => candidate.id === actionId);
+    if (!selected) return null;
+    if (admittedProjectedActionDefinitions.has(selected as ActionDefinitionV1)) {
+      const admitted = selected as ActionDefinitionV1;
+      return { inputSchema: admitted.inputSchema,
+        ...(admitted.outputSchema === undefined ? {} : { outputSchema: admitted.outputSchema }) };
+    }
     const definition = ActionDefinitionV1Schema.safeParse(selected);
     if (!definition.success) return null;
     return { inputSchema: definition.data.inputSchema,
