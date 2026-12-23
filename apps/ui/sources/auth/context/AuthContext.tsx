@@ -7,7 +7,7 @@ import { lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domain
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
-import { getActiveServerSnapshot, readActiveServerTransportFields, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
+import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, readActiveServerTransportFields, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     listServerProfiles,
@@ -142,12 +142,11 @@ export function InjectedAuthProvider(props: Readonly<{
 function resolveActiveServerKey(snapshot: Readonly<{
     serverId?: string | null;
     serverUrl?: string | null;
-    connectionDescriptorRevision?: number;
 }>): string | null {
     const serverId = String(snapshot.serverId ?? '').trim();
     const serverUrl = String(snapshot.serverUrl ?? '').trim();
     if (!serverId && !serverUrl) return null;
-    return `${serverId}|${serverUrl}|${snapshot.connectionDescriptorRevision ?? 0}`;
+    return `${serverId}|${serverUrl}|${captureActiveServerRuntimeTarget().generation}`;
 }
 
 function isSameServerTarget(

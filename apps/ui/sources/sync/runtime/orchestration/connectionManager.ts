@@ -688,7 +688,6 @@ async function ensureHomeTransportForActiveSwitch(
     publicationTarget: ReturnType<typeof captureActiveServerRuntimeTarget>,
     onCarrierVerdict?: (selection: AcquiredHomeCarrier) => void,
     onReadyLease?: (lease: ServerReachabilityLease) => void,
-    verifiedHttpsOrigin?: string,
 ): Promise<void> {
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
@@ -740,7 +739,7 @@ async function ensureHomeTransportForActiveSwitch(
     });
     const isCurrent = () => isPublicationTargetCurrent(publicationTarget)
         && (!incumbent || isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials));
-    let acquired: AcquiredHomeCarrier = verifiedHttpsOrigin ? { kind: 'https', runtimeOrigin: verifiedHttpsOrigin } : await acquire();
+    let acquired: AcquiredHomeCarrier = await acquire();
     let browser = acquired.kind === 'browser_iroh' ? {
         carrier: acquired.carrier, leaseId: acquired.carrier.leaseId, release: acquired.release, target: publicationTarget,
     } : undefined;
@@ -1195,12 +1194,9 @@ async function restoreTransportToActiveServer(
                 admission = observeRestoreAdmission(snapshot, admission.readCredentials());
                 coldRestore.snapshot = snapshot;
                 coldRestore.admission = admission;
-                // A revision-only update can keep this attempt's already admitted
-                // HTTPS origin. Carrier leases and changed routing require fresh admission.
-                const sameDescriptor = descriptor && sameStrictJsonValue({ ...descriptor, revision: observed.revision }, selected, { omitUndefinedObjectMembers: true });
-                const verifiedHttpsOrigin = sameDescriptor ? initialTarget.runtimeOrigin : undefined;
+                // Carrier leases and changed routing require fresh admission.
                 await ensureHomeTransportForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget,
-                    admission.onCarrier, handoff.capture, verifiedHttpsOrigin);
+                    admission.onCarrier, handoff.capture);
             }
         }
         const prepared = capturePreparedSyncTarget(snapshot);

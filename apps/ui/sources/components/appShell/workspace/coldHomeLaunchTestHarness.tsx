@@ -68,10 +68,10 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
 ) {
     const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'refused-paired' || connection === 'refused-0.2'
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
         || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
@@ -238,7 +238,7 @@ export async function expectColdHomeLaunch(
                 navigation={{ push() {}, replace() {}, back() {} }}>
                 <WorkspaceDestinationBody target={target} pathname={route.pathname}
                     renderSession={renderSession} renderSessionDetails={() => null} />
-                {connection === 'second-tab-key' || refusedSignIn ? <Editor /> : null}
+                {connection === 'second-tab-key' || connection === 'second-tab-home-list' || refusedSignIn ? <Editor /> : null}
             </DestinationInstanceHost>
         </>;
     }
@@ -249,7 +249,7 @@ export async function expectColdHomeLaunch(
                     <AppShellPluginUiProjectionProvider>
                         <WorkspaceAppShellProvider>
                             <MainAppTabStateProvider>
-                                {machineBoundary || refusedSignIn ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
+                                {machineBoundary || refusedSignIn || connection === 'second-tab-home-list' ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
                             </MainAppTabStateProvider>
                         </WorkspaceAppShellProvider>
                     </AppShellPluginUiProjectionProvider>
@@ -319,6 +319,11 @@ export async function expectColdHomeLaunch(
                         request: firstKey.request, accountId, sourceMode: 'plain' }),
                     createdAt: now, expiresAt: now + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS },
             }, { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        } } : {}),
+        ...(connection === 'second-tab-home-list' ? { serverIdentityId: descriptorIdentity, prepareHome: async (home: Readonly<{ serverUrl: string }>) => {
+            const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+            await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor: { v: 1,
+                homeServerIdentityId: descriptorIdentity, canonicalServerUrl: home.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: home.serverUrl }] } });
         } } : {}),
         ...(carrierFailure || dualCarrier ? { prepareHome: async (home: Readonly<{ serverUrl: string }>) => {
             const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -863,6 +868,27 @@ export async function expectColdHomeLaunch(
                 expect(admit() + shown).toBe(0);
                 expect(await stored()).toEqual(credentials);
             } finally { releaseDraft(); releaseDialogs(); asked.mockRestore(); }
+            return;
+        }
+        if (connection === 'second-tab-home-list') {
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+            const editor = () => screen.root.findByType('Editor');
+            await act(async () => { editor().props.onChangeText('half a sentence'); });
+            // Another tab read the Home again and saved what it announced: the same address under a newer revision.
+            const area = window.localStorage;
+            const homes = JSON.parse(area.getItem('server-profiles:server-state-v1')!) as { servers: Record<string, { createdAt: number; serverIdentityId?: string }> };
+            const [profileId, profile] = Object.entries(homes.servers).find(([, home]) => home.serverIdentityId === descriptorIdentity)!;
+            const key = 'server-profiles:home-descriptor-cache-v1';
+            const newValue = JSON.stringify({ [profileId]: { profileCreatedAt: profile.createdAt, descriptor: { v: 1, homeServerIdentityId: descriptorIdentity,
+                canonicalServerUrl: serverUrl, revision: 2, endpoints: [{ kind: 'https', url: serverUrl }] } } });
+            await act(async () => {
+                area.setItem(key, newValue);
+                window.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue: null, newValue, storageArea: area }));
+                await new Promise(resolve => setTimeout(resolve, 2500));
+            });
+            expect(getActiveServerSnapshot().connectionDescriptorRevision, 'this tab learned of the revision').toBe(2);
+            expect(editor().props.text).toBe('half a sentence');
+            expect(admit()).toBe(1);
             return;
         }
         if (connection === 'second-tab-key') {

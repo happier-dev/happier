@@ -47,11 +47,12 @@ describe('AuthContext descriptor publication', () => {
         profiles.resetServerProfilesRuntimeForTests();
         const endpoint = 'https://descriptor-context.test';
         const homeServerIdentityId = 'srv_descriptor_context';
+        const secondAddress = 'https://descriptor-context-second.test';
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'descriptor-account' })).toString('base64url')}.signature`,
             secret: Buffer.alloc(32, 8).toString('base64url') };
         const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
         restored = await restoreServerAccountForTest({
-            serverUrl: endpoint, serverIdentityId: homeServerIdentityId, credentials,
+            serverUrl: endpoint, serverIdentityId: homeServerIdentityId, credentials, additionalRequestOrigins: [secondAddress],
             request: async (url) => {
                 const pathname = new URL(String(url)).pathname;
                 if (pathname === '/v1/account/encryption/currentness') return Response.json(currentness);
@@ -78,13 +79,20 @@ describe('AuthContext descriptor publication', () => {
                 });
                 expect(getActiveServerSnapshot().carrier).toBe('https');
             });
+            // A newer revision with the same way to reach the Home leaves the applied Home, and any open work, alone.
             await act(async () => {
                 expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({ serverUrl: endpoint,
                     observedServerIdentityId: homeServerIdentityId, descriptor: { ...descriptor, revision: 2 },
                 })).toMatchObject({ kind: 'applied' });
             });
+            expect(getActiveServerSnapshot()).toMatchObject({ connectionDescriptorRevision: 2, generation: startup.generation, carrier: 'https' });
+            await act(async () => {
+                expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({ serverUrl: endpoint,
+                    observedServerIdentityId: homeServerIdentityId, descriptor: { ...descriptor, revision: 3, endpoints: [{ kind: 'https', url: secondAddress }] },
+                })).toMatchObject({ kind: 'applied' });
+            });
             const selected = getActiveServerSnapshot();
-            expect(selected.connectionDescriptorRevision).toBe(2);
+            expect(selected.connectionDescriptorRevision).toBe(3);
             expect(selected.generation).toBeGreaterThan(startup.generation);
             await vi.waitFor(() => expect(connection.getAppliedActiveServerSnapshot()).toMatchObject({
                 serverId: selected.serverId, generation: selected.generation,

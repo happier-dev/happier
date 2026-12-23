@@ -1,6 +1,7 @@
 import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
@@ -104,6 +105,7 @@ export type ActiveServerSnapshot = Readonly<{
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     connectionDescriptorRevision?: number;
+    connectionEndpoints?: HomeConnectionDescriptorV1['endpoints'];
     isSelectionExplicit?: boolean;
     generation: number;
 }>;
@@ -1729,7 +1731,8 @@ function buildActiveSnapshotFromState(
             isSelectionExplicit,
             ...(selected.homeConnectionDescriptor === undefined
                 ? {}
-                : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision }),
+                : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision,
+                    connectionEndpoints: selected.homeConnectionDescriptor.endpoints }),
             // An address is only a candidate for a Home that declares Iroh, or that was saved with its
             // identity and is reached over plain HTTP: its carrier policy checks the Home there first,
             // then publishes it through the lease.
@@ -1935,12 +1938,17 @@ function emitActiveServerChanged(
     options: Readonly<{ force?: boolean }> = {},
 ): void {
     let next = getActiveServerSnapshot();
+    const revisionChanged = previous !== null
+        && (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null);
+    // A newer revision that reaches the Home the same way is no other target. Applying it again would close open work.
+    const endpointsChanged = revisionChanged && !(previous.connectionEndpoints && next.connectionEndpoints
+        && sameStrictJsonValue(previous.connectionEndpoints, next.connectionEndpoints, { omitUndefinedObjectMembers: true }));
     const targetChanged = Boolean(
         previous
         && (
             previous.serverId !== next.serverId
             || previous.serverUrl !== next.serverUrl
-            || (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null)
+            || endpointsChanged
         )
     );
     const invalidateRuntimeOrigin = targetChanged;
@@ -1959,10 +1967,12 @@ function emitActiveServerChanged(
         || (previous.activeShareableServerUrl ?? null) !== (next.activeShareableServerUrl ?? null)
         || (previous.activeShareableServerUrlValidatedAgainstServerUrl ?? null) !== (next.activeShareableServerUrlValidatedAgainstServerUrl ?? null)
         || (previous.activeLocalRelayUrl ?? null) !== (next.activeLocalRelayUrl ?? null)
-        || (previous.connectionDescriptorRevision ?? null) !== (next.connectionDescriptorRevision ?? null)
         || (previous.isSelectionExplicit ?? null) !== (next.isSelectionExplicit ?? null)
         || invalidateRuntimeOrigin;
-    if (!materiallyChanged && !options.force) return;
+    if (!materiallyChanged && !options.force) {
+        if (revisionChanged) notifyIndependentListeners(activeServerListeners, [next], 'active_server_changed');
+        return;
+    }
     activeServerGeneration += 1;
     const emitted: ActiveServerSnapshot = getStableActiveServerSnapshot({ ...next, generation: activeServerGeneration });
     notifyIndependentListeners(activeServerListeners, [emitted], 'active_server_changed');
