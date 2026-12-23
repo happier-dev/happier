@@ -16,12 +16,13 @@ import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './actionF
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from './resultProjection.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from './types.js';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
-import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { type DelegateStartInputSchema, ExecutionRunActionInputSchema, ExecutionRunStartActionRequestSchema, ExecutionRunStartInputSchema } from '../specs/executionRuns.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, resolveSessionControlTarget, resolveSessionIdFromInput } from './sessionScope.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { SavedSecretReferenceV1Schema, SecretReferenceOverlayV1Schema, type AdmittedPresetSecretBindingsV1,
   type SavedSecretReferenceV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { ReviewReviewerSelectionV1Schema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { createSavedSecretProviderErrorV1 } from '../../providers/errors.js';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '../../account/settings/personalSavedSecretActionsV1.js';
 import type { SessionSetupConnectedAccountsV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
@@ -150,6 +151,7 @@ export async function prepareRunStartPresetV1(
   deps: ActionExecutorDeps,
   listSecrets: () => Promise<ActionExecuteResult>,
 ) {
+  if (actionId === REVIEW_START_ACTION_ID_V1) return prepareReviewPresetsV1(input as ReviewStartInput, context, deps, listSecrets);
   return actionId === 'execution.run.start'
     ? prepareExecutionRunPresetV1(input as ReturnType<typeof ExecutionRunStartInputSchema.parse>, context, deps, listSecrets)
     : prepareIntentRunPresetV1(actionId === 'voice_agent.start' ? 'voice_agent' : 'delegate', input as IntentRunStartInputV1, context, deps, listSecrets);
@@ -158,6 +160,9 @@ export async function prepareRunStartPresetV1(
 /** Starts whose authored Preset still has to be resolved. Delegation and voice keep its id beside the permission it decided. */
 export function hasUnresolvedRunPresetV1(actionId: string, input: Readonly<Record<string, unknown>>, admitted: boolean): boolean {
   if (actionId === 'execution.run.start') return input.presetId !== undefined;
+  // A bound round carries the reviewers its Review start already resolved.
+  if (actionId === REVIEW_START_ACTION_ID_V1) return !admitted && input.reviewRound === undefined
+    && reviewReviewerListsV1(input as ReviewStartInput).flat().some(reviewer => reviewer.kind === 'engine' && reviewerPresetIdV1(input as ReviewStartInput, reviewer));
   return (actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || actionId === 'voice_agent.start')
     && typeof input.launchProfileId === 'string' && input.crewRowId === undefined
     && !(admitted && input.permissionMode !== undefined);
@@ -193,6 +198,43 @@ async function prepareExecutionRunPresetV1(
     } : {}),
   });
   return admitted.success ? { ok: true as const, input: admitted.data } : actionInputValidationFailure(admitted.error);
+}
+
+type ReviewEngineReviewerV1 = Extract<ReviewStartInput['reviewers'][number], { kind: 'engine' }>;
+const reviewReviewerListsV1 = (input: ReviewStartInput) => [input.reviewers, ...(input.steps ?? []).map(step => step.reviewers)];
+const reviewerPresetIdV1 = (input: ReviewStartInput, reviewer: ReviewEngineReviewerV1) => reviewer.launchProfileId ?? input.launchProfileId;
+
+/** Each reviewer runs on the model, accounts and secrets its own Preset names; the Review keeps its own permission. */
+async function prepareReviewPresetsV1(input: ReviewStartInput, context: ActionExecutorContext, deps: ActionExecutorDeps,
+  listSecrets: () => Promise<ActionExecuteResult>) {
+  const lists: ReviewStartInput['reviewers'][] = [];
+  for (const list of reviewReviewerListsV1(input)) {
+    const reviewers: ReviewStartInput['reviewers'] = [];
+    for (const reviewer of list) {
+      const presetId = reviewer.kind === 'engine' ? reviewerPresetIdV1(input, reviewer) : undefined;
+      if (reviewer.kind !== 'engine' || !presetId) { reviewers.push(reviewer); continue; }
+      // The Agent that runs a review engine is the one its model and accounts belong to.
+      const backendTarget = normalizeExecutionBackendTargetValue(reviewer.runnerAgentTarget
+        ? resolveBackendTargetKeyV2(reviewer.runnerAgentTarget) : reviewer.engineId);
+      // The Review's own Preset sets up its Agents; a review engine without one keeps its own setup.
+      if (reviewer.launchProfileId === undefined && backendTarget.kind !== 'agent') { reviewers.push(reviewer); continue; }
+      const { modelId = typeof input.modelId === 'string' ? input.modelId : undefined, modelSelection = input.modelSelection,
+        teamCredentialModel = input.teamCredentialModel, approvalProfileId = input.approvalProfileId, childSelection = input.childSelection,
+        connectedServices = input.connectedServices, secretReferenceOverlay = input.secretReferenceOverlay, roleId = input.roleId } = reviewer;
+      const selected = await selectRunPresetV1(presetId, { sessionId: input.target ? null : input.sessionId, roleId,
+        backendTarget, modelId, modelSelection, teamCredentialModel, approvalProfileId,
+        childSelection, connectedServices, connectedServicesByBackendTargetKey: input.connectedServicesByBackendTargetKey, secretReferenceOverlay,
+      }, context, deps, listSecrets);
+      if (!selected.ok) return selected;
+      reviewers.push(ReviewReviewerSelectionV1Schema.parse({ ...reviewer, ...selected.model, ...selected.secrets,
+        ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
+        ...(selected.fields?.approvalProfileId !== undefined ? { approvalProfileId: selected.fields.approvalProfileId } : {}) }));
+    }
+    lists.push(reviewers);
+  }
+  const [reviewers, ...steps] = lists;
+  return { ok: true as const, input: { ...input, reviewers: reviewers!,
+    ...(input.steps ? { steps: input.steps.map((step, index) => ({ ...step, reviewers: steps[index]! })) } : {}) } };
 }
 
 type IntentRunStartInputV1 = ReturnType<typeof DelegateStartInputSchema.parse> & Pick<RunPresetAuthoredV1, 'capabilitySelection' | 'childSelection'>;

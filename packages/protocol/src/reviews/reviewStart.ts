@@ -71,6 +71,7 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
   profileSourceCustody: ExecutionRunStartRequestBaseSchema.shape.profileSourceCustody,
   connectedServices: z.optional(ReviewJsonInputSchema),
   secretReferenceOverlay: ExecutionRunStartRequestBaseSchema.shape.secretReferenceOverlay,
+  requiredMachineSecretNames: ExecutionRunStartRequestBaseSchema.shape.requiredMachineSecretNames,
   teamCredentialModel: ExecutionRunStartRequestBaseSchema.shape.teamCredentialModel,
   teamCredentialSessionBindingConsent: ExecutionRunStartRequestBaseSchema.shape.teamCredentialSessionBindingConsent,
   sessionConfigOptionOverrides: ExecutionRunStartRequestBaseSchema.shape.sessionConfigOptionOverrides,

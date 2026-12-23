@@ -435,6 +435,7 @@ it.each([
   { actionId: 'execution.run.start', sessionId: 's1' },
   { actionId: 'execution.run.start', sessionId: null },
   { actionId: 'subagents.delegate.start', sessionId: 's1' },
+  { actionId: 'review.start', sessionId: 's1' },
 ] as const)('$actionId (Session $sessionId) uses the account and Saved Secret its Preset names, or refuses', async ({ actionId, sessionId }) => {
   const presetId = 'client-work';
   const account = { service: PRESET_ACCOUNT_SERVICE, accountId: 'client-account' };
@@ -442,7 +443,8 @@ it.each([
     options: Readonly<{ reader?: false; caller?: Record<string, unknown> }> = {}) => {
     const deps = createDeps({
       profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', ...preset })),
-      sessionStatusGet: async () => ({ session: { id: 's1', machineId: 'm1' } }),
+      ...(actionId === 'review.start' ? {} : { sessionStatusGet: async () => ({ session: { id: 's1', machineId: 'm1' } }) }),
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
       personalSavedSecretActionExecute: async () => ({ secrets: [{ secretId: 'stored', name: 'Deploy key', kind: 'apiKey',
         secretRef: formatSharedSavedSecretRefV1('stored'), updatedAt: 7 }] }),
       ...(options.reader === false ? {} : { readCrewRunSetupConnectedServiceFacts: async ({ machineId }) => {
@@ -453,9 +455,11 @@ it.each([
     const result = await createActionExecutor(deps).execute(actionId, {
       sessionId, presetId: actionId === 'execution.run.start' ? presetId : undefined, instructions: 'Do the work',
       ...(actionId === 'execution.run.start' ? { intent: 'agent', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }
-        : { launchProfileId: presetId, backendTargetKeys: [START_TARGET_KEY] }),
+        : actionId === 'review.start' ? { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, launchProfileId: presetId }] }
+          : { launchProfileId: presetId, backendTargetKeys: [START_TARGET_KEY] }),
       ...options.caller,
-    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'm1' });
+    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'm1',
+      ...(actionId === 'review.start' ? { expectedSessionMachineId: 'm1' } : {}) });
     return { result, requests: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunStartRequestSchema.parse(call[1])) };
   };
   const personal = [{ purpose: PRESET_ACCOUNT_PURPOSE, choice: { account: 'personal', target: { kind: 'account', account } } }];
@@ -496,12 +500,14 @@ it.each([
   { actionId: 'execution.run.start', input: { presetId: 'other-rules', intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
   { actionId: 'subagents.delegate.start', input: { launchProfileId: 'other-rules', backendTargetKeys: [START_TARGET_KEY] } },
   { actionId: 'voice_agent.start', input: { launchProfileId: 'other-rules', backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'review.start', input: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY, launchProfileId: 'other-rules' }] } },
   { actionId: 'session.spawn_new', input: { profileId: 'other-rules', executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/workspace' } } },
 ] as const)('asks a person when the Preset an Agent names for $actionId brings another approval profile', async ({ actionId, input }) => {
   const start = async (presetProfile: string, caller: Record<string, unknown> = {}) => {
     let stored: ApprovalRequestV2 | null = null; let asks = 0;
     const deps = createDeps({
       profileActionExecute: createRunPresetActionPort('other-rules', () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', approvalProfileId: presetProfile })),
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
       readSessionStartAgentRouting: key => key === START_TARGET_KEY ? { key, target: parseBackendTargetKeyV2(START_TARGET_KEY) as never } : undefined,
       approvalsCreate: async ({ request }) => { asks++; stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'ask' }; },
       approvalsGet: async () => stored,
@@ -534,6 +540,25 @@ it.each([
   const person = await start('custom:other', { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
   expect(person.started(), JSON.stringify(person.result)).toBe(1);
   expect([same.asks(), person.asks()]).toEqual([0, 0]);
+});
+
+it('sets up the Agent that runs a review engine, and leaves an engine without one alone', async () => {
+  const otherKey = 'agent:happier.agent.claude/claude';
+  const start = async (reviewer: Record<string, unknown>, review: Record<string, unknown> = {}) => {
+    const deps = createDeps({ profileActionExecute: createRunPresetActionPort('runner', () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only' })),
+      reviewEnginesList: async () => ({ items: [START_TARGET_KEY, otherKey, 'backend:review-bot'].map(targetKey => ({ targetKey, label: targetKey, enabled: true })) }) });
+    const result = await createActionExecutor(deps).execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review', ...review,
+      reviewers: [{ kind: 'engine', ...reviewer }] }, UI_CALLER);
+    return { result, request: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunStartRequestSchema.parse(call[1]))[0] };
+  };
+  const onRunner = await start({ engineId: otherKey, runnerAgentTarget: parseBackendTargetKeyV2(START_TARGET_KEY), launchProfileId: 'runner' });
+  expect(onRunner.request, JSON.stringify(onRunner.result)).toMatchObject({ modelSelection: { agentTargetKey: START_TARGET_KEY, modelId: 'preset-model' } });
+  const inherited = await start({ engineId: 'backend:review-bot' }, { launchProfileId: 'runner' });
+  expect(inherited.request, JSON.stringify(inherited.result)).toMatchObject({ launchProfileId: 'runner' });
+  expect(inherited.request?.modelSelection).toBeUndefined();
+  const own = await start({ engineId: 'backend:review-bot', launchProfileId: 'runner' });
+  expect(own.result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+  expect(own.request).toBeUndefined();
 });
 
 it.each([undefined, 'read_only', 'yolo'] as const)('retains the admitted caller ceiling for Voice with %s', async permissionMode => {

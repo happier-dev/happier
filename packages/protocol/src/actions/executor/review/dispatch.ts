@@ -816,6 +816,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 ...(engineInput.secretReferenceOverlay
                   ? { secretReferenceOverlay: engineInput.secretReferenceOverlay }
                   : {}),
+                ...(engineInput.requiredMachineSecretNames ? { requiredMachineSecretNames: engineInput.requiredMachineSecretNames } : {}),
                 ...(!engineInput.intent || engineInput.intent === 'review' ? { intentInput: {
                   ...intentInputBase, engineId, reviewers: [reviewer],
                   engines: { [engineId]: reviewer.options ?? selectedOptions ?? {} },
