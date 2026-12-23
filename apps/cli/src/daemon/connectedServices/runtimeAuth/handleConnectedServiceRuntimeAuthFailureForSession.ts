@@ -24,6 +24,7 @@ import {
   type ConnectedServiceSessionAuthSwitchCore,
 } from './connectedServiceSessionAuthSwitchCore';
 import { resolveTrackedConnectedServiceBindingsRaw } from '../trackedSessionConnectedServiceBindings';
+import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { buildConnectedServiceSwitchContinuationAttemptId } from '../sessionAuthSwitch/buildConnectedServiceSwitchContinuationAttemptId';
 import {
   isGroupRuntimeRecoverySelection,
@@ -1654,12 +1655,12 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       let recoveryTracked = tracked;
       let retiredRunner = false;
       if (refreshResult) {
-        if (refreshResult.status === 'refreshed'
+        if (attempt && refreshResult.status === 'refreshed'
           && refreshResult.runtimeAuthDisposition !== 'superseded_by_current_group'
           && input.restartSession && hasExitedChildProcess(tracked)
           && !findTrackedSession(input.getChildren(), input.sessionId)) {
-          // The authorized runner exited during distribution. Resume from the existing
-          // durable descriptor if the daemon no longer tracks its original PID.
+          // The authorized runner exited during distribution. Read the current durable
+          // binding before reusing its launch options or rebuilding a resume descriptor.
           const resumed = input.resolveDurableSessionForRuntimeAuthRecovery
             ? await resolveRuntimeAuthRecoveryTrackedSession({
                 children: [],
@@ -1671,7 +1672,20 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
           retiredRunner = !findTrackedSession(input.getChildren(), input.sessionId);
           if (retiredRunner) {
             if (!resumed) return { status: 'session_not_found' } as const;
-            recoveryTracked = resumed;
+            if (resumed !== tracked) {
+              const binding = parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(resumed))
+                .find((candidate) => candidate.serviceId === attempt.serviceId);
+              const bindingMatchesRecovery = selection.kind === 'group'
+                ? binding?.kind === 'group' && binding.groupId === selection.groupId
+                : binding?.kind === 'profile' && binding.profileId === attempt.profileId;
+              if (!bindingMatchesRecovery) {
+                return {
+                  status: 'recovery_superseded', reason: 'source_tuple_mismatch',
+                  serviceId: attempt.serviceId, groupId: classification.groupId, profileId: attempt.profileId,
+                } as const;
+              }
+            }
+            recoveryTracked = tracked.spawnOptions?.existingSessionId === input.sessionId ? tracked : resumed;
           }
         }
 
@@ -1692,9 +1706,13 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
           }
           if (!current.tracked) return { status: 'session_not_found' } as const;
           const source = current.sourceBinding;
+          // The recovery pool can differ from the binding that authorized the failed turn.
+          const authorizedGroupId = sourceAuthorization.sourceBinding
+            ? sourceAuthorization.sourceBinding.groupId
+            : classification.groupId;
           if (attempt && source
             && (source.serviceId !== attempt.serviceId || source.profileId !== attempt.profileId
-              || source.groupId !== (selection.kind === 'group' ? selection.groupId : null))) {
+              || source.groupId !== authorizedGroupId)) {
             return {
               status: 'recovery_superseded',
               reason: 'source_tuple_mismatch',

@@ -865,7 +865,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     expect(resolveCurrentRuntimeAuthFailureSource).not.toHaveBeenCalled();
   });
 
-  it('recovers a stale direct-profile runner through the pool its session is now bound to', async () => {
+  it.each(['usage_limit', 'auth_expired'] as const)('recovers a stale direct-profile runner through its bound pool after %s', async (kind) => {
     // Live incident 2026-11-27 14:48: a runner still on a direct account hit its usage limit after
     // the session had been switched to a pool; recovery waited for that account's reset.
     const tracked = {
@@ -899,7 +899,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       sessionId: tracked.happySessionId,
       switchesThisTurn: 0,
       classification: {
-        kind: 'usage_limit',
+        kind,
         serviceId: 'antigravity',
         profileId: 'leeroybrun',
         groupId: null,
@@ -918,6 +918,22 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
       }),
       runtimeAuthApply: registryOnlyRuntimeAuthCapability,
+      ...(kind === 'auth_expired' ? { credentialRefreshService: {
+        refreshConnectedServiceCredentialForRuntimeAuthFailure: async () => ({
+          status: 'refresh_failed',
+          credential: null,
+          diagnostic: {
+            serviceId: 'antigravity',
+            profileId: 'leeroybrun',
+            reason: 'runtime_auth_failure',
+            status: 'refresh_failed',
+            category: 'invalid_grant',
+            expiresAt: null,
+            expiryAgeMs: null,
+            refreshWindowMs: 60_000,
+          },
+        }),
+      } } : {}),
       switchCoordinator: { switchAfterClassifiedFailure },
     });
 
@@ -3462,7 +3478,10 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
   });
 
-  it.each(['installs the credential', 'switches members', 'changes broker selection', 'exits'] as const)('settles runtime refresh when the runner %s while waiting', async (outcome) => {
+  it.each([
+    'installs the credential', 'switches members', 'changes broker selection',
+    'exits', 'exits with original resume options', 'exits with a different durable pool',
+  ] as const)('settles runtime refresh when the runner %s while waiting', async (outcome) => {
     const switchCore = createConnectedServiceSessionAuthSwitchCore();
     const failingRevision = `csr_${'a'.repeat(22)}`;
     const refreshedRevision = `csr_${'b'.repeat(22)}`;
@@ -3476,6 +3495,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     let registered = original;
     const childProcess: { exitCode: number | null; signalCode: NodeJS.Signals | null } = { exitCode: null, signalCode: null };
     let exited = false;
+    const durablePoolChanged = outcome === 'exits with a different durable pool';
+    const originalResume = outcome === 'exits with original resume options';
+    const runnerExits = outcome === 'exits' || originalResume || durablePoolChanged;
     const usesBroker = outcome === 'changes broker selection';
     const switchesWhileWaiting = outcome === 'switches members' || usesBroker;
     let markRefreshStarted!: () => void;
@@ -3520,32 +3542,50 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       startedBy: 'daemon',
       happySessionId: 'sess_1',
       pid: 0,
-      spawnOptions: { directory: '/tmp/project', existingSessionId: 'sess_1' },
+      spawnOptions: {
+        directory: '/tmp/project',
+        existingSessionId: 'sess_1',
+        connectedServices: {
+          v: 1,
+          bindingsByServiceId: {
+            'openai-codex': {
+              source: 'connected',
+              selection: 'group',
+              groupId: durablePoolChanged ? 'other-pool' : 'main',
+            },
+          },
+        },
+      },
     };
     const restartSession = vi.fn();
     const switchAfterClassifiedFailure = vi.fn();
 
-    const recovery = handleConnectedServiceRuntimeAuthFailureForSession({
-      getChildren: () => exited ? [] : [{
-        startedBy: 'daemon',
-        happySessionId: 'sess_1',
-        pid: 123,
-        childProcess: childProcess as TrackedSession['childProcess'],
-        spawnOptions: {
-          directory: '/tmp/project',
-          connectedServices: {
-            v: 1,
-            bindingsByServiceId: {
-              'openai-codex': {
-                source: 'connected',
-                selection: 'group',
-                profileId: 'primary',
-                groupId: 'main',
-              },
+    const originalRunner: TrackedSession = {
+      startedBy: 'daemon',
+      happySessionId: 'sess_1',
+      pid: 123,
+      childProcess: childProcess as TrackedSession['childProcess'],
+      spawnOptions: {
+        directory: '/tmp/project',
+        ...(originalResume ? {
+          existingSessionId: 'sess_1',
+          environmentVariables: { RESTORE_FROM_ORIGINAL: 'present' },
+        } : {}),
+        connectedServices: {
+          v: 1,
+          bindingsByServiceId: {
+            'openai-codex': {
+              source: 'connected',
+              selection: 'group',
+              profileId: 'primary',
+              groupId: 'main',
             },
           },
         },
-      }],
+      },
+    };
+    const recovery = handleConnectedServiceRuntimeAuthFailureForSession({
+      getChildren: () => exited ? [] : [originalRunner],
       switchCoordinator: { switchAfterClassifiedFailure },
       resolveRegisteredRuntimeAuthFailureSource: () => registered,
       resolveCurrentRuntimeAuthFailureSource: async () => registered,
@@ -3579,7 +3619,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         sessionId: 'sess_1',
         reason: switchesWhileWaiting ? 'manual' : 'automatic_runtime_failure',
         execute: async () => {
-          if (outcome === 'exits') {
+          if (runnerExits) {
             childProcess.exitCode = 1;
             exited = true;
             return;
@@ -3593,13 +3633,14 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       finishRefresh();
     }
 
-    await expect(recovery).resolves.toMatchObject(switchesWhileWaiting
+    const superseded = switchesWhileWaiting || durablePoolChanged;
+    await expect(recovery).resolves.toMatchObject(superseded
       ? { status: 'recovery_superseded', reason: 'source_tuple_mismatch' }
-      : { status: 'credential_refreshed', restartRequested: outcome === 'exits' });
-    expect(onRuntimeAuthRecoverySuccess).toHaveBeenCalledTimes(switchesWhileWaiting ? 0 : 1);
+      : { status: 'credential_refreshed', restartRequested: runnerExits });
+    expect(onRuntimeAuthRecoverySuccess).toHaveBeenCalledTimes(superseded ? 0 : 1);
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
-    if (outcome === 'exits') {
-      expect(restartSession).toHaveBeenCalledExactlyOnceWith(durableRunner);
+    if (runnerExits && !superseded) {
+      expect(restartSession).toHaveBeenCalledExactlyOnceWith(originalResume ? originalRunner : durableRunner);
     } else {
       expect(restartSession).not.toHaveBeenCalled();
     }
