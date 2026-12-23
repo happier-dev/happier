@@ -88,8 +88,7 @@ export function showActionFailureDetails(failure: ActionFailureDetails, alert = 
     alert(t('approvals.technicalDetails'), formatActionFailureDetails(failure));
 }
 
-/** Deliberate disclosure of a typed Action failure, never its private transport details. */
-export function alertActionFailure(failure: Readonly<{
+type ActionFailureAlert = Readonly<{
     title?: string;
     /** `null` when the code alone says it: the alert keeps only the title and Technical details. */
     reason: string | null;
@@ -98,7 +97,33 @@ export function alertActionFailure(failure: Readonly<{
     context?: ActionFailureContext;
     failureCause?: ActionFailureCauseV1;
     recovery?: Readonly<{ label: string; onPress: () => void }>;
-}>, alert = Modal.alert.bind(Modal)): void {
+}>;
+
+/** One Action over several rows: one message names the rows it could not change, under the reason they share. */
+export function alertActionFailures(failures: readonly (ActionFailureAlert & Readonly<{ title: string; code: string }>)[]): void {
+    const [first, ...others] = failures;
+    if (!first) return;
+    if (others.length === 0 || first.code === DEMO_UNAVAILABLE) return alertActionFailure(first);
+    const titlesByReason = new Map<string, string[]>();
+    for (const { title, reason, code } of failures) {
+        const said = isActionOutcomeUnknownErrorCodeV1(code) ? t('toolView.pending.unknownDescription') : reason ?? t('common.requestFailed');
+        titlesByReason.set(said, [...titlesByReason.get(said) ?? [], title]);
+    }
+    const details = failures.map(failure => `${failure.title}\n${formatActionFailureDetails({ ...failure, context: {
+        ...failure.context, ...(failure.requestId ? { requestId: failure.requestId } : {}),
+    } })}`).join('\n\n');
+    Modal.alert(
+        t('session.transcriptNavigation.failedCount', { count: failures.length }),
+        [...titlesByReason].map(([reason, titles]) => [reason, ...titles].join('\n')).join('\n\n'),
+        [
+            { text: t('approvals.technicalDetails'), quiet: true, onPress: () => Modal.alert(t('approvals.technicalDetails'), details) },
+            { text: t('common.ok'), style: 'cancel' },
+        ],
+    );
+}
+
+/** Deliberate disclosure of a typed Action failure, never its private transport details. */
+export function alertActionFailure(failure: ActionFailureAlert, alert = Modal.alert.bind(Modal)): void {
     const code = failure.code;
     if (!code) {
         alert(t('common.error'), failure.reason ?? undefined);

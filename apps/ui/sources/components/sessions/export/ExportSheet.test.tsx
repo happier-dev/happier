@@ -341,4 +341,18 @@ describe('ExportSheet', () => {
     expect(screen.findByTestId('export-sheet-failed')).toBeNull();
     expect(saved).toEqual([['leaving-a.md', 'README.txt'], ['leaving-b.md', 'README.txt']]);
   });
+
+  it('says why the Home refused in plain words and offers Retry, never the address it asked', async () => {
+    const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-refused.test',
+      accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    homes.answer(serverId, 'GET /v2/sessions', { status: 503, body: { error: 'unavailable' } });
+    const { ExportSheet } = await import('./ExportSheet');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ExportSheet onClose={() => {}} initialScope="everything" serverId={serverId} totalSessions={2} />);
+    await screen.pressByTestIdAsync('export-sheet-start');
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-error')).not.toBeNull(), { timeout: 5_000 });
+    expect(screen.findByTestId('export-sheet-error')?.props.children)
+      .toBe(t('transcriptExport.errorLine', { message: t('server.homes.unavailableDescription') }));
+    expect(screen.getTextContent()).toContain(t('common.retry'));
+  });
 });

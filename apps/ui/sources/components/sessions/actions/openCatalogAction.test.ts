@@ -35,12 +35,28 @@ it('isolates preparation failures per selected row, keeps typed causes and conti
         { label: 'Healthy file', execute: async () => { seen.push('third'); return { ok: true, result: {} }; } },
     ]);
     expect(seen).toEqual(['first', 'second', 'third']);
-    expect(vi.mocked(Modal.alert).mock.calls.map(call => call[0])).toEqual(['Unreadable file', 'Refused file']);
-    const details = vi.mocked(Modal.alert).mock.calls[1]?.[2]?.find(button => button.quiet === true);
+    // One message names every row that failed; the person closes it once.
+    expect(Modal.alert).toHaveBeenCalledTimes(1);
+    const message = vi.mocked(Modal.alert).mock.calls[0]?.[1];
+    expect(message).toContain('Unreadable file');
+    expect(message).toContain('Refused file');
+    expect(message).not.toContain('Healthy file');
+    const details = vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.quiet === true);
     details?.onPress?.();
     expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('unsupported_action');
     expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('row-request');
     expect(Modal.show).not.toHaveBeenCalled();
+});
+
+it('says a shared reason once above the rows it stopped, and keeps one failure under its own name', async () => {
+    const refused = async () => ({ ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action' });
+    await executeCatalogActionTargets(['One', 'Two', 'Three'].map(label => ({ label, execute: refused })));
+    expect(Modal.alert).toHaveBeenCalledTimes(1);
+    const message = String(vi.mocked(Modal.alert).mock.calls[0]?.[1]);
+    expect(message.split('\n')).toEqual([expect.any(String), 'One', 'Two', 'Three']);
+    vi.mocked(Modal.alert).mockClear();
+    await executeCatalogActionTargets([{ label: 'Alone', execute: refused }]);
+    expect(vi.mocked(Modal.alert).mock.calls[0]?.slice(0, 2)).toEqual(['Alone', message.split('\n')[0]]);
 });
 
 it('seeds domain input once, rebinds selected identities and leaves canceled targets quiet', async () => {

@@ -19,6 +19,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { TranscriptExportFormat } from '@/sync/api/session/serializeTranscript';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -197,7 +198,7 @@ export function ExportSheet(props: ExportSheetProps) {
           },
         })
         .then((outcome) => {
-          if (!outcome.ok) throw new Error(outcome.error || t('errors.unknownError'));
+          if (!outcome.ok) throw outcome;
           return outcome.result as ExportResult;
         });
       run.then(
@@ -218,10 +219,11 @@ export function ExportSheet(props: ExportSheetProps) {
             if (controller.signal.aborted) return;
             setPhase({
               kind: 'error',
-              message:
-                error instanceof Error && error.message
-                  ? error.message
-                  : t('errors.unknownError'),
+              message: resolveActionExecutionErrorMessage(
+                error,
+                t('errors.unknownError'),
+                { closedCodesOnly: true, safeToRetry: true },
+              ),
             });
           },
         );

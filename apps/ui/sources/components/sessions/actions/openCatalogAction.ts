@@ -7,27 +7,29 @@ import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftIn
 import { resolveActionDescription, resolveActionTitle } from '@/text/actionTitles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
-/** Already-bound selected effects share one per-row outcome presenter, including preparation failures. */
+/** Already-bound selected effects share one outcome presenter, including preparation failures. */
 export async function executeCatalogActionTargets(targets: readonly Readonly<{
     label: string;
     execute: () => Promise<ActionExecuteResult | null>;
 }>[]): Promise<void> {
-    const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailure, readSafeFailureDetails }] = await Promise.all([
+    const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailures, readSafeFailureDetails }] = await Promise.all([
         import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/utils/errors/alertActionFailure'),
     ]);
+    const failures: Parameters<typeof alertActionFailures>[0][number][] = [];
     for (const target of targets) {
         let result: ActionExecuteResult | null;
         try { result = await target.execute(); }
         catch (error) { result = { ok: false, ...normalizeActionExecutorThrownError(error, 'catalog.selectedSession') }; }
         if (result === null) continue;
         if (result.ok) presentActionExecutionResult(result);
-        else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertActionFailure({
+        else if (!isActionApprovalDeclinedErrorCode(result.errorCode)) failures.push({
             title: target.label, reason: presentActionExecutionFailure(result).reason,
             code: result.errorCode, requestId: result.requestId, failureCause: result.failureCause,
             context: { ...readSafeFailureDetails(result.details),
                 ...(result.effectAttempted === undefined ? {} : { effectAttempted: result.effectAttempted }) },
         });
     }
+    alertActionFailures(failures);
 }
 
 /**

@@ -534,6 +534,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
             : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
                 ? record.error : null;
         if (fetchMessage !== null && isFetchTransportFailure(fetchMessage, true)) return t('errors.networkError');
+        if ([502, 503, 504].includes(cause?.httpStatus ?? 0)) return t('server.homes.unavailableDescription');
     }
     if (options?.closedCodesOnly) return null;
     // Error text that only repeats its code leaves the caller's fallback in place.
