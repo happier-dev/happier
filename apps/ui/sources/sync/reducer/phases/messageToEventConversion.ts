@@ -1,9 +1,9 @@
-import type { AgentEvent, NormalizedMessage } from '../../typesRaw';
+import type { AgentEvent, NormalizedMessage, UsageData } from '../../typesRaw';
 import { isRecoveredHistoryTranscriptObservationProvenance } from '@happier-dev/protocol';
 import type { ReducerState } from '../reducer';
 import { parseMessageAsEvent } from '../messageToEvent';
 import { setThinkingMergeCursor } from '../helpers/mergeCursors';
-import { normalizeTranscriptSeq } from '../../domains/messages/transcriptOrdering';
+import { normalizeTranscriptSeq, type TranscriptOrderFields } from '../../domains/messages/transcriptOrdering';
 import {
   readAcpToolCallSnapshotRevision,
   readMessageToolSnapshotRevision,
@@ -14,12 +14,14 @@ export function runMessageToEventConversion({
   nonSidechainMessages,
   changed,
   allocateId,
+  processUsageData,
   enableLogging,
 }: {
   state: ReducerState;
   nonSidechainMessages: NormalizedMessage[];
   changed: Set<string>;
   allocateId: () => string;
+  processUsageData: (state: ReducerState, usage: UsageData, row: TranscriptOrderFields) => void;
   enableLogging: boolean;
 }): {
   nonSidechainMessages: NormalizedMessage[];
@@ -77,56 +79,17 @@ export function runMessageToEventConversion({
       continue;
     }
 
-    // Handle context reset events - reset state and let the message be shown
-    if (
-      !isRecoveredHistory &&
-      msg.role === 'event' &&
-      msg.content.type === 'message' &&
-      msg.content.message === 'Context was reset'
-    ) {
-      // Reset todos to empty array and reset usage to zero
-      state.latestTodos = {
-        todos: [],
-        timestamp: msg.createdAt, // Use message timestamp, not current time
-      };
-      state.latestUsage = {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheCreation: 0,
-        cacheRead: 0,
-        contextSize: 0,
-        contextSizeIsReported: false,
-        ...(typeof state.latestUsage?.contextWindowTokens === 'number'
-          ? { contextWindowTokens: state.latestUsage.contextWindowTokens }
-          : {}),
-        timestamp: msg.createdAt, // Use message timestamp to avoid blocking older usage data
-      };
-      // Don't continue - let the event be processed normally to create a message
-    }
-
-    // Handle compaction completed events - reset context but keep todos
-    if (
-      !isRecoveredHistory &&
-      msg.role === 'event' &&
-      (
+    if (!isRecoveredHistory && msg.role === 'event') {
+      const resetContext = msg.content.type === 'message' && msg.content.message === 'Context was reset';
+      const completedCompaction =
         (msg.content.type === 'message' && msg.content.message === 'Compaction completed') ||
-        (msg.content.type === 'context-compaction' && msg.content.phase === 'completed')
-      )
-    ) {
-      // Reset usage/context to zero but keep todos unchanged
-      state.latestUsage = {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheCreation: 0,
-        cacheRead: 0,
-        contextSize: 0,
-        contextSizeIsReported: false,
-        ...(typeof state.latestUsage?.contextWindowTokens === 'number'
-          ? { contextWindowTokens: state.latestUsage.contextWindowTokens }
-          : {}),
-        timestamp: msg.createdAt, // Use message timestamp to avoid blocking older usage data
-      };
-      // Don't continue - let the event be processed normally to create a message
+        (msg.content.type === 'context-compaction' && msg.content.phase === 'completed');
+      if (resetContext) {
+        state.latestTodos = { todos: [], timestamp: msg.createdAt };
+      }
+      if (resetContext || completedCompaction) {
+        processUsageData(state, { input_tokens: 0, output_tokens: 0 }, msg);
+      }
     }
 
     // Try to parse message as event
