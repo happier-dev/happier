@@ -851,6 +851,8 @@ describe('useCreateNewSession permission seeding', () => {
 
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
         const writes = vi.spyOn(getPersistenceStorage(), 'set');
+        // The other case spied on the same store; preparing this one is not its launch.
+        writes.mockClear();
 
         await act(async () => {
             await handleCreateSession?.();
@@ -1542,10 +1544,8 @@ describe('useCreateNewSession permission seeding', () => {
     it.each([
         ['the default object target', undefined],
         ['a string backend target key', 'backend:claude'],
-    ] as const)('passes transcriptStorage and vendor-recipe consent through the strict Action request (%s)', async (_label, spawnBackendTarget) => {
+    ] as const)('passes transcriptStorage through the strict Action request, asking no install consent before the Agent inventory is known (%s)', async (_label, spawnBackendTarget) => {
         const { useCreateNewSession, captured, modalConfirmSpy } = await setupUseCreateNewSessionHarness();
-        // Claude installs through its vendor's recipe: Create asks once before an Agent the Machine lacks.
-        modalConfirmSpy.mockResolvedValueOnce(true);
 
         let handleCreateSession: null | (() => Promise<void>) = null;
         const settings = { experiments: false } as unknown as Settings;
@@ -1598,7 +1598,8 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         expect(captured.value?.transcriptStorage).toBe('direct');
-        expect(captured.value?.agentInstallConsent).toEqual({ vendorRecipe: true });
+        expect(captured.value).not.toHaveProperty('agentInstallConsent');
+        expect(modalConfirmSpy).not.toHaveBeenCalled();
     });
 
     it('routes spawn to the target server without switching global active server', async () => {

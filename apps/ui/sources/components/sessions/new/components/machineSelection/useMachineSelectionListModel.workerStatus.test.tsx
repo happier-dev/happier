@@ -182,7 +182,8 @@ describe('worker destination list demand', () => {
         // Instrument real published inventories. Producer reconciliation uses keyed map/every operations;
         // the row's whole-inventory queries use these iterators. No internal behavior is substituted.
         const originalValues = Map.prototype.values;
-        const operationWalk = vi.spyOn(Map.prototype, 'values').mockImplementation(function (this: Map<unknown, unknown>) {
+        // Assigned directly: a spy on these walks its own calls with the same iterators.
+        Map.prototype.values = function (this: Map<unknown, unknown>) {
             const demanded = this === actionOperationStore.getSnapshot().operationsByKey;
             if (demanded) counts.operationRecomputations++;
             const iterator = originalValues.call(this);
@@ -193,9 +194,9 @@ describe('worker destination list demand', () => {
                 return result;
             };
             return iterator;
-        });
+        };
         const originalIterator = Array.prototype[Symbol.iterator];
-        const relationshipWalk = vi.spyOn(Array.prototype, Symbol.iterator).mockImplementation(function (this: unknown[]) {
+        Array.prototype[Symbol.iterator] = function (this: unknown[]) {
             const demanded = this === storage.getState().projectAccountRows?.relationships;
             if (demanded) counts.relationshipRecomputations++;
             const iterator = originalIterator.call(this);
@@ -206,7 +207,7 @@ describe('worker destination list demand', () => {
                 return result;
             };
             return iterator;
-        });
+        };
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent()(machine, serverId).worker?.eligible).toBe(true));
             Object.assign(counts, { operationRecomputations: 0, operationEntries: 0, relationshipRecomputations: 0, relationshipEntries: 0 });
@@ -230,8 +231,8 @@ describe('worker destination list demand', () => {
             await waitForHomeGovernance(() => expect(workerStatus).toHaveBeenCalledOnce());
             console.info('WORKER-STATUS-PERF matching relationship', JSON.stringify({ statusRecomputations: workerStatus.mock.calls.length }));
         } finally {
-            operationWalk.mockRestore();
-            relationshipWalk.mockRestore();
+            Map.prototype.values = originalValues;
+            Array.prototype[Symbol.iterator] = originalIterator;
             await hook.unmount();
         }
     });
