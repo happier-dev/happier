@@ -348,13 +348,11 @@ async function readSessionOptionsForValues(params: Readonly<{
     if (!address.success || !params.sameHome(address.data.serverId, params.serverId)) continue;
     params.ctx.signal?.throwIfAborted();
     const result = await params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx);
-    if (!result.ok) return result;
-    const status = readRecord(result.result);
-    if (status.ok === false) {
-      const code = typeof status.code === 'string' && status.code ? status.code : 'unavailable';
-      if (code === 'session_not_found') continue;
-      return { ok: false, errorCode: code, error: code };
+    if (!result.ok) {
+      if (result.errorCode === 'session_not_found') continue;
+      return result;
     }
+    const status = readRecord(result.result);
     const awareness = SessionAwarenessProjectionV1Schema.safeParse(status.awareness);
     if (!awareness.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     // A host that resolves ids by prefix answers another Session when this exact id does not exist.
