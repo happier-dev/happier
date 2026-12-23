@@ -131,13 +131,14 @@ const unservedReads = createUnservedHttpReadLedger();
 const runtime = installSessionPaneRuntimeTestHarness({
     unservedReads,
     sessionId: 'created-session',
-    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', tokenEpoch: 0,
+    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a', tokenEpoch: 0,
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }),
     })).toString('base64url')}.signature` },
     accountCurrentness: () => createPlainAccountEncryptionCurrentnessFixture(retainedPurposeDefaults ? { settingsVersion: 1 } : {}),
-    features: () => createRootLayoutFeaturesResponse(managedConsentHttp || sharedGuestMachine || managedActionHttp ? { features: {
+    // The Plain Home of every case; the App keeps the first answer it reads.
+    features: () => createRootLayoutFeaturesResponse({ features: {
         encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
-    } } : {}),
+    } }),
     request: async (url, init) => {
         const requestUrl = new URL(String(url));
         const consentResponse = await managedConsentHttp?.(requestUrl.pathname, init);
@@ -445,7 +446,7 @@ describe('shared guest Send through the screen action caller', () => {
         managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'm1',
             custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
-            accessClass: 'restricted', actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'optional',
+            accessClass: 'restricted', sessionStart: 'scoped', actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'optional',
             execute: async input => {
                 spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse(input)));
                 return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
@@ -502,7 +503,11 @@ describe('shared guest Send through the screen action caller', () => {
         }, true);
         try {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            const { Modal } = await import('@/modal');
+            // The first start on another person's Machine asks once what its owner may see; this person presses Start.
+            vi.mocked(Modal.alertAsync).mockImplementationOnce(async (_title, _body, buttons) => { buttons?.at(-1)?.onPress?.(); });
             await act(async () => { await startCreation(hook, {}); });
+            expect(Modal.alertAsync).toHaveBeenCalledOnce();
             expect(spawnRequests).toHaveLength(1);
             expect(spawnRequests[0]).toMatchObject({ teamCredentialBindings: [teamBinding] });
             expect(purposeRowReadCount).toBe(0);
@@ -717,7 +722,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 expect(hook.params.setIsCreating).toHaveBeenLastCalledWith(true);
                 expect(spawnRequests).toEqual([]);
                 if (change === 'refresh') {
-                    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', tokenEpoch: 0, jti: 'refreshed',
+                    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a', tokenEpoch: 0, jti: 'refreshed',
                         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }),
                     })).toString('base64url')}.signature`;
                     expect(await TokenStorage.setCredentialsForServerUrl('https://session-pane.test', { serverId: runtime.serverId }, { token })).toBe(true);
@@ -1072,6 +1077,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             agentTarget: null, profileId: starts, permissionMode: 'default', connectedServices: null });
         const hook = await mount(null, false, { managedMachineSelection: selection, authoringDraft,
             selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'shown-agent', selectedProfileId: starts || null,
+            startDefaultsLeaveOpen: { agent: !starts, model: !starts },
             promptStore: createNewSessionPromptStore('Submitted work'),
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
         try {
@@ -1602,7 +1608,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(spawnRequests).toEqual([]);
         } finally { deleteResult.resolve(); await hook.unmount(); }
     });
-    it.each(['settled', 'in-flight', 'same-turn'] as const)('activates retained ordinary purpose defaults only after the selected Machine supplies an admitted Agent descriptor (%s generic read)', async (phase) => {
+    it.each(['settled', 'in-flight', 'same-turn'] as const)('activates retained ordinary purpose defaults once, before or after a Machine is selected (%s generic read)', async (phase) => {
         retainedPurposeDefaults = { connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
             codex: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } },
         } } };
@@ -1636,9 +1642,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (phase === 'in-flight') {
                 await vi.waitFor(() => expect(purposeRowReadCount).toBeGreaterThan(0));
             } else if (phase === 'settled') {
-                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'unavailable' }));
+                await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready' }));
             }
-            if (phase !== 'same-turn') expect(purposeInitializationRequests).toEqual([]);
+            // Built-in declarations ship with the App, so no computer is needed to move the defaults (1de8298a12d).
+            if (phase === 'in-flight') expect(purposeInitializationRequests).toEqual([]);
             expect(retainedPurposeDefaults).toHaveProperty('connectedServicesDefaultAuthByAgentIdV1');
             if (phase !== 'same-turn') await hook.rerender('m1');
             purposeRowReadGate?.resolve();
@@ -1868,7 +1875,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
 
             // The selected binding awaits the actual Session receipt. Replace the
             // Account through secure storage, without switching the
-            // focused Home: only the submitted Account's credential watch retires it.
+            // focused Home: the Home leaves its previous Account at once.
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const focusedLifetime = captureActiveServerAccountScopeLifetime();
             if (!focusedLifetime) throw new Error('Expected the original Home Account lifetime');
@@ -1877,7 +1884,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => {
                 expect(await TokenStorage.setCredentialsForServerUrl('https://session-pane.test', { serverId: runtime.serverId }, { token })).toBe(true);
             });
-            expect(focusedLifetime.isCurrent()).toBe(true);
+            expect(focusedLifetime.isCurrent()).toBe(false);
             // Retiring the Account aborts the in-flight request, so the Session receipt never
             // reaches this attempt even though the daemon finishes the admitted spawn. The
             // attempt must leave `spawning` with its typed retired outcome, not wait for it.
@@ -2144,9 +2151,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(onStartAnother).not.toHaveBeenCalled();
             expect(promptStore.getPrompt()).toBe('Keep this authored prompt');
             // The refusal keeps its typed cause beside the localized explanation (e5c68e969e6).
-            expect(vi.mocked(Modal.alert).mock.calls).toEqual([[t('common.error'),
-                expect.stringContaining(t('bots.create.documentFailed')), undefined]]);
-            expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toContain('action_failed');
+            expect(vi.mocked(Modal.alert)).toHaveBeenCalledExactlyOnceWith(t('common.error'),
+                expect.stringContaining(t('bots.create.documentFailed')), expect.any(Array));
+            vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'))?.onPress?.();
+            expect(vi.mocked(Modal.alert).mock.calls[1]?.[1]).toContain('action_failed');
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
                 input: 'Keep this authored prompt', sessionName: 'Build helper', instructionsDraft,
                 selectedMachineId: 'm1', selectedPath: '/tmp', agentType: reopened.agentType, agentTarget, permissionMode: 'default',

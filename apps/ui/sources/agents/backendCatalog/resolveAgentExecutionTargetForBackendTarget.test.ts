@@ -84,6 +84,12 @@ describe('resolveAgentExecutionTargetForBackendTarget', () => {
         })).toBeNull();
     });
 
+    it('names an installed Agent by its own qualified id only for a computer that is still to be created', () => {
+        const backendTarget = { kind: 'backend', backendId: 'acme.review/provider' } as const;
+        expect(resolveAgentExecutionTargetForBackendTarget({ backendTarget })).toBeNull();
+        expect(resolveAgentExecutionTargetForBackendTarget({ backendTarget, forNewMachine: true })).toEqual({ kind: 'agent', identity: { pluginId: 'acme.review', localId: 'provider' } });
+    });
+
     it('refuses an unqualified Custom ACP container even when projected by the daemon', () => {
         expect(resolveAgentExecutionTargetForBackendTarget({
             backendTarget: { kind: 'backend', backendId: 'custom-acp' },

@@ -1,5 +1,5 @@
 import { AgentExecutionTargetV1Schema, AgentExecutionTargetV1StoredSchema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { PluginContributionIdentityV1Schema, readPersistedAgentContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { parseQualifiedPluginContributionKey, PluginContributionIdentityV1Schema, readPersistedAgentContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBackendTargetRefV2, type BackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { isBundledAgentId } from '@/agents/catalog/catalog';
@@ -20,6 +20,8 @@ export function resolveAgentExecutionTargetForBackendTarget(params: Readonly<{
         DaemonMergedProjectionInputs,
         'mergedBackendProjectionById' | 'mergedProviderProjectionById'
     > | null;
+    /** The start creates its computer, so none has described its Agents yet: a qualified id names the Agent itself. */
+    forNewMachine?: boolean;
 }>): AgentExecutionTargetV1 | null {
     const canonicalAgentTarget = AgentExecutionTargetV1Schema.safeParse(params.backendTarget);
     if (canonicalAgentTarget.success) {
@@ -55,7 +57,8 @@ export function resolveAgentExecutionTargetForBackendTarget(params: Readonly<{
     }
 
     if (!isBundledAgentId(agentId)) {
-        return null;
+        const identity = params.forNewMachine ? parseQualifiedPluginContributionKey(agentId) : null;
+        return identity ? AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity }) : null;
     }
 
     const bundledTarget = AgentExecutionTargetV1Schema.safeParse({

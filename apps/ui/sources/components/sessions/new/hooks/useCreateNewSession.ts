@@ -1113,6 +1113,7 @@ export function useCreateNewSession(params: Readonly<{
                                                 runtimeCarrierAgentId: submitted.runtimeCarrierAgentId,
                                             }),
                                             daemonMergedProjectionInputs: submitted.daemonMergedProjectionInputs,
+                                            forNewMachine: true,
                                         })),
                                 sessionName: submittedSessionName,
                                 promptStack: submittedPromptStack, prompt: opts.inputTextOverride ?? '',
