@@ -2276,7 +2276,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         ...(openMachinePicker ? { chooseMachine: {
             label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
         } } : {}),
-        ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.sentence } : {}),
+        ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.title ?? homeMachineOutage.sentence } : {}),
     } : null, [ephemeralMachineChoice, homeMachineOutage, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
     const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,

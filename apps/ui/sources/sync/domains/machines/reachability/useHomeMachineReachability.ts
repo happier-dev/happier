@@ -15,6 +15,8 @@ const MACHINE_INVENTORY = ['machines'] as const;
 export type HomeMachineOutage = Readonly<{
     kind: 'offline' | 'unreachable';
     sentence: string;
+    /** The same as a title, for a line that goes on after it. */
+    title?: string;
 }>;
 
 type HomeMachine = Readonly<{
@@ -31,7 +33,8 @@ function describeOutage(presence: MachinePresenceSummary): HomeMachineOutage | n
     const machine = presence.sentenceName ?? presence.name ?? t('machine.thisMachineInSentence');
     const { nativeWord } = describeMachinePresenceSummary(presence);
     if (nativeWord) return { kind: 'unreachable', sentence: `${machine} · ${nativeWord}` };
-    if (presence.presenceOnline === false) return { kind: 'offline', sentence: t('widgetGlances.appUnlistedOffline', { machine }) };
+    if (presence.presenceOnline === false) return { kind: 'offline', sentence: t('widgetGlances.appUnlistedOffline', { machine }),
+        title: t('machineProcesses.states.offlineTitle', { machine }) };
     return { kind: 'unreachable', sentence: `${machine} · ${t('settingsOverview.machineUnreachableFromHome')}` };
 }
 

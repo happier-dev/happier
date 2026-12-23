@@ -390,7 +390,7 @@ import {
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineSentenceName, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import {
     AgentSessionProviderEnvironmentV1Schema,
@@ -5186,7 +5186,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
         ? { owner: selectedMachine.access.custodian.displayName || null,
-            machine: composerMachineName, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
+            machine: readMachineNameBesideOwner(selectedMachine) ?? composerMachineName, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
         : undefined, [selectedMachine, composerMachineName, targetAccountScopeResolution, requesterSignInPurposes]);
     const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>>();
     React.useEffect(() => {

@@ -7,13 +7,19 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { formatRequesterDisclosureCopy, openSharedMachinesHelp, type RequesterDisclosureModel } from './requesterDisclosureNotice';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { formatRequesterDisclosureCopy, holdRequesterMachineNotice, openSharedMachinesHelp, type RequesterDisclosureModel } from './requesterDisclosureNotice';
 
 export type { RequesterDisclosureModel };
 
 /** App-only localization and scaled-text binding. The public presenter owns all layout. */
 export function RequesterDisclosureContent({ model }: Readonly<{ model: RequesterDisclosureModel }>) {
   const { theme } = useUnistyles();
+  // Only what the person can see counts: a page kept in a hidden tab doesn't replace the notice.
+  const visible = useLayoutPresentationActive();
+  const { serverIdentityId, machineId } = model.machineKey ?? {};
+  React.useEffect(() => visible && serverIdentityId && machineId
+    ? holdRequesterMachineNotice({ serverIdentityId, machineId }) : undefined, [visible, serverIdentityId, machineId]);
   const copy = formatRequesterDisclosureCopy(model);
   return <HappierRequesterDisclosureContent host={host}
     icon={<Icon name="hard-drives" size={16} color={theme.colors.text.secondary} />}

@@ -1,8 +1,8 @@
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
-import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { keepHyphenatedNameTogether, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 /** The published page that explains requester Sessions on another person's Machine (plan 42 §8). */
@@ -12,10 +12,15 @@ export const openSharedMachinesHelp = () => {
   void openExternalUrl(SHARED_MACHINES_HELP_URL);
 };
 
+export type RequesterMachineKey = Readonly<{ serverIdentityId: string; machineId: string }>;
+
 export type RequesterDisclosureModel = Readonly<{
   /** The Machine owner's display name; null when they have none, and the copy says "someone else's". */
   owner: string | null;
+  /** The Machine's name beside its owner's (`readMachineNameBesideOwner`). */
   machine: string;
+  /** The Machine this is about, where the first-use notice may be about it too. */
+  machineKey?: RequesterMachineKey;
   /** `scoped` only when the scoped sign-in route was proven; `full` is the documented fallback. */
   signIn: 'scoped' | 'full';
   retention?: 'run' | 'trigger';
@@ -61,6 +66,25 @@ export function formatRequesterDisclosureCopy(
   };
 }
 
+const requesterMachineNoticeId = (key: RequesterMachineKey) => `machine-requester-use:${key.serverIdentityId}:${key.machineId}`;
+/** Machines whose disclosure a page shows right now, counted by the pages that show it. */
+const disclosedOnPage = new Map<string, number>();
+
+/**
+ * A page shows this Machine's disclosure to the person: the first-use notice says the same, so it stands down while
+ * they read it, also one that is already up. Returns the release for when the disclosure leaves the screen.
+ */
+export function holdRequesterMachineNotice(machine: RequesterMachineKey): () => void {
+  const id = requesterMachineNoticeId(machine);
+  disclosedOnPage.set(id, (disclosedOnPage.get(id) ?? 0) + 1);
+  retirePresentationNotice(id);
+  return () => {
+    const left = (disclosedOnPage.get(id) ?? 1) - 1;
+    if (left > 0) disclosedOnPage.set(id, left);
+    else disclosedOnPage.delete(id);
+  };
+}
+
 /** Present the Account's claimed first-use notice. */
 export function presentRequesterMachineNotice(
   params: Readonly<{
@@ -69,11 +93,11 @@ export function presentRequesterMachineNotice(
     machineId: string;
   }>,
 ): void {
-  const machineKey = `${params.serverIdentityId}:${params.machineId}`;
-  const key = `machine-requester-use:${machineKey}`;
+  const key = requesterMachineNoticeId(params);
+  if (disclosedOnPage.has(key)) return;
   // A host name like "NLDW3-5-36-33" wraps around the name, never inside it.
   const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
-  const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? params.machineId);
+  const machine = readMachineNameBesideOwner(record) ?? keepHyphenatedNameTogether(params.machineId);
   const owner = record?.access?.custodian.displayName?.trim() || null;
   // The glance, not the badge popover's full account: whose Machine (the badge's own "Runs on" words), then what
   // that means in two sentences. It is told when the Machine is first used, before any one Session runs.

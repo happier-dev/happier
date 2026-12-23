@@ -25,6 +25,7 @@ beforeEach(async () => {
 afterEach(() => { standardCleanup(); vi.unstubAllGlobals(); });
 
 const { RequesterDisclosureContent } = await import('./RequesterDisclosure');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 
 describe('RequesterDisclosureContent', () => {
   it.each([undefined, 'run'] as const)('links every requester disclosure to the shared-machines help page (retention %s)', async (retention) => {
@@ -50,5 +51,34 @@ describe('formatRequesterDisclosureCopy', () => {
     const unnamed = formatRequesterDisclosureCopy({ owner: null, machine: 'NLDW4-5-40-40', signIn: 'full' });
     expect(unnamed.title).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NLDW4-5-40-40' }));
     expect(`${unnamed.title} ${unnamed.description}`).not.toContain(t('shareSheet.person'));
+  });
+});
+
+describe('the first-use notice beside a page that shows the disclosure', () => {
+  const machineKey = { serverIdentityId: 'srv-home', machineId: 'machine-1' };
+  const present = async () => (await import('./requesterDisclosureNotice')).presentRequesterMachineNotice({ serverId: 'home', ...machineKey });
+  const notices = async () => (await import('@/components/sessions/presentation/presentationNotices')).readPresentationNotices().length;
+  const page = (active: boolean, machineId = machineKey.machineId) => <PluginSurfaceFocusEligibilityProvider active={active}>
+    <RequesterDisclosureContent model={{ owner: 'Alice', machine: 'devbox', signIn: 'full', machineKey: { ...machineKey, machineId } }} />
+  </PluginSurfaceFocusEligibilityProvider>;
+  afterEach(async () => { (await import('@/components/sessions/presentation/presentationNotices')).retirePresentationNotice(); });
+
+  // Visual Check row 148: on a phone the notice covered the page's note saying the same.
+  it('takes back a notice already up once the page says it, and stays away while it does', async () => {
+    await act(present);
+    expect(await notices()).toBe(1);
+    const screen = await renderScreen(page(true));
+    expect(await notices()).toBe(0);
+    await act(present);
+    expect(await notices()).toBe(0);
+    await screen.unmount();
+    await act(present);
+    expect(await notices()).toBe(1);
+  });
+
+  it.each([['a hidden page', false, 'machine-1'], ['another Machine', true, 'machine-2']] as const)('keeps the notice beside %s', async (_name, active, machineId) => {
+    await renderScreen(page(active, machineId));
+    await act(present);
+    expect(await notices()).toBe(1);
   });
 });

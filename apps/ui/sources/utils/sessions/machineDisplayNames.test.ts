@@ -281,6 +281,26 @@ describe('getMachineSentenceName', () => {
     });
 });
 
+describe('readMachineNameBesideOwner', () => {
+    // Visual Check row 148: "Runs on Alice's Build · Alice" took the room of "Claude needs sign-in".
+    it('leaves the owner out of a name that stands beside them, and keeps any other telling suffix', async () => {
+        const { readMachineNameBesideOwner, registerMachineNameInventory } = await import('./machineDisplayNames');
+        const shared = (id: string, owner: string, host = 'build') => ({ id, metadata: { displayName: 'Build', host }, access: { custodian: { displayName: owner } } });
+        const mine = { id: 'cccc3333', metadata: { displayName: 'Build', host: 'build' } };
+        const alices = shared('aaaa1111', 'Alice');
+        const [bobs, bobsOther] = [shared('bbbb2222', 'Bob'), shared('dddd4444', 'Bob')];
+        registerMachineNameInventory(() => ({ home: [mine, alices, bobs, bobsOther] }));
+        try {
+            expect(readMachineNameBesideOwner(alices)).toBe('Build');
+            // Two of Bob's share the name, so their owner doesn't tell them apart and the short id does.
+            expect(readMachineNameBesideOwner(bobs)).not.toBe(readMachineNameBesideOwner(bobsOther));
+            expect(readMachineNameBesideOwner({ id: 'e', metadata: null, availability: { kind: 'locked' } })).toBeNull();
+        } finally {
+            registerMachineNameInventory(null);
+        }
+    });
+});
+
 describe('getSessionMachineLabel', () => {
     const SESSION_MACHINE = '58f6e63a-cd69-4302-83f1-325d10da7ec3';
 

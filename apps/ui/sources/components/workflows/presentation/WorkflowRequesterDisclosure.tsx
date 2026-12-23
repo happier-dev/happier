@@ -3,7 +3,9 @@ import {
     RequesterDisclosureContent,
     type RequesterDisclosureModel,
 } from '@/components/machines/managed/RequesterDisclosure';
-import { useActiveServerAccountScope, useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/domains/state/storage';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { useActiveServerAccountScope, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
@@ -28,11 +30,13 @@ export function useWorkflowRequesterDisclosure(props: WorkflowRequesterDisclosur
     const scope = lifetime === undefined ? activeScope : lifetime?.scope ?? null;
     const serverId = scope?.serverId ?? props.serverId;
     const custodian = useServerScopedMachine(serverId, props.machineId, selectCustodian);
-    const machineLabel = useServerScopedMachineLabel(serverId, props.machineId);
+    const machineLabel = useServerScopedMachine(serverId, props.machineId, readMachineNameBesideOwner);
+    const serverIdentityId = resolvePortableServerIdentityForRoutingId(serverId);
     return React.useMemo<RequesterDisclosureModel | null>(() => scope && custodian && custodian.accountId !== scope.accountId && props.machineId
         ? { owner: custodian.displayName || null, machine: machineLabel || props.machineId,
+            ...(serverIdentityId ? { machineKey: { serverIdentityId, machineId: props.machineId } } : {}),
             signIn: 'full', retention: props.retention }
-        : null, [custodian, machineLabel, props.machineId, props.retention, scope]);
+        : null, [custodian, machineLabel, props.machineId, props.retention, scope, serverIdentityId]);
 }
 
 export function WorkflowRequesterDisclosure(props: WorkflowRequesterDisclosureProps): React.ReactElement | null {

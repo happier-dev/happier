@@ -97,6 +97,17 @@ export function readDisplayedMachineName(machine: MachineNameInput | null | unde
     return machine && readMachineName(machine) ? getMachineDisplayName(machine, inventory) : null;
 }
 
+/**
+ * A shared Machine's name in a phrase that already names its owner ("Runs on Alice's devbox"): the owner is often also
+ * the suffix that tells it apart from a same-named Machine, and would then be said twice. Any other suffix stays.
+ */
+export function readMachineNameBesideOwner(machine: MachineNameInput | null | undefined): string | null {
+    if (!machine || !readMachineName(machine)) return null;
+    const { name, hint } = getMachineDisplayNameParts(machine);
+    const owner = machine.access?.custodian.displayName?.trim();
+    return keepHyphenatedNameTogether(formatMachineDisplayNameParts({ name, hint: owner && hint === owner ? null : hint }));
+}
+
 /** What a machine whose details cannot be read is called on screen. */
 export function lockedMachineName(): string {
     return t('machine.lockedMachine');
