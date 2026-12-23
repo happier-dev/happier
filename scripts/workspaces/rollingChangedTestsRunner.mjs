@@ -6,6 +6,7 @@ import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { prepareRunLocalServerClients, usesServerSources } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { nativeTestPreparationDeclaration } from '../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
+import { setCommitAdmissionDiskIdle } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
 import { readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -170,6 +171,8 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   await mountCapturedWorkspaceDependencies({
     sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true, ownRootScopes: true,
   });
+  // The checkout is ready; the tests write little (nl1 2026-12-23: 0 MiB/min for 84 min).
+  await setCommitAdmissionDiskIdle(process.env, true);
   process.chdir(worktree);
   const rustEnv = resolveTestRustEnvironment();
   const home = installTestHomeEnvironment();

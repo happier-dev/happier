@@ -347,3 +347,44 @@ if (process.argv[1]?.endsWith('native_custody_preparation.mjs') && process.argv.
     assert.match(row.detail, /registerSourceRuntime\.mjs/u);
   }
 });
+
+test('changed tests yield the disk writer once their checkout is mounted', { skip: process.platform !== 'linux' }, async t => {
+  // nl1 2026-12-23: a changed-tests run held the only rotational-writer turn
+  // for 84 minutes while its tests wrote nothing.
+  const { createAdmissionBroker } = await import('../../apps/stack/scripts/utils/proc/admission_broker.mjs');
+  const { runAdmittedTask } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { existsSync } = await import('node:fs');
+  const checkout = fileURLToPath(new URL('../..', import.meta.url));
+  const fixture = await mkdtemp('/var/tmp/hstack-changed-writer-');
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const worktree = join(fixture, 'worktree');
+  const scratch = join(fixture, 'scratch');
+  const root = join(fixture, 'admission');
+  await mkdir(join(worktree, 'apps/stack'), { recursive: true });
+  await mkdir(scratch, { mode: 0o700 });
+  await mkdir(root, { mode: 0o700 });
+  await writeFile(join(worktree, 'apps/stack/package.json'), '{"name":"@fixture/stack","type":"module"}');
+  const file = 'apps/stack/case.test.mjs';
+  await writeFile(join(worktree, file), "import test from 'node:test'; test('runs', () => {});");
+  const broker = createAdmissionBroker({ root, readRotationalDisk: () => true,
+    readCpuCapacity: () => 4, readCpuPressure: () => 0, readIoFullPressure: () => 0,
+    sampleResources: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
+  t.after(() => broker.close());
+  await broker.start();
+  const runner = new URL('./rollingChangedTestsRunner.mjs', import.meta.url);
+  const request = { worktree, installDir: worktree, tree: 'fixture', files: [file] };
+  await runAdmittedTask({ root, repoDir: worktree, cacheBaseDir: worktree, machine: 'fixture', floorKiB: 10,
+    className: 'focused-validation', noWait: true, env: { ...process.env, TMPDIR: scratch, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_DEV_TARGET_EXECUTION: '1' } }, async granted => {
+    assert.ok(granted.HAPPIER_ADMISSION_DISK_SLOT);
+    const env = { ...granted };
+    delete env.NODE_TEST_CONTEXT;
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+      import { runChangedTests } from ${JSON.stringify(runner.href)};
+      console.log('RESULT ' + JSON.stringify(await runChangedTests(${JSON.stringify(request)})));
+    `], { cwd: checkout, env });
+    assert.deepEqual(JSON.parse(stdout.split('\n').find(line => line.startsWith('RESULT ')).slice(7)).rows, [{ file, status: 'pass' }]);
+    assert.equal(existsSync(join(scratch, `.admission-disk-idle-${process.pid}`)), true, 'the writer turn was yielded');
+  });
+});
