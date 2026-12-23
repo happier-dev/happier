@@ -13,6 +13,8 @@ export type AgentProviderLimitDiagnosticInput = Readonly<{
   resetAtMs?: number | null;
   retryAfterMs?: number | null;
   providerLimitId?: string;
+  /** Model service identity from the admitted native request. */
+  connectedServiceId?: string;
 }>;
 
 function nonNegativeInteger(value: number | null | undefined): number | null {
@@ -42,6 +44,9 @@ export function buildAgentProviderLimitDiagnostic(input: AgentProviderLimitDiagn
         recoverability: 'wait',
         limitCategory: input.limitCategory,
         ...(input.providerLimitId ? { providerLimitId: input.providerLimitId } : {}),
+        ...(input.connectedServiceId ? { connectedService: {
+          serviceId: input.connectedServiceId, profileId: null, groupId: null,
+        } } : {}),
       },
     },
   };

@@ -1,11 +1,14 @@
 import type {
   AgentAcpRuntimeOptions,
+  AgentAcpTerminalEvidence,
   AgentAcpModel,
   AgentExecutionRunOpenRequest,
   AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isRecord, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
+import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { resolveCodexApiKeyAuthMethodId } from '../cli/auth/environment.js';
 import { buildCodexExecutionRunBaseEnv } from '../executionRuns/environment.js';
@@ -13,6 +16,7 @@ import { buildCodexAcpEnvOverrides, CODEX_ACP_TIMEOUT_ENV_KEYS } from './env.js'
 import { resolveCodexAcpSpawnWithOptions } from './command.js';
 import { resolveCodexConnectedServiceRefreshSelectionFromEnv } from '../auth/services/runtime/auth/generationRequest.js';
 import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from '../providerBinding/runtimeConfig.js';
+import { CODEX_MODEL_SOURCE_ACCOUNTS } from '../runtime/connectedAccountKeys.js';
 import {
   CODEX_ACP_TOOL_PATTERNS,
   resolveCodexAcpExplicitToolHint,
@@ -58,6 +62,11 @@ export function buildCodexNativeAcpRuntimeOptions(
     env,
   });
   const authMethodId = resolveCodexApiKeyAuthMethodId(env);
+  const purposes = 'runId' in request ? request.runnerConnectedAccountPurposes ?? []
+    : request.connectedAccounts?.map(({ purpose }) => purpose) ?? [];
+  const [service, ambiguous] = CODEX_MODEL_SOURCE_ACCOUNTS.filter(source => purposes.includes(source.purpose));
+  const connectedServiceId = service && !ambiguous && !request.providerBinding
+    ? buildQualifiedPluginContributionKey(service.service) : undefined;
 
   return Object.freeze({
     transport: Object.freeze({
@@ -76,6 +85,21 @@ export function buildCodexNativeAcpRuntimeOptions(
         projectModel: (_rawModel: unknown, normalizedModel: AgentAcpModel) => normalizedModel,
       } } : {}),
       ...(authMethodId ? { auth: Object.freeze({ methodId: authMethodId }) } : {}),
+      sessionUpdates: Object.freeze({
+        project: () => null,
+        projectTerminalEvidence: (evidence: AgentAcpTerminalEvidence) => {
+          // Codex ACP emits -32003 only for a terminal quota refusal, and
+          // includes resetsAt only when it can identify when retry may succeed.
+          if (evidence.kind !== 'request_error' || evidence.code !== -32003) return null;
+          const data = isRecord(evidence.data) ? evidence.data : null;
+          return buildAgentProviderLimitDiagnostic({
+            message: redactBugReportSensitiveText(evidence.message).slice(0, 1_000),
+            limitCategory: 'usage_limit',
+            ...(connectedServiceId ? { connectedServiceId } : {}),
+            ...parseProviderResetAt({ body: { resetsAt: data?.resetsAt }, nowMs: Date.now() }),
+          });
+        },
+      }),
       timeouts: Object.freeze(timeouts),
       toolNameInference: Object.freeze({
         patterns: CODEX_ACP_TOOL_PATTERNS,
