@@ -5,12 +5,19 @@ import {
 import {
   buildBackendTargetKeyV2,
 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseReleasedServerV021Features } from '@/dev/testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { storage } from '@/sync/domains/state/storage';
-import type { Encryption } from '@/sync/encryption/encryption';
+import { Encryption } from '@/sync/encryption/encryption';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -18,15 +25,16 @@ import { loadPendingOutboxForSession } from '@/sync/domains/state/pendingOutboxP
 import { buildSession, resetPendingQueueState } from '@/sync/engine/pending/pendingQueueV2.testHelpers';
 import { createServerScopedSessionSendMessage } from './serverScopedSessionSendMessage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import '@/sync/syncEngine';
 import { sync } from '@/sync/sync';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 
-const serverFeaturesSnapshotMock = vi.hoisted(() => vi.fn());
-const runtimeFetchMock = vi.hoisted(() => vi.fn());
-const resumeSessionMock = vi.hoisted(() => vi.fn());
+/** Every request that reaches a Home, except its readiness probes and the Account's encryption mode. */
+const runtimeFetchMock = vi.fn();
 const kvStore = vi.hoisted(() => new Map<string, string>());
 
 vi.mock('react-native-mmkv', () => {
@@ -51,18 +59,10 @@ vi.mock('react-native-mmkv', () => {
   return { MMKV };
 });
 
-vi.mock('@/sync/api/capabilities/serverFeaturesClient', () => ({
-  getServerFeaturesSnapshot: serverFeaturesSnapshotMock,
-  getCachedServerFeaturesSnapshot: () => null,
-}));
-
-vi.mock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch', () => ({
-  runtimeFetchWithServerReachability: runtimeFetchMock,
-}));
-
-vi.mock('@/sync/ops/sessions', () => ({
-  resumeSession: resumeSessionMock,
-}));
+/** What each saved Home last reported about its features. */
+function primeHomeFeatures(snapshot: ServerFeaturesSnapshot, ...serverIds: string[]) {
+  for (const serverId of serverIds.length > 0 ? serverIds : ['server-1', 'server-remote']) primeServerFeaturesSnapshot({ serverId, snapshot });
+}
 
 function createSession(overrides: Partial<Session> = {}): Session {
   return {
@@ -137,7 +137,10 @@ function composerAttachmentOnlyMeta(): Record<string, unknown> {
 describe('sendSessionMessageWithServerScope', () => {
   it.each(['sender', 'voice_handler', 'cancelled_voice_handler', 'file_review_note', 'file_review_note_v2', 'file_review_note_missing'] as const)('uses the exact remote Session and admitted origin when the active Home has an encrypted duplicate id through %s', async (entryPoint) => {
     const active = await upsertServerProfile({ serverUrl: 'https://active-send.example.test', name: 'Active' });
-    const remote = await upsertServerProfile({ serverUrl: 'https://remote-send.example.test', name: 'Remote' });
+    const remoteHome = { serverUrl: 'https://remote-send.example.test', serverIdentityId: 'srv_remote_send', accountId: 'remote-account' };
+    await upsertServerProfile({ serverUrl: remoteHome.serverUrl, name: 'Remote' });
+    await setServerProfileIdentityForUrl(remoteHome.serverUrl, remoteHome.serverIdentityId);
+    const remote = { id: remoteHome.serverIdentityId };
     await setActiveServerId(active.id, { scope: 'device' });
     // `claudeRemoteMaxThinkingTokens` is a plugin-contributed Agent setting (its producer is
     // `packages/plugins/claude`), so it enters the settings bag through the canonical parser
@@ -148,17 +151,28 @@ describe('sendSessionMessageWithServerScope', () => {
       experiments: true,
       featureToggles: { ...state.settings.featureToggles, voice: true },
     }) }));
-    const token = `e30.${btoa(JSON.stringify({ sub: 'remote-account' })).replaceAll('=', '')}.signature`;
+    const token = createAccountTokenForTests('remote-account', { currentAccount: true });
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
     storage.getState().applySessions([createSession({ id: 'same', serverId: active.id, encryptionMode: 'e2ee', modelMode: 'active-private-model' })]);
     const activeSession = storage.getState().sessions.same;
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: { session:
         entryPoint === 'file_review_note_missing' ? {} : { pendingInput: { protocolVersion: entryPoint === 'file_review_note' ? 5 : 2 } } } }),
-    });
+    }, active.id, remote.id);
     saveAccountSettings({ serverId: remote.id, accountId: 'remote-account' }, settingsParse({
       ...storage.getState().settings, claudeRemoteMaxThinkingTokens: 1337,
     }), 1);
+    // Voice hands the message to the Machine that runs the Session, as the remote Home's own Action.
+    const received: unknown[] = [];
+    const machineActions = entryPoint !== 'voice_handler' ? [] : await Promise.all([
+      createExternalActionAccountHttpBoundary({ ...remoteHome, machineId: 'remote-machine', actionId: 'session.message.send', tokenEpoch: 0,
+        execute: (input, { requestId }) => {
+          received.push(input);
+          return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: `action-request:${requestId}` });
+        } }),
+      createExternalActionAccountHttpBoundary({ ...remoteHome, machineId: 'remote-machine', actionId: 'action.spec.get', tokenEpoch: 0,
+        execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), { surface: 'voice', includeOutputSchema: false }) }) }),
+    ]);
     const cancellation = new AbortController();
     const writes: Array<Readonly<{ url: string; body: Record<string, unknown> }>> = [];
     const sessionReadRequest = createSessionReadBatchFetchBoundary(async (input, init) => {
@@ -175,7 +189,7 @@ describe('sendSessionMessageWithServerScope', () => {
           id: 'same', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
           encryptionMode: 'plain', dataEncryptionKey: null,
           metadataVersion: 1, metadata: JSON.stringify({
-            path: '/remote', host: 'remote', flavor: 'claude',
+            path: '/remote', host: 'remote', flavor: 'claude', machineId: 'remote-machine',
             permissionMode: 'yolo', permissionModeUpdatedAt: 10,
             modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: {
               agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude }), providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'provider/claude-sonnet',
@@ -187,6 +201,10 @@ describe('sendSessionMessageWithServerScope', () => {
       if (request.init?.method === 'GET' && new URL(request.url).pathname === '/v1/sessions/same/turns') {
         return Response.json({ error: 'not_found' }, { status: 404 });
       }
+      for (const machineAction of machineActions) {
+        const response = await machineAction.handle(new URL(request.url), request.init);
+        if (response) return response;
+      }
       if (request.init?.method === 'POST') {
         const body = JSON.parse(String(request.init.body)) as Record<string, unknown>;
         writes.push({ url: request.url, body });
@@ -196,13 +214,6 @@ describe('sendSessionMessageWithServerScope', () => {
     });
     runtimeFetchMock.mockImplementation(async (request: Readonly<{ url: string; init?: RequestInit }>) =>
       sessionReadRequest(request.url, request.init));
-    // Voice enters through the Account-qualified Action owner before it reaches
-    // the same scoped Pending sender. That owner uses the canonical runtimeFetch
-    // boundary directly for settings/encryption reads, while the sender uses the
-    // reachability wrapper mocked above. Feed both transport adapters into this
-    // one external-network fixture so the test still exercises the real Action
-    // policy and exact-Home send path.
-    setRuntimeFetch(async (input, init) => await runtimeFetchMock({ url: String(input), init }));
     const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
       markSessionLiveTailIntent: (sessionId) => sync.markSessionLiveTailIntent(sessionId),
       schedulePendingOutboxRetry: (params) => sync.schedulePendingOutboxOperationRetry(params),
@@ -235,6 +246,15 @@ describe('sendSessionMessageWithServerScope', () => {
       return;
     }
     expect(outcome.ok, JSON.stringify(outcome)).toBe(true);
+    if (entryPoint === 'voice_handler') {
+      expect(received).toEqual([expect.objectContaining({ sessionId: 'same', message: 'Remote Voice input' })]);
+      expect(writes).toEqual([]);
+      expect(JSON.stringify(received)).not.toContain('active-private-model');
+      // The Home showing a Session with the same id is asked and told nothing.
+      expect(runtimeFetchMock.mock.calls.filter(([request]) => request.url.startsWith(active.serverUrl))).toEqual([]);
+      expect(storage.getState().sessions.same).toEqual(activeSession);
+      return;
+    }
     expect(writes).toHaveLength(1);
     expect(writes[0]?.url).toContain('https://remote-send.example.test/');
     if (entryPoint === 'file_review_note') {
@@ -242,7 +262,6 @@ describe('sendSessionMessageWithServerScope', () => {
         content: { t: 'plain', v: { meta: { happier: { kind: 'file_review_note.v1', payload: {
           action: 'undo', undoes: 'discard', paths: ['src/app.ts'],
         } } } } } });
-      expect(resumeSessionMock).not.toHaveBeenCalled();
       expect(storage.getState().sessions.same).toEqual(activeSession);
       return;
     }
@@ -259,23 +278,26 @@ describe('sendSessionMessageWithServerScope', () => {
   beforeEach(async () => {
     await resetPendingQueueState();
     kvStore.clear();
-    serverFeaturesSnapshotMock.mockReset();
     runtimeFetchMock.mockReset();
-    resumeSessionMock.mockReset();
+    setRuntimeFetch(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/health' || pathname === '/v1/auth/ping') return Response.json({});
+      if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      return await runtimeFetchMock({ url: String(input), init });
+    });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetServerReachabilitySupervisors();
+    resetServerFeaturesClientForTests();
     resetRuntimeFetch();
     vi.restoreAllMocks();
   });
 
+  /** The current reply of a Home that shares Sessions, including the reader's own access. */
   function plainScopedSessionResponse(): Response {
-    return Response.json({ session: {
-      id: 's1', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
-      encryptionMode: 'plain', dataEncryptionKey: null,
-      metadataVersion: 1, metadata: JSON.stringify({ machineId: 'remote-machine', path: '/remote', host: 'remote', flavor: 'claude' }),
-      agentStateVersion: 1, agentState: null, share: null,
-    } });
+    return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 's1', active: true,
+      metadata: { machineId: 'remote-machine', path: '/remote', host: 'remote', flavor: 'claude' } }) });
   }
 
   it('writes active ordinary input with an explicit enqueue action', async () => {
@@ -297,7 +319,7 @@ describe('sendSessionMessageWithServerScope', () => {
   });
 
   it('uses the fetched exact-Home Session machine for a scoped Run Pending mutation', async () => {
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {},
@@ -381,7 +403,7 @@ describe('sendSessionMessageWithServerScope', () => {
 
   it('admits an attachment-only active first turn with the stable local id', async () => {
     const enqueuePendingMessageActive = vi.fn(async () => ({ localId: 'attachment-only-1', accepted: true }));
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: parseReleasedServerV021Features(),
     });
@@ -487,7 +509,7 @@ describe('sendSessionMessageWithServerScope', () => {
   it('leaves an inactive first-turn wake to the durable Pending activation owner', async () => {
     const enqueuePendingMessageActive = vi.fn(async () => ({ localId: 'wake-1', accepted: true }));
     const session = createSession({ active: false, presence: 0 });
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {},
@@ -512,8 +534,8 @@ describe('sendSessionMessageWithServerScope', () => {
       's1', 'wake now', undefined, undefined,
       { localId: 'wake-1', requestedAction: { v: 1, kind: 'send_now' } },
     );
-    expect(serverFeaturesSnapshotMock).toHaveBeenCalledWith({ serverId: 'server-1' });
-    expect(resumeSessionMock).not.toHaveBeenCalled();
+    // Nothing else was asked of the Home: the queued message is what wakes the Session.
+    expect(runtimeFetchMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -546,7 +568,7 @@ describe('sendSessionMessageWithServerScope', () => {
       expectedAction: 'enqueue',
     },
   ])('maps active first-turn input for the $name', async ({ snapshot, expectedAction }) => {
-    serverFeaturesSnapshotMock.mockResolvedValue(snapshot);
+    primeHomeFeatures(snapshot);
     const enqueuePendingMessageActive = vi.fn(async () => ({ localId: 'active-first-turn', accepted: true }));
     const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
       getSession: () => createSession(),
@@ -568,7 +590,6 @@ describe('sendSessionMessageWithServerScope', () => {
       undefined,
       { localId: 'active-first-turn', requestedAction: { v: 1, kind: expectedAction } },
     );
-    expect(serverFeaturesSnapshotMock).toHaveBeenCalledWith({ serverId: 'server-1' });
   });
 
   it.each([
@@ -603,7 +624,7 @@ describe('sendSessionMessageWithServerScope', () => {
       overrides: { serverId: 'server-1', encryptionMode: 'plain' },
     });
     storage.getState().applySessions([session]);
-    serverFeaturesSnapshotMock.mockResolvedValue({ status: 'ready', features });
+    primeHomeFeatures({ status: 'ready', features });
     runtimeFetchMock.mockImplementation(async (request: Readonly<{ init?: RequestInit }>) => {
       if (request.init?.method === 'GET') return plainScopedSessionResponse();
       const body = JSON.parse(String(request.init?.body ?? 'null')) as Record<string, unknown>;
@@ -666,14 +687,25 @@ describe('sendSessionMessageWithServerScope', () => {
       overrides: { serverId: 'server-1', encryptionMode: 'e2ee' },
     });
     storage.getState().applySessions([session]);
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {},
         capabilities: { session: { pendingInput: { protocolVersion: 1 } } },
       }),
     });
+    // The Session owner sealed the row with the same Account key this device holds.
+    const accountSecret = new Uint8Array(32).fill(21);
+    const sessionKey = new Uint8Array(32).fill(4);
+    const owner = await Encryption.create(accountSecret);
+    await owner.initializeSessions(new Map([['s1', sessionKey]]));
+    const ownerSession = owner.getSessionEncryption('s1')!;
+    const metadata = await ownerSession.encryptMetadata({ path: '/remote', host: 'remote', flavor: 'claude' });
+    const dataEncryptionKey = Buffer.from(await owner.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' })).toString('base64');
     const carrierRequest = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === 'http://127.0.0.1:3010/v1/account/encryption/currentness') {
+        return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret: accountSecret }));
+      }
       if (url === 'http://127.0.0.1:3010/v2/sessions/s1') {
         return Response.json({
           session: {
@@ -684,14 +716,14 @@ describe('sendSessionMessageWithServerScope', () => {
             active: true,
             activeAt: 1,
             archivedAt: null,
-            metadata: 'metadata',
+            metadata,
             metadataVersion: 1,
             agentState: null,
             agentStateVersion: 0,
             pendingCount: 0,
             pendingVersion: 0,
             encryptionMode: 'e2ee',
-            dataEncryptionKey: 'sealed-session-key',
+            dataEncryptionKey,
           },
         });
       }
@@ -699,16 +731,7 @@ describe('sendSessionMessageWithServerScope', () => {
       return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId } });
     });
     const release = vi.fn(async () => {});
-    const sessionEncryption = {
-      encryptRawRecord: vi.fn(async () => 'encrypted-record'),
-      decryptMetadata: async () => ({ path: '/remote', host: 'remote', flavor: 'claude' }),
-      decryptAgentState: async () => null,
-    };
-    const encryption = {
-      decryptEncryptionKey: vi.fn(async () => new Uint8Array(32).fill(4)),
-      initializeSessions: vi.fn(async () => {}),
-      getSessionEncryption: vi.fn(() => sessionEncryption),
-    };
+    const encryption = await Encryption.create(accountSecret);
     const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
       schedulePendingOutboxRetry: vi.fn(),
       markSessionLiveTailIntent: vi.fn(),
@@ -726,8 +749,8 @@ describe('sendSessionMessageWithServerScope', () => {
           createWebSocket: vi.fn(),
         },
         token: 'token-1',
-        credentials: { token: 'token-1' },
-        encryption: scopedAccountEncryptionStub(encryption),
+        credentials: { token: 'token-1', secret: Buffer.from(accountSecret).toString('base64url') },
+        encryption,
         release,
       })),
     });
@@ -741,14 +764,12 @@ describe('sendSessionMessageWithServerScope', () => {
     })).resolves.toMatchObject({ ok: true });
 
     expect(carrierRequest.mock.calls.some(([url]) => url === 'http://127.0.0.1:3010/v2/sessions/s1')).toBe(true);
-    expect(carrierRequest.mock.calls.some(([url, init]) =>
-      url.startsWith('http://127.0.0.1:3010/') && init.method === 'POST',
-    )).toBe(true);
+    const write = carrierRequest.mock.calls.find(([url, init]) => url.startsWith('http://127.0.0.1:3010/') && init.method === 'POST');
+    // What travels is sealed for this Session: only its key opens the text.
+    const body = JSON.parse(String(write?.[1].body)) as { ciphertext: string };
+    expect(JSON.stringify(body)).not.toContain('through Home B');
+    expect(await ownerSession.decryptRaw(body.ciphertext)).toMatchObject({ content: { text: 'through Home B' } });
     expect(runtimeFetchMock).not.toHaveBeenCalled();
-    expect(encryption.initializeSessions).toHaveBeenCalledWith(
-      new Map([['s1', new Uint8Array(32).fill(4)]]),
-      { serverId: 'server-1', shouldContinue: expect.any(Function) },
-    );
     expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -758,7 +779,7 @@ describe('sendSessionMessageWithServerScope', () => {
       overrides: { serverId: 'server-1', encryptionMode: 'e2ee' },
     });
     storage.getState().applySessions([session]);
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {},
@@ -766,10 +787,7 @@ describe('sendSessionMessageWithServerScope', () => {
       }),
     });
     const accountSecret = new Uint8Array(32).fill(21);
-    const { Encryption: RealEncryption } = await vi.importActual<typeof import('@/sync/encryption/encryption')>(
-      '@/sync/encryption/encryption',
-    );
-    const encryption = await RealEncryption.create(accountSecret);
+    const encryption = await Encryption.create(accountSecret);
     const request = vi.fn(async (url: string, init: RequestInit) => {
       if (url === 'http://127.0.0.1:3010/v2/sessions/s1') {
         return Response.json({
@@ -855,7 +873,7 @@ describe('sendSessionMessageWithServerScope', () => {
     });
 
     const activeViewport = sync.getSessionViewport('s1');
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: FeaturesResponseSchema.parse({
         features: {},
@@ -904,7 +922,7 @@ describe('sendSessionMessageWithServerScope', () => {
       overrides: { serverId: 'server-1', encryptionMode: 'plain' },
     });
     storage.getState().applySessions([session]);
-    serverFeaturesSnapshotMock.mockResolvedValue({ status: 'error', reason: 'network' });
+    primeHomeFeatures({ status: 'error', reason: 'network' });
     runtimeFetchMock.mockImplementation(async (request: Readonly<{ init?: RequestInit }>) => {
       if (request.init?.method === 'GET') return plainScopedSessionResponse();
       throw new Error('Indeterminate Pending contract cannot submit input');
@@ -958,7 +976,7 @@ describe('sendSessionMessageWithServerScope', () => {
       if (request.init?.method === 'GET') return plainScopedSessionResponse();
       throw new Error('Unsupported immediate delivery cannot submit input');
     });
-    serverFeaturesSnapshotMock.mockResolvedValue({
+    primeHomeFeatures({
       status: 'ready',
       features: parseReleasedServerV021Features(),
     });
