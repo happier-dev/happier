@@ -166,6 +166,15 @@ earlier, or verified by an earlier Home that ignores the claim, stay subject to
 Account-wide sign-out and the existing Machine withdrawal rules. The public
 binding and stored formats are unchanged.
 
+## Account key delivery to upgraded computers (unreleased 0.3)
+
+A 0.2 computer's request for the Account's current content root carries `accountKeyProof`.
+The request schema is closed, so a Home, app or daemon from an earlier 0.3 development build
+doesn't deliver to a computer that sends it; all three must load together. A request that such
+a build left waiting has no proof, gets nothing and is replaced by the computer on its next
+check. Released 0.2 clients never send or read this request, and their stored credentials
+don't change.
+
 ## New Sessions after Account PQ enrollment (unreleased 0.3)
 
 Once an encrypted Account enrolls for its current recipient key, Home refuses

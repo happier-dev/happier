@@ -184,7 +184,10 @@ export async function machineContentRootUpgradeInTx(
 
     if (operation.op === "request") {
         if (account.accountScopedWriteV2At !== null) return conflict;
-        return slot ? { status: 200, phase: slot.phase } : write({ phase: "pending", request: proposed });
+        // The computer replaces its own waiting request when that one lacks its current key proof.
+        const replaces = slot?.phase === "pending" && proposed.accountKeyProof !== undefined
+            && proposed.accountKeyProof !== slot.request.accountKeyProof;
+        return slot && !replaces ? { status: 200, phase: slot.phase } : write({ phase: "pending", request: proposed });
     }
     if (!slot) return conflict;
     if (operation.op === "deliver") {

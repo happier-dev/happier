@@ -14,6 +14,7 @@ import {
     type AccountPqEnrollmentBindingV1,
     type AccountPqEnrollmentV1,
 } from '../../crypto/accountPqEnrollment.js';
+import { deriveAccountMachineKeyFromRecoverySecret } from '../../crypto/accountScopedCipher.js';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '../../crypto/ed25519.js';
 import {
     XWING_DRAFT11_CIPHERTEXT_BYTES,
@@ -27,6 +28,7 @@ import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '.
 import {
     computeMachineContentRootCapsuleDigestV1,
     computeMachineContentRootRequestIdV1,
+    createMachineContentRootAccountKeyProofV1,
     createMachineContentRootContextV1,
     createMachineContentRootDeliveryInputV1,
     verifyMachineContentRootRequestV1,
@@ -52,6 +54,7 @@ export type MachineContentRootSealedDeliveryV1 = Readonly<{
     capsule: Uint8Array;
 }>;
 
+/** The Home supplies the signed installation list, so being on it is no proof that a computer belongs to the person. */
 async function admitAutomaticUpgradePeers(input: UpgradePeers): Promise<AccountPqEnrollmentV1 | null> {
     const { request } = input.operation;
     if (request.signInId !== null || request.homeId !== input.expectedAccount.homeId
@@ -79,13 +82,26 @@ async function deriveRecipientPublicKey(contentRoot: Uint8Array): Promise<string
     }
 }
 
-/** Seal only after the installed key and the signed Account roster agree. */
+/** The computer must hold the Account's 0.2 content key: whatever the Home lists or signs itself gets nothing. */
+function holdsAccountContentKey(operation: MachineContentRootUpgradeRequestOperationV1, recoverySecret: Uint8Array): boolean {
+    if (!operation.accountKeyProof) return false;
+    const accountContentKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+    try {
+        const expected = createMachineContentRootAccountKeyProofV1(operation.request, accountContentKey);
+        return tweetnacl.verify(new TextEncoder().encode(operation.accountKeyProof), new TextEncoder().encode(expected));
+    } finally {
+        accountContentKey.fill(0);
+    }
+}
+
+/** Seal only to a listed installation whose exact request proves it holds the Account's 0.2 content key. */
 export async function sealMachineContentRootDeliveryV1(input: UpgradePeers & Readonly<{
     recoverySecret: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineContentRootSealedDeliveryV1 | null> {
     const enrollment = await admitAutomaticUpgradePeers(input);
-    if (!enrollment || input.recoverySecret.length !== contentRootBytes) return null;
+    if (!enrollment || input.recoverySecret.length !== contentRootBytes
+        || !holdsAccountContentKey(input.operation, input.recoverySecret)) return null;
     const { request } = input.operation;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(request.xwingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
     if (!recipientPublicKey) return null;

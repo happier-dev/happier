@@ -1,4 +1,5 @@
 import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
+import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -49,6 +50,8 @@ export const MachineContentRootUpgradeRequestOperationV1Schema = lazyZodSchema((
     op: z.literal('request'),
     request: MachineContentRootUpgradeRequestV1Schema,
     installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
+    /** Shows a waiting computer holds the Account's 0.2 content key. The Home stores it but can't check or make one. */
+    accountKeyProof: z.optional(canonicalBytes(digestBytes)),
 }));
 export type MachineContentRootUpgradeRequestOperationV1 = z.infer<typeof MachineContentRootUpgradeRequestOperationV1Schema>;
 
@@ -156,6 +159,18 @@ export function createMachineContentRootDirectAcknowledgementInputV1(ack: Machin
 
 export function signMachineContentRootRequestV1(request: MachineContentRootUpgradeRequestV1, installationSecretKey: Uint8Array): string {
     return encodeCanonicalBase64Url(signEd25519Message(createMachineContentRootRequestInputV1(request), installationSecretKey));
+}
+
+/** A MAC over the exact request under the Account's 0.2 content key, which the Home never had. */
+export function createMachineContentRootAccountKeyProofV1(
+    request: MachineContentRootUpgradeRequestV1, accountContentKey: Uint8Array,
+): string {
+    const macKey = hmac(sha256, accountContentKey, utf8.encode('happier:machine-content-root-account-key-proof:v1'));
+    try {
+        return encodeCanonicalBase64Url(hmac(sha256, macKey, createMachineContentRootRequestInputV1(request)));
+    } finally {
+        macKey.fill(0);
+    }
 }
 
 export function verifyMachineContentRootRequestV1(

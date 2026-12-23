@@ -45,6 +45,22 @@ it.each(['base64', 'base64url'] as const)('delivers the pending Machine root fro
     expect(deliveries).toEqual([expect.objectContaining({ op: 'deliver' })]);
 });
 
+it('gives nothing to a computer the Home made, listed and signed for itself', async () => {
+    const recoverySecret = new Uint8Array(32).fill(251);
+    const serverId = await homes.addHome({ name: 'Root Home', serverUrl: 'https://root-delivery.test', serverIdentityId: homeId, accountId });
+    const state = await createPendingMachineContentRootState({ homeId, accountId, machineId, recoverySecret, madeByHome: true });
+    const methods: string[] = [];
+    await expect(deliverPendingMachineContentRoots({
+        credentials: {
+            token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'sign-in-hostile-home' }),
+            secret: encodeBase64(recoverySecret, 'base64url'),
+        },
+        serverId, accountId, generation: 1, machineIds: [machineId], isCurrent: () => true,
+        request: async (_path, init) => { methods.push(init?.method ?? 'GET'); return Response.json(state); },
+    })).rejects.toThrow('does not match this recovery key');
+    expect(methods).toEqual(['GET']);
+});
+
 it('reports a pending request this recovery key cannot answer', async () => {
     const serverId = await homes.addHome({ name: 'Root Home', serverUrl: 'https://root-delivery.test', serverIdentityId: homeId, accountId });
     const state = await createPendingMachineContentRootState({ homeId, accountId, machineId, recoverySecret: new Uint8Array(32).fill(251) });

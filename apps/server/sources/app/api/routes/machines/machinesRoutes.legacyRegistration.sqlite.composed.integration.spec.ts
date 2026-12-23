@@ -30,7 +30,7 @@ import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingD
 import { openMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import {
     computeMachineContentRootRequestIdV1, createMachineContentRootAcknowledgementInputV1,
-    createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
+    createMachineContentRootAccountKeyProofV1, createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 import { MachineInstallationIdentityV1Schema, signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
@@ -348,11 +348,18 @@ describe("Machine installation registration at the 0.3 cutover", () => {
                 v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
                 installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
             };
-            const operation = { op: "request" as const, request,
+            // A request left waiting by an earlier 0.3 build has no key proof. The computer replaces it with one that has.
+            const unproven = { op: "request" as const, request,
                 installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey) };
-            const requested = await post(operation);
-            expect(requested.statusCode, requested.body).toBe(200);
-            expect(requested.json()).toEqual({ phase: "pending" });
+            const operation = { ...unproven,
+                accountKeyProof: createMachineContentRootAccountKeyProofV1(request, deriveAccountMachineKeyFromRecoverySecret(recoverySecret)) };
+            const readWaiting = async () => (await app.inject({ method: "GET", url: path, headers: { authorization: `Bearer ${holder}` } })).json().slot;
+            for (const [sent, waiting] of [[unproven, unproven], [operation, operation], [unproven, operation]] as const) {
+                const requested = await post(sent);
+                expect(requested.statusCode, requested.body).toBe(200);
+                expect(requested.json()).toEqual({ phase: "pending" });
+                expect(await readWaiting()).toEqual({ phase: "pending", request: waiting });
+            }
             const sealed = await sealMachineContentRootDeliveryV1({
                 operation, enrollment: admitted.enrollment, expectedAccount: binding, recoverySecret, randomBytes,
                 installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
@@ -668,7 +675,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
         };
         const operation = { op: "request" as const, request,
-            installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey) };
+            installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey),
+            accountKeyProof: createMachineContentRootAccountKeyProofV1(request, deriveAccountMachineKeyFromRecoverySecret(recoverySecret)) };
         const requested = await post(operation);
         expect(requested.statusCode, requested.body).toBe(200);
         expect(requested.json()).toEqual({ phase: "pending" });
@@ -830,7 +838,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
         };
         const operation = { op: "request" as const, request,
-            installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey) };
+            installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey),
+            accountKeyProof: createMachineContentRootAccountKeyProofV1(request, deriveAccountMachineKeyFromRecoverySecret(recoverySecret)) };
         const requested = await post(operation);
         expect(requested.statusCode, requested.body).toBe(200);
         expect(requested.json()).toEqual({ phase: "pending" });

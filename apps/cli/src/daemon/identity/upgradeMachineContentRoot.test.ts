@@ -4,12 +4,17 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
-import { AccountPqEnrollmentMutationRequestV1Schema, computeAccountPqEnrollmentPredecessorInstallationId, enrollAccountFromRecoverySecretV1, verifyAccountPqEnrollmentV1,
+import { deriveEd25519KeyPair, signEd25519Message, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { AccountPqEnrollmentMutationRequestV1Schema, computeAccountPqEnrollmentPredecessorInstallationId, createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, enrollAccountFromRecoverySecretV1, verifyAccountPqEnrollmentV1,
     type AccountPqEnrollmentV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
@@ -18,6 +23,8 @@ import {
     buildMachineContentRootUpgradePathV1,
     createMachineContentRootDirectAcknowledgementInputV1,
     MachineContentRootUpgradeOperationV1Schema,
+    type MachineContentRootUpgradeOperationV1,
+    type MachineContentRootUpgradeSlotV1,
     verifyMachineContentRootRequestV1,
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import type { z } from 'zod/mini';
@@ -41,18 +48,18 @@ afterEach(() => {
     vi.resetModules();
 });
 
-async function withPredecessorInstallation<T>(use: (fixture: Awaited<ReturnType<typeof readFixture>>) => Promise<T>) {
+async function withPredecessorInstallation<T>(use: (fixture: Awaited<ReturnType<typeof readFixture>>) => Promise<T>, stored?: 'data key') {
     return await withTempDir('machine-root-incumbent-', async home => {
         vi.stubEnv('HAPPIER_HOME_DIR', home);
         vi.stubEnv('HAPPIER_SERVER_URL', serverUrl);
         vi.stubEnv('HAPPIER_API_TOKEN', undefined);
         vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', undefined);
         vi.resetModules();
-        return await use(await readFixture());
+        return await use(await readFixture(stored));
     });
 }
 
-async function readFixture() {
+async function readFixture(stored?: 'data key') {
     const { configuration } = await import('@/configuration');
     const { readStoredCredentials } = await import('@/persistence');
     const secret = new Uint8Array(32).fill(17);
@@ -64,7 +71,11 @@ async function readFixture() {
     };
     const credentialsFile = join(configuration.serversDir, configuration.activeServerId, 'access.key');
     await mkdir(dirname(credentialsFile), { recursive: true });
-    await writeFile(credentialsFile, JSON.stringify({ token: token(), secret: encodeBase64(secret) }), { mode: 0o600 });
+    // The two shapes `writeCredentialsLegacy` and `writeCredentialsDataKey` have written since 0.2.0.
+    const contentKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+    await writeFile(credentialsFile, JSON.stringify({ token: token(), ...(stored === 'data key'
+        ? { encryption: { publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey), machineKey: encodeBase64(contentKey) } }
+        : { secret: encodeBase64(secret) }) }), { mode: 0o600 });
     await writeFile(configuration.installationIdentityFile, JSON.stringify(identity), { mode: 0o600 });
     const credentials = await readStoredCredentials();
     if (!credentials) throw new Error('0.2 credential fixture did not load');
@@ -253,6 +264,58 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
             await client.shutdown();
         }
     });
+}, 90_000);
+
+it('gets the Account key for a paired 0.2 computer from a trusted device, replacing a waiting request without a key proof', async () => {
+    await withPredecessorInstallation(async ({ scope, secret, incumbent, identity, readStoredCredentials }) => {
+        const locator = deriveEd25519KeyPair(secret);
+        const signingSeed = deriveAccountSigningSeedV2(secret);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const binding = { v: 1 as const, homeId, accountId, ed25519Pk: encodeBase64(locator.publicKey, 'base64url'),
+            predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)],
+            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+            xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url') };
+        const enrollment = { binding,
+            incumbentSignature: encodeBase64(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), locator.secretKey), 'base64url'),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes), 'base64url') };
+        // The Home's slot for this Machine; the Home only stores what the computer and the trusted device send.
+        let slot: MachineContentRootUpgradeSlotV1 | null = null;
+        const sent: MachineContentRootUpgradeOperationV1[] = [];
+        const network = (await import('axios')).default;
+        vi.spyOn(network, 'get').mockImplementation(async url => {
+            expect(url).toBe(`${serverUrl}${buildMachineContentRootUpgradePathV1(machineId)}`);
+            return { status: 200, data: { enrollment, slot } };
+        });
+        vi.spyOn(network, 'post').mockImplementation(async (_url, body: unknown) => {
+            const operation = MachineContentRootUpgradeOperationV1Schema.parse(body);
+            sent.push(operation);
+            if (operation.op === 'request') slot = { phase: 'pending', request: operation };
+            return { status: 200, data: { phase: operation.op === 'request' ? 'pending' : 'ready' } };
+        });
+        const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
+        const answerFromTrustedDevice = async () => slot && await preparePendingMachineContentRootDeliveryV1({ state: { enrollment, slot },
+            homeId, accountId, machineId, recoverySecret: secret, randomBytes: length => new Uint8Array(randomBytes(length)) });
+
+        await upgradeOwnMachineContentRoot(scope);
+        const asked = sent[0];
+        if (asked?.op !== 'request') throw new Error('Expected the computer to ask');
+        const { accountKeyProof: _proof, ...unproven } = asked;
+        slot = { phase: 'pending', request: unproven };
+        expect(await answerFromTrustedDevice(), 'a request without the proof gets nothing').toBeNull();
+
+        await upgradeOwnMachineContentRoot(scope);
+        expect(sent, 'the computer replaces it').toEqual([asked, asked]);
+        await upgradeOwnMachineContentRoot(scope);
+        expect(sent, 'and then waits').toHaveLength(2);
+
+        const answer = await answerFromTrustedDevice();
+        if (!answer) throw new Error('Expected the trusted device to answer');
+        slot = { phase: 'delivered', request: asked, sealed: answer.sealed };
+        await upgradeOwnMachineContentRoot(scope);
+        expect(sent.at(-1)).toMatchObject({ op: 'acknowledge', delivery: answer.sealed.delivery });
+        expect(await readStoredCredentials()).toMatchObject({ encryption: { type: 'dataKey', contentRoot } });
+        expect(asked.request).toMatchObject({ installationId: identity.installationId, signInId: null });
+    }, 'data key');
 }, 90_000);
 
 it.each(['retained', 'new'] as const)('acknowledges the %s recovery-login Machine with Account proof before discarding the recovery secret', async pairing => {

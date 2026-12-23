@@ -3823,8 +3823,17 @@ challenges are redeemed with the suite admitted at unlock. Keyed OAuth reset
 uses the fresh Account proof and schedules enrollment after credential commit.
 
 The 0.3 development upgrade uses one slot per own persistent Machine. The
-automatic path admits a current predecessor sign-in and the exact installation
-from the immutable signed Account enrollment cohort. The recovery holder seals
+automatic path starts from a current predecessor sign-in and the exact installation
+in the immutable signed Account enrollment cohort. Being in that cohort doesn't show
+that a computer already holds the Account's key. The
+request therefore carries `accountKeyProof`: a MAC over the exact request, made with the
+Account's 0.2 content key. Every computer paired under 0.2 stores that key, a trusted
+device derives it from the recovery key, and it isn't sent to the Home. The MAC covers the
+Home, Account, Machine, installation and X-Wing key, so a copied proof is refused.
+`sealMachineContentRootDeliveryV1` is the only place that checks it, before it seals
+anything; a missing or wrong proof gets no delivery. The Home stores the proof but
+can't check it. A computer replaces its own waiting request when that has no proof. A
+computer without the 0.2 content key has to be paired again. The recovery holder seals
 the current content root to the installation's X-Wing key. The daemon fetches
 the capsule from its exact Machine upgrade route with the installation HTTP
 proof, verifies the enrolled Account and its local legacy key binding, and

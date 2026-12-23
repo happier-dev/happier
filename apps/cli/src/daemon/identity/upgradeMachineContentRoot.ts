@@ -12,6 +12,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import {
     buildMachineContentRootUpgradePathV1,
     computeMachineContentRootRequestIdV1,
+    createMachineContentRootAccountKeyProofV1,
     createMachineContentRootAcknowledgementInputV1,
     createMachineContentRootDirectAcknowledgementInputV1,
     decodeMachineContentRootCapsuleV1,
@@ -191,8 +192,10 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             return;
         }
         if (!isInitialAccountPqBindingProof(enrollment) || !legacySecret) return;
-        if (!state.slot) {
-            await transport.write(proposal);
+        // A trusted device answers only a computer that proves it holds the Account's 0.2 content key.
+        const accountKeyProof = createMachineContentRootAccountKeyProofV1(request, legacySecret);
+        if (!state.slot || (state.slot.phase === 'pending' && state.slot.request.accountKeyProof !== accountKeyProof)) {
+            await transport.write({ ...proposal, accountKeyProof });
             return;
         }
         if (state.slot.phase !== 'delivered'
