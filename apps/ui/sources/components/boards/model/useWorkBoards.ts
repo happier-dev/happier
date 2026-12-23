@@ -136,6 +136,9 @@ function useBoardStore(bodyDemand = 'headers') {
             });
             let refresh: (() => void) | null = null;
             mounted = { ...domain, isCurrent: shouldContinue, retain(demand) {
+                // Another reader of a held demand shares its answer, a failure included: a page that swaps its
+                // loading and failed scenes would otherwise read again on every swap. Retry and reconnect re-read.
+                const held = domain.isDemanded(demand);
                 const release = domain.retainView(() => {
                     let inventoryRequired = false;
                     const invalidation = new InvalidateSync(async () => {
@@ -200,7 +203,7 @@ function useBoardStore(bodyDemand = 'headers') {
                     });
                     return () => { invalidation.stop(); refresh = null; unsubscribeArtifacts(); unsubscribeReconnect(); };
                 }, demand);
-                refresh?.();
+                if (!held) refresh?.();
                 return release;
             } };
             byCredentials.set(credentials, mounted);

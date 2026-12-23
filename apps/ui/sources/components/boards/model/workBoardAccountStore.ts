@@ -299,6 +299,7 @@ export function createWorkBoardAccountStore(transport: WorkBoardArtifactTranspor
             }
         },
         /** View subscriptions stop on navigation; already-admitted writes remain owned by the Account lifetime. */
+        isDemanded: (bodyDemand: string): boolean => demand.has(bodyDemand),
         retainView(start: () => () => void, bodyDemand = 'all') {
             if (!shouldContinue()) return () => {};
             demand.set(bodyDemand, (demand.get(bodyDemand) ?? 0) + 1);

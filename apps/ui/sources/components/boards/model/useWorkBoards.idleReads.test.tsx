@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { ReactNode } from 'react';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { createDeferred, renderHook } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createArtifactStoreBoundary, createArtifactBodyUpdateFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { useDispatchWorkBoardIntent, useWorkBoard, useWorkBoards, useWorkBoardSummaries } from './useWorkBoards';
+import { useDispatchWorkBoardIntent, useWorkBoard, useWorkBoardReadState, useWorkBoards, useWorkBoardSummaries } from './useWorkBoards';
 import { storage } from '@/sync/domains/state/storage';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -16,6 +16,7 @@ import type { Socket } from 'socket.io-client';
 import { configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 const requests: string[] = [];
+const unreadable = new Set<string>();
 let pendingList: Readonly<{ started: () => void; response: Promise<void> }> | null = null;
 const homeSockets: Socket[] = [];
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -34,6 +35,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
             pending.started();
             await pending.response;
         }
+        if (unreadable.has(url.pathname)) return Response.json({ error: 'invalid_request' }, { status: 400 });
         return await artifacts.handle(`${url.pathname}${url.search}`, init);
     },
 });
@@ -209,6 +211,39 @@ describe('Board body reads', () => {
             pendingList = null;
             response.resolve();
             if (mounted) await hook.unmount();
+        }
+    });
+
+    it('reads an unreadable Board once while its page swaps scenes, and again on Retry', async () => {
+        const id = '22222222-2222-4222-8222-222222222229';
+        const path = `/v1/artifacts/${id}`;
+        expect(await createDefaultActionExecutor().execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Unreadable' } } },
+            { serverId: runtime.serverId, surface: 'ui', bypassApprovals: true })).toMatchObject({ ok: true });
+        // The Board page: each scene is its own component and reads the collection for its title, as the real ones do.
+        let read: ReturnType<typeof useWorkBoardReadState>;
+        const Opening = () => { useWorkBoardSummaries(); return null; };
+        const Failed = () => { useWorkBoardSummaries(); return null; };
+        function Page() {
+            const board = useWorkBoard(id);
+            read = useWorkBoardReadState(id);
+            return board ? null : read.status === 'loading' ? <Opening /> : <Failed />;
+        }
+        unreadable.add(path);
+        requests.length = 0;
+        const reads = () => requests.filter(request => request === `GET ${path}`).length;
+        const screen = await renderScreen(<runtime.Wrapper><Page /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(read.status).toBe('error'), { timeout: 5_000 });
+            const settled = reads();
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_000)); });
+            expect(reads()).toBe(settled);
+            expect(read!.status).toBe('error');
+            unreadable.delete(path);
+            await act(async () => { await read.retry(); });
+            await vi.waitFor(() => expect(read.status).toBe('ready'), { timeout: 5_000 });
+        } finally {
+            unreadable.delete(path);
+            await screen.unmount();
         }
     });
 
