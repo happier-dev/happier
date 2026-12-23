@@ -142,7 +142,7 @@ describe('resolved plugin activation projection', () => {
     });
     expect(excluded.activationTargets).toEqual([]);
     expect(excluded.pluginDiagnosticsByPluginId?.[plugin.pluginId]).toMatchObject([{
-      code: 'plugin_manifest_invalid', details: { reason: 'plugin_manifest_dangling_reference' },
+      code: 'plugin_manifest_invalid', message: expect.stringContaining('plugin_manifest_dangling_reference'),
     }]);
   });
 

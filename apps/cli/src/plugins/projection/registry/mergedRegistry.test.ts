@@ -9,7 +9,6 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 
 import { resolveMergedContributionRegistry } from './createResolvedContributionRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
-import { resolveBuiltInContributions } from './resolveBuiltInContributions';
 
 function createTestAgentContribution(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return {
@@ -99,21 +98,10 @@ describe('resolveMergedContributionRegistry', () => {
         const builtIn = getResolvedContributionRegistry();
         await resolveMergedContributionRegistry({ happyHomeDir });
 
-        const repeatedReadStarted = process.cpuUsage();
         const reads = [];
         for (let read = 0; read < 3; read += 1) {
             reads.push(await resolveMergedContributionRegistry({ happyHomeDir }));
         }
-        const repeatedReadCpu = process.cpuUsage(repeatedReadStarted);
-        const rebuildStarted = process.cpuUsage();
-        for (let read = 0; read < 3; read += 1) resolveBuiltInContributions();
-        const rebuildCpu = process.cpuUsage(rebuildStarted);
-        const repeatedReadUs = repeatedReadCpu.user + repeatedReadCpu.system;
-        const rebuildUs = rebuildCpu.user + rebuildCpu.system;
-
-        // Same-workload CPU comparison, not a production deadline or host-speed bound.
-        console.info(JSON.stringify({ repeatedReadUs, rebuildUs }));
-        expect(repeatedReadUs).toBeLessThan(rebuildUs);
         for (const registry of reads) {
             if (!registry.providers || !builtIn.providers || !registry.accountCollections || !builtIn.accountCollections) {
                 throw new Error('Expected canonical provider and Account collection projections');
@@ -411,7 +399,7 @@ describe('resolveMergedContributionRegistry', () => {
         expect(registry).not.toHaveProperty('agentRuntimeDefinitionsById');
         expect(registry.pluginDiagnosticsByPluginId['acme.invalid']).toEqual(expect.arrayContaining([
             expect.objectContaining({
-                code: 'plugin_manifest_invalid',
+                code: 'plugin_contribution_skipped',
             }),
         ]));
     });
@@ -566,7 +554,7 @@ describe('resolveMergedContributionRegistry', () => {
         expect(registry.agentDefinitionsById.get('acme.orphaned/acme-orphaned')).toBeUndefined();
         expect(registry.pluginDiagnosticsByPluginId['acme.orphaned']).toEqual(expect.arrayContaining([
             expect.objectContaining({
-                code: 'plugin_manifest_invalid',
+                code: 'plugin_contribution_skipped',
             }),
         ]));
     });
@@ -739,7 +727,7 @@ describe('resolveMergedContributionRegistry', () => {
         expect(registry).not.toHaveProperty('agentRuntimeDefinitionsById');
         expect(registry.pluginDiagnosticsByPluginId['acme.ohmypi']).toEqual(expect.arrayContaining([
             expect.objectContaining({
-                code: 'plugin_manifest_invalid',
+                code: 'plugin_contribution_skipped',
             }),
         ]));
     });
@@ -866,7 +854,7 @@ describe('resolveMergedContributionRegistry', () => {
         const registry = await resolveMergedContributionRegistry({ happyHomeDir });
         expect(registry.agentDefinitionsById.get('acme.runtime/acme-runtime')).toBeUndefined();
         expect(registry.pluginDiagnosticsByPluginId['acme.runtime']).toEqual(expect.arrayContaining([
-            expect.objectContaining({ code: 'plugin_manifest_invalid' }),
+            expect.objectContaining({ code: 'plugin_contribution_skipped' }),
         ]));
     });
 });

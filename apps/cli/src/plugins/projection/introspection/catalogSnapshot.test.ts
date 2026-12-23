@@ -31,13 +31,14 @@ describe('plugin catalog introspection snapshot', () => {
         contributes: {} }),
     }] });
     const diagnostic = admitted.diagnosticsByPluginId[entry.pluginId]![0]!;
-    expect(diagnostic).toMatchObject({ details: { reason: 'plugin_manifest_dangling_reference' } });
+    expect(diagnostic).toMatchObject({ code: 'plugin_manifest_invalid',
+      message: expect.stringContaining('plugin_manifest_dangling_reference') });
     const [row] = joinInstalledCatalogRuntimeIntrospection([entry], {
       pluginDiagnosticsByPluginId: { [entry.pluginId]: [diagnostic] },
     });
     expect(row).toMatchObject({ enabled: false, compatibility: { status: 'load_error', diagnostics: [diagnostic] } });
     expect(row?.contributionIntrospection.diagnostics).toContainEqual(expect.objectContaining({
-      data: expect.objectContaining({ code: diagnostic.code, details: diagnostic.details }),
+      data: expect.objectContaining({ code: diagnostic.code, message: diagnostic.message }),
     }));
   });
   it('retains an attributed targeted-admission diagnostic in the CLI catalog snapshot', () => {
