@@ -2591,6 +2591,7 @@ export const de: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Dokument", audience: "Zielgruppe", anonymous: "Alle mit dem Link", signedIn: "Angemeldete Personen", consent: "Einwilligung verlangen", networkOff: "Netzwerkzugriff deaktivieren", preserveExisting: "Bestehende Veröffentlichung behalten" },
+    deploymentDefaults: { content: "Bereitstellungsstandards", summary: "Die neuen Standards stehen in diesem vorbereiteten Dokument. Bestehende Umgebungen behalten ihre Werte." },
     projectFields: { project: "Projekt", checkout: "Worktree", yourDefaults: "Deine Standards", sharedDefaults: "Gemeinsame Standards", profileNotSet: "Hier ist keins festgelegt. Falls hier zuvor ein Profil festgelegt war, wird es entfernt.", profileEachAccount: "Die eigenen Kontoeinstellungen jeder Person" },
     defaultsFields: { thenAccount: "Danach gelten die eigenen Kontoeinstellungen jeder Person.", thenHome: "Danach gilt der Home-Standard, sonst die eigenen Kontoeinstellungen jeder Person.", thenTeam: "Danach gilt ein Standard einer anderen Gruppe, des Teams oder des Home, sonst die eigenen Kontoeinstellungen jeder Person.", otherGroups: "Andere Gruppen", unlistedGroups: "Jede Gruppe, die hier nicht aufgeführt ist, verliert alle ihre Standards, auch ihr Freigabeprofil.", others: "Weitere Standards", othersRemoved: "Jeder hier nicht aufgeführte Standard wird entfernt, etwa Berechtigungsmodi oder ein Rechner." },
     requesterRunsAs: "Ausführung als",

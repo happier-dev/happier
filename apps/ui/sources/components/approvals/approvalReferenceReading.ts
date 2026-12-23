@@ -106,7 +106,9 @@ export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; 
     /** Approving would act on something this card can't name: Approve stays off, `text` says why. */
     withholdsApproval?: true;
     /** A Session this device read: the reference opens it. */
-    session?: Readonly<{ id: string; serverId: string | null }> }>;
+    session?: Readonly<{ id: string; serverId: string | null }>;
+    /** A document this device read: the reference opens it, so a person reads what they approve. */
+    document?: Readonly<{ artifactId: string }> }>;
 
 /** Both cached UI rows and authorized exact reads use the same content-readable name rule. */
 function readApprovalArtifactReference(reference: Extract<ApprovalReference, { kind: 'artifact' | 'skill' }>,
@@ -116,7 +118,8 @@ function readApprovalArtifactReference(reference: Extract<ApprovalReference, { k
         || kind === 'skill' && artifact.header?.kind === 'prompt_bundle.v2'
             && artifact.header.bundleSchemaId === 'skills.skill_md_v1');
     const title = readable ? artifact.title?.trim() || artifact.header?.title?.trim() : null;
-    return { text: title || (unavailableWithoutName ? t('common.unavailable') : id), named: Boolean(title) };
+    return { text: title || (unavailableWithoutName ? t('common.unavailable') : id), named: Boolean(title),
+        ...(title && kind === 'artifact' ? { document: { artifactId: id } } : {}) };
 }
 
 function isApprovalProjectInScope(reference: ApprovalReference | undefined, rows: ProjectAccountRowsSnapshot | null,

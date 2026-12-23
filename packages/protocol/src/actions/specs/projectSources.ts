@@ -85,6 +85,20 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
       { path: 'expectedSourceRevision', title: 'Source revision', widget: 'number', required: true },
       { path: 'expectedRevision', title: 'Defaults revision', widget: 'number', required: true },
       { path: 'content', title: 'Prepared defaults content or null to clear', widget: 'json', required: true }] },
+    // The request carries only the prepared document's address: the reviewer reads that document by its name (and can
+    // open it), its exact id and versions stay under Technical details, and a null says the defaults are cleared.
+    approvalPresentation: {
+      summary: (input: unknown) => typeof input === 'object' && input !== null && 'content' in input && input.content
+        ? 'The new defaults are in this prepared document. Existing Environments keep their values.' : null,
+      referenceForField: (path, value) => path === 'content' && typeof value === 'object' && value !== null
+        && 'contentArtifactId' in value && typeof value.contentArtifactId === 'string' ? { kind: 'artifact', id: value.contentArtifactId } : undefined,
+      clearInputPaths: ['content'],
+      inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
+        { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },
+        { path: 'expectedSourceRevision', title: 'Source revision', widget: 'number', required: true },
+        { path: 'expectedRevision', title: 'Defaults revision', widget: 'number', required: true },
+        { path: 'content', title: 'approvals.deploymentDefaults.content', widget: 'json', required: true }] },
+    },
   },
   {
     ...common, id: 'projects.sources.moveToTeam', executionPlacement: 'client', approval: { result: 'required' },

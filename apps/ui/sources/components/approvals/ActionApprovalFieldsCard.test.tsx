@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -1547,6 +1547,64 @@ it('names a placement\'s Home by the product word in German, not the start page 
         expect(text).not.toContain(t('common.home'));
         await screen.unmount();
     } finally { setPreferredLanguageFromSettings('en'); }
+});
+
+describe('a Project deployment defaults change', () => {
+    const base = { serverId: 'home-a', projectSourceId: 'source-1', expectedSourceRevision: 3, expectedRevision: 2 };
+    const content = { contentArtifactId: 'prepared-defaults', contentHeaderVersion: 4, contentBodyVersion: 7 };
+    it('names the prepared document it saves, says what that means, and keeps its exact id and versions in Technical details', async () => {
+        // The card read only "Prepared defaults content or null to clear" over a raw id: nothing said what changes.
+        const actionArgs = { ...base, content };
+        const presentation = describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs });
+        expect(presentation.rows.find(row => row.path === 'content')).toMatchObject({ reference: { kind: 'artifact', id: 'prepared-defaults' } });
+        expect(presentActionApproval({ actionId: 'projects.deploymentDefaults.set', actionArgs }).summary).toContain(t('approvals.deploymentDefaults.summary'));
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a" presentation={presentation} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t('approvals.deploymentDefaults.content'));
+        // A document this device can't open says so in words.
+        expect(text).toContain(t('approvals.referenceNameUnavailable'));
+        expect(text).not.toMatch(/null to clear/);
+        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
+        expect(screen.getTextContent()).toContain('prepared-defaults');
+        expect(screen.getTextContent()).toContain('"contentBodyVersion":7');
+        await screen.unmount();
+    });
+    it('opens the prepared document from its name, so a person can read what they approve', async () => {
+        await import('@/sync/syncEngine');
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const home = await upsertServerProfile({ name: 'Approval Home', serverUrl: 'https://deployment-defaults.test' });
+        profiles.push(home.id);
+        const scope = { serverId: home.id, accountId: 'account' };
+        const active = await activateStorageAccountScope(scope);
+        vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
+        try {
+            await act(async () => {
+                storage.setState({ settingsScope: scope });
+                storage.getState().applyArtifacts([{ id: 'prepared-defaults', title: 'Field guide deploy defaults', isDecrypted: true,
+                    ownerAccountId: 'account', access: 'owner', rawHeader: { title: 'Field guide deploy defaults' },
+                    headerVersion: 4, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 1 } as never]);
+            });
+            const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={home.id}
+                presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, serverId: home.id, content } })} />);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Field guide deploy defaults'));
+            const link = screen.findAllByTestId('approvals.document-link').find(node => typeof node.props.onPress === 'function');
+            expect(link).toBeTruthy();
+            await screen.unmount();
+            // The same request from another Home names its document but never opens one on the Home that is open.
+            const other = await upsertServerProfile({ name: 'Other Home', serverUrl: 'https://deployment-defaults-other.test' });
+            profiles.push(other.id);
+            const elsewhere = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId={other.id}
+                presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, serverId: other.id, content } })} />);
+            expect(elsewhere.findAllByTestId('approvals.document-link')).toHaveLength(0);
+            await elsewhere.unmount();
+        } finally { active.dispose(); vi.unstubAllGlobals(); }
+    });
+    it('says a null content clears the defaults', async () => {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" serverId="home-a"
+            presentation={describeApprovalActionFields({ actionId: 'projects.deploymentDefaults.set', actionArgs: { ...base, content: null } })} />);
+        expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: t('approvals.deploymentDefaults.content') }));
+        await screen.unmount();
+    });
 });
 
 it('labels a grouped value by its declared words, never its translation key (VC p73)', async () => {

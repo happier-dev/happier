@@ -2813,6 +2813,7 @@ export const pl: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Dokument", audience: "Odbiorcy", anonymous: "Każdy z linkiem", signedIn: "Zalogowane osoby", consent: "Wymagaj zgody", networkOff: "Wyłącz dostęp do sieci", preserveExisting: "Zachowaj istniejącą publikację" },
+    deploymentDefaults: { content: "Domyślne parametry wdrożenia", summary: "Nowe ustawienia domyślne są w tym przygotowanym dokumencie. Istniejące środowiska zachowują swoje wartości." },
     projectFields: { project: "Projekt", checkout: "Worktree", yourDefaults: "Twoje ustawienia domyślne", sharedDefaults: "Wspólne ustawienia domyślne", profileNotSet: "Tutaj nie ustawiono żadnego. Jeśli wcześniej ustawiono tu profil, zostanie usunięty.", profileEachAccount: "Własne ustawienia konta każdej osoby" },
     defaultsFields: { thenAccount: "Potem obowiązują własne ustawienia konta każdej osoby.", thenHome: "Potem obowiązuje ustawienie domyślne Home, a jeśli go nie ma, własne ustawienia konta każdej osoby.", thenTeam: "Potem obowiązuje ustawienie domyślne innej grupy, zespołu lub Home, a jeśli go nie ma, własne ustawienia konta każdej osoby.", otherGroups: "Inne grupy", unlistedGroups: "Każda grupa, której tu nie wymieniono, traci wszystkie swoje ustawienia domyślne, w tym profil zatwierdzania.", others: "Pozostałe ustawienia domyślne", othersRemoved: "Każde ustawienie domyślne, którego tu nie wymieniono, zostanie usunięte, na przykład tryby uprawnień lub maszyna." },
     requesterRunsAs: "Wykonuje jako",

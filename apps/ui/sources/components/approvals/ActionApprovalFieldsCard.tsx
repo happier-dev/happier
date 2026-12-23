@@ -51,6 +51,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { navigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -803,6 +804,7 @@ function ApprovalValueItem(props: Readonly<{
         </FieldLayout>
     );
     if (reading.session) return <ApprovalSessionLinkItem title={title} session={reading.session} />;
+    if (reading.document) return <ApprovalDocumentLinkItem title={title} artifactId={reading.document.artifactId} serverId={source?.serverId ?? null} />;
     return <Item title={title} mode="info" showChevron={false} testID={props.testID} />;
 }
 
@@ -822,6 +824,19 @@ function ApprovalSessionLinkItem(props: Readonly<{ title: React.ReactNode;
                 { router, refreshFromActiveServer: refreshFromActiveServer ?? (async () => {}) })}
         />
     );
+}
+
+/**
+ * A document the page could read is a way to it: its row opens the document. The document route opens on the Home
+ * that is open, so a request from another Home names its document without opening one there.
+ */
+function ApprovalDocumentLinkItem(props: Readonly<{ title: React.ReactNode; artifactId: string; serverId: string | null }>) {
+    const router = useDestinationRouter();
+    const viewer = useAccountSettingsScope();
+    if (!props.serverId || !areServerProfileIdentifiersEquivalent(viewer?.serverId, props.serverId)) {
+        return <Item title={props.title} mode="info" showChevron={false} />;
+    }
+    return <Item testID="approvals.document-link" title={props.title} onPress={() => router.push(artifactViewRoute(props.artifactId))} />;
 }
 
 /** A Protocol moment (epoch milliseconds) as the app says its other times; an unreadable value stays as sent. */
