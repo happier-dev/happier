@@ -186,7 +186,9 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [CURRENT_SESSION_PRESENTATION_ACK_RPC_METHOD]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: true, serverMintedContext: 'session.presentation.origin' },
   [CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: true, serverMintedContext: 'session.presentation.origin' },
   [CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: true, serverMintedContext: 'session.presentation.origin' },
-  ['session.permission_mode.set']: { authority: 'submitAgentInput', routeToSessionOwnerDaemon: true },
+  // The Session's mode decides its waiting requests too, so it takes the right to answer them.
+  // A collaborator's own mode travels with their message, under the ceiling Home admits it with.
+  ['session.permission_mode.set']: { authority: 'approveRuntimePermissions', routeToSessionOwnerDaemon: true },
   [RPC_METHODS.SESSION_PERMISSION_RESPOND]: { authority: 'approveRuntimePermissions', actionId: 'session.permission.respond', routeToSessionOwnerDaemon: true, serverMintedContext: 'session.permission.respond' },
   // Mediator attribution comes from trusted code on the Session owner's Account,
   // never a collaborator's broader message/permission capabilities.

@@ -3745,6 +3745,31 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await call;
     });
 
+    it.each([
+        { caller: 'a guest who may only steer', userId: 'shared-user', canApprovePermissions: false, allowed: false },
+        { caller: 'a guest who may approve permissions', userId: 'shared-user', canApprovePermissions: true, allowed: true },
+        { caller: 'the Session owner', userId: 'session-owner', canApprovePermissions: false, allowed: true },
+    ])("lets $caller change the Session's permission mode: $allowed", async ({ userId, canApprovePermissions, allowed }) => {
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
+            id: "share-1", accountId: "shared-user", accessLevel: "edit", canApprovePermissions,
+        }));
+        const effect = vi.fn(async () => ({ ok: true }));
+        const target = { id: "session-daemon", data: { clientType: "session-scoped" }, timeout: () => ({ emitWithAck: effect }) };
+        const method = `sess_1:${RPC_METHODS.SESSION_PERMISSION_MODE_SET}`;
+        const { io } = createTargetRoutingIo({ [`rpc:session-owner:${method}`]: [target], [target.id]: [target] });
+        const socket = createFakeSocket({ data: { clientType: "user-scoped", userId } });
+        registerSocketRpcHandlers({ userId, socket: socket as unknown as Socket, io });
+        const callback = vi.fn();
+
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method, params: { sessionId: "sess_1", permissionMode: "yolo" },
+        }, callback);
+
+        expect(effect).toHaveBeenCalledTimes(allowed ? 1 : 0);
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining(allowed
+            ? { ok: true } : { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+    });
+
     it.each([RPC_METHODS.SESSION_PERMISSION_RESPOND, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, 'approval.request.decide'])("forwards only the server-stamped actor for %s", async (decisionMethod) => {
         sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({

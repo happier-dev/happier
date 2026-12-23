@@ -150,6 +150,12 @@ Session access owner grants **Can steer**. Each new Start uses the requester's o
 account and consent. The next credential acquisition checks the owner's consent,
 and the audit retains both the requester and the credential owner.
 
+Changing the Session's own permission mode needs `approveRuntimePermissions`, the same
+capability as answering a request, because that mode also decides requests that are
+already waiting. The one owner is the `session.permission_mode.set` row in
+`packages/protocol/src/rpc/socketSessionAuthorization.ts`. The other writer of that
+mode, the owner metadata tuple, stays owner-only.
+
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens
 the input and compares its requested or inherited permission mode to that ceiling.
