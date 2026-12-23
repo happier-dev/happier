@@ -1553,7 +1553,11 @@ test('a fresh revision reuses the cached Plugin UI dependency graph until a cons
 
 test('source UI repair watcher observes the preparation launcher and source loader inputs', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-repair-inputs-' });
-  const owners = ['apps/stack/scripts/build/build_source_web_ui.mjs', 'packages/cli-common/registerSourceRuntime.mjs'];
+  const owners = [
+    'apps/stack/scripts/build/build_source_web_ui.mjs',
+    'packages/cli-common/registerSourceRuntime.mjs',
+    'packages/cli-common/tsx-esbuild-proxy.cjs',
+  ];
   for (const owner of owners) {
     await mkdir(dirname(fixture.path(owner)), { recursive: true });
     await writeFile(fixture.path(owner), 'export const source = true;');

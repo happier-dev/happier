@@ -57,6 +57,7 @@ const SOURCE_PLUGIN_UI_COMPILER_TOOLING = Object.freeze([
   'apps/stack/scripts/build/build_source_web_ui.mjs',
   'apps/stack/scripts/utils/fs/workspaceBuildInputs.mjs',
   'packages/cli-common/registerSourceRuntime.mjs',
+  'packages/cli-common/tsx-esbuild-proxy.cjs',
   'packages/cli-common/sourceRuntimeEntries.mjs',
   'scripts/workspaces/sourcePluginUiBuildOptions.mjs',
   'scripts/workspaces/buildInputConvergence.mjs',
