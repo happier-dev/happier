@@ -633,11 +633,15 @@ function OAuthProviderReturnBody() {
                         } : {}),
                         signInMethodId: ctx.providerId,
                     } as const;
+                    let kept = false;
                     await presentFirstKeyCredentialLifecycle({
-                        run: async () =>
-                            params.mode === 'plain'
+                        run: async () => {
+                            const result = params.mode === 'plain'
                                 ? await auth.loginWithCredentials({ token: String(json.token) }, persistenceOptions)
-                                : await auth.login(String(json.token), secret!, persistenceOptions),
+                                : await auth.login(String(json.token), secret!, persistenceOptions);
+                            kept = result.kind === 'kept';
+                            return result;
+                        },
                         onCompleted: async () => {
                             if (!await ownsContinuation()) return;
                             // Sync enrolls after applying the active Home's credentials.
@@ -687,6 +691,12 @@ function OAuthProviderReturnBody() {
                             });
                         },
                     });
+                    if (kept) {
+                        // The person kept the sign-in this device has. This one is spent, so go back to where they started.
+                        await clearTeamContinuationCustody();
+                        pendingAuthContextRef.current = null;
+                        replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+                    }
                     return;
                 }
 

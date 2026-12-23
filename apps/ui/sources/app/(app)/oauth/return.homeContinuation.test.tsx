@@ -332,6 +332,26 @@ async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home') {
     return { home, declined, keptAddress, asked };
 }
 
+it('goes back to where the person started when they keep the key a provider sign-in would replace', async () => {
+    const { home } = await adoptHomeAtKeptAddress();
+    const answer = boundary.request.getMockImplementation()!;
+    const account = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+    boundary.request.mockImplementation(async (origin: string, path: string, init?: RequestInit) => path === '/v1/auth/external/github/finalize-keyless'
+        ? Response.json({ token: account('another-account') }) : await answer(origin, path, init));
+    const target = { serverUrl: home.serverUrl, serverId: 'srv_kept_home' };
+    const saved = { token: account('saved-account'), secret: Buffer.alloc(32, 7).toString('base64url') };
+    expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, saved)).toBe(true);
+    createdCredentialTarget = { serverUrl: home.serverUrl, serverId: home.id };
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof', returnTo: '/setup/wizard', ...target }, target)).toBe(true);
+    const asked = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(t('settingsAccount.accountKeyReplacement.title'), expect.anything(), expect.anything()));
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/setup/wizard'));
+    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(saved);
+    expect(await TokenStorage.getPendingExternalAuth()).toBeNull();
+    asked.mockRestore();
+});
+
 it('finishes a provider reset at the address the person kept for that Home', async () => {
     const { home, keptAddress, asked } = await adoptHomeAtKeptAddress();
     boundary.params.accountMode = '';
