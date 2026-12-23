@@ -58,6 +58,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    quickCreateWorktreeRef?: React.MutableRefObject<(() => void) | null>;
+    sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
@@ -228,6 +230,8 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         selectedPath: params.selectedPath,
         setSelectedPath: params.setSelectedPath,
         setCheckoutCreationDraft: params.setCheckoutCreationDraft,
+        quickCreateWorktreeRef: params.quickCreateWorktreeRef,
+        sameFolderSelectedRef: params.sameFolderSelectedRef,
         pendingGitWorktreeBaseRefRef: params.pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef: params.pendingGitWorktreeSourceKindRef,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef: params.shouldReconcileInitialHydratedCheckoutCreationDraftRef,
