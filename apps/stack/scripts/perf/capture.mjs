@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { createGzip } from 'node:zlib';
 import { join } from 'node:path';
-import { connectPage } from './cdp.mjs';
+import { connectPage, trackNetworkResponseStatus } from './cdp.mjs';
 import { networkRouteClass, normalizeProfileSamples, requestFingerprint, safeUrl, socketFrameClassification, summarizeNetwork, summarizeProfile } from './analysis.mjs';
 import { summarizeBrowserTraceObservations, summarizeHeapProfile, summarizeMainThreadTrace, summarizeJsThreadLagSampler } from './profiling.mjs';
 import { symbolicateFrames } from './source-maps.mjs';
@@ -320,6 +320,7 @@ export async function startCapture(options) {
     return [...frames, ...await expandStack(parent, parents - 1, seen)];
   };
   const inFlight = new Map();
+  const responseStatus = trackNetworkResponseStatus(cdp);
   let recording = false, profileStarted = false, identifier, finished, unmappedRequests = 0;
   let startMs, phase = 'setup.connect';
   const diagnostic = (error, failedPhase) => ({ phase: failedPhase,
@@ -354,6 +355,7 @@ export async function startCapture(options) {
       requestBodyBytes: event.request.postData === undefined ? event.request.hasPostData ? null : 0 : Buffer.byteLength(event.request.postData),
       decodedBytes: 0, encodedBodyBytes: 0, dataChunks: 0,
       initiator: { type: event.initiator?.type, stack: stackFrames(event.initiator?.stack, requestedAsyncDepth) } };
+    responseStatus.track(event.requestId, row);
     requests.push(row); inFlight.set(event.requestId, row);
     if (requestedAsyncDepth) initiatorWork.push(expandStack(event.initiator?.stack)
       .then(frames => { row.initiator.stack = frames; })
@@ -392,8 +394,7 @@ export async function startCapture(options) {
     const row = inFlight.get(event.requestId);
     if (row) {
       row.endMs = at(event.timestamp, row); row.nativeEndTimestamp = event.timestamp; row.encodedBytes = event.encodedDataLength;
-      if (row.method === 'HEAD' || [204, 304].includes(row.status)) row.decodedBytes = row.encodedBodyBytes = 0;
-      else if (!row.dataChunks) row.decodedBytes = row.encodedBodyBytes = null;
+      if (!row.dataChunks) row.decodedBytes = row.encodedBodyBytes = null;
       else if (row.decodedBytes > 0 && row.encodedBodyBytes === 0) row.encodedBodyBytes = null;
       inFlight.delete(event.requestId);
     }
@@ -592,8 +593,13 @@ export async function startCapture(options) {
         // Keys above use original URLs; transfer mappings after URL redaction.
         const cleanSymbols = new Map();
         for (const [key, value] of symbols) { const parts = JSON.parse(key); parts[1] = safeUrl(parts[1]); cleanSymbols.set(JSON.stringify(parts), value); }
-        const windowRequests = requests.filter(row => row.startMs >= startMs && row.startMs <= endMs).map(row => ({ ...row,
-          pendingAtEnd: row.endMs === undefined || row.endMs > endMs, completedAfterWindow: row.endMs > endMs }));
+        const windowRequests = requests.filter(row => row.startMs >= startMs && row.startMs <= endMs).map(row => {
+          const { wireStatus, emptyBody } = responseStatus.resolve(row);
+          return { ...row, ...(wireStatus !== undefined && !row.failed ? { wireStatus } : {}),
+            ...(emptyBody && !row.failed && row.nativeEndTimestamp !== undefined ? { decodedBytes: 0, encodedBodyBytes: 0 } : {}),
+            pendingAtEnd: row.endMs === undefined || row.endMs > endMs, completedAfterWindow: row.endMs > endMs };
+        });
+        responseStatus.clearCompleted();
         const orderedPairs = [...nativePairs].sort((a, b) => a.timestamp - b.timestamp);
         const mappedSockets = sockets.map(row => {
           let low = 0, high = orderedPairs.length;

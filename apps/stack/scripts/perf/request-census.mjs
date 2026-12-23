@@ -20,6 +20,7 @@ import { browserJourneyNames, browserJourneyPath, controlledIdleWindowMs, journe
 import { bindJourneyBrowser, runBrowserJourneyStep } from './journeys/browser-steps.mjs';
 import { howYouWorkEvidenceRoute, summarizeHowYouWorkEvidenceRequest } from './journeys/usage.mjs';
 import { networkRouteClass, readCaptureRequestId, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
+import { trackNetworkResponseStatus } from './cdp.mjs';
 
 // Route classes that materialize collections, including paged reads.
 export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full', 'machine-list', 'artifact-list']);
@@ -282,6 +283,7 @@ function summarizeRequestAttribution({ flow, requests, frames, rpcCalls, pushWin
       const sessionReadBatch = request[sessionCensusEvidence];
       requestDetails.push({ order: requestDetails.length + 1, endpoint, process, owner, purpose, callSite,
         ...(requestId ? { requestId } : {}),
+        ...(Number.isInteger(request.wireStatus) ? { wireStatus: request.wireStatus } : {}),
         ...(Number.isFinite(request.timestamp) ? { timestamp: request.timestamp } : {}),
         phase: captureCode(request.phase), trigger: captureCode(request.trigger), initiator: captureCode(request.initiator),
         initiatorStack: Array.isArray(request.initiatorStack) ? request.initiatorStack.filter(frame => typeof frame === 'string').map(compactInitiatorFrame).filter(Boolean) : [],
@@ -621,6 +623,7 @@ function projectSessionUpdate(window, payload, { event, type }) {
 
 export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includeRequests = false, sqlHeader, observedOrigins } = {}) {
   const mounted = Boolean(observedOrigins);
+  const responseStatus = trackNetworkResponseStatus(cdp);
   let phase = 'action';
   let window = null, lastRequestAt = Date.now();
   const inflight = new Map(), push = new Map();
@@ -724,6 +727,7 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
         if (callSite) row.origin = { process: 'ui', owner: 'unattributed', purpose: 'unattributed', ...row.origin, callSite };
       }
     }
+    responseStatus.track(event.requestId, row);
     inflight.set(event.requestId, { kind, row, window });
     const group = kind === 'request' ? 'requests' : kind === 'preflight' ? 'preflights' : 'assets';
     window[group].push(row);
@@ -762,9 +766,8 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
     settleSessionReadBatch(entry, 'completed');
     entry.row.encodedBytes = event.encodedDataLength;
     entry.row.durationMs = (event.timestamp - entry.row.timestamp) * 1000;
-    const emptyBody = entry.row.method === 'HEAD' || [204, 304].includes(entry.row.status);
-    entry.row.decodedBytes = emptyBody ? 0 : entry.decodedBytes;
-    entry.row.responseBodyWireBytes = emptyBody ? 0 : entry.bodyLength ?? entry.bodyWireBytes;
+    entry.row.decodedBytes = entry.decodedBytes;
+    entry.row.responseBodyWireBytes = entry.bodyLength ?? entry.bodyWireBytes;
     if (entry.kind !== 'request' || isPolling(entry.row.url)) return;
     // Only a digest of the body is kept, to recognise a response repeated within the flow.
     entry.window.pending.push(cdp.send('Network.getResponseBody', { requestId: event.requestId })
@@ -831,6 +834,19 @@ export function createCensusRecorder(cdp, serverOrigin, { shapes = false, includ
         } : undefined;
         joined = await collectFlow(done.flow, { startMs, endMs }, browserEvidence);
       }
+      for (const rows of [done.requests, done.preflights, done.assets]) {
+        for (const row of rows) {
+          if (row.durationMs === undefined) continue;
+          const { wireStatus, emptyBody } = responseStatus.resolve(row);
+          if (wireStatus !== undefined) row.wireStatus = wireStatus;
+          if (row.encodedBytes !== undefined && emptyBody) row.decodedBytes = row.responseBodyWireBytes = 0;
+          if ((wireStatus ?? row.status) === 304) {
+            delete row.bodyHash;
+            delete row.fieldWeights;
+          }
+        }
+      }
+      responseStatus.clearCompleted();
       if (joined || (mounted && done.epochOffset !== undefined)) {
         const epochOffset = done.epochOffset ?? (mounted ? NaN : 0);
         for (const row of [...done.requests, ...done.frames]) row.timestamp = row.timestamp * 1000 + epochOffset;
