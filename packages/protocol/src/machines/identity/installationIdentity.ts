@@ -99,7 +99,6 @@ export interface MachineInstallationProofPayloadV1 {
     };
     managedPolicyCensus?: { homeId: string };
     managedPresetAcquisitionFailure?: { requestBodyDigest: string };
-    machineRepairSetup?: { requestBodyDigest: string };
 }
 
 export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInstallationProofPayloadV1> = lazyZodSchema(() => z.strictObject({
@@ -236,9 +235,6 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     })),
     managedPolicyCensus: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)) })),
     managedPresetAcquisitionFailure: z.optional(z.strictObject({
-        requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
-    })),
-    machineRepairSetup: z.optional(z.strictObject({
         requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     })),
 }).check(z.superRefine((value, ctx) => {
@@ -414,9 +410,6 @@ export function buildMachineInstallationProofPayloadBytes(
         ...(normalized.managedPolicyCensus ? { managedPolicyCensus: { homeId: normalized.managedPolicyCensus.homeId } } : {}),
         ...(normalized.managedPresetAcquisitionFailure ? {
             managedPresetAcquisitionFailure: { requestBodyDigest: normalized.managedPresetAcquisitionFailure.requestBodyDigest },
-        } : {}),
-        ...(normalized.machineRepairSetup ? {
-            machineRepairSetup: { requestBodyDigest: normalized.machineRepairSetup.requestBodyDigest },
         } : {}),
     }));
 }

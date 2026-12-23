@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { expect, it } from 'vitest';
 import { DOCKER_ENGINE_RECIPE_REF_V1 } from '@happier-dev/plugin-sdk';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
@@ -11,63 +10,6 @@ it('publishes the Docker recipe under the reference used to prepare a deployment
   expect(parsed.manifest.id).toBe(DOCKER_ENGINE_RECIPE_REF_V1.pluginId);
   expect(parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === DOCKER_ENGINE_RECIPE_REF_V1.recipeId))
     .toMatchObject({ id: DOCKER_ENGINE_RECIPE_REF_V1.recipeId, revision: DOCKER_ENGINE_RECIPE_REF_V1.revision, software: true });
-});
-
-it('offers repair access only through a locked account and one fixed reboot command', () => {
-  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
-  if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
-  const declaration = parsed.manifest.contributes.machineRecipes?.find(recipe => recipe.id === 'repair-access');
-  expect(declaration).toBeDefined();
-  const recipe = MachineRecipeV1Schema.parse(declaration);
-  expect(recipe.revision).toBe('2');
-  const inputs = { publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
-    previousPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
-    repairTarget: { address: 'repair-host', port: 22 },
-    administrator: { username: 'operator', host: 'repair-host', address: '192.0.2.2' },
-    sshServiceUnit: 'ssh.service' };
-  const resolved = recipe.steps.map(step => resolveMachineRecipeStepInputsV1(step, inputs));
-  expect(resolved).toEqual(expect.arrayContaining([
-    expect.objectContaining({ kind: 'user', username: 'happier-repair', locked: true }),
-    expect.objectContaining({ kind: 'file', path: '/etc/ssh/happier-repair-keys/happier-repair', owner: 'root', mode: 0o644,
-      content: { kind: 'literal', value: expect.stringContaining('restrict,command="/opt/happier/bin/happier-repair" ssh-ed25519 ') } }),
-    expect.objectContaining({ kind: 'file', path: '/opt/happier/bin/happier-repair', owner: 'root', mode: 0o755 }),
-    expect.objectContaining({ kind: 'file', path: '/etc/ssh/sshd_config.d/00-happier-repair.conf', owner: 'root',
-      validate: expect.objectContaining({ kind: 'sshd', publicHostKeyEvidence: true, contexts: expect.arrayContaining([
-        expect.objectContaining({ user: 'happier-repair', expected: expect.objectContaining({
-          forcecommand: '/opt/happier/bin/happier-repair', authorizedkeysfile: '/etc/ssh/happier-repair-keys/happier-repair',
-          passwordauthentication: 'no', permittty: 'no', disableforwarding: 'yes',
-        }) }),
-      ]) }) }),
-  ]));
-  const command = resolved.find(step => step.id === 'repair-script');
-  if (command?.kind !== 'file' || command.content?.kind !== 'literal') throw new Error('Missing fixed repair command');
-  expect(spawnSync('sh', ['-c', command.content.value], { env: { ...process.env, SSH_ORIGINAL_COMMAND: 'sh' } }).status).toBe(126);
-  expect(resolved).toEqual(expect.arrayContaining([
-    expect.objectContaining({ kind: 'file', path: '/etc/sudoers.d/happier-repair', mode: 0o440, validate: 'sudoers',
-      content: { kind: 'literal', value: 'happier-repair ALL=(root) NOPASSWD: /usr/sbin/reboot\n' } }),
-  ]));
-  expect(recipe.removeSteps?.map(step => step.id)).toEqual(expect.arrayContaining([
-    'repair-account', 'repair-key', 'repair-script', 'repair-sudoers', 'repair-ssh-policy',
-  ]));
-});
-
-it('accepts a plain repair destination and refuses SSH user or option syntax', () => {
-  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
-  if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
-  const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'repair-access');
-  if (!recipe) throw new Error('Repair recipe is absent');
-  const validator = compilePluginJsonSchema(recipe.inputSchema);
-  const input = {
-    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
-    repairTarget: { address: 'host.example', port: 22 },
-    administrator: { username: 'operator', host: 'host.example', address: '192.0.2.2' },
-    sshServiceUnit: 'ssh.service',
-  };
-  expect(isValidPluginJsonSchemaValue(validator, input)).toBe(true);
-  expect(isValidPluginJsonSchemaValue(validator, { ...input,
-    repairTarget: { address: 'root@host.example', port: 22 } })).toBe(false);
-  expect(isValidPluginJsonSchemaValue(validator, { ...input,
-    repairTarget: { address: '-oProxyCommand=bad', port: 22 } })).toBe(false);
 });
 
 it('offers Railpack as cold software with one reviewed native archive install', () => {

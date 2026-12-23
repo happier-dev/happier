@@ -28,7 +28,7 @@ describe('store cancellation review', () => {
 
 describe('Account erasure completion', () => {
   it('distinguishes confirmed physical deletion from unfinished outside cleanup', () => {
-    const deleted = { status: 'deleted', unconfirmedExternalSteps: ['billing', 'private_repair'] };
+    const deleted = { status: 'deleted', unconfirmedExternalSteps: ['billing', 'backup_vault'] };
     expect(AccountErasureResponseV1Schema.parse(deleted)).toEqual(deleted);
     const localCleanupPending = { ...deleted, status: 'deleted_cleanup_pending', manualRevokeNotice: 'Review connected providers' };
     expect(ACCOUNT_LIFECYCLE_ACTION_OUTPUT_SCHEMAS['account.delete'].parse(localCleanupPending)).toEqual(localCleanupPending);

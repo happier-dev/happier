@@ -4836,7 +4836,6 @@
   "apps/ui/sources/voice/visual/registerVoiceVisualFeature.browserMount.test.ts": 1,
   "apps/ui/sources/w79VoiceMediaPtyBrowserP2.cost.test.ts": 1,
   "packages/cli-common/src/firstPartyRuntime/personalHome/artifactContract.test.ts": 1,
-  "packages/cli-common/src/systemTasks/ssh/serverRepairTransport.test.ts": 1,
   "packages/plugin-ui/src/presentation/w60UiP4Perf.cost.test.tsx": 4,
   "packages/plugins/channels/src/w59dDiscussionInputPerf.cost.test.ts": 1,
   "packages/plugins/cursor/src/agent/externalSessions/cursorStores.w30kPerf.test.ts": 1,

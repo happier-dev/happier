@@ -81,8 +81,6 @@ export const SUPPORTER_ASK_CLOSE_ACTION_ID_V1 = 'supporter.ask.close' as const;
 export const SUPPORTER_RING_SET_ACTION_ID_V1 = 'supporter.ring.set' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
-export const MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1 = 'machines.repair.reboot' as const;
-export const MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1 = 'machines.repair.withdraw' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
 export const SERVERS_LIST_ACTION_ID_V1 = 'servers.list' as const;
 export const STORE_ADOPT_ACTION_ID_V1 = 'store.adopt' as const;
@@ -748,8 +746,6 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
     MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
     MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
-    MACHINE_REPAIR_BROKER_REBOOT_ACTION_ID_V1,
-    MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1,
     MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
     MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
     ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
