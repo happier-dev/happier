@@ -26,6 +26,7 @@ import { databaseFailureDetails } from '../../operationError.js';
 import { createResource } from '../../resource.js';
 import { useResource } from '../../resourceHooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
+import { describeTableFigures, tableFigureFields } from './TablesView.js';
 import { useDetailIsPage } from './detailIsPage.js';
 import { MountedNativeFindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment } from './format.js';
@@ -122,6 +123,8 @@ const findingKey = (finding: Finding) => finding.recordKey;
 const NO_FINDINGS: readonly Finding[] = [];
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
+const tableFigures = ({ summary }: Pick<Finding, 'summary'>) => ({ ...summary.maintenance, size: summary.size });
+
 /** The choice of evidence, when it was read, and Refresh, in one line above the findings. */
 function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.ReactNode; asOfMs?: number; refresh: () => void }>) {
   const t = usePluginTranslation();
@@ -176,17 +179,21 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
         : callsLine(finding) ?? t('plugins.database.insights.sourceRecords', '{count} records', { count: String(finding.summary.records) }));
     // A finding named by its calls doesn't say them again.
     const facts = (finding: Finding) => [name(finding) === undefined ? null : callsLine(finding), time(finding)].filter(Boolean).join(' · ') || null;
+    const byline = (finding: Finding) => finding.object?.kind === 'table'
+      ? describeTableFigures(tableFigures(finding), t).byline
+        ?? t('plugins.database.insights.findingNoFigures', 'This database reports no figures for it')
+      : facts(finding);
     return {
       glyph: () => null,
       loadingGlyph: false,
       title,
       titleIdentifier: finding => name(finding) !== undefined,
-      byline: facts,
-      accessibilityLabel: title,
+      byline,
+      accessibilityLabel: finding => finding.object?.kind === 'table' ? `${title(finding)}, ${byline(finding)}` : title(finding),
       columnTitles: { title: request.group === 'statements' ? t('plugins.database.insights.statement', 'Statement')
         : request.group === 'tables' ? t('plugins.database.insights.table', 'Table')
           : t('plugins.database.insights.findings', 'Findings') },
-      fields: request.group !== 'statements' ? [] : [
+      fields: request.group === 'tables' ? tableFigureFields(tableFigures, t) : request.group !== 'statements' ? [] : [
         { key: 'calls', title: t('plugins.database.insights.calls', 'Calls'), minWidth: 92, priority: 1, align: 'end',
           render: finding => <Text variant="body" value={calls(finding) ?? '—'} /> },
         { key: 'total', title: t('plugins.database.insights.totalTime', 'Total time'), minWidth: 110, priority: 2, align: 'end',
@@ -275,6 +282,7 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
   if (!parsed?.success) return <Failure retry={refresh} />;
   if (!parsed.data.ok) return <Failure details={databaseFailureDetails(parsed.data)} retry={refresh} />;
   const { finding } = parsed.data;
+  const table = finding.object?.kind === 'table' ? describeTableFigures(tableFigures(finding), t) : null;
   const { calls, totalTimeMs } = finding.summary;
   const mean = calls === undefined || totalTimeMs === undefined ? null : formatDuration(databaseMeanTimeMs(BigInt(calls), totalTimeMs));
   const total = formatDuration(totalTimeMs);
@@ -306,6 +314,23 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
       <Stack gap="large">
         {!shape && finding.omittedTextReason ? <Text tone="secondary" value={finding.omittedTextReason} /> : null}
         {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
+        {table === null ? null : table.byline === null
+          ? <Text tone="secondary" value={t('plugins.database.insights.findingNoFigures', 'This database reports no figures for it')} />
+          : <Stack gap="medium">
+            <Row gap="large" wrap>
+              {table.size ? <Metric size="stat" showLabel label={t('plugins.database.insights.size', 'Size')} value={table.size} /> : null}
+              {table.rows ? <Metric size="stat" showLabel label={t('plugins.database.insights.rows', 'Rows')} value={table.rows} /> : null}
+              {table.dead ? <Metric size="stat" showLabel label={t('plugins.database.insights.deadRows', 'Dead rows')} value={table.dead} /> : null}
+            </Row>
+            {/* What the figures mean, never a verdict (P4 §9): the page lists every table, biggest first. */}
+            <Stack gap="xsmall">
+              {table.scans ? <Text tone="secondary" value={table.scans} /> : null}
+              {table.dead ? <Text tone="secondary"
+                value={t('plugins.database.insights.findingDeadRows', 'Dead rows are space a vacuum hasn’t reclaimed yet')} /> : null}
+              {table.size ? <Text tone="secondary"
+                value={t('plugins.database.insights.findingTablesOrder', 'Every table is listed here, biggest first')} /> : null}
+            </Stack>
+          </Stack>}
         {calls !== undefined || total ? <Row gap="large" wrap>
           {calls !== undefined ? <Metric size="stat" showLabel label={t('plugins.database.insights.calls', 'Calls')}
             value={formatCount(calls, { full: true }) ?? calls} /> : null}

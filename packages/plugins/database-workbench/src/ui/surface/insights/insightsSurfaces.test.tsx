@@ -28,6 +28,8 @@ import {
   DatabaseCaptureQueriesListInputV1Schema,
   DatabaseFindingBriefBuildInputV1Schema,
   DatabaseFindingReadResultV1Schema,
+  DatabaseFindingsListInputV1Schema,
+  DatabaseFindingsListResultV1Schema,
   DatabaseOperationInputV1Schema,
   type DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
@@ -1210,6 +1212,65 @@ describe('Database Insights surfaces', () => {
       expect(list).toHaveBeenCalledTimes(5);
       expect(detail).toHaveBeenCalledTimes(1);
     } finally {
+      await page.dispose();
+    }
+  });
+  it.each([1440, 390])('shows reported table storage at %i px and reads the selected table’s current figure', async width => {
+    const listWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(width);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const table = { kind: 'table', relation: { schema: 'public', name: 'invoice_lines' } } as const;
+    const unmeasured = { kind: 'table', relation: { schema: 'public', name: 'qa_invoice' } } as const;
+    const sample = statements();
+    const observation = {
+      v: 1, sourceRef: { pluginId: 'happier.database', localId: listId },
+      sourceScope: { machineId: scope.workspace.machineId, serverId: scope.workspace.serverId },
+      evidenceIdentity: 'table-observation', kind: 'tables',
+      observedWindow: { fromMs: sample.observedAtMs, toMs: sample.observedAtMs },
+      coverage: { status: 'complete' }, summary: { records: 2 },
+    };
+    const read = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport(
+      DatabaseFindingReadResultV1Schema.parse({ ok: true, finding: {
+        ...observation, target: descriptor.target, object: table, summary: { records: 1, size: { bytes: '8000' },
+          maintenance: { liveRows: '30', deadRows: '10', sequentialScans: '3', indexScans: '1' } },
+        verification: { read: { kind: 'stats.read', group: 'tables', selection: { relation: table.relation } }, basis },
+      } }),
+    ));
+    const nativeRead = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'table-finding', mountNonce: 'table-finding' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage, subPath: 'insights', surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath, executeAction: async call => {
+        if (call.action === readId) return read(call);
+        if (call.action !== listId) return nativeRead(call);
+        const { request } = DatabaseFindingsListInputV1Schema.parse(call.input);
+        if (request.group !== 'tables') return { ok: false };
+        return projectNativeJsonValueForTransport(DatabaseFindingsListResultV1Schema.parse({ ok: true, observation, findings: [
+          { recordKey: 'invoice-lines', object: table, summary: { records: 1, size: { bytes: '4000' } } },
+          { recordKey: 'qa-invoice', object: unmeasured, summary: { records: 1 } },
+        ] }));
+      } },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Findings' }));
+      await settle();
+      await page.press(await page.getByRole('radio', { name: 'Tables' }));
+      await settle();
+      expect(await page.getByRole('button', { name: 'qa_invoice, This database reports no figures for it' })).toBeTruthy();
+      expect(document.body.textContent).toContain('4\u00A0KB');
+      expect(read).not.toHaveBeenCalled();
+      await page.press((await page.getAllByRole('button')).find(button => button.name?.startsWith('invoice_lines, 4'))!);
+      await settle();
+      expect(read.mock.lastCall?.[0].input).toMatchObject({ recordKey: 'invoice-lines', request: { selection: { relation: table.relation } } });
+      expect(document.body.textContent).toContain('8\u00A0KB');
+      expect(document.body.textContent).toContain('25%');
+      expect(document.body.textContent).toContain('75% of scans read the whole table');
+    } finally {
+      listWidth.mockRestore();
       await page.dispose();
     }
   });
