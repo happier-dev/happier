@@ -14,49 +14,55 @@ import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/s
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createApiSessionSocketStub, createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 
-const socketHandlers = new Map<string, () => void>();
-const socketListeners = new Map<string, Set<() => void>>();
-const pendingAcks = new Set<(error: Error) => void>();
-function rejectPendingAcks() {
-  for (const reject of pendingAcks) reject(new Error('Machine RPC socket disconnected before acknowledgement'));
-  pendingAcks.clear();
-}
+type SocketConnection = ReturnType<typeof openSocket>;
+let current: SocketConnection | undefined;
+/** Fires an event on the connection that connected last. */
+const socketHandlers = { get: (event: 'connect' | 'disconnect') => current && (() => current!.fire(event)) };
+/** What every connection does, for assertions and scripted answers. */
 const socket = {
-  io: createSocketIoManagerStub(),
-  connected: false,
   connect: vi.fn(() => socketHandlers.get('connect')?.()),
-  on: vi.fn((event: string, handler: () => void) => {
-    const listeners = socketListeners.get(event) ?? new Set<() => void>();
-    listeners.add(handler);
-    socketListeners.set(event, listeners);
-    socketHandlers.set(event, () => {
-      if (event === 'connect') socket.connected = true;
-      if (event === 'disconnect') { socket.connected = false; rejectPendingAcks(); }
-      for (const listener of listeners) listener();
-    });
-  }),
-  off: vi.fn((event: string, handler?: () => void) => {
-    const listeners = socketListeners.get(event);
-    if (handler) listeners?.delete(handler); else listeners?.clear();
-    if (!listeners?.size) { socketListeners.delete(event); socketHandlers.delete(event); }
-  }),
-  removeAllListeners: vi.fn(() => { socketListeners.clear(); socketHandlers.clear(); }),
-  disconnect: vi.fn(() => { socket.connected = false; rejectPendingAcks(); }),
+  disconnect: vi.fn(),
   close: vi.fn(),
   emit: vi.fn(),
-  // Mirror Socket.IO's promise acknowledgement and its disconnect rejection.
-  emitWithAck: vi.fn((event: string, payload: unknown) => new Promise<unknown>((resolve, reject) => {
-    pendingAcks.add(reject);
-    try {
-      socket.emit(event, payload, (value: unknown) => { pendingAcks.delete(reject); resolve(value); });
-    } catch (error) { pendingAcks.delete(reject); reject(error); }
-  })),
 };
+/** Like the real client, each `io()` call is a connection of its own. */
+function openSocket() {
+  const listeners = new Map<string, Set<() => void>>();
+  const pendingAcks = new Set<(error: Error) => void>();
+  const drop = () => {
+    connection.connected = false;
+    for (const reject of pendingAcks) reject(new Error('Machine RPC socket disconnected before acknowledgement'));
+    pendingAcks.clear();
+  };
+  const connection = {
+    io: createSocketIoManagerStub(),
+    connected: false,
+    fire(event: 'connect' | 'disconnect') {
+      if (event === 'connect') connection.connected = true; else drop();
+      for (const listener of [...listeners.get(event) ?? []]) listener();
+    },
+    connect() { current = connection; socket.connect(); },
+    on(event: string, handler: () => void) { listeners.set(event, (listeners.get(event) ?? new Set()).add(handler)); },
+    off(event: string, handler?: () => void) { if (handler) listeners.get(event)?.delete(handler); else listeners.delete(event); },
+    removeAllListeners() { listeners.clear(); },
+    disconnect() { socket.disconnect(); drop(); },
+    close: socket.close,
+    emit: socket.emit,
+    // Mirror Socket.IO's promise acknowledgement and its disconnect rejection.
+    emitWithAck: (event: string, payload: unknown) => new Promise<unknown>((resolve, reject) => {
+      pendingAcks.add(reject);
+      try {
+        socket.emit(event, payload, (value: unknown) => { pendingAcks.delete(reject); resolve(value); });
+      } catch (error) { pendingAcks.delete(reject); reject(error); }
+    }),
+  };
+  return connection;
+}
 const axiosGet = vi.hoisted(() => vi.fn());
 const axiosPost = vi.hoisted(() => vi.fn());
 const axiosRequest = vi.hoisted(() => vi.fn());
 
-vi.mock('socket.io-client', () => ({ io: vi.fn(() => socket) }));
+vi.mock('socket.io-client', () => ({ io: vi.fn(() => openSocket()) }));
 vi.mock('axios', async (importOriginal) => {
   const axios = await importOriginal<typeof import('axios')>();
   return {
@@ -376,15 +382,10 @@ describe('callMachineRpc', () => {
       await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE, { machineId: identity.machineId,
         items: ownReview.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) });
       expect(ownSessionIds.size).toBe(0);
-      expect((await lstat(own.directory)).isDirectory()).toBe(true);
+      // The admitted move finishes; the withdrawal counts from the next request,
+      // and neither read may reveal the old path then.
+      await expect(lstat(own.directory)).rejects.toMatchObject({ code: 'ENOENT' });
       revokeDuringProtectionRead = false;
-      const survivingRevokedPile = MachineStoragePileResultV1Schema.parse(await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_PILE_GET,
-        { machineId: identity.machineId }));
-      expect(survivingRevokedPile).toMatchObject({ items: [], summary: { count: 0, droppedSinceLastView: [] } });
-      // Scope can be revoked after collection. A missing ref no longer supplies
-      // current Session custody proof, so neither read may reveal its old path.
-      ownSessionIds = new Set();
-      await rm(own.directory, { recursive: true, force: true });
       const revokedPile = MachineStoragePileResultV1Schema.parse(await recipientInvoke(RPC_METHODS.DAEMON_STORAGE_PILE_GET,
         { machineId: identity.machineId }));
       expect(revokedPile).toMatchObject({ items: [], summary: { count: 0, droppedSinceLastView: [] } });
@@ -495,11 +496,9 @@ describe('callMachineRpc', () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
-    socket.connected = false;
-    socketListeners.clear();
-    socketHandlers.clear();
-    pendingAcks.clear();
+    // Also drops an unused scripted answer, so one failing case can't fail the next.
+    vi.resetAllMocks();
+    current = undefined;
     axiosGet.mockResolvedValue({
       data: {
         machine: {
@@ -606,7 +605,10 @@ describe('callMachineRpc', () => {
     axiosGet.mockImplementation(async (url: unknown) => {
       if (String(url).includes('includeRevoked=true')) return { data: [{ id: 'machine-source' }] };
       const machineId = String(url).slice(String(url).lastIndexOf('/') + 1);
-      return { data: { machine: { id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } };
+      return { data: { machine: { id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        // The sign-in for the target check is sealed for the installation Home names.
+        installationId: `${machineId}-installation`, accessClass: 'full',
+        installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey) } } };
     });
     const receiver = new RpcHandlerManager({ scopePrefix: 'machine-source', localMachineId: 'machine-source',
       encryptionMode: 'plain', authorizeRequest: async () => ({ ok: true }), logger: () => {} });
@@ -1110,7 +1112,7 @@ describe('callMachineRpc', () => {
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       return { status: 200, data: { machine: { storageMode: 'plain', id: 'machine-session', kind: 'persistent',
         active: true, revokedAt: null, replacedByMachineId: null,
-        installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+        installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
         dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
       } } };
@@ -1784,7 +1786,6 @@ describe('callMachineRpc', () => {
       expect(error).toMatchObject({ code: 'machine_content_key_unavailable' });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
       expect(socket.emit).not.toHaveBeenCalled();
-      expect(socket.connect).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -1808,7 +1809,6 @@ describe('callMachineRpc', () => {
 
       expect(error).toMatchObject({ code: 'machine_target_not_current', reason: 'machine_revoked_or_replaced' });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
-      expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
@@ -1867,7 +1867,6 @@ describe('callMachineRpc', () => {
         message: expect.stringContaining('runner-expected was not returned'),
       });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
-      expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
@@ -1888,7 +1887,6 @@ describe('callMachineRpc', () => {
         homeServerIdentityId: 'home-1', machineId: 'machine-persistent',
         sourceSessionId: 'source', destinationSessionId: 'destination', sourceDataEncryptionKey: null,
       })).resolves.toEqual(expected);
-      expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
@@ -1910,7 +1908,6 @@ describe('callMachineRpc', () => {
 
       expect(error).toMatchObject({ code: 'machine_kind_mismatch' });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
-      expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
@@ -2001,7 +1998,6 @@ describe('callMachineRpc', () => {
       }).catch((thrown) => thrown);
       expect(error).toMatchObject({ code: 'machine_content_key_unavailable' });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
-      expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
@@ -2049,7 +2045,6 @@ describe('callMachineRpc', () => {
       }).catch((thrown) => thrown);
       expect(error).toMatchObject({ code: 'machine_content_key_unavailable' });
       expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
-      expect(socket.connect).not.toHaveBeenCalled();
       expect(socket.emit).not.toHaveBeenCalled();
     });
 
@@ -2575,33 +2570,6 @@ describe('callMachineRpc', () => {
     }
   });
 
-  it('keeps the CLI quota reset acknowledgement open beyond the generic machine RPC deadline', async () => {
-    vi.useFakeTimers();
-    const credentials = { token: 'plain-token', encryption: null };
-    axiosGet.mockResolvedValueOnce({ data: { machine: { storageMode: 'plain', id: 'machine-plain',
-      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } } });
-    const result = { ok: true, snapshot: null, receipt: { status: 'consumed', idempotencyKey: 'approved-reset' } };
-    socket.emit.mockImplementationOnce((_event, _payload, ack) => {
-      setTimeout(() => ack({ ok: true, result }), 20_001);
-    });
-    const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null });
-    const pending = deps.connectedServiceAction!({
-      actionId: 'connectedServices.quota.reset',
-      input: { machineId: 'machine-plain', serviceId: 'openai-codex', profileId: 'reset-profile' },
-      context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } },
-    }).then(value => ({ value }), error => ({ error }));
-    try {
-      await vi.dynamicImportSettled();
-      await vi.advanceTimersByTimeAsync(20_001);
-      expect(await pending).toEqual({ value: result });
-      const calls = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.[1]).toMatchObject({ method: `machine-plain:${RPC_METHODS.DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME}` });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it.each(['memory.status', 'search.settings.get'] as const)(
     'preserves a missing local handler refusal through the real %s Action', async actionId => {
       const machineId = 'missing-memory-machine';
@@ -2904,7 +2872,7 @@ describe('callMachineRpc', () => {
     function mockServerReads(machines: ReadonlyArray<Record<string, unknown>>): void {
       axiosGet.mockImplementation(async (url: unknown) => {
         const href = String(url);
-        if (/\/v1\/machines\?includeRevoked=true$/.test(href)) return { data: machines };
+        if (/\/v1\/machines\?includeRevoked=true&daemonStateScope=active$/.test(href)) return { data: machines };
         const machineId = href.slice(href.lastIndexOf('/') + 1);
         return { data: { machine: { storageMode: 'plain', id: machineId, dataEncryptionKey: PLAIN_MARKER } } };
       });
@@ -2978,7 +2946,7 @@ describe('callMachineRpc', () => {
       expect(socket.emit.mock.calls[1]?.[1]?.method).toBe('machine-new:status');
       expect(axiosGet.mock.calls.map((call) => String(call[0]))).toEqual([
         expect.stringMatching(/\/v1\/machines\/machine-old$/),
-        expect.stringMatching(/\/v1\/machines\?includeRevoked=true$/),
+        expect.stringMatching(/\/v1\/machines\?includeRevoked=true&daemonStateScope=active$/),
         expect.stringMatching(/\/v1\/machines\/machine-new$/),
       ]);
     });

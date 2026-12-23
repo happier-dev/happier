@@ -338,7 +338,9 @@ it('uses the approved requester Session and spends only its exact Connected Acco
   expect(firstDebitCalls).toContain(`inventory:${namedCredit.guest}:1\ndebit:${namedCredit.guest}\n`);
   expect(firstDebitCalls).toContain(`inventory:${namedCredit.guest}:0\n`);
   const admittedApproval = await readApproval(spent.artifactId!);
-  expect(admittedApproval).toMatchObject({ status: 'executed', actionId, actionArgs: null,
+  expect(admittedApproval).toMatchObject({ status: 'executed', actionId,
+    // A finished reset still says which Account it was for and what it used.
+    actionArgs: { profileId: 'work', spends: 'one', limitCreditId: namedCredit.guest },
     executionOriginV1: { accountId: guest.id, machineId: home.machineId }, execution: { ok: true } });
   await approve(guestCredentials, spent.artifactId!);
   expect((await readApproval(spent.artifactId!)).execution).toEqual(admittedApproval.execution);

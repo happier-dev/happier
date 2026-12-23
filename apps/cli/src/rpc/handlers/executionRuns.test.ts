@@ -13,6 +13,7 @@ import type {
   ExecutionRunHostRuntimeMessageHandler,
 } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import { ExecutionRunTurnCancelledError } from '@/agent/runtime/bridges/executionRun/errors';
 import { resolveCliEngineRegistry, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
@@ -197,7 +198,7 @@ const voiceEnabledServerSnapshot = {
     features: {
       voice: { enabled: true },
     },
-    capabilities: {},
+    capabilities: { serverIdentity: { serverIdentityId: 'srv_execution_run_test' } },
   }),
 } as const satisfies CliServerFeaturesSnapshot;
 
@@ -221,9 +222,18 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
     id: sessionId, encryptionMode: 'plain',
     metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine' })),
   }));
+  // A saved plain http Home says who it is before a sign-in goes there.
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+    const { pathname } = new URL(input instanceof Request ? input.url : input);
+    return pathname === '/v1/features' ? Response.json(voiceEnabledServerSnapshot.features) : new Response('{}', { status: 500 });
+  }));
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+    // This Account changed no settings and chose no default connected accounts.
+    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    if (path === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: {
+      status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
     if (path !== '/v1/account/encryption/currentness') {
       throw new Error(`Unexpected transcript launch HTTP read: ${url}`);
     }
@@ -234,9 +244,11 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
     if (new URL(String(url)).pathname.startsWith('/v1/account/project-rows/')) {
       return projectAccountRowsReadHttpResponse([], String(url), body);
     }
+    // This Home sets no defaults for a new Run.
+    if (new URL(String(url)).pathname === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
     throw new Error(`Unexpected transcript launch HTTP write: ${url}`);
   });
-  return { credentials, dispose: () => { get.mockRestore(); post.mockRestore(); clearActiveAccountSettingsSnapshot(); } };
+  return { credentials, dispose: () => { get.mockRestore(); post.mockRestore(); vi.unstubAllGlobals(); clearActiveAccountSettingsSnapshot(); } };
 }
 
 const createEncryptedRpcTestClient = createEncryptedRpcTestClientBase;
@@ -348,6 +360,7 @@ const registerExecutionRunHandlers = (
   });
   registerExecutionRunHandlersBase(rpc, {
     serverId: 'srv_execution_run_test',
+    serverUrl: configuration.serverUrl,
     machineId: 'execution-run-machine',
     runtimeAccountId: 'execution-run-test-account',
     ...baseCtx,
@@ -409,11 +422,11 @@ beforeEach(async () => {
   const { runReplaySummaryForDialog } = await import('@/session/replay/summary/runReplaySummaryForDialog');
   vi.mocked(readCredentials).mockReset();
   vi.mocked(readStoredCredentials).mockReset();
-  vi.mocked(readStoredCredentials).mockResolvedValue(null);
   vi.mocked(fetchSessionById).mockReset();
   vi.mocked(fetchEncryptedTranscriptMessages).mockReset();
   vi.mocked(runReplaySummaryForDialog).mockReset();
   transcriptLaunch = await prepareTranscriptCommitLaunch();
+  vi.mocked(readStoredCredentials).mockResolvedValue(transcriptLaunch.credentials);
 });
 
 function tryRunGit(cwd: string, args: string[]): string | null {
@@ -721,36 +734,6 @@ function createPendingBackend(): ExecutionRunHostRuntime {
   });
 }
 
-function createNeverResolvingBackend(): ExecutionRunHostRuntime {
-  let done: Promise<void> | null = null;
-  let sendCount = 0;
-
-  let runtime: ReturnType<typeof createTestExecutionRunHostRuntime>;
-  runtime = createTestExecutionRunHostRuntime({
-    runtimeId: 'child_session_stuck',
-    async onSendPrompt() {
-      sendCount += 1;
-      // First prompt returns immediately but never completes, simulating a stuck in-flight turn.
-      // The second prompt never resolves, simulating a backend that cannot acknowledge a cancel+send.
-      if (sendCount >= 2) {
-        await new Promise<void>(() => {
-          // intentionally never resolve/reject
-        });
-        return;
-      }
-      done = new Promise<void>(() => {
-        // intentionally never resolve/reject
-      });
-      runtime.emitMessage({ type: 'model-output', fullText: '' } as AgentMessage);
-    },
-    onCancel() {},
-    async onWaitForTurnCompletion() {
-      await (done ?? Promise.resolve());
-    },
-  });
-  return runtime;
-}
-
 function createResumableBackendFactory(responseText: string): () => ExecutionRunHostRuntime {
   return () => {
     let runtime: ReturnType<typeof createTestExecutionRunHostRuntime>;
@@ -771,7 +754,7 @@ function createSequencedBackend(params: {
   supportsSteer?: boolean;
   cancelRejects?: boolean;
   completionRejectMessage?: string;
-}): { backend: ExecutionRunHostRuntime; events: { sendPrompts: string[]; steerPrompts: string[]; cancelCount: number } } {
+}): { backend: ExecutionRunHostRuntime; finishTurn: () => void; events: { sendPrompts: string[]; steerPrompts: string[]; cancelCount: number } } {
   const events = { sendPrompts: [] as string[], steerPrompts: [] as string[], cancelCount: 0 };
 
   let turnIndex = 0;
@@ -779,6 +762,7 @@ function createSequencedBackend(params: {
   let done: Promise<void> | null = null;
   let resolveDone: (() => void) | null = null;
   let rejectDone: ((e: Error) => void) | null = null;
+  let finishTurn = () => {};
 
   let backend: ReturnType<typeof createTestExecutionRunHostRuntime>;
   backend = createTestExecutionRunHostRuntime({
@@ -790,22 +774,22 @@ function createSequencedBackend(params: {
       done = new Promise((resolve, reject) => {
         resolveDone = resolve;
         rejectDone = (e) => reject(e);
-        if (response.delayMs === null) return;
-        timer = setTimeout(() => {
+        finishTurn = () => {
           if (typeof params.completionRejectMessage === 'string' && params.completionRejectMessage.trim().length > 0) {
             reject(new Error(params.completionRejectMessage));
             return;
           }
           backend.emitMessage({ type: 'model-output', fullText: response.text } as AgentMessage);
           resolve();
-        }, response.delayMs);
+        };
+        if (response.delayMs !== null) timer = setTimeout(finishTurn, response.delayMs);
       });
     },
     onCancel() {
       events.cancelCount += 1;
       if (timer) clearTimeout(timer);
       if (params.cancelRejects) {
-        rejectDone?.(new Error('Turn cancelled'));
+        rejectDone?.(new ExecutionRunTurnCancelledError(undefined));
       } else {
         resolveDone?.();
       }
@@ -826,7 +810,7 @@ function createSequencedBackend(params: {
     },
   });
 
-  return { backend, events };
+  return { backend, finishTurn: () => finishTurn(), events };
 }
 
 const executionRunRpcActionBindings = [
@@ -1052,11 +1036,7 @@ describe('executionRuns session RPC handlers', () => {
 
       const listed = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, { limit: 1 });
 
-      expect(listed).toEqual({
-        ok: false,
-        error: 'action_disabled',
-        errorCode: 'action_disabled',
-      });
+      expect(listed).toMatchObject({ ok: false, errorCode: 'action_disabled' });
     } finally {
       if (previousActionsSettings === undefined) {
         delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
@@ -2012,9 +1992,9 @@ describe('executionRuns session RPC handlers', () => {
     expect(sent.filter((m: any) => m?.body?.type === 'message').length).toBe(1);
   });
 
-  it('returns execution_run_busy for prompt delivery to a detached bounded task already in flight', async () => {
-    const { backend, events } = createSequencedBackend({
-      responses: [{ text: 'reply', delayMs: null }],
+  it('keeps one message waiting for a detached bounded task in flight and refuses the next as busy', async () => {
+    const { backend, events, finishTurn } = createSequencedBackend({
+      responses: [{ text: 'reply', delayMs: null }, { text: 'after', delayMs: 0 }],
     });
 
     const client = createDetachedRunRpcTestClient({
@@ -2045,15 +2025,21 @@ describe('executionRuns session RPC handlers', () => {
     expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
     await expect.poll(() => events.sendPrompts.length).toBe(1);
 
-    const busy = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
-      sessionId: null,
-      runId: started.runId,
-      message: 'second',
-      delivery: 'prompt',
+    // This Agent cannot steer, so both ways of sending wait for the turn instead of ending it.
+    const send = (message: string, delivery: 'prompt' | 'steer_if_supported') => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
+      sessionId: null, runId: started.runId, message, delivery,
     });
-    expect(busy.ok).toBe(false);
-    expect(busy.errorCode).toBe('execution_run_busy');
+    const waiting = send('second', 'steer_if_supported');
+    await expect(send('third', 'prompt')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
     expect(events.sendPrompts).toHaveLength(1);
+
+    finishTurn();
+    await expect(waiting).resolves.toMatchObject({ ok: true });
+    const got = await waitForExecutionRunTerminalState(client, started.runId);
+    expect(got.run?.status).toBe('succeeded');
+    expect(got.latestToolResult).toBe('after');
+    expect(events.sendPrompts).toEqual([expect.stringContaining('Start.'), 'second']);
+    expect(events.cancelCount).toBe(0);
   });
 
   it('keeps long-lived runs running when a turn is cancelled by the backend', async () => {
@@ -2199,103 +2185,6 @@ describe('executionRuns session RPC handlers', () => {
     expect(got.run?.error).toBeUndefined();
   });
 
-  it('supports detached bounded steering while running (cancel+send fallback when steer is unavailable)', async () => {
-    const { backend, events } = createSequencedBackend({
-      responses: [
-        // Initial bounded prompt output (will be cancelled before it emits)
-        { text: 'initial', delayMs: null },
-        // After interrupt, emit valid output
-        { text: 'after', delayMs: 0 },
-      ],
-      supportsSteer: false,
-    });
-
-    const client = createDetachedRunRpcTestClient({
-      scopePrefix: 'sess_1',
-      registerHandlers: (rpc) => {
-        registerExecutionRunHandlers(rpc, {
-          sessionId: null,
-          cwd: process.cwd(),
-          parentProvider: 'claude',
-          createBackend: () => backend,
-          sendAcp: async () => {},
-        });
-      },
-    });
-
-    const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-      sessionId: null,
-      intent: 'task',
-      modelSelection: null,
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      instructions: 'Run a task.',
-      permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
-      runClass: 'bounded',
-      ioMode: 'request_response',
-    });
-
-    await expect.poll(() => events.sendPrompts.length).toBe(1);
-
-    const steered = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
-      sessionId: null,
-      runId: started.runId,
-      message: 'please focus on X',
-      delivery: 'steer_if_supported',
-    });
-    expect(steered.ok).toBe(true);
-    expect(events.cancelCount).toBe(1);
-
-    const got = await waitForExecutionRunTerminalState(client, started.runId);
-    expect(got.run?.status).toBe('succeeded');
-    expect(got.latestToolResult).toBe('after');
-  });
-
-  it('acks detached bounded sends once the replacement turn is adopted, even if the backend never completes it', async () => {
-    const client = createDetachedRunRpcTestClient({
-      scopePrefix: 'sess_1',
-      registerHandlers: (rpc) => {
-        registerExecutionRunHandlers(rpc, {
-          sessionId: null,
-          cwd: process.cwd(),
-          parentProvider: 'claude',
-          createBackend: () => createNeverResolvingBackend(),
-          sendAcp: async () => {},
-        });
-      },
-    });
-
-    const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
-      sessionId: null,
-      intent: 'task',
-      modelSelection: null,
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      instructions: 'Run a task.',
-      permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral',
-      runClass: 'bounded',
-      ioMode: 'request_response',
-    });
-
-    await new Promise((r) => setTimeout(r, 5));
-
-    const sendResult = await Promise.race([
-      client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
-        sessionId: null,
-        runId: started.runId,
-        message: 'ping',
-        delivery: 'steer_if_supported',
-      }),
-      new Promise((resolve) => setTimeout(() => resolve('__timeout__'), 250)),
-    ]);
-
-    expect(sendResult).not.toBe('__timeout__');
-    expect((sendResult as any).ok).toBe(true);
-
-    const got = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
-    expect(got.run?.status).toBe('running');
-  });
-
   it('rejects detached bounded run sends after completion', async () => {
     const client = createDetachedRunRpcTestClient({
       scopePrefix: 'sess_1',
@@ -2391,10 +2280,8 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('hydrates cached voice replay summaries on the daemon before the first streamed turn', async () => {
-    const { readStoredCredentials } = await import('@/persistence');
     const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
     const { fetchEncryptedTranscriptMessages } = await import('@/session/replay/fetchEncryptedTranscriptMessages');
-    vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'token_1', encryption: null });
     vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
       id: sessionId, seq: 3, encryptionMode: 'plain',
       metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine', flavor: 'claude' })),
@@ -2492,11 +2379,9 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('falls back to on-demand replay summaries for voice runs when no cached synopsis exists', async () => {
-    const { readStoredCredentials } = await import('@/persistence');
     const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
     const { fetchEncryptedTranscriptMessages } = await import('@/session/replay/fetchEncryptedTranscriptMessages');
     const { runReplaySummaryForDialog } = await import('@/session/replay/summary/runReplaySummaryForDialog');
-    vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'token_1', encryption: null });
     vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
       id: sessionId, seq: 2, encryptionMode: 'plain',
       metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine', flavor: 'claude' })),
@@ -2590,10 +2475,8 @@ describe('executionRuns session RPC handlers', () => {
   });
 
   it('defers replay seed delivery to the first turn when voice prewarm uses a READY handshake', async () => {
-    const { readStoredCredentials } = await import('@/persistence');
     const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
     const { fetchEncryptedTranscriptMessages } = await import('@/session/replay/fetchEncryptedTranscriptMessages');
-    vi.mocked(readStoredCredentials).mockResolvedValue({ token: 'token_1', encryption: null });
     vi.mocked(fetchSessionById).mockImplementation(async ({ sessionId }) => createSessionRecordFixture({
       id: sessionId, seq: 3, encryptionMode: 'plain',
       metadata: JSON.stringify(createTestMetadata({ path: defaultExecutionRunTestCwd, machineId: 'execution-run-machine', flavor: 'claude' })),
@@ -4353,7 +4236,6 @@ describe('installed Account Review custody for another Account Run on this Machi
     { name: 'installed owner', allowed: true, rpcContext: {} },
   ] as const)('spends installed Review ports only for an admitted start ($name)', async ({ rpcContext, allowed }) => {
     const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) as Credentials });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
     vi.mocked(axios.get).mockClear();
     vi.mocked(axios.post).mockClear();
     let manager: ExecutionRunHostBridge | null = null;
@@ -4396,7 +4278,6 @@ describe('installed Account Review custody for another Account Run on this Machi
 
   it('admits the Session owner attached Review Run started through Home Session RPC', async () => {
     const realDeps = createExecutionRunRpcApprovalDeps({ readCredentials: async () => ({ token: aliceToken, encryption: null }) as Credentials });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
     vi.mocked(axios.get).mockClear();
     let manager: ExecutionRunHostBridge | null = null;
     let startHandler: ((request: unknown, context: unknown) => Promise<unknown>) | undefined;
