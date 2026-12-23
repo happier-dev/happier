@@ -185,11 +185,14 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
     expect(run?.failure?.details).toBe('target_unavailable');
   });
 
-  it('marks the last step when the machine joined and only its Agent refused to start', () => {
-    const run = presentManagedCreationRun('Guest', { kind: 'failed', code: 'AGENT_AUTH_REQUIRED', managedId: 'managed-1',
-      operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed', error: {
-        errorCode: 'AGENT_AUTH_REQUIRED', error: 'AGENT_AUTH_REQUIRED',
-        details: { kind: 'managedAgentStart', machineId: 'guest-1', agentId: 'claude' } } } });
+  it('marks the last step when the machine joined and only its Session is still starting or was refused', () => {
+    const progress = { kind: 'phase' as const, phase: 'machines.managed.agentStart', label: 'Starting Session' };
+    const starting = presentManagedCreationRun('Guest', { kind: 'acquiring',
+      operation: { ...operation, actionId: 'machines.managed.acquire', progress } });
+    expect(starting?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'running']);
+    const run = presentManagedCreationRun('Guest', { kind: 'failed', code: 'credential_scope_denied', managedId: 'managed-1',
+      operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed', progress, error: {
+        errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } } });
     expect(run?.steps.map(step => step.state)).toEqual(['succeeded', 'succeeded', 'succeeded', 'failed']);
   });
 

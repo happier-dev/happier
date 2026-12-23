@@ -24,6 +24,7 @@ export type ManagedCreationProgressStep = Readonly<{
 function creationStageId(phase: string | undefined): ManagedCreationProgressStep['id'] | null {
   return phase === 'setup' ? 'setup'
     : phase === 'project_files_copy' ? 'copy'
+    : phase === 'machines.managed.agentStart' ? 'ready'
     : phase === 'ssh.installCli' || phase?.startsWith('ssh.installCli.') ? 'install'
     : phase === 'machines.managed.acquire' || phase === 'native.readiness.wait'
       || phase === 'ssh.readiness.wait' || phase === 'ssh.trust' ? 'create' : null;
@@ -156,12 +157,9 @@ function draftCreationSteps(
     : progress.kind === 'failed' || setup.state === 'failed' ? 'failed'
       : setup.state === 'succeeded' || setup.state === 'skipped' ? 'done'
         : setup.state === 'running' ? 'running' : 'upcoming';
-  const refusal = operation?.error?.details;
   const current: ManagedCreationProgressStep['id'] = setup ? 'setup'
-    // The machine joined; only its first Agent refused to start.
-    : refusal && 'kind' in refusal && refusal.kind === 'managedAgentStart' ? 'ready'
     : progress.kind === 'enrollment_pending' ? 'install'
-      : phaseStage === 'install' || phaseStage === 'setup' ? phaseStage
+      : phaseStage === 'install' || phaseStage === 'setup' || phaseStage === 'ready' ? phaseStage
         : progress.kind === 'failed' && progress.retryInstallationAvailable ? 'install'
           : localStages && localStages.create === 'done' ? 'install' : 'create';
   const currentState: ManagedCreationProgressStep['state'] = setupState

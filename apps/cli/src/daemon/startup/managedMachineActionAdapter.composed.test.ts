@@ -2779,6 +2779,7 @@ describe('daemon managed Machine Action factory', () => {
         expect(await parent.handlers.getV2({ operationId: 'actual-parent-operation' })).toMatchObject({ kind: 'found', operation: {
             state: 'running', domainRef: { kind: 'managedMachine', id: 'managed' },
             observation: { kind: 'outcome_uncertain', code: 'outcome_uncertain' },
+            progress: { kind: 'phase', phase: 'machines.managed.agentStart' },
         } });
         await invoke();
         const terminal = await parent.handlers.getV2({ operationId: 'actual-parent-operation', waitForTerminal: true });
