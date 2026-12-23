@@ -2317,7 +2317,7 @@ describe('VoiceAgentManager', () => {
         } else {
           const result = await applyTestVoiceRunAction(manager, started.voiceAgentId, { actionId: mode });
           expect(result).toMatchObject({
-            ok: false, errorCode: streamedFailure?.errorCode, error: streamedFailure?.error,
+            ok: false, errorCode: streamedFailure?.errorCode, error: 'Usage limit reached',
             details: { runtimeIssueV1: {
               code: streamedFailure?.runtimeIssueV1?.code, source: streamedFailure?.runtimeIssueV1?.source,
               usageLimit: streamedFailure?.runtimeIssueV1?.usageLimit,

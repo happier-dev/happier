@@ -430,7 +430,10 @@ describe('real Claude registry Provider transition authorization composition', (
   });
 });
 
-it('keeps the running model of a Provider without a key authorized on its own Machine', async () => {
+it.each([
+  { provider: 'a Provider without a key', refusesSignIn: false },
+  { provider: 'a Provider that now refuses the sign-in', refusesSignIn: true },
+])('keeps the running model of $provider authorized on its own Machine', async ({ refusesSignIn }) => {
   const fixture = await createManagedRunLaunchFixture({
     externalProvider: true, credentiallessProvider: true, probeCatalog: true,
   });
@@ -452,6 +455,7 @@ it('keeps the running model of a Provider without a key authorized on its own Ma
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
     });
     const resolveAddresses = async () => ['1.1.1.1'];
+    let signInRefused = false;
     const models = createRuntimeProviderModelManagementServices({
       machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
       getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
@@ -460,8 +464,8 @@ it('keeps the running model of a Provider without a key authorized on its own Ma
       modelSettingsMutation: async () => { throw new Error('Transition must not mutate Model Settings'); },
       resolveAddresses,
       client: createProviderProbeHttpClient({ resolveAddresses, transport: async () => ({
-        status: 200, headers: { 'content-type': 'application/json' },
-        body: Buffer.from(JSON.stringify({ object: 'list',
+        status: signInRefused ? 401 : 200, headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify(signInRefused ? { error: { message: 'invalid key' } } : { object: 'list',
           data: [{ id: 'local-model', object: 'model', created: 1, owned_by: 'fixture' }] })),
       }) }),
     });
@@ -479,6 +483,10 @@ it('keeps the running model of a Provider without a key authorized on its own Ma
     if (!launched.ok) throw new Error(launched.error.code);
     const { sessionBindingMetadata } = launched.attempt.authorization;
     launched.attempt.cleanupOnFailure();
+    if (refusesSignIn) {
+      signInRefused = true;
+      expect(await models.probe({ machineId, connectionId: record.connectionId })).toMatchObject({ status: 'error' });
+    }
     await expect(authorizeSessionModelTransitionProviderTargetWithLease({
       sessionId: 'session-own-machine', machineId, agentId, agentTargetKey, lease,
       input: { selection: ref, activeSelection: ref, activeSessionBindingMetadata: sessionBindingMetadata },
