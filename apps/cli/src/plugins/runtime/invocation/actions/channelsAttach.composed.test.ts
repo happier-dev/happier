@@ -11,6 +11,8 @@ import { createPluginInvocationActionsService } from '../services/actions';
 import { createPluginActionCallerMaterializationFixture } from '../services/actionCaller.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCliTranscriptActionDeps } from '@/session/actions/cliActionDeps/transcript';
+import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
+import { configuration } from '@/configuration';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -45,7 +47,9 @@ describe('Session PR attach through current-intent and registered Channels manag
         occurrenceId: 'channels', surface, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
         resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(PLUGIN_MANIFEST.id).resolveCurrentPluginMaterializationRef },
       actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
-        ...createCliTranscriptActionDeps({ credentials }, { resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }) }) }),
+        ...createCliTranscriptActionDeps({ credentials }, { resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }),
+          ...createCliProjectAdmission({ credentials }, { projectHomeId: configuration.activeServerId, actionHomeId: configuration.activeServerId,
+            executionRunActionFailure: (errorCode, error = errorCode, details) => ({ ok: false, errorCode, error, ...(details === undefined ? {} : { details }) }) }) }) }),
       invokeContributedAction: async () => { throw new Error('Unexpected nested contributed Action'); },
     });
     expect(await transcriptActions.execute('session.transcript.get', {

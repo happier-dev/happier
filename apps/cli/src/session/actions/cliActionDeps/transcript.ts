@@ -1,10 +1,12 @@
 import type { CliActionDepsParams } from './types';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import type { getSessionEvents } from '@/session/services/getSessionEvents';
 import type { getSessionTranscript } from '@/session/services/getSessionTranscript';
+import type { CliProjectAdmission } from './projectAdmission';
 
 /**
  * The Home's typed refusal of this read is the read's result; any other failure still throws. So does a signed
@@ -18,13 +20,19 @@ function homeRefusalResult(error: unknown): Readonly<{ ok: false; errorCode: str
 
 export function createCliTranscriptActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'resolveServerFeaturesSnapshot'>,
-  { resolveServerRequestHeaders }: Readonly<{
+  { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome }: Readonly<{
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
-  }>,
+  }> & Pick<CliProjectAdmission, 'projectHomeAdmission' | 'withProjectHome'>,
 ): Pick<ActionExecutorDeps, 'sessionHistoryGet' | 'sessionInputResultGet' | 'sessionTranscriptGet' | 'sessionEventsGet' | 'sessionRecentMessagesGet'> {
+  const readFromHome = async <T>(serverId: string | null | undefined, context: ActionExecutorContext | undefined,
+    read: () => Promise<T>): Promise<T> => {
+    const denied = await projectHomeAdmission(serverId ?? undefined, context);
+    if (denied) throw createActionExecuteFailureError(denied);
+    return withProjectHome(read);
+  };
   return {
 
-    sessionHistoryGet: async ({ sessionId, limit, format, includeMeta, includeStructuredPayload }) => {
+    sessionHistoryGet: async ({ sessionId, serverId, limit, format, includeMeta, includeStructuredPayload }) => readFromHome(serverId, undefined, async () => {
 	      if (!params.credentials) {
 	        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
 	      }
@@ -43,9 +51,9 @@ export function createCliTranscriptActionDeps(
 	        includeMeta: includeMeta === true,
 	        includeStructuredPayload: includeStructuredPayload === true,
 	      }).catch(homeRefusalResult);
-	    },
+	    }),
 
-    sessionInputResultGet: async ({ context, sessionId, localId, projection, callerPluginId, serverId, signal }) => {
+    sessionInputResultGet: async ({ context, sessionId, localId, projection, callerPluginId, serverId, signal }) => readFromHome(serverId, context, async () => {
       if (!params.credentials) return { ok: false, code: 'result_read_failed' };
       const { readSessionInputResult } = await import('@/session/services/sendSessionMessage');
       const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId);
@@ -57,9 +65,10 @@ export function createCliTranscriptActionDeps(
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context,
           context?.externalActionExecutionAuthorization?.binding.actionId ?? 'session.input.result.get', request),
       });
-    },
+    }),
     sessionTranscriptGet: async ({
       context,
+      serverId,
       sessionId,
       messageId,
       projection,
@@ -79,7 +88,7 @@ export function createCliTranscriptActionDeps(
       maxCharsPerMessage,
       maxRawPayloadChars,
       signal,
-    }) => {
+    }) => readFromHome(serverId, context, async () => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
       }
@@ -117,10 +126,11 @@ export function createCliTranscriptActionDeps(
         ...(maxRawPayloadChars !== undefined ? { maxRawPayloadChars } : {}),
         ...(signal ? { signal } : {}),
       }).catch(homeRefusalResult);
-    },
+    }),
 
     sessionEventsGet: async ({
       sessionId,
+      serverId,
       limit,
       cursor,
       direction,
@@ -134,7 +144,7 @@ export function createCliTranscriptActionDeps(
       includeStructuredPayload,
       maxTextChars,
       maxPayloadChars,
-    }) => {
+    }, invocation) => readFromHome(serverId, invocation.context, async () => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
       }
@@ -157,9 +167,9 @@ export function createCliTranscriptActionDeps(
         ...(typeof maxTextChars === 'number' ? { maxTextChars } : {}),
         ...(typeof maxPayloadChars === 'number' ? { maxPayloadChars } : {}),
       }).catch(homeRefusalResult);
-    },
+    }),
 
-    sessionRecentMessagesGet: async ({ sessionId, limit, cursor, includeUser, includeAssistant, maxCharsPerMessage }) => {
+    sessionRecentMessagesGet: async ({ sessionId, serverId, limit, cursor, includeUser, includeAssistant, maxCharsPerMessage }) => readFromHome(serverId, undefined, async () => {
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', errorMessage: 'not_authenticated' };
       }
@@ -176,6 +186,6 @@ export function createCliTranscriptActionDeps(
         ],
         ...(Object.prototype.hasOwnProperty.call({ maxCharsPerMessage }, 'maxCharsPerMessage') ? { maxCharsPerMessage: maxCharsPerMessage ?? null } : {}),
       }).catch(homeRefusalResult);
-    },
+    }),
   };
 }
