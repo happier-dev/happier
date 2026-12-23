@@ -96,7 +96,9 @@ function harness(options: Readonly<{
   const snapshot = { run, keyCensus: { runId, ownerAccountId: 'owner', encryptionMode: crypto.mode, access: options.access ?? 'edit',
     ownerAccountCurrentness: ownerWitness,
     dataEncryptionKey: options.unavailableKeyReason === 'history_not_readable' ? null : ownerKeyEnvelope,
-    callerDataEncryptionKey: options.unavailableKeyReason === 'waiting_for_keys' ? null : callerKeyEnvelope, visibleTeamId: null, recipients: [] },
+    // A member who still holds a key opens the Run after its owner is erased, so unreadable history has neither key.
+    callerDataEncryptionKey: options.unavailableKeyReason === 'waiting_for_keys' || options.unavailableKeyReason === 'history_not_readable'
+      ? null : callerKeyEnvelope, visibleTeamId: null, recipients: [] },
     acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...crypto,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId }, acceptedSnapshot: {
         definition, authoredDefinition: definition, startedBy: 'user', workDepth: 0, metadata: null, frozenChildren: {},

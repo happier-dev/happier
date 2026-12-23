@@ -1,5 +1,6 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   WorkflowCheckpointEnvelopeV1Schema, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -497,12 +498,14 @@ describe('durable review coordinator', () => {
     const initialized = boundary.calls.find(call => call.operation === 'initialize');
     expect(initialized).toMatchObject({ rootLifecycle: 'running' });
     if (!initialized) throw new Error('Workflow root was not initialized');
+    const rootWrite = z.object({ id: z.string(), contentEnvelope: z.string(),
+      destinationWrites: z.array(z.object({ contentEnvelope: z.string() })).optional() }).parse(initialized.rootInvocation);
     expect(openWorkflowProgressSnapshotV1({
       ...prepared.runCrypto,
-      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: initialized.rootInvocation.id,
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootWrite.id,
         sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
-      envelope: parseWorkflowStoredContentEnvelopeV1(initialized.rootInvocation.contentEnvelope),
-      destinationEnvelopes: initialized.rootInvocation.destinationWrites?.map(write => write.contentEnvelope),
+      envelope: parseWorkflowStoredContentEnvelopeV1(rootWrite.contentEnvelope),
+      destinationEnvelopes: rootWrite.destinationWrites?.map(write => write.contentEnvelope),
     })).toMatchObject({ kind: 'available', content: { stepProgress: { completed: 0, skipped: 0, total: 1,
       destinations: [{ sourceKey: '$root', blockId: 'human', sessionIds: [] }] } } });
     current.witness.version = 4;
