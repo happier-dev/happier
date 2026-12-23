@@ -7,6 +7,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
@@ -1248,9 +1249,12 @@ describe('requester HTTP authority on the existing external Action carrier', () 
 
   // Owner ruling 2026-11-23 "tell once, never block": a Workflow leaf on a Machine
   // another person holds seals to Home's verified destination like any other use.
-  it.each(['sealed', 'installation', 'custodian', 'account_automation'] as const)(
+  it.each(['sealed', 'installation', 'custodian', 'account_automation', 'api_token'] as const)(
     'seals a Workflow leaf on another person\'s Machine to the Home-verified installation only (%s)', async variant => {
-    const token = variant === 'account_automation' ? accountToken
+    // Both CLI sign-ins carry the requester's identity; the automation authority travels with them.
+    const authentication = variant === 'account_automation' || variant === 'api_token' ? { kind: 'account' as const, tokenEpoch: 7 }
+      : { kind: 'terminal' as const, tokenEpoch: 9 };
+    const token = variant === 'account_automation' || variant === 'api_token' ? accountToken
       : `${encodeTokenPart({ alg: 'none' })}.${encodeTokenPart({ sub: 'bob', tokenEpoch: 9,
         provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })}.signature`;
     const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
@@ -1278,12 +1282,13 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     });
     let minted = 0;
     let delivered: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
-    vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, raw, config) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(raw)));
       if (String(url).endsWith('/execution-authorization')) {
         minted += 1;
+        expect(config?.headers).toMatchObject({ [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
         return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'foreign-leaf-root', binding: {
-          serverIdentityId: 'srv_bob_home', accountId: 'bob', authentication: { kind: 'terminal', tokenEpoch: 9 },
+          serverIdentityId: 'srv_bob_home', accountId: 'bob', authentication,
           admittedMachineRole: 'use', actionId, requestId, target: controller, machineId: controller.machineId,
           installationId: variant === 'installation' ? 'replaced-installation' : 'alice-controller-installation',
           custodianAccountId: variant === 'custodian' ? 'mallory' : 'alice', accountEncryptionMode: 'plain',
@@ -1297,17 +1302,19 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       return { status: 200, data: { v: 1, actionId, requestId, execution: { ok: true, result: { ok: true } } } };
     });
     const outcome = await executionAuthorizationOwner.dispatchOriginalAccountAction({ actionId, input, requestId, target: controller,
-      credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.test', serverIdentityId: 'srv_bob_home',
+      credentials: { token, encryption: null, ...(variant === 'api_token' ? { credentialProvenance: 'api_token' as const } : {}) },
+      serverHttpBaseUrl: 'https://home.test', serverIdentityId: 'srv_bob_home',
       authority: 'account_automation',
       installedWorkflow: { context, machineId: 'publisher', installationId: 'publisher-installation', privateKey: keys.secretKey } });
-    if (variant === 'account_automation') {
+    if (variant === 'api_token') {
       // A requester with no sign-in to seal keeps the non-Workflow refusal, before any mint.
       expect(outcome).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
       expect(minted).toBe(0);
       expect(delivered).toBeUndefined();
       return;
     }
-    if (variant !== 'sealed') {
+    expect(minted).toBe(1);
+    if (variant === 'installation' || variant === 'custodian') {
       expect(outcome).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
       expect(delivered).toBeUndefined();
       return;

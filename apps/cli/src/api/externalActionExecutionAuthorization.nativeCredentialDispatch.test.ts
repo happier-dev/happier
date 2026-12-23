@@ -26,13 +26,8 @@ import { releaseDaemonSessionTeamCredentialNativeBindings } from '@/daemon/provi
 import { createOnChildExited } from '@/daemon/sessions/onChildExited';
 import type { TrackedSession } from '@/daemon/types';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-
-const birthTransport = vi.hoisted(() => ({ fetchSessionByIdCompat: vi.fn() }));
-vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>()),
-  fetchSessionByIdCompat: birthTransport.fetchSessionByIdCompat,
-}));
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -206,15 +201,16 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   const preparedOpen: { value?: Awaited<ReturnType<typeof open>> } = {};
   if (mode === 'plain') {
     const phases: string[] = [];
-    birthTransport.fetchSessionByIdCompat.mockImplementation(async () => ({ id: 'spawned-session', seq: 0,
-      encryptionMode: 'plain', metadata: JSON.stringify({ path: '/repo', host: 'guest' }), metadataVersion: 1,
-      agentState: null, agentStateVersion: 0, dataEncryptionKey: null, acceptedTeamCredentialBinding: bornBinding }));
+    // Home returns the new Session and its accepted binding with the creation itself.
+    const rawSession = createSessionRecordFixture({ id: 'spawned-session', encryptionMode: 'plain', share: null,
+      metadata: JSON.stringify({ path: '/repo', host: 'guest' }), acceptedTeamCredentialBinding: bornBinding });
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: 'guest', resolveAccountId: async () => 'member' });
     const result = await operations.observeExecution({ actionId: 'session.spawn_new',
       input: { ...spawnInput, creationKey: 'native-birth', observeSessionCommit: true }, execute: async operation => {
         const committed = await commitDaemonLaunchSession({ api: { getOrCreateSession: async () => {
           phases.push('born'); return { id: 'spawned-session', metadata: { path: '/repo', host: 'guest' },
-            sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+            sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+            launchWitness: { accountEncryptionMode: 'plain', rawSession } };
         } } as never, credentials, accountSettings: {}, directory: '/repo',
         options: { directory: '/repo', teamCredentialBindings: [selectedBinding], projectSetupOperation: operation },
         prepareNativeTeamCredentialBinding: async accepted => {
@@ -223,7 +219,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
           phases.push('installed');
           return async () => { await preparedOpen.value?.cleanup(); };
         } });
-        if (!committed.ok) throw new Error('Expected committed native birth');
+        if (!committed.ok) throw new Error(`Expected committed native birth: ${JSON.stringify(committed.result)}`);
         return { ok: true, result: { type: 'success', disposition: 'created', sessionId: committed.session.sessionId,
           executionTarget: spawnInput.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
           initialInput: { status: 'accepted', localId: 'original-input' } } };

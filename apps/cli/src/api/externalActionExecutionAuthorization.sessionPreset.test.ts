@@ -57,7 +57,7 @@ it.each(['dataKey', 'rotatedContent'] as const)('preserves Home PQ Session admis
     requestId: `pq-${type}`, target: { kind: 'machine', machineId: 'foreign' },
     credentials: { token, encryption }, serverHttpBaseUrl: 'https://home.example', serverIdentityId: 'srv_home' });
   expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false,
-    error: "This Machine belongs to another person and can't open this Account's post-quantum encrypted data. Start on one of your own Machines.",
+    error: "This Machine belongs to another person and can't open this Account's encrypted data. Start on one of your own Machines.",
     failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null, errorCode: 'pq_account_foreign_machine' } });
   expect(result).toMatchObject({ requestId: `pq-${type}` });
   expect(sent).toHaveBeenCalledTimes(1);
@@ -75,7 +75,7 @@ it('projects rootless predecessor handoff custody without re-deciding Home PQ ad
   expect(prepared).toEqual({ ...request, requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
     // The requester's own public seal key travels; none of their private keys do.
     credentials: { token: 'requester', accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(encryption.contentRoot)) },
-    accountKeyProof: { contentRoot: expect.any(String), contentKey: expect.any(String) } } });
+    accountKeyProof: { contentKey: expect.any(String) } } });
   expect(read).not.toHaveBeenCalled();
 });
 
@@ -111,6 +111,7 @@ it.each([
     if (path === '/v1/account/encryption/currentness' && mode === 'e2ee' && presetBacked) {
       return createAccountEncryptionCurrentnessRequestFixture(credentials)();
     }
+    if (path === '/v2/account/settings' && mode === 'e2ee' && presetBacked) return { status: 200, data: { content: null, version: 0 } };
     if (path === `/v1/machines/${controller.machineId}`) {
       // Home uses the same exact read response for missing and inaccessible Machines.
       if (targetState === 'hidden') return { status: 404, data: { error: 'Machine not found' } };

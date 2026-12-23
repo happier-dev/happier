@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineAdminAccess, dispatchManagedMachineSetup, dispatchManagedMachineSetupPlan, dispatchManagedSessionStart, dispatchManagedMachineAdminAccess, isReviewedMachineSetupPlanChild,
     dispatchLocalManagedMachineAgentIsolation, dispatchManagedMachineAgentIsolation, createExternalActionMachineRpcExecution } from './externalActionExecutionAuthorization';
@@ -65,6 +65,8 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { fixture as createNativeProvisioner } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
+import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -137,12 +139,15 @@ function prepareEnrolledPresetFixture() {
         retention, wakeOnAcceptedMessage: false, presetContentOverride };
     const publicRead = { machine, presetContent: projectManagedMachinePresetForRecipientV1({
         content, recipients: authored.recipients, recipientAccountId: 'account' }) };
-    return { acquisition, publicRead, admission: { machine, presetContent, presetContentOverride, replayed: true } };
+    const saved = ManagedMachinePresetGetResultV1Schema.parse({ kind: 'found', preset: { id: presetId, homeId: machine.homeId, revision: 1,
+        owner: { kind: 'account', accountId: 'account' }, contentEncryptionMode: 'plain', ...presetContent } });
+    return { acquisition, publicRead, saved, admission: { machine, presetContent, presetContentOverride, replayed: true } };
 }
 
 describe('managed continuation through the ordinary public Action transport', () => {
     beforeEach(async () => {
-        await updateSettings(settings => ({ ...settings, servers: { ...settings.servers,
+        // Each case keeps one profile for this Home: a second one makes a pinned Home ambiguous.
+        await updateSettings(({ servers: { [configuration.activeServerId]: _active, ...servers }, ...settings }) => ({ ...settings, servers: { ...servers,
             'home-profile': { id: 'home-profile', name: 'Home', serverUrl: 'https://home.example', webappUrl: 'https://home.example',
                 createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
                 homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example',
@@ -151,8 +156,8 @@ describe('managed continuation through the ordinary public Action transport', ()
     });
     afterEach(() => vi.restoreAllMocks());
 
-    it.each(['own', 'account-owned-source', 'foreign', 'foreign-surface-stamp', 'foreign-session-stamp', 'missing', 'undeclared'] as const)(
-        'inherits managed parent review only from the Home-observed controller custody (%s)', async custody => {
+    it.each(['own', 'account-owned-source', 'foreign', 'foreign-surface-stamp', 'foreign-session-stamp', 'undeclared'] as const)(
+        'inherits a managed creation review only from its original requester (%s)', async custody => {
         const currentness = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => currentness.close());
         const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`, encryption: null };
@@ -173,15 +178,7 @@ describe('managed continuation through the ordinary public Action transport', ()
             // custody, issuer and the receiving Setup implementation remain real.
             approvalsCreate: async ({ request }) => { artifacts.push(request.actionId); askRequests.push(request); return { artifactId: 'child-ask' }; },
         }).executor;
-        const read = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-            if (url.endsWith('/v1/machines/controller')) {
-                expect(config?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
-                return { status: 200, data: { machine: {
-                id: 'controller', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-                ...(custody === 'missing' ? {} : { access: { custodian: { accountId: custody === 'foreign' ? 'company' : 'account', displayName: 'Controller owner' },
-                    role: 'manage', resourceMode: 'plain', accessState: 'ready' } }),
-            } } };
-            }
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'account' } };
             if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
             if (url.endsWith('/v2/account/settings/history')) return { status: 200,
@@ -197,19 +194,15 @@ describe('managed continuation through the ordinary public Action transport', ()
         const parent = { ...root, binding: { ...root.binding, accountEncryptionMode: 'plain' as const } };
         const target = { kind: 'machine' as const, machineId: 'guest' };
         const planInput = getActionSpec('machines.setup.plan').inputSchema.parse({ homeId: 'srv_home', machineId: 'guest' });
-        const reviewedParent = HostReviewedParentV1Schema.parse({ actionId: 'machines.managed.acquire', input: ManagedAcquireInputV1Schema.parse({
-                enrollmentIdentity: { kind: 'existingUser', role: 'adopted' },
-                selection: { kind: 'preset', homeId: 'srv_home', id: custody === 'foreign' ? 'substituted' : 'reviewed', revision: 1 },
-                ...(custody === 'account-owned-source' ? {} : { controller: { machineId: 'controller', installationId: 'installation' } }),
-                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-                ...(custody === 'undeclared' ? {} : { reviewedFacts: {
-                    launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
-                    ...(custody === 'account-owned-source' ? {} : { controller: { machineId: 'controller', installationId: 'installation' } }), optionStatus: 'current',
-                    billing: { location: 'unknown', stoppedBilling: 'unknown' }, prerequisites: [],
-                    retentionCapabilities: { supportedIntents: ['start', 'delete'] }, retention: { kind: 'until-delete' },
-                    wakeOnAcceptedMessage: false, preset: { id: custody === 'foreign' ? 'substituted' : 'reviewed', revision: 1 }, setup: {},
-                } }),
-            }) });
+        // Only a preset creation carries setup, and its private content never reaches the public review.
+        // A one-off creation declares no setup child, so its review can't cover one.
+        const reviewedController = custody === 'account-owned-source' ? {} : { controller: { machineId: 'controller', installationId: 'installation' } };
+        const creation = { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const reviewedParent = HostReviewedParentV1Schema.parse({ actionId: 'machines.managed.acquire', input: ManagedAcquireInputV1Schema.parse(custody === 'undeclared'
+            ? { enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, selection: { kind: 'one-off', homeId: 'srv_home',
+                launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} }, ...reviewedController, ...creation } }
+            : { selection: { kind: 'preset', homeId: 'srv_home', id: custody === 'foreign' ? 'substituted' : 'reviewed', revision: 1 },
+                ...reviewedController, ...creation }) });
         const envelope = sealManagedCreationActionCodecV1({ authorization: parent, actionId: 'machines.setup.plan', continuation,
             ...(custody.startsWith('foreign') ? {} : { reviewedParent }),
             // Every stamp in this box is the SOURCE's claim about the guest Account.
@@ -242,13 +235,14 @@ describe('managed continuation through the ordinary public Action transport', ()
             // Account-owned creation uses the existing local Account origin.
             expect(result).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope' });
             expect(artifacts).toEqual([]);
-            expect(read.mock.calls.filter(([url]) => url.endsWith('/v1/machines/controller'))).toHaveLength(0);
             return;
         }
-        expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: custody === 'own'
-            ? { desiredRevision: 3 } : { kind: 'approval_request_created', artifactId: 'child-ask' } } } });
-        expect(artifacts).toEqual(custody === 'own' ? [] : ['machines.setup.plan']);
-        expect(read.mock.calls.filter(([url]) => url.endsWith('/v1/machines/controller'))).toHaveLength(custody.startsWith('foreign') ? 0 : 1);
+        // Without an inherited review the person who pressed the App button reviews this child in place.
+        // It never runs first, and it leaves no waiting Ask behind.
+        expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: custody === 'own'
+            ? { ok: true, result: { desiredRevision: 3 } }
+            : { ok: false, errorCode: 'action_interactive_review_required', effectAttempted: false } } });
+        expect(artifacts).toEqual([]);
         // A named requesting Session opens the delegated decision path, which an
         // Ask without one refuses; another Account's packet cannot choose it.
         expect(JSON.stringify(askRequests)).not.toContain('guest-account-session');
@@ -410,6 +404,8 @@ describe('managed continuation through the ordinary public Action transport', ()
                 asks.push(/"actionId":"([^"]+)"/u.exec(stored)?.[1] ?? 'unreadable');
                 return { status: 503, data: { error: 'unavailable' } };
             }
+            // The owner's saved Preset, which a Start without a person's review reads for its authorship.
+            if (fixture && url.endsWith('/v1/machines/presets/get')) return { status: 200, data: fixture.saved };
             if (fixture && url.endsWith('/controller/admit')) return { status: 200, data: fixture.admission };
             if (fixture && url.endsWith('/v1/machines/managed/actions/get')) return { status: 200, data: fixture.publicRead };
             if (fixture && url.endsWith('/controller/current')) return { status: 200, data: { machine: fixture.admission.machine } };
@@ -858,7 +854,8 @@ describe('managed continuation through the ordinary public Action transport', ()
         const credentials = await readStoredCredentialsForServerId(installedProfile);
         if (!credentials) throw new Error('Expected persisted local terminal credentials');
         const setup = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: 'guest', targets: [{ homeId: 'srv_home', machineId: 'guest', sources: [
-            { kind: 'accountPreset', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain' as const, setup: { scripts: [{ body: 'echo admitted', affects: 'none' }],  } },
+            // Apply names a preset's setup by revision; its private content never travels in the Action.
+            { kind: 'accountPresetOpaque', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain' as const },
             { kind: 'direct', setup: {} },
         ], desiredRevision: 0, recipePlans: [] }] });
         const isolation = { serverId: 'srv_home', machineId: 'guest', enabled: true };
@@ -884,15 +881,6 @@ describe('managed continuation through the ordinary public Action transport', ()
         let delivered = 0;
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
-            if (kind === 'adminAccess') {
-                // Ordinary own-Account policy writes use the canonical raw
-                // envelope; setup/isolation keep their exact proof carrier.
-                expect(ExternalActionRequestEnvelopeSchema.parse(body)).toEqual({ v: 1, requestId: 'creation',
-                    target: { kind: 'machine', machineId: 'guest' }, input: localInput });
-                expect(url).toBe(`https://home.example/v1/actions/${actionId}`);
-                delivered++;
-                return { status: 200, data: { v: 1, actionId, requestId: 'creation', execution: { ok: true, result } } };
-            }
             const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (isIsolation && url.endsWith('/execution-authorization')) expect(carrier.managedContinuation).toEqual(continuation);
             else expect(carrier).not.toHaveProperty('managedContinuation');
@@ -901,6 +889,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
                 serverIdentityId: 'srv_home', machineId: 'guest', installationId: 'guest-installation', actionId,
                 requestId: 'creation', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope), target: carrier.envelope.target,
+                ...(kind === 'setup' ? { deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, setup) } : {}),
                 ...(isIsolation ? { managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
                     acquireRequestEnvelopeDigest: root.binding.requestEnvelopeDigest } } : {}),
             } } };
@@ -999,6 +988,8 @@ describe('managed continuation through the ordinary public Action transport', ()
                     authentication: { kind: 'terminal', tokenEpoch: 2 }, accountEncryptionMode: 'plain',
                     machineId: 'guest', installationId: 'guest-installation', actionId: 'machines.setup.apply',
                     requestId: 'copy-request', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target,
+                    // Home signs which Machines a setup reaches.
+                    deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1('machines.setup.apply', setup),
                 } } };
             }
             expect(request.executionAuthorization?.token).toBe('ordinary-setup-root');
@@ -1085,7 +1076,8 @@ describe('managed continuation through the ordinary public Action transport', ()
 
     it('carries the captured Voice automation ceiling through signed managed setup', async () => {
         const setup = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: 'guest', targets: [{ homeId: 'srv_home', machineId: 'guest', sources: [
-            { kind: 'accountPreset', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain' as const, setup: { scripts: [{ body: 'echo admitted', affects: 'none' }],  } },
+            // Apply names a preset's setup by revision; its private content never travels in the Action.
+            { kind: 'accountPresetOpaque', presetId: 'preset', presetRevision: 4, contentEncryptionMode: 'plain' as const },
             { kind: 'direct', setup: {} },
         ], desiredRevision: 0, recipePlans: [] }] });
         let capturedHeaders: unknown;

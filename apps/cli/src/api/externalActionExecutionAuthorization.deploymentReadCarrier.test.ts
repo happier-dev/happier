@@ -7,11 +7,12 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { StoredCredentials } from '@/persistence';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
 
 afterEach(() => vi.restoreAllMocks());
@@ -24,7 +25,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
   const hostMachineId = 'controller-machine-1';
   const installationId = 'inst-controller-1';
 
-  function makeGuestCredentials(): { credentials: StoredCredentials; machineKey: Uint8Array } {
+  function makeGuestCredentials(): { credentials: StoredCredentials } {
     const token = `e30.${Buffer.from(JSON.stringify({
       sub: guestAccountId,
       tokenEpoch: 2,
@@ -32,12 +33,19 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(42);
     return {
-      machineKey,
       credentials: {
         token,
         encryption: { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) },
       },
     };
+  }
+
+  /** The guest's own Account reads. An encrypted call to another person's Machine reads both before Home mints it. */
+  async function readGuestAccount(url: string, credentials: StoredCredentials) {
+    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+    if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+    return null;
   }
 
   function makeDatabaseStatementInput() {
@@ -61,7 +69,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
   }
 
   it('falls through 404 GET /v1/machines/<host> to Home mint, strips deploymentReadCarrierInstallationPublicKey, and seals requesterAccountContext', async () => {
-    const { credentials, machineKey } = makeGuestCredentials();
+    const { credentials } = makeGuestCredentials();
     const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const input = makeDatabaseStatementInput();
     const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
@@ -72,9 +80,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
 
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const targetUrl = String(url);
-      if (targetUrl.endsWith('/v1/account/encryption')) {
-        return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      }
+      const account = await readGuestAccount(targetUrl, credentials);
+      if (account) return account;
       if (targetUrl.includes('/v1/machines/')) {
         return { status: 404, data: { error: 'machine_not_found' } };
       }
@@ -119,15 +126,13 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         expect(req.executionAuthorization?.deploymentReadCarrierInstallationPublicKey).toBeUndefined();
         // Must have sealed requesterAccountContext to the daemon's installation public key!
         expect(req.executionAuthorization?.requesterAccountContext).toBeDefined();
-        const openedContext = openExternalActionRequesterAccountContextV1({
-          authorization: req.executionAuthorization!,
-          purpose: { kind: 'external_action' },
-          machineId: hostMachineId,
-          installationId,
-          serverIdentityId,
-          installationPrivateKey: daemonSignKey.secretKey,
-        });
+        const recipient = { authorization: req.executionAuthorization!, machineId: hostMachineId, installationId,
+          serverIdentityId, installationPrivateKey: daemonSignKey.secretKey };
+        const openedContext = openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } });
         expect(openedContext).not.toBeNull();
+        // The owner's Machine opens this one call with its one-use key, never with the guest's Account key.
+        const material = openExternalActionInvocationTransportKeyV1(recipient);
+        if (!material) throw new Error('Expected the one-use key of this call');
         expect(req.envelope.v).toBe(2);
         const binding = {
           serverIdentityId,
@@ -140,13 +145,13 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
         const openedReq = openExternalActionRequestV2({
           projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           envelope: req.envelope,
-          material: { type: 'dataKey', machineKey },
+          material,
           binding,
         });
         expect(openedReq).not.toBeNull();
         const responseEnvelope = prepareExternalActionResponseV2({
           binding,
-          material: { type: 'dataKey', machineKey },
+          material,
           request: req.envelope,
           executedMachineId: hostMachineId,
           execution: { ok: true, result: { rows: [[1]] } },
@@ -178,7 +183,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     const postSpy = vi.spyOn(axios, 'post');
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const targetUrl = String(url);
-      if (targetUrl.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      const account = await readGuestAccount(targetUrl, credentials);
+      if (account) return account;
       if (targetUrl.includes('/v1/machines/')) return { status: 404, data: { error: 'machine_not_found' } };
       throw new Error(`Unexpected GET ${targetUrl}`);
     });
@@ -206,7 +212,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
 
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const targetUrl = String(url);
-      if (targetUrl.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      const account = await readGuestAccount(targetUrl, credentials);
+      if (account) return account;
       if (targetUrl.includes('/v1/machines/')) return { status: 404, data: { error: 'machine_not_found' } };
       throw new Error(`Unexpected GET ${targetUrl}`);
     });
@@ -257,8 +264,9 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
     expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
   });
 
-  it('refuses sealing on Link-carrier dispatch when invocation.authority is account_automation and authority is undefined', async () => {
-    const { credentials } = makeGuestCredentials();
+  it.each(['automation', 'api token'] as const)('carries %s to a Link host only as its own authority or not at all', async caller => {
+    const credentials: StoredCredentials = { ...makeGuestCredentials().credentials,
+      ...(caller === 'api token' ? { credentialProvenance: 'api_token' as const } : {}) };
     const machineKeyPair = nacl.sign.keyPair();
     const input = makeDatabaseStatementInput();
     const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
@@ -266,12 +274,14 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
 
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const targetUrl = String(url);
-      if (targetUrl.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      const account = await readGuestAccount(targetUrl, credentials);
+      if (account) return account;
       if (targetUrl.includes('/v1/machines/')) return { status: 404, data: { error: 'machine_not_found' } };
       throw new Error(`Unexpected GET ${targetUrl}`);
     });
 
     let mintHeaders: Record<string, unknown> | undefined;
+    let relayed: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
     const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       if (String(url).endsWith('/v1/actions/action.invoke/execution-authorization')) {
         mintHeaders = (config?.headers ?? {}) as Record<string, unknown>;
@@ -302,7 +312,8 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
           },
         };
       }
-      throw new Error(`Should not relay when invocation.authority is account_automation: ${String(url)}`);
+      relayed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      return { status: 409, data: { error: 'invalid_request', code: 'action_not_admitted', requestId } };
     });
 
     const result = await dispatchOriginalAccountAction({
@@ -317,8 +328,17 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
       isCurrent: async () => true,
     });
 
-    expect(postSpy).toHaveBeenCalledTimes(1);
     expect(mintHeaders?.['x-happier-authority-ceiling']).toBe('account_automation');
-    expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+    if (caller === 'api token') {
+      // An API token has no sign-in to seal, so nothing reaches the other person's Machine.
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_not_admitted' });
+    expect(openExternalActionRequesterAccountContextV1({ authorization: relayed?.executionAuthorization,
+      purpose: { kind: 'external_action' }, machineId: hostMachineId, installationId, serverIdentityId,
+      installationPrivateKey: machineKeyPair.secretKey, includeInvocation: true }))
+      .toMatchObject({ credentials: { token: credentials.token }, invocation: { authority: 'account_automation' } });
   });
 });

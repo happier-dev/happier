@@ -1985,7 +1985,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     if (dispatched.data.envelope.v === 2) return respond(prepareExternalActionResponseV2({ request: dispatched.data.envelope,
       binding: { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: options.authenticationKind ?? 'account', tokenEpoch: 7 },
         actionId, requestId: dispatched.data.envelope.requestId, target: { kind: 'machine', machineId: 'alice-machine' } },
-      material: codec ?? { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) },
+      // Another person's Machine receives a one-use key; only the requester's own Machine uses their Account key.
+      material: codec ?? openExternalActionInvocationTransportKeyV1({ authorization: dispatched.data.executionAuthorization,
+        machineId: machine.id, installationId: machine.installationId, serverIdentityId: homeIdentityId,
+        installationPrivateKey: new Uint8Array([...seed, ...publicKey]) })
+        ?? { type: 'dataKey', machineKey: deriveAccountMachineKeyFromRecoverySecret(new Uint8Array(32).fill(23)) },
       executedMachineId: 'alice-machine', randomBytes: length => new Uint8Array(length).fill(6),
       execution }).response);
     return respond({ v: 1, actionId, requestId: dispatched.data.envelope.requestId, execution });
@@ -2321,7 +2325,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   it.each(['same', 'installation', 'target', 'account', 'home', 'automation', 'api-token', 'child-defaults', 'parent-policy', 'caller-constraints'] as const)('reuses disclosed requester custody only for its exact installed target (%s)', async mismatch => {
     await withConfiguredDaemonTestHome({ prefix: 'ordinary-child-custody-' }, async () => {
       const events: string[] = [];
-      const target = await home('plain', events, { originalOwnAction: 'agents.models.list' });
+      const target = await home('plain', events, { originalOwnAction: 'agents.models.list',
+        ...(mismatch === 'automation' ? { authorityCeiling: 'account_automation' as const } : {}) });
       const channel = await createRequesterCurrentnessSocketHarness();
       const credentials: StoredCredentials = { token: token(), encryption: null,
         credentialProvenance: mismatch === 'api-token' ? 'api_token' : 'stored_session' };
@@ -2360,7 +2365,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           invocation: mismatch === 'child-defaults' ? { ...invocation, sessionCreationDefaults }
             : mismatch === 'caller-constraints' ? { ...invocation, workspaceWrites: 'allow' } : invocation,
           requesterCustody: requester.authorization });
-        if (mismatch === 'same' || mismatch === 'parent-policy') {
+        // Automation keeps its own authority: Home holds the root to it and the Machine reads it from the sealed call.
+        if (mismatch === 'same' || mismatch === 'parent-policy' || mismatch === 'automation') {
           expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: ownMachineResult });
           expect(events).toContain('dispatch');
           const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
@@ -2370,7 +2376,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           expect(opened?.invocation).toEqual(invocation);
           expect(opened?.credentials.token).toBe(credentials.token);
         } else {
-          expect(result).toMatchObject({ ok: false, errorCode: mismatch === 'automation' || mismatch === 'api-token'
+          expect(result).toMatchObject({ ok: false, errorCode: mismatch === 'api-token'
             ? 'requester_account_material_unavailable' : 'admission_unavailable' });
           if (mismatch === 'child-defaults' || mismatch === 'caller-constraints') {
             expect(result).toMatchObject({ effectAttempted: false, failureCause: { phase: 'dispatch.retained_requester' } });
