@@ -421,7 +421,7 @@ it('puts a new Machine\'s key on this computer\'s record at registration and kee
     if (registered.encryptionMode !== 'e2ee') throw new Error('Expected an encrypted Machine');
     const replaceKey = vi.fn(async () => registered);
     const admit = (machine: typeof registered) => createInstalledMachineKeyAdmission({ activeServerDir: configuration.activeServerDir,
-      accountId: f.accountId, machineId: 'machine', replaceKey }).admit(machine);
+      accountId: f.accountId, machineId: 'machine', isOwnAccountKey: () => false, replaceKey }).admit(machine);
     // Pairing again gives this computer a new sign-in of the same Account.
     const pairedToken = `header.${Buffer.from(JSON.stringify({ sub: f.accountId, sid: 'home-device-sign-in' })).toString('base64url')}.signature`;
     const pairedApi = await ApiClient.create({ token: pairedToken, encryption: { type: 'legacy', secret: f.secret } });

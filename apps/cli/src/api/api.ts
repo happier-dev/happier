@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { fetchAccountProfile } from './accountProfile';
-import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { fetchAccountSealEncryptionCurrentness } from './client/accountEncryptionCurrentness';
@@ -20,7 +21,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableError } from './machine/machineDataEncryptionKey';
-import { createInstalledMachineKeyAdmission, recordInstalledMachineKey } from './machine/installedMachineKey';
+import { createInstalledMachineKeyAdmission, MachineKeyUnconfirmedError, proposeInstalledMachineKey, recordInstalledMachineKey } from './machine/installedMachineKey';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import { readRestrictedMachineStartup } from './machine/readRestrictedMachineStartup';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
@@ -206,7 +207,7 @@ export {
 import { ConnectedServiceCredentialHealthV1Schema, ConnectedServiceCredentialCompatibleMutationResponseV1Schema, ConnectedServiceCredentialMutationResponseV1Schema, ConnectedServiceCredentialRevisionV1Schema, SealedConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { parseBuiltInLegacyConnectedServiceQuotaSnapshotV1, projectBuiltInLegacyConnectedServiceCredentialRecordV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, isPlainMachineDataKeyMarker, decodePlainMachineStoredContent, encodePlainMachineStoredContent, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, isLocalAccountKeyUsedAsMachineKeyV1, isPlainMachineDataKeyMarker, decodePlainMachineStoredContent, encodePlainMachineStoredContent, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionOwnerMetadataEnvelopeV1Schema, StoredSessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { sessionCreationCorrespondenceMatchesV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -1341,6 +1342,7 @@ export class ApiClient {
     initialMachineRow?: PublishedMachineRow;
     /** Move the content to a new key made here, whatever the current key is. */
     replaceKey?: true;
+    onKeyProposed?: (key: Uint8Array) => Promise<void>;
     isCurrent?: () => boolean | Promise<boolean>;
     /** The caller's recovery history for this same pass; the caller disposes it. */
     history?: ResourceDataKeyHistory;
@@ -1437,6 +1439,7 @@ export class ApiClient {
           return response.status === 200 && snapshot.success ? snapshot.data.accountRecipient ?? null : null;
         } } } : {}),
         custodianAccountId, targetMode: accountMode, material, ...(options?.replaceKey ? { replaceKey: true as const } : {}),
+        onKeyProposed: options?.onKeyProposed,
         ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,
         open: async raw => {
@@ -1925,7 +1928,11 @@ export class ApiClient {
       // A Machine key only the recovery history opens moves to the current recipient through the owner's transition.
       // Registration already succeeded; a failed move leaves the key on the history and is reported beside it.
       if (registered.encryptionMode !== 'e2ee' || !registered.historical) return registered;
-      return await this.prepareMachineContentKey(opts.machineId, { history }).catch((error: unknown) => {
+      const onKeyProposed = ownAccountId && opts.publishInstallationKeySelfBinding
+        ? (key: Uint8Array) => proposeInstalledMachineKey({ activeServerDir: registrationServerDir,
+          accountId: ownAccountId, machineId: opts.machineId, key })
+        : undefined;
+      return await this.prepareMachineContentKey(opts.machineId, { history, onKeyProposed }).catch((error: unknown) => {
         logger.warnLocalFile('[API] Machine content key still needs the recovery history', {
           code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown' });
         return registered;
@@ -2207,6 +2214,7 @@ export class ApiClient {
     const { ApiMachineClient } = await import('./apiMachine');
     const { prepareProjectOpenReceiptPersistence } = await import('@/daemon/actionOperations/projectOpenReceiptPersistence');
     const accountId = readAccountIdFromToken(this.credential.token);
+    const activeServerDir = configuration.activeServerDir;
     const projectOpenReceiptPersistence = accountId ? await prepareProjectOpenReceiptPersistence({
       directory: join(configuration.activeServerDir, 'action-operations'), keyPath: configuration.deviceLocalSecretKeyFile,
       accountId, machineId: machine.id,
@@ -2218,11 +2226,17 @@ export class ApiClient {
       ?? ((options?: Readonly<{ signal?: AbortSignal }>) => this.getOwnMachine(machine.id, options, serverId));
     // A Restricted computer's key comes with its enrollment, not from this Account's custody.
     const keyAdmission = accountId && readRestrictedMachineCredentialScope(this.credential.token) === undefined
-      ? createInstalledMachineKeyAdmission({ activeServerDir: configuration.activeServerDir, accountId, machineId: machine.id,
-        replaceKey: () => this.prepareMachineContentKey(machine.id, { replaceKey: true }) }) : null;
+      ? createInstalledMachineKeyAdmission({ activeServerDir, accountId, machineId: machine.id,
+        isOwnAccountKey: row => {
+          const material = resolveCliAccountScopedCryptoMaterial(this.credential, 'exclude');
+          return material !== null && isLocalAccountKeyUsedAsMachineKeyV1(material, row.encryptionKey);
+        },
+        replaceKey: onKeyProposed => this.replaceInstalledMachineKey(machine.id, serverId, onKeyProposed) }) : null;
+    let keyRefusal: MachineKeyUnconfirmedError | undefined;
     const admittedMachine = keyAdmission ? await keyAdmission.admit(machine).catch((error: unknown) => {
       logger.warnLocalFile('[API] The Machine key is not confirmed; remote calls stay closed until it is', {
         code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown', machineId: machine.id });
+      keyRefusal = error instanceof MachineKeyUnconfirmedError ? error : new MachineKeyUnconfirmedError({ cause: error });
       return null;
     }) : machine;
     return new ApiMachineClient(
@@ -2231,7 +2245,7 @@ export class ApiClient {
       ownershipMetadata,
       {
         ...lifecycleDependencies,
-        ...(admittedMachine ? {} : { machineKeyUnconfirmed: true as const }),
+        ...(keyRefusal ? { machineKeyUnconfirmed: keyRefusal } : {}),
         projectOpenReceiptPersistence,
         installedCredentials: this.credential,
         getServerFeaturesSnapshot: lifecycleDependencies?.getServerFeaturesSnapshot
@@ -2247,6 +2261,24 @@ export class ApiClient {
           ?? (async (credentials) => await ApiClient.create(credentials)),
       },
     );
+  }
+
+  private async replaceInstalledMachineKey(machineId: string, serverId: string, onKeyProposed: (key: Uint8Array) => Promise<void>): Promise<Machine> {
+    const serverBaseUrl = resolveServerHttpBaseUrl();
+    const isCurrent = () => configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === serverBaseUrl;
+    const credential = await readCurrentMachineContentRootCredential(serverId, this.credential);
+    if (!resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot) throw new PairingContentRelinkRequiredError();
+    try {
+      return await (await this.forCredentials(credential)).prepareMachineContentKey(machineId, { replaceKey: true, isCurrent, onKeyProposed });
+    } catch (error) {
+      if (!(error instanceof AccountEncryptionMaterialUnavailableError) || !isCurrent()) throw error;
+      const currentness = await fetchAccountSealEncryptionCurrentness({ token: credential.token, serverBaseUrl }).catch(() => null);
+      if (currentness?.recipientEnvelopeReadiness?.status === 'unavailable'
+        && currentness.recipientEnvelopeReadiness.reason === 'encryption_setup_required') {
+        throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+      }
+      throw error;
+    }
   }
 
   push(): PushNotificationClient {

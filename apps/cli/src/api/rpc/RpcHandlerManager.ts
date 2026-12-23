@@ -14,6 +14,7 @@ import { isReviewScmPreparationEffectV1, isWorkspaceSyncRelationshipWriteActionI
 
 import { logger as defaultLogger } from '@/ui/logger';
 import { bindToHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { MachineKeyRefusal } from '@/api/machine/installedMachineKey';
 import { SessionGoalControlFailureV1Schema, type SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { createHash, randomUUID } from 'node:crypto';
 import { decodeBase64, encodeBase64, encrypt, decrypt } from '@/api/encryption';
@@ -261,7 +262,7 @@ export class RpcHandlerManager {
     private readonly scopeKind: RpcHandlerConfig['scopeKind'];
     private readonly localMachineId: string | null;
     private rpcContent: SocketRpcContent | typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null;
-    private contentRefusal: Readonly<{ error: string; errorCode: string }> | null = null;
+    private contentRefusal: MachineKeyRefusal | null = null;
     private readonly authorizeRequest: RpcHandlerConfig['authorizeRequest'];
     private readonly resolveSessionDecisionContext: RpcHandlerConfig['resolveSessionDecisionContext'];
     private readonly resolveSessionBrowserContent: RpcHandlerConfig['resolveSessionBrowserContent'];
@@ -341,7 +342,7 @@ export class RpcHandlerManager {
 
     /** `contentRefusal` is the typed cause and sentence callers get while no content can open. */
     retireEncryptionContext(refusal: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null = null,
-        contentRefusal: Readonly<{ error: string; errorCode: string }> | null = null): void {
+        contentRefusal: MachineKeyRefusal | null = null): void {
         this.rpcContent = refusal;
         this.contentRefusal = contentRefusal;
     }

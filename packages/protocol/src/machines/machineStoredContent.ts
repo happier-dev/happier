@@ -148,12 +148,17 @@ export function isMachineDataEncryptionKeyTransferableV1(params: Readonly<{
   const key = params.openedDataEncryptionKey;
   if (!params.publishedDataEncryptionKey || isPlainMachineDataKeyMarker(params.publishedDataEncryptionKey)
     || !key || key.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return false;
-  const material = params.accountScopedMaterial;
+  return !isLocalAccountKeyUsedAsMachineKeyV1(params.accountScopedMaterial, key);
+}
+
+/** A released Machine could use the Account's locally held key directly. */
+export function isLocalAccountKeyUsedAsMachineKeyV1(material: AccountScopedContentCryptoMaterial, key: Uint8Array): boolean {
+  if (key.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) return false;
   // Content-root-only custody holds no historical Account key a Machine key could equal.
   const historicalKeys = material.type === 'contentRoot' ? []
     : material.type === 'dataKey' ? [material.machineKey]
       : [material.secret, deriveAccountMachineKeyFromRecoverySecret(material.secret)];
-  return !historicalKeys.some(historical => historical.length === key.length
+  return historicalKeys.some(historical => historical.length === key.length
     && historical.every((byte, index) => byte === key[index]));
 }
 

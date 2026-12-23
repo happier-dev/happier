@@ -147,6 +147,8 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   material: AccountScopedContentCryptoMaterial | null;
   /** Always move the content to a new key, also when the current key could be shared as it is. */
   replaceKey?: true;
+  /** The installed daemon records its own replacement before publishing it. */
+  onKeyProposed?: (key: Uint8Array) => Promise<void>;
   dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
@@ -230,6 +232,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   let result: MachineContentKeyTransitionResultV1<MachinePublishedRowV1>;
   params.signal?.throwIfAborted();
   await assertCurrent();
+  if (proposed && params.onKeyProposed) await params.onKeyProposed(proposed.encryptionKey);
   try {
     result = MachineContentKeyTransitionResultV1Schema.parse(await params.transition(input, params.signal));
     await assertCurrent();

@@ -644,7 +644,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     /** The authenticated ApiClient owns published-key resolution and decoding. */
     loadMachine?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<Machine | null>;
     /** The supplied Machine row's key is not the one on this computer's record; content opens after a confirmed read. */
-    machineKeyUnconfirmed?: true;
+    machineKeyUnconfirmed?: MachineKeyUnconfirmedError;
     /** Invalidate demanded consumers after opened metadata changes or its context retires. */
     onMachineMetadataChanged?: (change: MachineMetadataChange) => void;
     /** Authorized finite-operation inspection reevaluates the incumbent admission queue. */
@@ -2177,7 +2177,7 @@ export class ApiMachineClient {
             },
         });
         if (this.lifecycleDependencies.machineKeyUnconfirmed) {
-            this.retireMachineContent(undefined, new MachineKeyUnconfirmedError());
+            this.retireMachineContent(undefined, this.lifecycleDependencies.machineKeyUnconfirmed);
         }
         registerMachineLiveStreamSourceAdmissionHandler(this.rpcHandlerManager, {
             machineId: this.machine.id,
@@ -7782,7 +7782,7 @@ export class ApiMachineClient {
         this.heldOwnMachineChangeCursor = undefined;
         this.machineContentContext = { codec: this.machineContentCodec, ready: false };
         this.machineKeyUnconfirmed = keyRefusal !== undefined;
-        this.rpcHandlerManager.retireEncryptionContext(refusal, keyRefusal ? { error: keyRefusal.message, errorCode: keyRefusal.code } : null);
+        this.rpcHandlerManager.retireEncryptionContext(refusal, keyRefusal?.refusal ?? null);
         if (refusal) this.publishEnrollmentRecovery(refusal);
         this.notifyMachineMetadataChanged({ serviceWatchesChanged: contentWasReady, finitePolicyChanged: contentWasReady });
     }

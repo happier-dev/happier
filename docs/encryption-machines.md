@@ -1250,15 +1250,19 @@ person shares with that Account. Their daemons then prepare the key as they do a
 access change. Until then, a Session start there is refused with
 `recipient_key_pending`.
 
-An encrypted Account's Full Machine works only under the key on its own record.
-`installedMachineKey.ts` keeps a fingerprint of that key per Account and Machine in the
-Home profile's folder (`installed-machine-keys.json`). A new Machine records its key before
-it registers. When the published row carries another key, for example after another of the
-owner's devices changed it, the daemon makes one new key through the existing content-key
-transition and records it. Until that succeeds, or when the row changes again in the same
-run, remote calls are refused with `machine_key_unconfirmed`. A row that names another
-owner than the stored sign-in's Account is refused the same way. Restarting Happier on that
-computer allows one more replacement. Restricted Machines take their key from enrollment.
+An encrypted Account's Full Machine works only under a key it can confirm locally.
+`installedMachineKey.ts` keeps a fingerprint per Account and Machine in the Home profile's
+folder (`installed-machine-keys.json`). A new Machine records its key before it registers.
+On a first start or after a damaged record, a released 0.2 Machine can confirm the key it
+already holds in its Account sign-in. A key the Home supplies needs a matching local record.
+
+When a row carries a different key, the daemon makes one replacement through the existing
+content-key transition. The daemon records the proposal before publishing it and promotes
+it when the row confirms it. If the reply is lost, the next start can recognise the same
+proposal. Remote calls stay closed while the key is unconfirmed or when the row names a
+different Account. The RPC refusal gives the existing recovery action for missing Account
+material or incomplete setup. Restarting Happier on the computer allows one more
+replacement. Restricted Machines take their key from enrollment.
 
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
