@@ -57,6 +57,8 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
      * selection keys are the canonical qualified keys of these declarations.
      */
     connectedAccounts?: ResolvedAgentCatalogEntry['connectedAccounts'];
+    /** The exact declared purpose used by a Home-run cloud Session. */
+    homeCloudPurpose?: string;
     /** The selected Agent's contribution identity; it keys the Agent's default authentication. */
     agentIdentity?: ResolvedAgentCatalogEntry['identity'];
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
@@ -118,9 +120,11 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         });
     }, [params.selectedBackendTargetKey]);
 
-    const localConnectedAccounts = React.useMemo(
-        () => selectAgentConnectedAccountPurposesForSessionSource(params.connectedAccounts ?? [], 'local'),
-        [params.connectedAccounts],
+    const connectedAccounts = React.useMemo(
+        () => params.homeCloudPurpose === undefined
+            ? selectAgentConnectedAccountPurposesForSessionSource(params.connectedAccounts ?? [], 'local')
+            : (params.connectedAccounts ?? []).filter(declaration => declaration.purpose === params.homeCloudPurpose),
+        [params.connectedAccounts, params.homeCloudPurpose],
     );
     const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
         connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,
@@ -141,7 +145,7 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
         agentCore,
         defaultAuthAgentId: behaviorAgentId,
         defaultAuthConsumer: params.agentIdentity ?? null,
-        connectedAccounts: localConnectedAccounts,
+        connectedAccounts,
         agentOptionState: params.agentOptionState,
         machineAgent: params.machineAgent,
         settings: params.settings,

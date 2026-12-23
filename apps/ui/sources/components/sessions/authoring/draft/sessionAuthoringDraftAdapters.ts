@@ -1423,18 +1423,27 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
     };
 }
 
-/** Placement selected by ordinary, managed-directory Cloud authoring on the addressed Home. */
-export function selectsHomeCloudSession(params: Readonly<{
-    draft?: SessionAuthoringDraft | null;
+type HomeCloudPlacementInput = Readonly<{
     selectedMachineId?: string | null;
     managedMachineSelection?: unknown;
     hostBoundMachineId?: string | null;
+}>;
+
+export function selectsHomeCloudPlacement(params: HomeCloudPlacementInput & Readonly<{
+    agentTarget?: SessionAuthoringDraft['agentTarget'];
+}>): boolean {
+    return !params.selectedMachineId && !params.managedMachineSelection && !params.hostBoundMachineId
+        && params.agentTarget?.kind === 'agent' && resolveHomeCloudBundledAgentId(params.agentTarget.identity) !== null;
+}
+
+/** Placement selected by ordinary, managed-directory Cloud authoring on the addressed Home. */
+export function selectsHomeCloudSession(params: HomeCloudPlacementInput & Readonly<{
+    draft?: SessionAuthoringDraft | null;
 }>): boolean {
     const { draft } = params;
-    return !params.selectedMachineId && !params.managedMachineSelection && !params.hostBoundMachineId
-        && draft?.agentTarget?.kind === 'agent' && draft.directoryKind === 'managed'
+    return selectsHomeCloudPlacement({ ...params, agentTarget: draft?.agentTarget })
+        && draft?.directoryKind === 'managed'
         && !draft.executionTarget && !draft.sessionPlacement
-        && resolveHomeCloudBundledAgentId(draft.agentTarget.identity) !== null
         && Boolean(readAgentSessionCloudLaunchV1(draft));
 }
 

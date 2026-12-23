@@ -141,7 +141,8 @@ export type NewSessionSimplePanelProps = Readonly<{
      * draws them on its title line, so the status row keeps only real status (`NewSessionComposerCard` decides).
      */
     renderComposerHeader?: (trailingActions: React.ReactNode) => React.ReactNode;
-    composerPickerRequest?: Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>;
+    composerPickerRequest?: Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>
+        | Readonly<{ kind: 'chip'; key: string; chipKey: string }>;
     /** A seeded draft's first screen (its intro), above the composer: in the composer column when centred, in the page when bottom-anchored. */
     intro?: React.ReactNode;
     /** What the empty composer asks for; defaults to the ordinary session prompt. */

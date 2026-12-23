@@ -858,6 +858,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         openModelPickerRequestKey={props.footer.composerPickerRequest?.kind === 'model' ? props.footer.composerPickerRequest.key : undefined}
                                         openPathPickerRequestKey={props.footer.composerPickerRequest?.kind === 'folder' ? props.footer.composerPickerRequest.key : undefined}
                                         openMachinePickerRequestKey={props.footer.composerPickerRequest?.kind === 'machine' ? props.footer.composerPickerRequest.key : undefined}
+                                        openActionChipRequest={props.footer.composerPickerRequest?.kind === 'chip' ? props.footer.composerPickerRequest : undefined}
                                         permissionMode={permissionMode}
                                         nativeSandbox={props.agent.nativeSandbox}
                                         allowedPermissionModes={allowedPermissionModes}

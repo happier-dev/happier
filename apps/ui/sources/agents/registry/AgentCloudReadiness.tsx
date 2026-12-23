@@ -13,7 +13,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import type { AgentCloudControllerProps, AgentCloudCredentialReadiness } from './agentCloudDeclarationPresentation';
-import type { TranslateCloudLabel } from './agentCloudDeclarationPresentation';
+import { readCloudCredential, type TranslateCloudLabel } from './agentCloudDeclarationPresentation';
 
 /** The Where body resolves Account readiness only while its selected Cloud option is mounted. */
 export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, translate, unavailableLabel }: Readonly<{
@@ -25,7 +25,7 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
 }>) {
     const { scope, machineId, targetKey, controller, awaitingWake, awaitingPreparation } = controllerProps;
     const readiness = declaration?.readiness;
-    const credential = readiness?.kind === 'credential' ? readiness : readiness?.credential;
+    const credential = readCloudCredential(declaration);
     const purpose = credential?.purpose;
     const router = useRouter();
     const [settled, setSettled] = React.useState<{ key: string; readiness: AgentCloudCredentialReadiness }>();

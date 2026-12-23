@@ -532,6 +532,7 @@ export function useCreateNewSession(params: Readonly<{
     setSessionPrompt?: (prompt: string) => void;
     resumeSessionId: string;
     agentNewSessionOptions?: Record<string, unknown> | null;
+    onHomeCloudAccountRequired?: () => void;
     authoringDraft?: SessionAuthoringDraft | null;
     /** Public source names already read by the mounted recipient catalog. Never executable input. */
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
@@ -812,6 +813,11 @@ export function useCreateNewSession(params: Readonly<{
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
         const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
         const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        if (launchesSession && current.onHomeCloudAccountRequired) {
+            current.onHomeCloudAccountRequired();
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            return;
+        }
         if (launchesSession && current.teamCredentialModelReady === false) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;

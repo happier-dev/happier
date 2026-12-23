@@ -138,6 +138,7 @@ import { newSessionScreenStyles } from '@/components/sessions/new/newSessionScre
 import { resolveNewSessionCapabilityServerId } from '@/components/sessions/new/modules/resolveNewSessionCapabilityServerId';
 import { composeConnectedServiceTeamCredentialBindingIntents } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import type { NewSessionTranscriptStorage } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
+import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/agentInputContracts';
@@ -147,6 +148,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
+    selectsHomeCloudPlacement,
     selectsHomeCloudSession,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
@@ -401,7 +403,7 @@ import {
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
-import { readCloudEnvironmentCredentialRef, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { readCloudCredential, readCloudEnvironmentCredentialRef, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { AgentCloudEnvironmentFields, readCloudDefaultRepository } from '../placement/AgentCloudEnvironmentFields';
@@ -1779,8 +1781,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudSelected = Boolean(cloudOffered && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
     const cloudModelsOffered = selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModels === true;
-    const cloudModes = selectedBackendEntry?.agentCatalogEntry.projectionGeneration != null
-        ? selectedBackendEntry.agentCatalogEntry.capabilities?.cloudModes : undefined;
+    const homeOffersCloud = selectsHomeCloudPlacement({ agentTarget: canonicalAgentTarget ?? undefined,
+        selectedMachineId, managedMachineSelection, hostBoundMachineId });
+    const cloudModes = homeOffersCloud || selectedBackendEntry?.agentCatalogEntry.projectionGeneration != null
+        ? selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModes : undefined;
     const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudModelsOffered && canonicalAgentTarget
         ? buildCloudAgentInventoryDescriptorV1(canonicalAgentTarget.identity)
         : null, [canonicalAgentTarget, cloudSelected, cloudModelsOffered]);
@@ -1857,6 +1861,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudUsesCheckout = cloudSelected && cloudDefaultUsesGitHub
         && cloudSelection?.kind === 'environment' && cloudSelection.selection === undefined;
     const cloudUsesManagedDirectory = cloudSelected && !cloudUsesCheckout;
+    const homeCloudPurpose = homeOffersCloud && cloudUsesManagedDirectory && !executionTarget
+        ? readCloudCredential(cloudUi)?.purpose.purpose : undefined;
     const connectedServicesAgent = React.useMemo(() => resolveNewSessionConnectedServicesAgent({
         projection: daemonMergedProjection,
         selectedBackendTargetKey,
@@ -2347,6 +2353,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         targetServerId,
         selectedBackendTargetKey,
         connectedAccounts: connectedServicesAgent?.connectedAccounts,
+        homeCloudPurpose,
         agentIdentity: connectedServicesAgent?.identity ?? null,
         teamCredentialResources: teamCredentialCatalog.resources,
         teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
@@ -2365,6 +2372,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const connectedAccountDefaultsStatus = hostBoundMachineId !== null
         ? 'ready' as const
         : discoveredConnectedAccountDefaultsStatus;
+    const cloudAccountDeclaration = homeCloudPurpose === undefined ? undefined
+        : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === homeCloudPurpose);
+    const cloudAccountChoice = cloudAccountDeclaration && connectedServicesBindingsPayload?.bindingsByServiceId[
+        buildQualifiedPluginContributionKey(cloudAccountDeclaration.service)
+    ];
+    const [composerPickerRequest, setComposerPickerRequest] = React.useState<NewSessionSimplePanelProps['composerPickerRequest']>();
+    const cloudAccountPickerKey = connectedServicesAuthChip?.key;
+    const openCloudAccountPicker = React.useCallback(() => {
+        if (cloudAccountPickerKey) setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: cloudAccountPickerKey });
+    }, [cloudAccountPickerKey]);
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
@@ -3719,6 +3736,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudUsesHome = selectsHomeCloudSession({
         draft: effectiveCurrentAuthoringDraft, selectedMachineId, managedMachineSelection, hostBoundMachineId,
     });
+    const cloudAccountMissing = cloudUsesHome && connectedAccountDefaultsStatus === 'ready'
+        && (cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile');
     const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name ?? null;
     const openCloudControllerSetup = React.useCallback(() => {
         if (!selectedMachineId || !targetServerId) return;
@@ -3787,8 +3806,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudWhere = React.useMemo<CloudWhereChoice | undefined>(() => cloudOffered ? {
         selected: cloudSelected,
         title: cloudTitle,
-        listSubtitle: !cloudControllerName && !cloudUsesHome ? t('newSession.cloudWhere.controllerRequired')
-            : cloudSelected && cloudRepositoryName
+        listSubtitle: !cloudControllerName && !homeOffersCloud ? t('newSession.cloudWhere.controllerRequired')
+            : cloudSelected && cloudControllerName && cloudRepositoryName
                 ? t('newSession.cloudWhere.startedFromRepository', { machine: cloudControllerName, repository: cloudRepositoryName })
                 : t('newSession.cloudWhere.runsInCloud', { agent: agentLabel }),
         readiness: cloudReadiness,
@@ -3807,7 +3826,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             {cloudFieldsInlineInRemoteWorkspace ? cloudEnvironmentField : null}
         </View>,
     } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
-        cloudFieldsInlineInRemoteWorkspace, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, cloudUsesHome, cloudWhereInlineStyle, selectCloudMode,
+        cloudFieldsInlineInRemoteWorkspace, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, homeOffersCloud, cloudWhereInlineStyle, selectCloudMode,
         selectedBackendEntry?.agentId, translateCloud]);
     const remoteWorkspaceCloudEnvironmentPopover = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() =>
         remoteWorkspacePlacement.popover && cloudSelected && cloudEnvironmentField && !cloudFieldsInlineInRemoteWorkspace ? {
@@ -4854,6 +4873,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         profileMap,
         recentMachinePaths,
         requireConnectedAccountDefaultsReady,
+        onHomeCloudAccountRequired: cloudAccountMissing ? openCloudAccountPicker : undefined,
         teamCredentialModelReady: teamCredentialLaunchRequirement.ready,
         agentType: selectedUiAgentType,
         presentConnectedAccountPoolFailure,
@@ -4995,6 +5015,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resolveNewSessionAttachmentsRequirement({ readiness: newSessionComposerDocument.attachmentReadiness,
             unavailableReason: label => `${label} · ${t('common.unavailable')}` }),
         { ready: !cloudSelected || cloudAuthoring.ready, reason: cloudAuthoring.reason },
+        { ready: !cloudAccountMissing, reason: t('projects.sources.chooseAccount') },
         { ready: cloudSelected || directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
                 : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },
@@ -5192,7 +5213,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? { owner: selectedMachine.access.custodian.displayName || null,
             machine: readMachineNameBesideOwner(selectedMachine) ?? composerMachineName, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
         : undefined, [selectedMachine, composerMachineName, targetAccountScopeResolution, requesterSignInPurposes]);
-    const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>>();
     React.useEffect(() => {
         if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });
     }, [draftId, routeParams.openMachinePicker]);
@@ -5228,6 +5248,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
         isolationWorkKind, isolationOverride);
     const composerConnectionStatus = React.useMemo(() => {
+        if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
+            text: translateCloud(cloudUi.payer.labelKey), wrapText: true, isPulsing: false,
+            color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
+            action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
+        };
         if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
@@ -5236,7 +5261,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [agentLaunchRefusal, connectionStatus, launchStatus.line, theme]);
+    }, [agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus,
+        launchStatus.line, openCloudAccountPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? startRole?.name;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),

@@ -52,6 +52,8 @@ import { readAccountAgentProviderRequirements } from '@/providers/catalog/accoun
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveActiveSuggestionsHandler } from '@/components/autocomplete/useActiveSuggestions';
@@ -102,6 +104,8 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
 });
 
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
+// The composer's own text module: this suite replaces it after the static imports above have loaded.
+const { t } = await import('@/text');
 const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
 const declaration = { purpose: 'model_upstream', service, credentialKinds: ['oauth' as const] };
 const connectedDescriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
@@ -128,7 +132,7 @@ function nativeFacts(status: 'signedIn' | 'signedOut') {
 afterEach(async () => { await standardCleanup(); await mountedConnection?.dispose(); mountedConnection = null;
     mountedBridge?.dispose(); mountedBridge = null;
     resetTeamsSnapshotsForTests();
-    rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; authoringRoute.dataId = undefined; authoringRoute.prompt = 'hello'; });
+    rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; authoringRoute.agentType = 'claude'; authoringRoute.dataId = undefined; authoringRoute.prompt = 'hello'; });
 
 describe('New Session selected credential launch gate', () => {
     it.each(['connected', 'native', 'docked'] as const)('admits model projection at the right time for the %s composer', async (source) => {
@@ -290,6 +294,125 @@ describe('New Session selected credential launch gate', () => {
                 await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforeComposer).toBe(1));
             }
         } finally { await hook.unmount(); authoringRoute.agentType = 'claude'; }
+    });
+
+    describe('a cloud Session the Home runs with no Machine', () => {
+        const CLOUD_AGENTS = [
+            { agentId: 'cursor', localId: 'cursor-account', purpose: 'cloud-session', savedEnvironmentId: 'env-1', modes: ['agent', 'plan'] },
+            { agentId: 'devin', localId: 'devin-cloud-account', purpose: 'devin-rest', savedEnvironmentId: 'org-1/owner/repo', modes: [] },
+            { agentId: 'droid', localId: 'factory-cloud', purpose: 'factory-cloud', savedEnvironmentId: 'environment:env-1', modes: [] },
+        ] as const;
+
+        async function mountHomeCloudComposer(
+            agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
+            choices: { picked?: string; savedDefault?: string } = {},
+        ) {
+            await prepareSessionDraftPersistenceStorage();
+            mountedBridge = await loadSyncSingletonForTests();
+            const accountId = `home-cloud-${agent.agentId}-${accountIds.length}`;
+            const cloudService = { pluginId: `happier.agent.${agent.agentId}`, localId: agent.localId };
+            const serviceKey = `${cloudService.pluginId}/${cloudService.localId}`;
+            const agentTarget = { kind: 'agent' as const, identity: { pluginId: cloudService.pluginId, localId: agent.agentId } };
+            const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: accountIds.map(id => ({
+                ref: { service: cloudService, accountId: id }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+                status: 'connected', kind: 'token', authenticationModeId: null, configurationReady: true, configurationRevision: null,
+                displayName: id, providerIdentity: {}, expiresAt: null,
+            })) });
+            const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: [] });
+            const features = buildServerFeaturesResponse();
+            features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
+            const acpRecord = { v: 1 as const, definitions: [] };
+            const purposeValue = { v: 1 as const, bindings: choices.savedDefault ? [{
+                purpose: { consumer: agentTarget.identity, purpose: agent.purpose },
+                target: { kind: 'account' as const, account: { service: cloudService, accountId: choices.savedDefault } },
+            }] : [] };
+            const starts: unknown[] = [];
+            const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
+                request: (input, init) => {
+                    const path = new URL(String(input)).pathname;
+                    if (path === '/v1/features') return Promise.resolve(Response.json(features));
+                    if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
+                        status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: purposeValue } } }));
+                    if (path === '/v1/account/entity-rows/acp') return Promise.resolve(Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: acpRecord } }));
+                    if (path === '/v1/actions/session.spawn_new') {
+                        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+                        starts.push(SessionSpawnNewHomeActionInputV2Schema.parse(envelope.input));
+                        return Promise.resolve(Response.json(projectExternalActionResponseEnvelopeV1({ v: 1, actionId: 'session.spawn_new',
+                            requestId: envelope.requestId, execution: { ok: false, errorCode: 'vendor_refused', error: 'vendor_refused' } })));
+                    }
+                    return http.request(input, init);
+                } });
+            const scope = { serverId: connection.home.id, accountId };
+            mountedConnection = connection;
+            storage.setState({ profileScope: scope, settingsScope: scope, profile,
+                settings: { ...settingsDefaults, useEnhancedSessionWizard: false } });
+            storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+            applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1,
+                record: { key: 'purposes', value: purposeValue } }, true);
+            applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: acpRecord }, true);
+            const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
+            authoringRoute.machineId = undefined;
+            authoringRoute.directory = undefined;
+            authoringRoute.agentType = agent.agentId;
+            const draftId = randomUUID();
+            writeNewSessionDraftToRepository({ scope, draftId, draft: {
+                input: 'hello', selectedMachineId: null, selectedPath: null, targetServerId: scope.serverId,
+                agentType: agent.agentId, selectedProfileId: null, selectedSecretId: null,
+                agentTarget, permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
+                backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
+                    cloudSelected: true, providerEnvironment: { selection: { savedEnvironmentId: agent.savedEnvironmentId } },
+                    ...(choices.picked ? { connectedServices: { v: 2, bindingsByServiceId: {
+                        [serviceKey]: { source: 'connected', selection: 'profile', profileId: choices.picked },
+                    } } } : {}),
+                } },
+            } });
+            const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
+            const composer = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                return model.simpleProps;
+            };
+            return { hook, composer, starts, serviceKey };
+        }
+
+        it.each([
+            ...CLOUD_AGENTS.map(agent => ({ agent, picked: 'work', expected: 'work' })),
+            { agent: CLOUD_AGENTS[0], picked: undefined, expected: 'personal' },
+        ])('starts $agent.agentId on $expected with pick $picked and saved default personal', async ({ agent, picked, expected }) => {
+            const { hook, composer, starts, serviceKey } = await mountHomeCloudComposer(agent, ['work', 'personal'], {
+                picked, savedDefault: 'personal',
+            });
+            try {
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(composer().canCreate).toBe(true);
+                });
+                expect((composer().acpSessionModeOptions ?? []).map(mode => mode.id)).toEqual(agent.modes);
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(starts).toMatchObject([{ sessionPlacement: { kind: 'home' }, connectedServices: { v: 2, bindingsByServiceId: {
+                        [serviceKey]: { source: 'connected', selection: 'profile', profileId: expected },
+                    } } }]);
+                });
+                expect(rpc).not.toHaveBeenCalled();
+            } finally { await hook.unmount(); }
+        });
+
+        it.each([{ accounts: [] }, { accounts: ['work'] }, { accounts: ['work', 'personal'] }])(
+            'holds Start and opens the account picker with $accounts.length usable accounts', async ({ accounts }) => {
+            const { hook, composer, starts } = await mountHomeCloudComposer(CLOUD_AGENTS[0], accounts);
+            try {
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(composer().connectionStatus).toMatchObject({ action: { label: t('projects.sources.chooseAccount') } });
+                });
+                expect(composer().canCreate).toBe(false);
+                await act(async () => { composer().handleCreateSession(); });
+                expect(composer().composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: 'new-session-connected-services-auth' });
+                expect(starts).toEqual([]);
+            } finally { await hook.unmount(); }
+        });
     });
 
     it('does not probe native suggestions after inherited purpose authority withdraws', async () => {

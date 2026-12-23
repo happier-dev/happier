@@ -123,6 +123,11 @@ export function readCloudEnvironmentFields(
     }));
 }
 
+export function readCloudCredential(declaration: AgentUiCloudDeclarationV1 | undefined) {
+    const readiness = declaration?.readiness;
+    return readiness?.kind === 'credential' ? readiness : readiness?.credential;
+}
+
 /** Use the requester's already selected profile for the Action's declared service. */
 export function readCloudEnvironmentCredentialRef(
     options: AgentUiCloudDeclarationV1['environment']['options'],
