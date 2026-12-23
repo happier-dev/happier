@@ -1,8 +1,9 @@
-import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
+import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { describe, expect, it, vi } from 'vitest';
-import type { ConnectedAccountCompletionObservation, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createConnectedAccountAuthenticationAttemptOwner, createConnectedAccountConfigurationOwner, createConnectedAccountCredentialRedaction, createConnectedAccountCredentialSettlement, invokeConnectedAccountAuthenticationRuntime } from '@happier-dev/cli-common/connectedAccounts';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { openQualifiedConnectedAccountContentEnvelope, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { museAccountDescriptor, museNativeConnectedAccountPurpose, MUSE_ACCOUNT_SERVICE } from './declarations.js';
@@ -180,7 +181,7 @@ describe('Muse account runtime', () => {
     let storedMetadata: unknown;
     let storedDirectExportContract: unknown;
     let promoted = 0;
-    let publishedObservation: ConnectedAccountCompletionObservation | undefined;
+    let publishedObservation: Parameters<NonNullable<Parameters<typeof createConnectedAccountCredentialSettlement>[0]['onSettled']>>[0]['completionObservation'];
     let finishBackground!: (response: { status: string }) => void;
     let background = new Promise<{ status: string }>(resolve => { finishBackground = resolve; });
     async function awaitDeviceStart() {
@@ -214,7 +215,7 @@ describe('Muse account runtime', () => {
         now: () => now, resolveAccountMode: async () => accountMode,
         seal: (kind, mode, payload) => mode === 'plain'
           ? sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode: mode, payload, randomBytes: length => new Uint8Array(length).fill(3) })
-          : sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode: mode, payload, material, randomBytes: length => new Uint8Array(length).fill(3) }),
+          : sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind, accountMode: mode, payload, material, randomBytes: length => new Uint8Array(length).fill(3) }),
         open: (kind, mode, envelope) => mode === 'plain'
           ? openQualifiedConnectedAccountContentEnvelope({ kind, accountMode: mode, envelope })
           : openQualifiedConnectedAccountContentEnvelope({ kind, accountMode: mode, envelope, material }),
@@ -251,8 +252,9 @@ describe('Muse account runtime', () => {
       expect(f.requests).toHaveLength(5);
       expect(writes).toBe(1);
       expect(storedMetadata).toMatchObject({ includesApiKey: true, accessMode: 'subscription' });
-      expect(storedDirectExportContract).toBeNull();
-      expect(publishedObservation).toMatchObject({ providerId: 'meta', observedAtMs: now, meters: [expect.objectContaining({ used: 20 })] });
+      expect(storedDirectExportContract).toBe(CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1);
+      expect(publishedObservation).toMatchObject({ acquiredAtMs: now, snapshot: { providerId: 'meta', observedAtMs: now,
+        meters: [expect.objectContaining({ used: null, utilizationPct: 20 })] } });
       expect(storedContent?.t).toBe(accountMode === 'plain' ? 'plain' : 'encrypted');
       if (!storedContent) throw new Error('Expected settled credential envelope');
       const opened = accountMode === 'plain'
@@ -283,7 +285,7 @@ describe('Muse account runtime', () => {
       await expect(owner.beginConnect({ service: MUSE_ACCOUNT_SERVICE, modeId: 'api-key' })).resolves.toMatchObject({ status: 'awaitingManual' });
       await expect(owner.submitManual({ attemptId: 'attempt-5', fields: { apiKey: 'synthetic-manual-key' } })).resolves.toMatchObject({ status: 'connected', accessMode: 'apiKey' });
       expect(storedMetadata).toMatchObject({ accessMode: 'apiKey' });
-      expect(storedDirectExportContract).toBeNull();
+      expect(storedDirectExportContract).toBe(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1);
       expect(storedMetadata).not.toHaveProperty('includesApiKey');
       expect(promoted).toBe(1);
       expect(writes).toBe(2);
@@ -310,7 +312,7 @@ describe('Muse account runtime', () => {
     const connected = await mode.poll(f.context);
     expect(connected).toMatchObject({ status: 'connected', credentialKind: 'oauth', completionObservation: {
       v: 1, providerId: 'meta', source: 'providerHttp', confidence: 'confirmed', planLabel: 'Synthetic plan',
-      meters: [expect.objectContaining({ used: 135 }), expect.objectContaining({ used: 40 })],
+      meters: [expect.objectContaining({ used: null, limit: null, utilizationPct: 100, isExhausted: true }), expect.objectContaining({ used: null, limit: null, utilizationPct: 40 })],
     } });
     if (connected.status !== 'connected') throw new Error('Muse grant was not connected');
     expect(museNativeConnectedAccountPurpose.credentialKinds).toContain(connected.credentialKind);
