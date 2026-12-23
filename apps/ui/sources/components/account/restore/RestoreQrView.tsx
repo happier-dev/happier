@@ -382,7 +382,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
 
     const rowBack = useStepRowBack();
     const [pairingLinkShown, setPairingLinkShown] = React.useState(false);
-    const pendingCode = embedded && props.entryIntent === 'enter_home' && pairing.phase === 'generating';
+    // Leaving for another way cancels the code: its card keeps its place while that way opens.
+    const pendingCode = embedded && props.entryIntent === 'enter_home' && (pairing.phase === 'generating' || pairing.phase === 'cancelled');
     const code = pairing.phase === 'ready' ? pairing : approvedCode;
     const visibleTargetLabel = presentation.contextualFacts !== 'none' ? targetLabel : null;
     const hasStatusContent = pendingCode || code !== null || presentation.activity || visibleTargetLabel !== null;

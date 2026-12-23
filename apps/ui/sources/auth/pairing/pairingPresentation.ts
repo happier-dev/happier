@@ -26,6 +26,7 @@ export type HomeEnrollmentPresentationPhase =
     | 'update_required'
     | 'succeeded'
     | 'partial_commit'
+    | 'cancelled'
     | 'no_target';
 
 export type HomeEnrollmentPresentationModel = Readonly<{
@@ -63,6 +64,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'errors.homeAddressMismatchTitle'
         | 'errors.operationFailed'
         | 'settingsAccount.accountKeyReplacement.kept'
+        | 'status.canceled'
         | 'terminal.invalidConnectionLinkDescription'
         | 'welcome.serverUnavailableTitle';
     contextualFacts: 'none' | 'target' | 'target_and_expiry' | 'target_and_requester';
@@ -104,7 +106,7 @@ type HomeEnrollmentPresentationSource =
     }>
     | Readonly<{
         kind: 'requester_display';
-        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'no_target' | 'rejected' | 'account_key_kept' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
+        phase: 'generating' | 'ready' | 'adding' | 'cancelled' | 'retryable_error' | 'expired' | 'invalid' | 'no_target' | 'rejected' | 'account_key_kept' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
         partialCommit?: boolean;
         failure?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED;
         canRetryRetainedHome?: boolean;
@@ -442,6 +444,12 @@ export function resolveHomeEnrollmentPresentation(
         if (source.phase === 'update_required') return TERMINAL_SCANNER_PRESENTATIONS.update_required;
         if (source.phase === 'rejected' || source.phase === 'account_key_kept') {
             return { ...TERMINAL_SCANNER_PRESENTATIONS[source.phase], recoveryAction: 'create_new_qr' };
+        }
+        if (source.phase === 'cancelled') {
+            return {
+                phase: 'cancelled', primaryTranslationKey: 'status.canceled', contextualFacts: 'target',
+                recoveryAction: 'create_new_qr', liveRegion: 'polite', activity: false,
+            };
         }
         if (source.phase === 'no_target') {
             return {

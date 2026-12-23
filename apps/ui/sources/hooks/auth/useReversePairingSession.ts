@@ -42,6 +42,8 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
     | Readonly<{ phase: 'expired'; descriptor: HomeConnectionDescriptorV1; renew: boolean }>
     | Readonly<{ phase: 'invalid'; descriptor?: HomeConnectionDescriptorV1; reason?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED }>
+    /** The person left the code for another way in, or cancelled it: nothing failed. */
+    | Readonly<{ phase: 'cancelled'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{ phase: 'rejected' | 'account_key_kept' | 'pairing_disabled' | 'code_generation_failed' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{
         phase: 'retryable_error';
@@ -132,9 +134,8 @@ export function useReversePairingSession(params: Readonly<{
         attempt.controller.abort();
         await retire(attempt);
         setPresentation((current) => ({
-            phase: 'retryable_error',
+            phase: 'cancelled',
             ...('descriptor' in current && current.descriptor ? { descriptor: current.descriptor } : {}),
-            partialCommit: null,
         }));
     }, [retire]);
 

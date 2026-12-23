@@ -391,7 +391,7 @@ describe('useReversePairingSession', () => {
 
         await act(async () => hook.getCurrent().cancel());
         expect(signal?.aborted).toBe(true);
-        expect(hook.getCurrent().presentation).toEqual({ phase: 'retryable_error', descriptor, partialCommit: null });
+        expect(hook.getCurrent().presentation).toEqual({ phase: 'cancelled', descriptor });
         await act(async () => heldResponses[0]!.resolve(lateApproval));
         await expect(TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
             serverId: descriptor.homeServerIdentityId,
@@ -548,7 +548,7 @@ describe('useReversePairingSession', () => {
         expect(signal?.aborted).toBe(true);
         expect(requestsFor('/v1/auth/pairing/start')).toEqual([]);
         expect(requestsFor('/v1/auth/pairing/consume')).toEqual([]);
-        expect(hook.getCurrent().presentation).toEqual({ phase: 'retryable_error', descriptor: oversizedDescriptor, partialCommit: null });
+        expect(hook.getCurrent().presentation).toEqual({ phase: 'cancelled', descriptor: oversizedDescriptor });
         expect(http.poll).not.toHaveBeenCalled();
         await act(async () => pending.resolve(json(200, { state: 'requested' })));
         expect(http.poll).not.toHaveBeenCalled();
