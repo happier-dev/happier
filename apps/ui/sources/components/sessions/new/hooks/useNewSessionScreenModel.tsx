@@ -5353,7 +5353,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         [agentInputExtraActionChips, instructionsChip, approvalProfileChip],
     );
     const presetEdited = React.useMemo(() => {
-        if (!draftPersistenceEnabled || !preset || !('name' in preset) || !previewStart?.ok
+        if (!draftPersistenceEnabled || !preset || !('name' in preset) || typeof preset.name !== 'string' || !previewStart?.ok
             || previewStart.provenance.profileId !== preset.id) return null;
         const setup = projectPresetEditorSetup({
             agentTarget: draftAgentTarget,

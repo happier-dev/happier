@@ -97,12 +97,12 @@ export function CrewSettingsHome() {
         {binding && phone ? <>
             <CollectionListGroupLabel title={t('crews.fromHappier')} />
             <CollectionRows>
-                {BUNDLED_CREW_STARTERS.map(starter => <CollectionNavigationRow key={starter.id} surface="page"
+                {BUNDLED_CREW_STARTERS.map(starter => <CollectionNavigationRow key={starter.id} surface="page" selected={false}
                     testID={`settings.crews.starter.${starter.id}`} title={starter.copy.crew.name}
                     subtitle={starter.copy.crew.description ?? starterRosters.get(starter.id)}
                     icon={<HappierCollectionListMark><CrewCopyMark copy={starter.copy} size={20} /></HappierCollectionListMark>}
                     onPress={() => makeOwn(starter)} />)}
-                {browse ? <CollectionNavigationRow key="store" surface="page" testID="settings.crews.starters.browse"
+                {browse ? <CollectionNavigationRow key="store" surface="page" selected={false} testID="settings.crews.starters.browse"
                     title={t('crews.browseStore')} icon={<HappierCollectionListMark><Icon name="magnifying-glass" size={20} /></HappierCollectionListMark>}
                     onPress={browse} /> : null}
             </CollectionRows>
