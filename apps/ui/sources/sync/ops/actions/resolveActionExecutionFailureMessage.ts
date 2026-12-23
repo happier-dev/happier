@@ -5,7 +5,7 @@ import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnava
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { Modal } from '@/modal';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -319,6 +319,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         ? { kind: 'administered', administratorNames: [] }
         : { kind: 'off' });
     if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return t('errors.networkError');
+    if (code === INPUT_STOPPED_BEFORE_READ) return t('session.runtimeFailure.inputStopped');
     if (code === 'database_outcome_unknown') return t('plugins.database.failure.database_outcome_unknown');
     const transient = readTransientFailure(record, options);
     if (transient) return !options?.safeToRetry && transient.effectMayHaveApplied ? t('toolView.pending.unknownDescription') : transient.message;

@@ -9330,6 +9330,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           cursorPaymentMethodRequired: "Cursor requereix un mètode de pagament.",
           providerCreditRequired: "El proveïdor ho ha rebutjat per la facturació. Afegeix-hi crèdit o tria un altre model.",
           inputRejected: "No s’ha acceptat aquest missatge. Modifica’l i torna’l a enviar.",
+          inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
           editAndResend: 'Edita i torna a enviar',

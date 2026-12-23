@@ -8,6 +8,8 @@ import {
 } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { projectSessionProviderInputRuntimeIssue } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
@@ -263,20 +265,33 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
     const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
       happierSessionId: 'sdk-stop-unread', permissionMode: 'default' });
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'sdk-stop-unread', cwd: '/tmp/claude-project' }, { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(event));
+    const send = (id: string, delivery: 'newTurn' | 'steer') => runtime.send({
+      inputIds: [id], input: { text: id }, delivery: { kind: delivery, turnId: 'stopped-turn' } });
     const userIds = () => exec.written.flatMap(record => record && typeof record === 'object' && Reflect.get(record, 'type') === 'user'
       ? [Reflect.get(record, 'uuid') as string] : []);
     try {
-      operations.beginProviderTurn('stopped-turn');
-      const first = operations.sendProviderTurnPrompt('work');
+      const first = send('work', 'newTurn');
       await vi.waitFor(() => expect(userIds()).toHaveLength(1));
       await exec.emit({ type: 'command_lifecycle', command_uuid: userIds()[0], state: 'started', session_id: 'native' });
-      await expect(first).resolves.toEqual({ kind: 'accepted' });
-      const followUp = operations.steerProviderTurn('also this');
+      await expect(first).resolves.toMatchObject({ status: 'admitted' });
+      const followUp = send('also this', 'steer');
       await vi.waitFor(() => expect(userIds()).toHaveLength(2));
       await operations.cancelProviderTurn('stopped-turn');
       await exec.emit({ type: 'command_lifecycle', command_uuid: userIds()[1], state: 'cancelled', session_id: 'native' });
-      await expect(followUp).resolves.toMatchObject({ kind: 'rejected_before_effect', retryable: false });
-    } finally { await operations.disposeProviderSession(); }
+      await expect(followUp).resolves.toMatchObject({ status: 'rejected', retryable: false });
+      const refused = events.find(event => event.kind === 'input-rejected');
+      if (!refused) throw new Error('The stopped message was not reported');
+      expect(refused).toMatchObject({ inputIds: ['also this'], retryable: false });
+      // The waiting message keeps this cause, which the App says as "not sent: the turn was stopped".
+      expect(projectSessionProviderInputRuntimeIssue({ kind: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
+        localId: 'also this', userMessageSeq: null, diagnostic: refused.diagnostic, retryable: false }, 1)?.code).toBe(INPUT_STOPPED_BEFORE_READ);
+    } finally { subscription.dispose(); await operations.disposeProviderSession(); }
   });
 
   it('reserves SDK host prompts before native transcript replay can publish them as user facts', async () => {

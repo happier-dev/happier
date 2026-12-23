@@ -18,6 +18,7 @@ import {
     resolveSessionDeliveryFailure,
     type PendingMessageVisualStateKind,
 } from './pendingMessageVisualState';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
 import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isHostAuthoredInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -51,6 +52,15 @@ describe('getPendingMessageVisualState', () => {
         expect(getPendingDeliveryBlockedReasonPresentation({
             ...blocked, pendingDeliveryRuntimeIssue: undefined,
         }).labelKey).toBe('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain');
+    });
+
+    it('says that a message stopped before the Agent read it was not sent, and keeps its send choices', async () => {
+        const refused = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' });
+        const stopped = { ...refused, pendingDeliveryRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 123, code: INPUT_STOPPED_BEFORE_READ,
+        } } satisfies PendingMessage;
+        expect(getPendingDeliveryBlockedReasonPresentation(stopped).message).toBe(t('session.runtimeFailure.inputStopped'));
+        expect(canUseDirectPendingDeliveryActions(stopped)).toBe(canUseDirectPendingDeliveryActions(refused));
     });
 
     it('resolves a split queue once and reads only each visible record when deriving its row presentation', () => {

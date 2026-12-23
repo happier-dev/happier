@@ -360,10 +360,12 @@ function projectPromptTransportOutcome(outcome: ClaudeSdkPromptTransportOutcome)
     const reason = sanitizeProviderErrorPreview(outcome.error.message) ?? 'Claude SDK prompt transport failed.';
     const startupFailure = readClaudeSdkStartupFailure(outcome.error);
     const failureCause = projectSessionRuntimeFailureCause(outcome.error, startupFailure ? 'client_start' : 'turn_start', 'agent.turn');
+    if (outcome.kind === 'rejected_before_effect' && outcome.code) {
+        return { kind: outcome.kind, reason, code: outcome.code, retryable: outcome.retryable, failureCause };
+    }
     return startupFailure?.code === CLAUDE_RESUME_STATE_MISSING_CODE
         ? { kind: 'rejected_before_effect', reason, ...startupFailure, failureCause }
-        : { kind: outcome.kind, reason, ...startupFailure, failureCause,
-            ...(outcome.kind === 'rejected_before_effect' && outcome.retryable === false ? { retryable: false } : {}) };
+        : { kind: outcome.kind, reason, ...startupFailure, failureCause };
 }
 
 function sanitizeProviderErrorPreview(value: unknown): string | null {

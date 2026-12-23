@@ -12,6 +12,7 @@ import {
     isAgentIsolationLaunchMaterialFailureCode,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import {
     ProviderBrokerAdmissionFailureCodeV1Schema,
@@ -581,7 +582,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
-    const inputRefusal = issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
+    const inputRefusal = issue?.code === INPUT_STOPPED_BEFORE_READ ? t('session.runtimeFailure.inputStopped')
+        : issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
         ? t('session.runtimeFailure.inputRejected') : null;
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? inputRefusal ?? issue?.sanitizedPreview ?? null;

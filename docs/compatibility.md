@@ -6470,6 +6470,8 @@ retryability remain available where reported. The optional outer
 can localize the closed recovery line. It travels only with that line: a refusal
 with a known cause keeps the cause's own line. Detached Run sends carry the same fact
 as the existing Action failure reason `provider_rejected_before_acceptance`.
+The issue code `input_stopped_before_read` names one such refusal: the person stopped
+the turn before the Agent read the message. Older readers show their general refusal line.
 The outer issue keeps its additive-open/drop read policy: absence remains valid. Older
 readers that accept the surrounding issue discard the leaf while retaining its
 code and safe preview; existing Agent-vocabulary adaptation is unchanged.

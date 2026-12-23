@@ -9859,6 +9859,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       cursorPaymentMethodRequired: "Cursor wymaga metody płatności.",
       providerCreditRequired: "Dostawca odrzucił to z powodu rozliczeń. Doładuj tam środki albo wybierz inny model.",
       inputRejected: "Ta wiadomość nie została przyjęta. Zmień ją i wyślij ponownie.",
+      inputStopped: "Nie wysłano: tura została zatrzymana",
     },
     startFailure: {
       editAndResend: 'Edytuj i wyślij ponownie',

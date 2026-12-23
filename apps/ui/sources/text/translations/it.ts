@@ -10254,6 +10254,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       cursorPaymentMethodRequired: "Cursor richiede un metodo di pagamento.",
       providerCreditRequired: "Il provider ha rifiutato per un problema di fatturazione. Aggiungi credito lì o scegli un altro modello.",
       inputRejected: "Questo messaggio non è stato accettato. Modificalo e invialo di nuovo.",
+      inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {
       editAndResend: 'Modifica e invia di nuovo',

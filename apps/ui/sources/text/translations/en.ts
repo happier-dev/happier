@@ -10738,6 +10738,7 @@ const enSession = {
     cursorPaymentMethodRequired: 'Cursor requires a payment method.',
     providerCreditRequired: "The provider refused this for billing. Add credit there, or choose another model.",
     inputRejected: "This message was not accepted. Change it, then send again.",
+    inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
     editAndResend: 'Edit and resend',

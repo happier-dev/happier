@@ -5,6 +5,8 @@ import type { PendingProviderAction } from '../pending/pendingProviderAction.js'
 import type { PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
 
 export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';
+/** An Agent's cause for that rejection when the person stopped the turn before it read the message. */
+export const INPUT_STOPPED_BEFORE_READ = 'input_stopped_before_read';
 
 export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'terminal_composer_draft',

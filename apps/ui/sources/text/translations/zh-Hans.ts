@@ -9712,6 +9712,7 @@ export const zhHans: TranslationStructure = {
       cursorPaymentMethodRequired: "Cursor 需要付款方式。",
       providerCreditRequired: "提供商因账单问题拒绝了此请求。请在提供商处充值，或选择其他模型。",
       inputRejected: "这条消息未被接受。请修改后重新发送。",
+      inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
       editAndResend: '编辑并重新发送',

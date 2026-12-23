@@ -41,6 +41,8 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
 
 /** What a refused message says when nothing more specific is known. */
 export const INPUT_REFUSED_PREVIEW = 'This message was not accepted. Change it, then send again.';
+/** What a message says when the person stopped the turn before the Agent read it. */
+export const INPUT_STOPPED_PREVIEW = 'Not sent: the turn was stopped';
 
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(

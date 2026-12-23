@@ -2,12 +2,14 @@ import {
     readSessionStartupFailurePreview,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { projectNativeStartupFailureCauseMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import {
     INPUT_REFUSED_PREVIEW,
+    INPUT_STOPPED_PREVIEW,
     presentNativeSessionSignInPreview,
     presentSessionTeamCredentialRefusalPreview,
     presentSessionRuntimeIssueSourcePreview,
@@ -24,6 +26,7 @@ export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue 
     const source = limit?.category === 'usage_limit' && limit.provenance.kind === 'structured' ? 'usage_limit' : issue.source;
     // Rebuild only the closed code's presentation: no native prose or binding context crosses this boundary.
     const staticPreview = (issue.teamCredential ? presentSessionTeamCredentialRefusalPreview(issue.teamCredential.reasonCode) : null)
+        ?? (issue.code === INPUT_STOPPED_BEFORE_READ ? INPUT_STOPPED_PREVIEW : null)
         ?? readSessionStartupFailurePreview(issue.code, null, issue.failureCause)
         ?? presentNativeSessionSignInPreview(issue)
         ?? (providerCause.success ? presentProviderCliRefusal(createProviderErrorV1(providerCause.data)).slice(0, 2).join(' ') : null)

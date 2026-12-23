@@ -33,6 +33,13 @@ describe('server runtime issue credential recovery', () => {
         expect(resolveSessionRuntimeIssueSignInRecovery(published, 'qa-machine')).toBeNull();
     });
 
+    it('says that a message stopped before the Agent read it was not sent', () => {
+        expect(projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code: 'input_stopped_before_read', source: 'agent_session_error', inputRejected: true }))
+            .toEqual({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'input_stopped_before_read',
+                source: 'agent_session_error', sanitizedPreview: 'Not sent: the turn was stopped' });
+    });
+
     it.each([
         ['usage_limit', 'Usage limit reached', undefined],
         ['auth_error', 'Authentication failed', undefined],

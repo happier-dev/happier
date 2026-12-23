@@ -47,6 +47,18 @@ it('localizes a definite input refusal in the Session transcript and detached Ru
     }
 });
 
+it('localizes a message stopped before the Agent read it in the Session transcript and detached Run send', async () => {
+    const runtimeIssue = issue({ code: 'input_stopped_before_read', source: 'agent_session_error', sanitizedPreview: 'Not sent: the turn was stopped' });
+    const runFailure = projectMachineActionRpcFailure({ ok: false, errorCode: runtimeIssue.code, error: 'Not sent: the turn was stopped' });
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const copy = t('session.runtimeFailure.inputStopped');
+        expect(copy).not.toBe(t('session.runtimeFailure.inputRejected'));
+        expect(presentSessionRuntimeIssue(runtimeIssue).transcriptSummary).toBe(copy);
+        expect(resolveActionExecutionErrorMessage(runFailure, 'Unknown failure')).toBe(copy);
+    }
+});
+
 it('shows a background Run its known start refusal, and the closed line only without one', async () => {
     await useLanguage('en');
     const reason = 'Your plan does not include this model.';
