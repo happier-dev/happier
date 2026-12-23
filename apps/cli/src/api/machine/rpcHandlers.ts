@@ -109,6 +109,8 @@ import {
   registerMachineNpmRegistryProfileRpcHandlers,
   type NpmRegistryProfileRpcService,
 } from './rpcHandlers.npmRegistryProfiles';
+import { registerMachineServerWorkRpcHandlers } from './rpcHandlers.serverWork';
+import type { DaemonServerWorkScheduler } from '@/daemon/serverWork';
 import type {
   ExternalSessionStatusDemandChannel,
 } from '@/daemon/machine/externalSessionStatusDemandBinding';
@@ -250,6 +252,7 @@ export type MachineRpcHandlers = {
   requestShutdown: () => void;
   /** The `memory` role's worker while that role runs; external Session observation feeds it. Its RPC family is the role's. */
   memory?: Pick<MemoryWorkerHandle, 'attachExternalObservation'>;
+  daemonServerWorkScheduler?: Pick<DaemonServerWorkScheduler, 'getSnapshot'>;
   clearHandoffExport?: (transferId: string) => void;
   directTransferImport?: Readonly<{
     prepareImportSession: (input: DirectTransferImportOpenRequest, filesystemScope?: PreparedFilesystemTransferScope) => Promise<Readonly<{
@@ -741,6 +744,13 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   });
   registerSessionPermissionRpcHandlers({ rpcHandlerManager });
   registerSubagentRpcHandlers({ rpcHandlerManager });
+
+  if (handlers.daemonServerWorkScheduler) {
+    registerMachineServerWorkRpcHandlers({
+      rpcHandlerManager,
+      daemonServerWorkScheduler: handlers.daemonServerWorkScheduler,
+    });
+  }
 
   const voiceSpeechRegistration = registerMachineVoiceSpeechRpcHandlers({
     rpcHandlerManager,

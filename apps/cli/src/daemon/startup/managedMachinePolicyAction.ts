@@ -59,7 +59,7 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
         managedMachineAction: async request => {
             if (request.actionId === 'machines.managed.get') {
                 const target = ManagedMachineActionInputSchemasV1['machines.managed.get'].safeParse(request.input);
-                if (target.success && target.data.homeId === machine.homeId && target.data.managedId === machine.id) {
+                if (target.success && target.data.homeId === machine.homeId && 'managedId' in target.data && target.data.managedId === machine.id) {
                     return input.reviewedMachineRead ?? machine;
                 }
             }

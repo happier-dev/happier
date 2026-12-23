@@ -125,6 +125,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 
 import type { ActionOperationRpcContext } from '../actionOperations/actionOperationRpcHandlers';
 import type { ConnectedServicePoolSelectionRead } from '@/api/machine/rpcHandlers.connectedAccounts';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { createDaemonManagedMachineActionAdapter, type ManagedMachinePolicyRequest } from './managedMachineActionAdapter';
 import { createManagedGuestLocalStop } from './createManagedGuestLocalStop';
@@ -428,6 +429,7 @@ import { type BrowserDiagnosticsActionRoutes } from '../browser/diagnostics/acti
 import { type BrowserDaemonControlRoutes } from '../browser/control/routes';
 import { type BrowserContextRoutes } from '../browser/context/routes';
 import type { ComputerRoutes } from '../computer/routes';
+import type { ComputerRecordingOptions } from '../computer/recording';
 import { type BrowserContextSource } from '../browser/context/source';
 
 
@@ -1236,6 +1238,9 @@ export async function startDaemonSessionControlRuntime(
       typeof createDaemonManagedMachineActionAdapter
     >[0]['readTargetCurrent'];
     prepareTeamCredentialNativeSource?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['prepareTeamCredentialNativeSource'];
+    restoreManagedWorkflowWorkspaceSource?: Parameters<
+      typeof createCliActionExecutorFromCredentials
+    >[0]['restoreManagedWorkflowWorkspaceSource'];
     /** Process-lifetime Workflow admission authority reused at every work-releasing control. */
     workflowAcceptedAuthorizationCurrentness?: Parameters<
       typeof createCliActionExecutorFromCredentials
@@ -1665,7 +1670,7 @@ export async function startDaemonSessionControlRuntime(
     awaitAgentSessionOpen: (
       input: Omit<
         Parameters<typeof awaitTrackedRunnerAgentSessionOpen>[0],
-        'getTrackedSessions' | 'readStartupFailure'
+        'getTrackedSessions' | 'subscribeChanges' | 'readStartupFailure'
       >,
     ) => ReturnType<typeof awaitTrackedRunnerAgentSessionOpen>;
     /** New Session intent: keep the session host ready until `signal` (or daemon shutdown) aborts. */
@@ -5084,16 +5089,16 @@ export async function startDaemonSessionControlRuntime(
     const mayCompletePlannedRestart = canCompletePlannedRestart();
     const signal = behavior.admissionSignal ?? options.resumeActionContext?.signal ?? options.spawnActionContext?.signal;
     if (!mayCompletePlannedRestart) {
-      if (signal?.aborted) return { type: 'error', errorCode: 'cancelled', errorMessage: 'cancelled' };
+      if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
       const drain = params.admissionDrain;
       if (drain?.isQuiescing()) {
         try {
           const refusal = await waitForSessionSpawnAdmission(drain, signal);
-          if (signal?.aborted) return { type: 'error', errorCode: 'cancelled', errorMessage: 'cancelled' };
+          if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
           if (refusal) return projectDaemonSpawnUnavailable(refusal,
             refusal === 'daemon_shutting_down' ? 'Daemon is shutting down' : 'Daemon is draining');
         } catch (error) {
-          if (signal?.aborted) return { type: 'error', errorCode: 'cancelled', errorMessage: 'cancelled' };
+          if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
           throw error;
         }
       } else if (!drain && params.isShuttingDown?.() === true) {
@@ -7610,7 +7615,7 @@ export async function startDaemonSessionControlRuntime(
           if (request.sessionBirth) {
             const { agentModeId, agentModeUpdatedAt, ...birthOptions } = request.sessionBirth;
             const directory = request.directory;
-            const modelSelection = prepared.prepared.modelSelection ?? null;
+            const modelSelection = prepared.prepared.modelSelection;
             const startRecipe = prepared.prepared.startRecipe;
             const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
               sessionCreationTag: birthOptions.sessionCreationTag,
@@ -8199,7 +8204,7 @@ export async function startDaemonSessionControlRuntime(
       await params.observeSessionScopeExit?.(tracked);
     },
     ownerRemainder,
-    spareHeldAgent: tracked => {
+    spareHeldAgent: async tracked => {
       if (tracked.happySessionId && versionRuntimeRefreshAttemptHandoff.readPreparedProviderRestart(
         tracked.happySessionId, tracked.pid, tracked,
       )) return null;
@@ -9020,7 +9025,7 @@ export async function startDaemonSessionControlRuntime(
                 serviceId: classification.serviceId,
                 groupId,
               })
-            )?.members.map((member) => ({
+            )?.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map((member) => ({
               profileId: member.connectedAccountId,
             })) ?? null,
           resolveProviderAccountIdentity: async (profileId) => {
@@ -12897,7 +12902,6 @@ export async function startDaemonSessionControlRuntime(
         throw error;
       }
     },
-    openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel,
     resolveTransitionConnectedServiceAdmission: (credentials, requester, { sessionId, signal }) =>
       sessionId ? resolveConnectedServiceAdmission(credentials, requester, { sessionId, signal }) : Promise.resolve(undefined),
     readGuestHomeHostIdentity,
@@ -14434,7 +14438,7 @@ export async function startDaemonSessionControlRuntime(
                 isCurrent,
                 getGroup: async () => {
                   const group = await readQualifiedConnectedServiceAuthGroup({ sessionId, serviceId, groupId, signal: context.signal });
-                  return group ? { generation: group.generation, members: group.members.map(member => ({ profileId: member.connectedAccountId })) } : null;
+                  return group ? { generation: group.generation, members: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => ({ profileId: member.connectedAccountId })) } : null;
                 },
                 resolveProviderAccountIdentity: async profileId => {
                   const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials,
@@ -16785,7 +16789,7 @@ export async function startDaemonSessionControlRuntime(
                   return group
                     ? {
                         generation: group.generation,
-                        members: group.members.map((member) => ({
+                        members: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map((member) => ({
                           profileId: member.connectedAccountId,
                         })),
                       }

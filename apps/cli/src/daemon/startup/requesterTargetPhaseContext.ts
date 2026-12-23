@@ -43,6 +43,7 @@ export function buildRequesterTargetPhaseContext(
       { code: 'project_requester_authority_unavailable' },
     );
   return {
+    signal: new AbortController().signal,
     machineAdmission: source.machineAdmission,
     verifyMachineAdmissionCurrent: input.verifyMachineAdmissionCurrent,
     callerAuthority: source.callerAuthority,

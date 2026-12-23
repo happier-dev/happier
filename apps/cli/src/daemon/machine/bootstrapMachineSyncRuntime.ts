@@ -95,6 +95,7 @@ import { subscribeManagedSessionDirectoryRemoval } from '../sessions/subscribeMa
 import { subscribeArchivedManagedCheckoutCleanup } from '../sessions/subscribeArchivedManagedCheckoutCleanup';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
+import type { DaemonServerWorkScheduler } from '../serverWork';
 import { createDaemonConnectivityCoordinator } from '../connection/createDaemonConnectivityCoordinator';
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import { logger } from '@/ui/logger';
@@ -690,6 +691,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   connectedServiceRefreshLoopHandle: ConnectedServiceRefreshLoopHandle | null;
   connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null;
   publicProfileRefreshHandle?: import('../lifecycle/singleFlightIntervalLoop').SingleFlightIntervalLoopHandle | null;
+  daemonServerWorkScheduler: DaemonServerWorkScheduler;
   sessionLaunchActivity?: SessionLaunchActivity;
   retryTemporaryThrottleNow?: (input: Readonly<{ sessionId: string }>) => Promise<unknown> | unknown;
   readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
@@ -1438,6 +1440,7 @@ export async function bootstrapMachineSyncRuntime(
           void params.beforeShutdown().finally(() => params.requestShutdown('happier-app'));
         },
         memory: roleRuntime.memoryExternalObservation,
+        daemonServerWorkScheduler: params.daemonServerWorkScheduler,
         ...(directPeerServerLifecycle
           ? {
               clearHandoffExport: directPeerServerLifecycle.clearPublishedTransfer,

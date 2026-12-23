@@ -58,7 +58,7 @@ import { ProjectWorkerCopyRetireInputV1Schema } from '@happier-dev/protocol/acti
 import { ProjectWorkerDependencyV1Schema, type ProjectWorkerDependencyV1 } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncPrepareBetweenResultV1Schema,
   WorkspaceSyncTargetBootstrapPrepareResultV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema,
-  type WorkspaceSyncRelationshipCreateRpcRequestV1,
+  type WorkspaceSyncRelationshipCreateRpcRequestV1, type WorkspaceSyncTargetBootstrapPrepareResultV1,
   type HandoffTargetReplacementPreflightResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -107,6 +107,7 @@ import {
   getActiveProjectAccountRowsSnapshot,
   subscribeActiveProjectAccountRowsSnapshot,
   type ActiveProjectAccountRowsSnapshot,
+  type ProjectAccountRowsInput,
   type ProjectAccountSessionCustody,
   readProjectAccountRows,
   createProjectAccountSnapshotMutation,
@@ -620,7 +621,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       }
     : undefined;
   const syncRowSelection = { kinds: ['workspace-ref', 'relationship-graph'] as const };
-  const refreshRows = (request: Omit<Parameters<typeof factories.refreshProjectRows>[0], 'selection'>) =>
+  const refreshRows = (request: ProjectAccountRowsInput) =>
     factories.refreshProjectRows({ ...request, selection: syncRowSelection });
   const refreshInstalledProjectRows = (signal?: AbortSignal) => refreshRows({
     credentials: input.credentials, serverId: localProfileId, publication: 'installed', ...(signal ? { signal } : {}),
@@ -1098,11 +1099,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     executionRegistry()?.findManagedByEndpoint(relationshipId, workspaceRefId)?.execution ?? null;
   const managedNative = async (relationshipId: string, workspaceRefId: string) => {
     const retained = executionRegistry()?.findByRelationshipId(relationshipId);
-    if (!retained?.execution.managedTarget) return null;
+    const managedTarget = retained?.execution.managedTarget;
+    if (!managedTarget) return null;
     const { execution } = retained;
-    if (execution.managedTarget.workspace.id === workspaceRefId) return (await execution.managedTarget.open()).native;
+    if (managedTarget.workspace.id === workspaceRefId) return (await managedTarget.open()).native;
     if (retained.input.sourceWorkspaceRefId === workspaceRefId && execution.executionIdentity?.kind === 'isolated') {
-      await execution.managedTarget.open();
+      await managedTarget.open();
       if (!execution.sourceNativeSync) throw compositionError('agent_isolation_unavailable', 'The captured native Sync source is unavailable');
       return execution.sourceNativeSync;
     }
@@ -1550,7 +1552,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     return isProjectWorkspaceSyncPreparationActionV1(actionId);
   }
   const assertProjectPreparationInput = async (request: WorkspaceSyncPrepareBetweenRequestV1,
-    snapshot: ActiveProjectAccountRowsSnapshot, context: RpcHandlerContext) => {
+    snapshot: Pick<ActiveProjectAccountRowsSnapshot, 'workspaceRefs'>, context: RpcHandlerContext) => {
     const authorization = context.callerInputAuthorization;
     const binding = authorization?.binding;
     const envelope = context.workspaceSyncSourceRouting?.originalActionEnvelope ?? context.originalActionEnvelope;
@@ -1632,10 +1634,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     if (admittedRoute && admittedRoute.serverId === semanticServerId) {
       await privateRecovery;
       if (isProjectPreparation(context)) {
-        await timeWebLatencyPhase('workspaceSync.route.originalInput', () => assertProjectPreparationInput(request, {
-          rows: [], workspaceRefs: admittedRoute.workspaceRefs, relationships: admittedRoute.relationships, organizations: [],
-          sessionDefaults: [], servicesOrganizations: [],
-        }, context!));
+        await timeWebLatencyPhase('workspaceSync.route.originalInput', () => assertProjectPreparationInput(request, admittedRoute, context!));
       }
       snapshot = admittedRoute;
     } else {
@@ -1835,7 +1834,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   // Home-proven physical TARGET and the installed writer's release context for it. Copy and
   // relationship bootstraps both take it from here; undefined means no admitted requester.
   const qualifyRequesterTargetCleanup = async (context: RpcHandlerContext | undefined,
-    target: WorkspaceSyncRequesterTarget['admittedTarget'], bootstrapOperationId: string,
+    target: NonNullable<WorkspaceSyncRequesterTarget['admittedTarget']>, bootstrapOperationId: string,
     destinationIntent: Parameters<typeof targetAuthority.preflightHandoffTargetReplacementAtTarget>[0]['destinationIntent'],
     signal?: AbortSignal, targetPreflight?: HandoffTargetReplacementPreflightResultV1,
     // The operation the preflight names: a copy names its own; a relationship, the admitted one.
@@ -2032,7 +2031,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const sourcePhysicalEndpoint = sourceChild && sourceControllerAccess && executionInput.sourceMachineId !== request.sourceMachineId
       ? { machineId: sourceChild.controller.machineId, installationId: sourceChild.controller.installationId,
         installationPublicKey: sourceControllerAccess.installationPublicKey } : undefined;
-    return { input: executionInput, snapshot: accepted.snapshot, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
+    return { input: executionInput, snapshot: accepted.snapshot, childMachines: accepted.childMachines, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
       ...(targetPreflight ? { targetPreflight } : {}) };
   };
 
@@ -2463,7 +2462,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         bootstrapOperationId: operation.operationId,
         owner: { kind: 'copy_once', operation },
         targetWorkspaceRefId: operation.betaWorkspaceRefId,
-        targetMachineId: target.machineId,
+        targetMachineId: resolveWorkspaceSyncExecutionMachineIdV1(target),
         endpointRole: 'beta',
         policyDigest: operation.contentPolicy.policyDigest,
         createIfMissing: false,
@@ -2476,7 +2475,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             v: 1,
             bootstrapOperationId: operation.operationId,
             targetWorkspaceRefId: operation.betaWorkspaceRefId,
-            targetMachineId: target.machineId,
+            targetMachineId: resolveWorkspaceSyncExecutionMachineIdV1(target),
             reason: reason === 'commit' ? 'copy_committed' : 'abort',
           });
           released = true;
@@ -3386,7 +3385,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const target = retained?.execution.managedTarget;
     const selected = request.source.kind === 'workspace' ? request.source : undefined;
     const source = selected && retained?.execution.getSnapshot?.()?.workspaceRefs.find(ref => ref.id === selected.workspaceId);
-    if (!retained || !target || !selected?.checkout || !source || isManagedWorkspaceRefV2(source)
+    if (!retained || !target || !selected?.checkout || !source || isManagedWorkspaceRefV2(source) || isManagedWorkspaceRefV2(selected.checkout)
       || source.id !== retained.input.sourceWorkspaceRefId || source.serverId !== request.serverId
       || source.machineId !== selected.checkout.machineId || source.rootPath !== selected.checkout.rootPath) {
       return { kind: 'refused', code: 'project_requester_authority_unavailable' };

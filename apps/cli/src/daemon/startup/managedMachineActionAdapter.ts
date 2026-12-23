@@ -317,7 +317,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         context.operationOwnerUpdate?.update({ observation: null,
                             domainRef: { kind: 'managedMachine', id: machine.id, controller: machine.controller,
                                 resource: machine.resource, childSessionId: spawn.data.sessionId,
-                                ...(spawn.data.agentUpdate ? { agentUpdate: spawn.data.agentUpdate } : {}) },
+                                ...('agentUpdate' in spawn.data && spawn.data.agentUpdate ? { agentUpdate: spawn.data.agentUpdate } : {}) },
                         });
                     }
                 } } : {}),

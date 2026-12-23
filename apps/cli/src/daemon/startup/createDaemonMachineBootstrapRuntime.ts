@@ -7,6 +7,7 @@ import type {
   ApiMachineClientLifecycleDependencies,
 } from '@/api/apiMachine';
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
+import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { logger } from '@/ui/logger';
@@ -125,6 +126,7 @@ export function createProjectFiniteSourceManifestInspector(params: Readonly<{
       import('@/rpc/handlers/_actionDispatchAdapter'),
       import('@/api/externalActionExecutionAuthorization'),
     ]);
+    const sourceAddress = workspaceAddressFromRefV1(source);
     const sourceSignal = AbortSignal.any([params.ingress.signal, signal]);
     const assertNotCancelled = () => {
       if (sourceSignal.aborted) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
@@ -142,10 +144,9 @@ export function createProjectFiniteSourceManifestInspector(params: Readonly<{
       result = await phase('source_action', () => runTracedExternalActionStage('projects.inspect',
         params.ingress.callerInputAuthorization?.binding.requestId ?? params.ingress.transportRequestId,
         'source_inspection', () => dispatchOriginalAccountAction({ actionId: 'projects.inspect', input: { workspace: {
-        serverId: source.serverId, workspaceId: source.id,
-        machineId: source.machineId, rootPath: source.rootPath,
+        ...sourceAddress,
       }, read: { kind: 'execution', ...(command ? { command } : {}) } }, requestId: randomUUID(),
-        target: { kind: 'machine', machineId: source.machineId }, credentials: params.credentials,
+        target: { kind: 'machine', machineId: sourceAddress.machineId }, credentials: params.credentials,
         serverHttpBaseUrl: params.serverHttpBaseUrl, ...(serverIdentityId ? { serverIdentityId } : {}),
         authority: context.authority ?? 'account_automation', invocation: readExternalActionRequesterInvocation(context),
         signal: sourceSignal,

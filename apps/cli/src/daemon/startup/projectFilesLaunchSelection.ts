@@ -1,5 +1,5 @@
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import type { ResolvedSessionProjectFilesV1 as SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 
 /** A null selection keeps the accepted checkout in place. Undefined uses the existing copy default. */
 export function resolveProjectFilesForManagedLaunch(input: Readonly<{

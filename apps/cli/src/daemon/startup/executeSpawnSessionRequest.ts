@@ -523,6 +523,7 @@ export async function executeSpawnSessionRequest(
                 return refuseSpawnLaunchProfile({ profileId, reason: error.code, catalogStatus: error.status }, error.message);
             }
             activeAccountSettingsSnapshot = readLaunchSettings();
+            return undefined;
         };
         const readProfileFacts = () => ({
             rawSettings: readProfileSettingsFromAccountSnapshot(activeAccountSettingsSnapshot),
@@ -1975,7 +1976,7 @@ export async function executeSpawnSessionRequest(
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
                             activeServerDir: configuration.activeServerDir,
-                            ...(projectFiles.kind === 'git_clone' && projectFiles.gitHubApp ? {
+                            ...(projectFiles?.kind === 'git_clone' && projectFiles.gitHubApp ? {
                                 acquireGitHubAppCloneToken: async (selection, signal) => {
                                     const { acquireGitHubAppCloneToken } = await import('@/providers/broker/githubAppCloneCredential');
                                     const operation = effectiveOptionsForSpawn.projectSetupOperation;

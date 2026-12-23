@@ -496,7 +496,7 @@ export const CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1:
         // Ordinary and restricted Session construction always installs the exact
         // Session/reconnect -> process Follow wake consumer. AccountChange adds
         // completeness invalidation when its optional feed is enabled.
-        sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
+        sessionFollow: { contextV1: true as const, wakeOnHumanChangeV1: true as const },
         sessionInputAdmission: { protocolVersions: [1, 2, 3] as const },
         sessionSpawn: { protocolVersions: [1, 2] as const },
         pluginWebhookClaim: { protocolVersions: [1] as const },
@@ -2938,13 +2938,13 @@ export class ApiMachineClient {
                     const installation = readInstallationIdentityIfExistsSync();
                     if (!installation || installation.installationId !== scope.delegate.installationId
                         || this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined
-                        || signal.aborted || Date.now() >= scope.expiresAtMs) return null;
+                        || signal.aborted) return null;
                     const installationSecretKey = decodeBase64(installation.privateKey, 'base64url');
                     try {
                         const attestation = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey });
                         return signal.aborted || this.projectionSchedulingClosed
                             || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId
-                            || Date.now() >= scope.expiresAtMs ? null : attestation;
+                            ? null : attestation;
                     } finally {
                         installationSecretKey.fill(0);
                     }
@@ -5153,11 +5153,12 @@ export class ApiMachineClient {
         }
         const syncAction = 'materialization' in input.request && input.request.materialization.kind === 'sync'
             ? input.request.materialization.workspaceAction : undefined;
-        const admitted = readWorkspaceSyncSourceAdmissionV1(authorization.binding, { serverId,
+        const sourceMachineId = input.sourceWorkspace.machineId;
+        const admitted = sourceMachineId === undefined ? null : readWorkspaceSyncSourceAdmissionV1(authorization.binding, { serverId,
             relationshipId: preparation ? authorization.binding.workspaceSyncAdmission?.relationshipId ?? ''
                 : syncAction?.kind === 'relationship' ? syncAction.relationshipId
                 : deriveWorkspaceSyncRelationshipId(input.operationId),
-            machineId: input.sourceWorkspace.machineId, workspaceRefId: input.sourceWorkspace.id });
+            machineId: sourceMachineId, workspaceRefId: input.sourceWorkspace.id });
         if (!admitted) {
             throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE admission is unavailable'),
                 { code: 'workspace_sync_source_admission_unavailable' }), 'notSent');
