@@ -1,6 +1,7 @@
 import { listBuiltInToolCandidates } from './catalog';
 import {
   filterBuiltInToolsForSurface,
+  isSessionToolsBootstrapAction,
   listPluginActionBackedTools,
   createActionToolCatalog,
 } from './actionToolCatalog';
@@ -68,6 +69,8 @@ type HappierToolAdmissionParams = Readonly<{
   actionsSettings?: ActionsSettingsV1 | null;
   /** Undefined preserves Account-host exposure; Session hosts provide their choice. */
   sessionMemoryEnabled?: boolean;
+  /** Only a Session host that serves tools_search, tools_describe and tools_call lists them. */
+  sessionToolsBootstrap?: boolean;
   requiredDirectActionIds?: readonly ActionId[];
 }>;
 
@@ -93,7 +96,9 @@ function admitHappierTools(params: HappierToolAdmissionParams | undefined, onlyT
   const actionsSettings = hasSettings ? params?.actionsSettings ?? null
     : params?.isActionEnabled ? null : createActionSettingsProvider().getActionsSettings();
   const policy = actionsSettings ?? normalizeActionsSettingsV1(undefined);
-  const isEnabledByPolicy = params?.isActionEnabled ?? ((id: ActionId) => isActionEnabledByActionsSettings(id, policy, { surface }));
+  const readPolicy = params?.isActionEnabled ?? ((id: ActionId) => isActionEnabledByActionsSettings(id, policy, { surface }));
+  const isEnabledByPolicy = (id: ActionId) => (!isSessionToolsBootstrapAction(id) || params?.sessionToolsBootstrap === true)
+    && readPolicy(id);
   const isServerFeatureEnabled = params?.isServerFeatureEnabled;
   const isActionEnabled = isServerFeatureEnabled === undefined ? isEnabledByPolicy : (id: ActionId): boolean => {
     if (!isEnabledByPolicy(id)) return false;
