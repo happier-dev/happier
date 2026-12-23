@@ -285,10 +285,9 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     })).rejects.toMatchObject({ kind: 'reconnect_required' });
   });
 
-  it.each([
-    { outcome: 'adopts the stored credential', status: 'refreshed', accessToken: 'stored-access', credentialRevision: `csr_${'b'.repeat(22)}` },
-    { outcome: 'keeps its own credential', status: 'lease_not_acquired', accessToken: 'admitted-access', credentialRevision: `csr_${'a'.repeat(22)}` },
-  ] as const)('keeps the admitted credential and its revision paired when materialization $outcome', async ({ status, accessToken, credentialRevision }) => {
+  async function admitThenRefreshDuringMaterialization(
+    status: 'refreshed' | 'lease_not_acquired' | 'blocked_by_credential_health',
+  ) {
     const now = 1_000_000;
     const expiresAt = now + 60 * 60_000;
     const buildRecord = (token: string) => buildConnectedServiceCredentialRecord({
@@ -318,7 +317,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     const admittedAuth = await admitConnectedServiceAuthForSpawn(input);
     if (!admittedAuth) throw new Error('Expected a resolved credential');
 
-    await resolveConnectedServiceAuthForSpawn({
+    const spawn = resolveConnectedServiceAuthForSpawn({
       ...input, admittedAuth, materializationKey: 'session-1',
       activeServerDir: await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-')),
       baseDir: await mkdtemp(join(tmpdir(), 'happier-connected-services-test-')),
@@ -336,8 +335,23 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       },
     });
 
+    return { admittedAuth, spawn };
+  }
+
+  it.each([
+    { outcome: 'adopts the stored credential', status: 'refreshed', accessToken: 'stored-access', credentialRevision: `csr_${'b'.repeat(22)}` },
+    { outcome: 'keeps its own credential', status: 'lease_not_acquired', accessToken: 'admitted-access', credentialRevision: `csr_${'a'.repeat(22)}` },
+  ] as const)('keeps the admitted credential and its revision paired when materialization $outcome', async ({ status, accessToken, credentialRevision }) => {
+    const { admittedAuth, spawn } = await admitThenRefreshDuringMaterialization(status);
+    await spawn;
+
     expect(admittedAuth.recordsByServiceId.get('claude-subscription')).toMatchObject({ oauth: { accessToken } });
     expect(admittedAuth.credentialRevisionsByServiceId.get('claude-subscription')).toBe(credentialRevision);
+  });
+
+  it('fails the spawn when credential health blocks the stored credential', async () => {
+    const { spawn } = await admitThenRefreshDuringMaterialization('blocked_by_credential_health');
+    await expect(spawn).rejects.toMatchObject({ kind: 'reconnect_required' });
   });
 
   it('fails before spawning when materialized Claude native OAuth is expired and cannot be refreshed', async () => {
