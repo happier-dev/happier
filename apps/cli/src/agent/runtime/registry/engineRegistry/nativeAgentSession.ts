@@ -2334,6 +2334,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     launchHandoff = successor?.handoff;
                     resolvedLateProviderBindingHandoff = launchHandoff;
                     resolvedLateLaunchSecretValues = [...resolvedLateLaunchSecretValues, ...(successor?.additionalRedactionValues ?? [])];
+                } else if (replacementSelection && selectedProviderConnectionId !== null && !useRunnerManagedProviderBinding) {
+                    // Back on the Provider this Session was started with: its own binding is the admitted one.
+                    resolvedLateProviderBindingHandoff ??= launchHandoff;
                 }
                 openInputs = buildNativeAgentSessionOpenInputs(
                     identity.agentId,

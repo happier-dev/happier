@@ -545,6 +545,52 @@ describe('native prompt loop non-admission recovery', () => {
         } finally { abort.abort(); await created.operations.resetOrDisposeRuntime(); await coordinator.dispose(); }
     });
 
+    it('reports the Provider binding a Session was started with when it switches back to that Provider', async () => {
+        const agentId = 'acme-return-to-launch-provider';
+        const agentTargetKey = `backend:${agentId}`;
+        const launch: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_launch'), modelId: 'launch' };
+        const handoff = createReplacementProviderHandoff({ agentTargetKey, providerConnectionId: 'pc_launch', modelId: 'launch' }, ['FIXTURE_PROVIDER_KEY']);
+        const contributions = createExternalContributionFixtures(agentId);
+        const session = createMutableApiSessionClientFixture({ sessionId: 'return-to-launch-provider',
+            metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }) });
+        const opened: Array<string | null> = [];
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            runtime: { sessions: { open: async request => {
+                opened.push(request.providerBinding?.connectionId ?? null);
+                return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose() {} };
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory: '/tmp/return-to-launch-provider', backendTarget: { kind: 'backend', backendId: agentId },
+                modelSelection: { v: 1, updatedAt: 1, ref: launch },
+                environmentVariables: { FIXTURE_PROVIDER_KEY: 'fixture-launch-secret' },
+            }),
+        });
+        const createSessionRuntime = plan.config.createSessionRuntime;
+        if (!createSessionRuntime) throw new Error('Missing factory');
+        const reopenOn = async (ref: ProviderBoundModelRef) => {
+            const created = await createSessionRuntime({ directory: '/tmp/return-to-launch-provider',
+                metadata: session.getMetadataSnapshot() ?? {}, machineId: 'machine', providerBindingLaunchHandoff: handoff,
+                replacementPersonalModelSelection: { v: 1, updatedAt: 2, ref },
+                session, transcriptSession: session, messageBuffer: {}, mcpServers: {},
+                permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[ReturnToLaunchProvider]' }),
+                getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
+            await created.operations.resetOrDisposeRuntime();
+            return (created as Readonly<{ admittedProviderBindingHandoff?: unknown }>).admittedProviderBindingHandoff;
+        };
+
+        const native = await reopenOn({ agentTargetKey, providerConnectionId: null, modelId: 'own' });
+        const back = await reopenOn(launch);
+
+        expect(opened).toEqual([null, 'pc_launch']);
+        expect(native).toBeUndefined();
+        // Without it the switch has no binding to apply and refuses the message.
+        expect(back).toEqual(handoff);
+    });
+
     it.each(['rejected', 'unavailable', 'cancelled', 'slow_cleanup'] as const)(
         'processes the next prompt after the first is %s before a turn starts',
         async (failure) => {
