@@ -23,7 +23,7 @@ import { UserProfileSchema, UserRecipientEnvelopeResponseSchema, UsersSearchQuer
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
+import { buildAccountPersonSearchFilter, buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
 import { readShareEligibleAccountIdsInTx } from "@/app/teams/shareEligibility";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -168,7 +168,6 @@ export async function userRoutes(app: Fastify) {
         const serverFlavorRaw = (process.env.HAPPIER_SERVER_FLAVOR ?? process.env.HAPPY_SERVER_FLAVOR)?.trim();
         const fallbackProvider = serverFlavorRaw === "light" ? "sqlite" : "postgres";
         const dbProvider = getDbProviderFromEnv(requestHomeEnv, fallbackProvider);
-        const textPrefix = buildAccountTextPrefixFilter(query, dbProvider);
         const collaboration = purpose === "collaboration";
 
         const queryKey = `v1:user-search:${query}:${searchIdentityProviderId ?? "username"}:${purpose ?? "social"}${collaboration ? ":id" : ""}`;
@@ -195,14 +194,14 @@ export async function userRoutes(app: Fastify) {
                         // Account.name is the current display identity; legacy first/last fields can be stale.
                         id: { in: [...chunk], ...(afterId !== null ? { gt: afterId } : {}) },
                         status: AccountStatus.active,
-                        OR: [{ name: textPrefix }, { username: textPrefix }],
+                        ...buildAccountPersonSearchFilter(query, dbProvider),
                     },
                     select: USER_PROFILE_ACCOUNT_SELECT,
                     take: 11,
                     // Username-less colleagues must remain pageable, including equal display names.
                     orderBy: [{ id: 'asc' }],
                 });
-                const chunks = portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 6 });
+                const chunks = portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 7 });
                 if (chunks.length === 1) return readChunk(chunks[0]!);
                 const matched: Awaited<ReturnType<typeof readChunk>> = [];
                 for (const chunk of chunks) {
@@ -213,7 +212,7 @@ export async function userRoutes(app: Fastify) {
             })
             : await db.account.findMany({
                 where: {
-                    username: textPrefix,
+                    username: buildAccountTextPrefixFilter(query, dbProvider),
                     AND: [
                         ...(after && after.kind === "username"
                             ? [{ OR: [

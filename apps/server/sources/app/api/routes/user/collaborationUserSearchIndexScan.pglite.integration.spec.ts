@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { applyPostgresMigrations } from '../../../../../scripts/prismaMigrations';
 import { openPgliteMigrationSession, type PgliteMigrationSession } from '../../../../../scripts/pgliteMigrationSession';
-import { buildAccountTextPrefixFilter } from '@/app/account/accountTextPrefixFilter';
+import { buildAccountPersonSearchFilter } from '@/app/account/accountTextPrefixFilter';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { resolveSessionAccessPrincipalsInTx } from '@/app/session/access/sessionAccessPrincipalResolution';
 import * as shareEligibility from '@/app/teams/shareEligibility';
@@ -509,10 +509,9 @@ describe('Collaboration user search PostgreSQL EXPLAIN (FORMAT JSON) & canonical
                 ).toEqual(canonicalIds.filter((id) => allCandidateSet.has(id)));
 
                 for (const query of parityQueries) {
-                    const textPrefix = buildAccountTextPrefixFilter(query, 'postgres');
                     const canonicalRows = await db.account.findMany({
                         where: {
-                            OR: [{ name: textPrefix }, { username: textPrefix }],
+                            ...buildAccountPersonSearchFilter(query, 'postgres'),
                             AND: [buildTestOracleShareEligibleAccountWhere(actorId)],
                         },
                         select: { id: true },

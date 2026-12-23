@@ -1,10 +1,11 @@
 import Fastify from "fastify";
 import { beforeAll, afterAll, describe, expect, it, vi, afterEach } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { userRoutes } from "./userRoutes";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { UsersSearchResponseSchema } from "@happier-dev/protocol";
 
@@ -12,8 +13,7 @@ const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 function createTestApp() {
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
 
     typed.decorate("authenticate", async (request: any, reply: any) => {
@@ -404,7 +404,7 @@ describe("Friends + GitHub gating (integration)", () => {
             await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
             return await db.account.update({ where: { id: account.id }, data: { name: "Noah Patel" } });
         }));
-        const outsider = await db.account.create({ data: { publicKey: "pk-name-search-outsider", name: "Noah Outside" } });
+        const outsider = await db.account.create({ data: { publicKey: "pk-name-search-outsider", name: "Noah Patel" } });
         const search = async (query: string, cursor?: string) => {
             const response = await app.inject({ method: "GET", headers: { "x-test-user-id": actor.id },
                 url: `/v1/user/search?${new URLSearchParams({ query, purpose: "collaboration", ...(cursor ? { cursor } : {}) })}` });
@@ -422,6 +422,10 @@ describe("Friends + GitHub gating (integration)", () => {
         expect(new Set(people.map((user) => user.id))).toEqual(new Set(colleagues.map((account) => account.id)));
         expect(people.every((user) => user.name === "Noah Patel")).toBe(true);
         expect(people.some((user) => user.id === outsider.id)).toBe(false);
+        const bySurname = await search("patel");
+        const surnameRest = await search("patel", bySurname.nextCursor!);
+        expect(new Set([...bySurname.users, ...surnameRest.users].map((user) => user.id)))
+            .toEqual(new Set(colleagues.map((account) => account.id)));
         expect((await search("Stale")).users).toEqual([]);
         await app.close();
     });

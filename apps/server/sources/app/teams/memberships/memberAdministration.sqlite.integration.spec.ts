@@ -1316,7 +1316,7 @@ describe("Team member administration (SQLite integration)", () => {
             data: { publicKey: crypto.randomUUID(), encryptionMode: "plain", status: "active", homeRole: "member", name: "Bo" },
         });
         const late = await db.account.create({
-            data: { publicKey: crypto.randomUUID(), encryptionMode: "plain", status: "active", homeRole: "member", username: "zoe-far-away", name: "Farrow" },
+            data: { publicKey: crypto.randomUUID(), encryptionMode: "plain", status: "active", homeRole: "member", username: "zoe-far-away", name: "Ines Farrow" },
         });
         await member(acme.id, early.id, "member");
         await member(acme.id, middle.id, "member");

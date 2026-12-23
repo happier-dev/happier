@@ -1467,6 +1467,27 @@ describe("Home governance routes", () => {
         })).json().accounts).toHaveLength(10);
     });
 
+    it("finds a person by any word of the display name in Home scope but never in Team scope", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const person = await createAccount("member");
+        await db.account.update({ where: { id: person.accountId }, data: { name: "Mira van Delden", username: "mvd" } });
+        const search = async (token: string, query: string, scope: object) =>
+            (await post(app, "/v1/home/accounts/search", token, { query, scope })).json()
+                .accounts.map((row: { accountId: string }) => row.accountId);
+
+        for (const query of ["Mira van Delden", "mira", "delden", "DEL", "van del", "mvd"]) {
+            expect(await search(owner.token, query, { kind: "home" }), query).toEqual([person.accountId]);
+        }
+        // Only the start of a word counts.
+        expect(await search(owner.token, "elden", { kind: "home" })).toEqual([]);
+
+        const manager = await createAccount("member");
+        const team = await db.team.create({ data: { name: "Exact only names" }, select: { id: true } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.accountId, role: "admin" } });
+        expect(await search(manager.token, "Mira van Delden", { kind: "team", teamId: team.id })).toEqual([]);
+    });
+
     it("answers a username prefix in Home scope but never in Team scope", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");

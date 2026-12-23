@@ -345,8 +345,9 @@ roster orders by `(createdAt, id)`, Groups by `(nameKey, id)`, and the Group ros
 archive scope is rejected rather than silently restarting at page one.
 
 The roster's optional `query` is a bounded lookup, not a filter language: it matches the
-Account id exactly and the same name and username fields the Home's own Account search
-matches, through the one `buildAccountTextPrefixFilter` owner. It exists because narrowing
+Account id exactly, and the start of the username or of any word of the display name, like
+the Home's own Account search and the collaboration search, through the one
+`buildAccountPersonSearchFilter` owner. It exists because narrowing
 only the pages a reader already holds reports a member on a later page as absent.
 
 Direct add carries an Account id, never a search term. Account discovery is the Home

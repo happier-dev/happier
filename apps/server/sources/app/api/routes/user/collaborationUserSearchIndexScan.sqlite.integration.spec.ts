@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { buildAccountTextPrefixFilter } from '@/app/account/accountTextPrefixFilter';
+import { buildAccountPersonSearchFilter } from '@/app/account/accountTextPrefixFilter';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { resolveSessionAccessPrincipalsInTx } from '@/app/session/access/sessionAccessPrincipalResolution';
 import * as shareEligibility from '@/app/teams/shareEligibility';
@@ -788,10 +788,9 @@ describe('Collaboration user search index plans and canonical eligibility parity
                 ).toEqual(canonicalIds.filter((id) => allCandidateSet.has(id)));
 
                 for (const query of parityQueries) {
-                    const textPrefix = buildAccountTextPrefixFilter(query, 'sqlite');
                     const canonicalRows = await db.account.findMany({
                         where: {
-                            OR: [{ name: textPrefix }, { username: textPrefix }],
+                            ...buildAccountPersonSearchFilter(query, 'sqlite'),
                             AND: [buildTestOracleShareEligibleAccountWhere(actorId)],
                         },
                         select: { id: true },

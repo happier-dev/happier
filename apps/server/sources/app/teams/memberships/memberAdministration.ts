@@ -14,7 +14,7 @@ import {
     teamMembersQueryKeyV1,
 } from "@happier-dev/protocol/teams";
 
-import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
+import { buildAccountPersonSearchFilter } from "@/app/account/accountTextPrefixFilter";
 import { readTeamArtifactCustodyLossInTx, readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
 import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -367,16 +367,14 @@ async function projectMemberInTx(
 /**
  * The roster lookup, matched against exactly what a roster row already shows:
  * the Account id it falls back to, and the name and username the display label
- * is derived from. It composes the one portable Account text filter the Home's
+ * is derived from. It composes the one person search the Home's
  * other person searches use, so a Home never matches a person two ways.
  */
 function memberSearchPredicate(query: string) {
-    const provider = getDbProviderFromEnv(process.env, "postgres");
     return {
         OR: [
             { accountId: query },
-            { account: { username: buildAccountTextPrefixFilter(query, provider) } },
-            { account: { name: buildAccountTextPrefixFilter(query, provider) } },
+            { account: buildAccountPersonSearchFilter(query, getDbProviderFromEnv(process.env, "postgres")) },
         ],
     };
 }

@@ -18,7 +18,7 @@ import {
 import { resolveAllowedAccountProvisionModes, resolveRecommendedAccountProvisionMode } from "@/app/auth/methods/accountProvisionModes";
 import { resolveWorkosPlatformRuntimeMetadata } from "@/app/integrations/workos/workosPlatform";
 import { resolveAuthProviderInstancesFromEnv } from "@/app/auth/providers/oidc/oidcProviderConfig";
-import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
+import { buildAccountPersonSearchFilter } from "@/app/account/accountTextPrefixFilter";
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
     projectAccountDisplayProfileV1,
@@ -1287,11 +1287,10 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
  * One query answers the identities the Home already owns, as a union: the
  * exact Account id, the exact verified mailbox (the same `AccountEmail`
  * evidence admission and invitations write, compared only after the shared
- * normalizer canonicalized the typed address), and — in Home scope only — a
- * case-insensitive username prefix through the directory's existing prefix
- * filter.
+ * normalizer canonicalized the typed address), and — in Home scope only — the
+ * username or any word of the display name, through the shared person search.
  *
- * The prefix arm's ceiling: it is offered only where the actor already holds
+ * The text arm's ceiling: it is offered only where the actor already holds
  * Home-list authority. `manageAccounts` pages the entire roster through
  * `home.accounts.list`, so exact-only there would protect nothing and only
  * degrade the administrator's picker. Team management carries no such reach,
@@ -1350,7 +1349,7 @@ export async function searchHomeAccountsInTx(tx: Tx, input: Readonly<{
                 { id: query },
                 ...(mailbox ? [{ AccountEmail: { some: { normalizedEmail: mailbox.normalizedEmail } } }] : []),
                 ...(input.scope.kind === "home"
-                    ? [{ username: buildAccountTextPrefixFilter(query, getDbProviderFromEnv(input.env, "postgres")) }]
+                    ? [buildAccountPersonSearchFilter(query, getDbProviderFromEnv(input.env, "postgres"))]
                     : []),
             ],
         },

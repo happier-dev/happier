@@ -12,7 +12,7 @@ import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
     projectAccountDisplayProfileV1,
 } from "@/app/account/profile/accountDisplayProfile";
-import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
+import { buildAccountPersonSearchFilter } from "@/app/account/accountTextPrefixFilter";
 import { scheduleSessionActivityRemoteAlerts } from "@/app/activity/remoteAlerts/submitSessionActivityRemoteAlerts";
 import { markCurrentSessionReadersChanged } from "@/app/session/changeTracking/markCurrentSessionReadersChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -354,13 +354,7 @@ function responsibilityCandidateCursorQueryKey(params: Readonly<{
 }
 
 function buildCandidateSearchWhere(query: string): Prisma.AccountWhereInput {
-    const provider = getDbProviderFromEnv(process.env, "postgres");
-    return {
-        OR: [
-            { username: buildAccountTextPrefixFilter(query, provider) },
-            { name: buildAccountTextPrefixFilter(query, provider) },
-        ],
-    };
+    return buildAccountPersonSearchFilter(query, getDbProviderFromEnv(process.env, "postgres"));
 }
 
 /**
