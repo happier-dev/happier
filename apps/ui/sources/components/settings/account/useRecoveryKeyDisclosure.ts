@@ -43,7 +43,7 @@ export function readFocusedHomeUnlockAddress(): PasswordUnlockAddress {
 
 const HOME_SOURCE: RecoveryKeySource = Object.freeze({ kind: 'home' as const });
 
-type LocalRecoveryKey = LegacyAuthCredentials;
+type LocalRecoveryKey = Pick<LegacyAuthCredentials, 'secret' | 'recoveryLocator'>;
 
 async function useFormattedLocalRecoveryKey(credentials: LocalRecoveryKey, use: (key: string) => void | Promise<void>) {
     if (!credentials.recoveryLocator) return await use(credentials.secret);

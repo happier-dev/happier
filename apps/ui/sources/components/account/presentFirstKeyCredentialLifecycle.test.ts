@@ -158,22 +158,24 @@ describe('presentFirstKeyCredentialLifecycle', () => {
         const presented = presentFirstKeyCredentialLifecycle({ run: async () => result, afterAbandon });
         await vi.waitFor(() => expect(mocks.show).toHaveBeenCalledTimes(1));
         const config = shownConfig();
-        // Declined: the key stays.
+        // Declined, first to see the key and then to discard it: no key is shown, and it stays.
         await expect(config.props.abandon()).resolves.toEqual({ kind: 'home_unreachable' });
+        expect(mocks.show).toHaveBeenCalledTimes(1);
+        expect(mocks.confirm).toHaveBeenCalledTimes(2);
         expect((await pending())?.secret).toBe(fixture.proposedCredentials.secret);
         expect(afterAbandon).not.toHaveBeenCalled();
 
         mocks.show.mockClear();
         mocks.confirm.mockClear();
-        mocks.confirm.mockImplementation(async () => {
+        mocks.confirm.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
             // The key was offered before this question, and is still there while it is open.
             expect(mocks.show).toHaveBeenCalledTimes(1);
             expect((await pending())?.secret).toBe(fixture.proposedCredentials.secret);
             return true;
         });
         await expect(config.props.abandon()).resolves.toEqual({ kind: 'completed' });
-        expect(mocks.confirm).toHaveBeenCalledTimes(1);
-        expect(mocks.confirm.mock.calls[0]?.[2]).toMatchObject({ destructive: true });
+        expect(mocks.confirm).toHaveBeenCalledTimes(2);
+        expect(mocks.confirm.mock.calls[1]?.[2]).toMatchObject({ destructive: true });
         expect(await pending()).toBeNull();
         config.props.onSettled('abandon');
         await presented;

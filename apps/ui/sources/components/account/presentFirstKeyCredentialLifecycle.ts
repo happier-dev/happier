@@ -17,7 +17,7 @@ import {
 
 /** The Home may be gone for good. */
 const confirmUnreachableHomeDiscard = (secret: string | undefined) => confirmAccountKeyDiscard({
-    recoveryKey: secret,
+    recoveryKey: secret ? { secret } : undefined,
     title: t('settingsAccount.firstKeyRecovery.abandonConfirmTitle'),
     message: t('settingsAccount.firstKeyRecovery.homeUnreachableWarning'),
     confirmText: t('settingsAccount.firstKeyRecovery.abandon'),

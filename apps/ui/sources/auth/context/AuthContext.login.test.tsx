@@ -791,12 +791,15 @@ describe('AuthContext.login', () => {
         const steps: string[] = [];
         let answer = false;
         const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
-            const { secret, onDefer } = config.props as { secret: Uint8Array; onDefer: () => void };
-            steps.push(`offered ${encodeBase64(secret, 'base64url')}`);
+            const { secret, onDefer } = config.props as { secret: string; onDefer: () => void };
+            steps.push(`offered ${secret}`);
             onDefer();
             return 'key-copy';
         });
-        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async title => { steps.push(title); return answer; });
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async title => {
+            steps.push(title);
+            return title === t('settingsAccount.showRecoveryKey') || answer;
+        });
         const screen = await mountAuth(null);
         const signIn = async (credentials: AuthCredentials) => {
             steps.length = 0;
@@ -804,7 +807,7 @@ describe('AuthContext.login', () => {
             await act(async () => { result = await getCurrentAuth()!.loginWithCredentials(credentials, { target: home }); });
             return result;
         };
-        const asked = [`offered ${LEGACY_SECRET}`, t('settingsAccount.accountKeyReplacement.title')];
+        const asked = [t('settingsAccount.showRecoveryKey'), `offered ${LEGACY_SECRET}`, t('settingsAccount.accountKeyReplacement.title')];
         try {
             // The same Account with nothing to lose: its key simply stays.
             await expect(signIn({ token: saved.token })).resolves.toEqual({ kind: 'completed' });

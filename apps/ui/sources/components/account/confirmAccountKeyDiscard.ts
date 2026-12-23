@@ -1,26 +1,29 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { decodeBase64 } from '@/encryption/base64';
-import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { withLocalHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
 import { parseToken } from '@/utils/auth/parseToken';
 import { SecretKeyBackupModal } from './SecretKeyBackupModal';
 
-/** Offer the key itself first, when this device holds one a person can keep. Then ask with what is at stake. */
+/**
+ * Offer the key itself first, when this device holds one a person can keep. Whoever answers may not own that key, so it
+ * opens only behind the same check as in Settings. Without it no key is shown. Then ask with what is at stake.
+ */
 export async function confirmAccountKeyDiscard(params: Readonly<{
-    recoveryKey: string | undefined;
+    recoveryKey: Pick<LegacyAuthCredentials, 'secret' | 'recoveryLocator'> | undefined;
     title: string;
     message: string;
     confirmText: string;
 }>): Promise<boolean> {
     const { recoveryKey } = params;
-    if (recoveryKey) await new Promise<void>((resolve) => {
+    if (recoveryKey) await withLocalHomeRecoveryKey(recoveryKey, secret => new Promise<void>((resolve) => {
         Modal.show({
             component: SecretKeyBackupModal,
-            props: { secret: decodeBase64(recoveryKey, 'base64url'), onSaved: resolve, onDefer: resolve },
+            props: { secret, onSaved: resolve, onDefer: resolve },
             onRequestClose: () => resolve(),
             onHostUnmount: () => resolve(),
         });
-    });
+    }), () => true, new AbortController().signal);
     return await Modal.confirm(params.title, params.message,
         { cancelText: t('common.cancel'), confirmText: params.confirmText, destructive: true });
 }
@@ -44,7 +47,7 @@ export async function confirmAccountKeyReplacement(
     const previous = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
     if (!previous || !removesSavedKey(previous, next)) return true;
     return await confirmAccountKeyDiscard({
-        recoveryKey: isLegacyAuthCredentials(previous) ? previous.secret : undefined,
+        recoveryKey: isLegacyAuthCredentials(previous) ? previous : undefined,
         title: t('settingsAccount.accountKeyReplacement.title'),
         message: t('settingsAccount.accountKeyReplacement.message'),
         confirmText: t('settingsAccount.accountKeyReplacement.confirm'),
