@@ -60,9 +60,7 @@ async function comparisonHost(alertsEnabled: boolean) {
     const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
     const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
     const service = createDeploymentDatabasesServiceForHost({ seed: {
-        plugin: { id: 'happier.telemetry', version: '0.0.0' },
-        contribution: { id: 'capture/regressions/notify', qualifiedId: 'happier.telemetry/actions/capture/regressions/notify' },
-        occurrenceId: 'telemetry', correlationId: 'comparison', surface: 'cli', signal: new AbortController().signal,
+        correlationId: 'comparison', surface: 'cli', signal: new AbortController().signal,
         approvalContext: { ...stored.request.context, surface: 'cli', authority: 'account_automation' }, isOccurrenceCurrent: () => true,
     }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [],
         readHost: async () => ({ ...stored.host, credentials: account.credentials }),
