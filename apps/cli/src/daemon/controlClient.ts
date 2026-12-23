@@ -34,6 +34,7 @@ import {
 } from '@/daemon/connectedServices/broker/brokerRefreshCapabilityToken';
 import {
   EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH,
+  executionRunMaterializationRequiresControlAuth,
   EXECUTION_RUN_CONNECTED_SERVICE_RELEASE_PATH,
   ExecutionRunConnectedServiceMaterializeResponseSchema,
   ExecutionRunConnectedServiceReleaseResponseSchema,
@@ -83,6 +84,7 @@ type DaemonPostAuthScope = 'daemon-control' | 'connected-service-broker-refresh'
 
 type DaemonPostOptions = DaemonControlRequestOptions & {
   authScope?: DaemonPostAuthScope;
+  onHttpStatus?: (status: number) => void;
 };
 
 const DEFAULT_DAEMON_HTTP_TIMEOUT_MS = 10_000;
@@ -305,6 +307,7 @@ async function daemonPost(path: string, body?: any, options: DaemonPostOptions =
       ...(signal ? { signal } : {}),
     });
     
+    options.onHttpStatus?.(response.status);
     const rawBody = await response.text();
     let parsedBody: unknown = null;
     if (rawBody.trim().length > 0) {
@@ -636,9 +639,8 @@ export function resolveExecutionRunConnectedServiceMaterializeTimeoutMs(
 /**
  * ER-CS run-materialization bridge (runner → daemon). Asks the daemon (sole CS owner) to
  * resolve+materialize+register connected services for an execution run and returns the env map to
- * merge into the run's isolation bundle. Uses the DEDICATED run-materialize capability token
- * (`happier:connected-service-run-materialize:v1` — narrower than the broker-refresh scope) and the
- * canonical bounded `daemonPost` transport with a materialization-sized timeout (see above).
+ * merge into the run's isolation bundle. A fresh materialization uses the dedicated run scope.
+ * Restoring a native conversation uses the daemon control authority that already owns session resume.
  * Fail-closed: any transport/handler error throws — a run with a CS selection must never silently
  * fall back to the runner's inherited account; the caller then fires the idempotent reclaim release.
  */
@@ -646,11 +648,23 @@ export async function materializeDaemonConnectedServicesForExecutionRun(
   body: Readonly<ExecutionRunConnectedServiceMaterializeRequestWire>,
   options: DaemonControlRequestOptions = {},
 ): Promise<ExecutionRunConnectedServiceMaterializeResponseWire> {
-  const result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, body, {
-    timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(),
-    ...options,
-    authScope: 'connected-service-run-materialize',
+  const requiresControlAuth = executionRunMaterializationRequiresControlAuth(body);
+  let httpStatus: number | undefined;
+  const requestOptions = { timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(), ...options };
+  let result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, body, {
+    ...requestOptions,
+    authScope: requiresControlAuth ? 'daemon-control' : 'connected-service-run-materialize',
+    onHttpStatus: (status) => { httpStatus = status; },
   });
+  if (requiresControlAuth && httpStatus === 401 && !options.signal?.aborted) {
+    // Older daemons accept only the run scope here. Only the original materialization may be retried.
+    const { vendorResumeId: _vendorResumeId, ...legacyBody } = body;
+    logger.warn('[CONTROL CLIENT] Daemon rejected run resume authorization; retrying materialization without conversation import');
+    result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, legacyBody, {
+      ...requestOptions,
+      authScope: 'connected-service-run-materialize',
+    });
+  }
   if (result?.error) {
     throw new Error(String(result.error));
   }

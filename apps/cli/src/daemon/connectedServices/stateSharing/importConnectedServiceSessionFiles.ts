@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+
+import { copyFileAtomically } from '@/utils/fs/copyFileAtomically';
 
 export type ConnectedServiceSessionFileImportDetail = Readonly<{
   sourcePath: string;
@@ -227,18 +229,6 @@ async function resolveWritableDestinationPath(destinationPath: string, sourceHas
     }
   }
   throw new Error(`Unable to resolve connected-service session import conflict for ${destinationPath}`);
-}
-
-async function copyFileAtomically(sourcePath: string, destinationPath: string): Promise<void> {
-  await mkdir(dirname(destinationPath), { recursive: true });
-  const tempPath = `${destinationPath}.happier-import-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  try {
-    await copyFile(sourcePath, tempPath);
-    await rename(tempPath, destinationPath);
-  } catch (error) {
-    await rm(tempPath, { force: true });
-    throw error;
-  }
 }
 
 async function hashFile(path: string): Promise<string> {

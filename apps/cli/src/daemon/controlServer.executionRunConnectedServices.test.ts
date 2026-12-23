@@ -120,7 +120,7 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
   });
 
   it('dispatches to the wired handlers with the run-scope token', async () => {
-    const resumePayload = { ...MATERIALIZE_PAYLOAD, retentionPolicy: 'resumable', vendorResumeId: 'native-session' };
+    const runPayload = { ...MATERIALIZE_PAYLOAD, retentionPolicy: 'resumable' };
     const handleExecutionRunConnectedServiceMaterialize = vi.fn(async () => ({
       env: { CODEX_HOME: '/run/root/codex/codex-home' },
       proof: MATERIALIZATION_PROOF,
@@ -135,7 +135,7 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
         method: 'POST',
         url: MATERIALIZE_PATH,
         headers: { 'x-happier-daemon-token': RUN_SCOPE_TOKEN },
-        payload: resumePayload,
+        payload: runPayload,
       });
       expect(materialize.statusCode).toBe(200);
       expect(materialize.json()).toMatchObject({
@@ -150,7 +150,6 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
         agentId: 'codex',
         pid: 4242,
         retentionPolicy: 'resumable',
-        vendorResumeId: 'native-session',
         materializationKey: 'execution_run:run_1',
       }));
 
@@ -163,6 +162,31 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
       expect(release.statusCode).toBe(200);
       expect(release.json()).toMatchObject({ ok: true, result: { released: true } });
       expect(handleExecutionRunConnectedServiceRelease).toHaveBeenCalledWith(expect.objectContaining(RELEASE_PAYLOAD));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('requires full daemon control authorization to restore a native conversation', async () => {
+    const resumePayload = { ...MATERIALIZE_PAYLOAD, retentionPolicy: 'resumable', vendorResumeId: 'native-session' };
+    const app = buildApp({
+      handleExecutionRunConnectedServiceMaterialize: async ({ vendorResumeId }: typeof resumePayload) => ({
+        env: { CODEX_HOME: vendorResumeId === resumePayload.vendorResumeId ? '/run/home' : '' },
+        proof: MATERIALIZATION_PROOF,
+      }),
+    });
+    try {
+      for (const token of [RUN_SCOPE_TOKEN, BROKER_SCOPE_TOKEN]) {
+        const rejected = await app.inject({
+          method: 'POST', url: MATERIALIZE_PATH, headers: { 'x-happier-daemon-token': token }, payload: resumePayload,
+        });
+        expect(rejected.statusCode).toBe(401);
+      }
+      const restored = await app.inject({
+        method: 'POST', url: MATERIALIZE_PATH, headers: { 'x-happier-daemon-token': CONTROL_TOKEN }, payload: resumePayload,
+      });
+      expect(restored.statusCode).toBe(200);
+      expect(restored.json()).toMatchObject({ ok: true, result: { env: { CODEX_HOME: '/run/home' } } });
     } finally {
       await app.close();
     }

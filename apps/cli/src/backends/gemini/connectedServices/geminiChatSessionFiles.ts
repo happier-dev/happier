@@ -1,8 +1,8 @@
-import { constants } from 'node:fs';
-import { copyFile, mkdir, open, readdir, readFile } from 'node:fs/promises';
+import { open, readdir, readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 
 import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
+import { copyFileAtomically } from '@/utils/fs/copyFileAtomically';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 /**
@@ -274,8 +274,7 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
     await upsertGeminiProjectMapping({ geminiDir: targetGeminiDir, cwd, slug });
   }
   const destinationDir = join(targetJournal.tmpDir, slug, 'chats');
-  await mkdir(destinationDir, { recursive: true });
   const destinationPath = join(destinationDir, basename(sourceFilePath));
-  await copyFile(sourceFilePath, destinationPath, constants.COPYFILE_EXCL);
+  await copyFileAtomically(sourceFilePath, destinationPath, { replaceExisting: false });
   return { imported: true, destinationPath };
 }

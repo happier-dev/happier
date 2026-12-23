@@ -13,6 +13,7 @@ import {
   resolveExecutionRunConnectedServiceMaterializeTimeoutMs,
 } from './controlClient';
 import { ExecutionRunConnectedServiceMaterializeResponseSchema } from './connectedServices/runsBridge/contract';
+import { deriveConnectedServiceRunMaterializeToken } from './connectedServices/broker/brokerRefreshCapabilityToken';
 
 const PROOF = {
   v: 1 as const,
@@ -75,6 +76,41 @@ describe('resolveExecutionRunConnectedServiceMaterializeTimeoutMs (A1)', () => {
     })).resolves.toMatchObject({ env: { CODEX_HOME: '/tmp/materialized-codex-home' } });
 
     expect(timeoutSpy).toHaveBeenCalledWith(600_000);
+  });
+});
+
+describe('daemon execution-run resume authorization', () => {
+  const request = {
+    runId: 'run-1',
+    agentId: 'codex',
+    pid: process.pid,
+    materializationKey: PROOF.materializationKey,
+    connectedServicesBindingsRaw: PROOF.connectedServicesBindings,
+    vendorResumeId: 'native-session',
+  };
+  const response = { env: { CODEX_HOME: '/tmp/materialized-codex-home' }, proof: PROOF };
+
+  it.each([true, false])('keeps the conversation selector on the full control request (current daemon: %s)', async (currentDaemon) => {
+    const received: Array<{ token: string | null; body: Record<string, unknown> }> = [];
+    const controlToken = 'test-control-token';
+    const runToken = deriveConnectedServiceRunMaterializeToken(controlToken);
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+    vi.stubGlobal('fetch', vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const token = new Headers(init?.headers).get('x-happier-daemon-token');
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      received.push({ token, body });
+      if (!currentDaemon && token === controlToken) {
+        return new Response(JSON.stringify({ success: false, error: 'Unauthorized' }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ result: response }));
+    }));
+
+    await expect(materializeDaemonConnectedServicesForExecutionRun(request)).resolves.toEqual(response);
+    const { vendorResumeId: _vendorResumeId, ...legacyRequest } = request;
+    expect(received).toEqual([
+      { token: controlToken, body: request },
+      ...(currentDaemon ? [] : [{ token: runToken, body: legacyRequest }]),
+    ]);
   });
 });
 

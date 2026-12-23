@@ -1454,9 +1454,17 @@ registry starts with the selected home’s mappings, and Gemini’s retained
 The connected-service materializer publishes refreshed Gemini credentials
 atomically in the existing session home, preserving its journal for the active
 process and later resumes. A resume into a different home imports only the
-requested conversation. Connected resume admission checks the selected
-project’s journal after any import. Conversation launches require a writable
-journal. Readiness probes use disposable state.
+requested conversation. The importer publishes the complete file atomically
+and preserves any journal Gemini already created at the destination. Connected
+resume admission checks the selected project’s journal after any import.
+Conversation launches require a writable journal. Readiness probes use
+disposable state.
+
+Restoring a native conversation for an execution run uses the same full daemon
+control authority as session resume. Fresh run materialization and release use
+the dedicated run capability. If an older daemon declines the resume request,
+the caller can use its original materialization flow without importing a
+conversation.
 
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does

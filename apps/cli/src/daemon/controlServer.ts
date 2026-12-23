@@ -38,6 +38,7 @@ import {
 } from '@/daemon/connectedServices/broker/brokerRefreshCapabilityToken';
 import {
   EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH,
+  executionRunMaterializationRequiresControlAuth,
   EXECUTION_RUN_CONNECTED_SERVICE_RELEASE_PATH,
   ExecutionRunConnectedServiceMaterializeRequestSchema,
   ExecutionRunConnectedServiceMaterializeResponseSchema,
@@ -1617,7 +1618,12 @@ export function createDaemonControlApp({
         }),
       },
     },
-    preHandler: requireRunMaterializeAuth,
+    preHandler: async (request, reply) => {
+      const authorize = executionRunMaterializationRequiresControlAuth(request.body)
+        ? requireAuth
+        : requireRunMaterializeAuth;
+      await authorize(request, reply);
+    },
   }, async (request, reply) => {
     if (!handleExecutionRunConnectedServiceMaterialize) {
       reply.code(501);
