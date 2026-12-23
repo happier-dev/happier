@@ -39,11 +39,11 @@ import { readSessionAgentAvailabilityFailure } from '@/components/sessions/prese
 import { t } from '@/text';
 
 /** With no Machine nobody can list the vendor's models, so the answer is an unpublished catalog: its default or a typed ID. */
-const UNLISTED_CLOUD_MODELS: PreflightModelList = Object.freeze({
+const UNLISTED_CLOUD_MODELS: PreflightModelList = {
     availableModels: [],
     supportsFreeform: true,
     failureCause: { phase: 'client_start', code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED, failureReason: 'unknown', retryable: false },
-});
+};
 
 export function useNewSessionPreflightModelsState(params: Readonly<{
     backendTarget: BackendTargetRefV2 | null | undefined;
