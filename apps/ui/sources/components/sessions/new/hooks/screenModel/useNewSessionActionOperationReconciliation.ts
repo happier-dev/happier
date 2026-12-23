@@ -9,6 +9,7 @@ import {
 } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { createNewSessionActionOperationOrigin } from '@/components/sessions/new/navigation/newSessionActionOperationOrigin';
 import {
+    confirmNewSessionFirstTurn,
     presentCreatedNewSession,
     projectSettledNewSessionFirstTurn,
 } from '@/components/sessions/new/navigation/presentCreatedNewSession';
@@ -68,7 +69,7 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     operation?: QualifiedActionOperation;
     disableDraftPersistence: () => void;
 }>): Promise<boolean> {
-    const { sessionId, destinationServerId, draftScope, requestId, initialInput, capturedFirstTurnText } = input;
+    const { sessionId, destinationServerId, draftScope, requestId, capturedFirstTurnText } = input;
     const draft = readNewSessionDraftFromRepository({ scope: draftScope, draftId: input.draftId });
     const sourceOriginAccount = draft?.authoringOrigin ? await captureLazyActionAccountContext(draftScope.serverId) : null;
     const isStillActive = () => input.isStillActive() && sourceOriginAccount?.accountLifetime.isCurrent() !== false;
@@ -91,6 +92,9 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
                 shouldContinue: isStillActive, updateSessionMetadataWithRetry: sync.patchSessionMetadataWithRetry,
             });
         }
+        if (!isStillActive()) return false;
+        const initialInput = input.initialInput && await confirmNewSessionFirstTurn({ sessionId, text: capturedFirstTurnText,
+            authorScope: { serverId: destinationServerId, accountId: destinationAccountId } }, input.initialInput);
         if (!isStillActive()) return false;
         const accepted = initialInput?.status === 'accepted' || initialInput?.status === 'alreadyAccepted';
         const firstTurnLocalId = initialInput && 'localId' in initialInput ? initialInput.localId : custody?.firstTurnLocalId;

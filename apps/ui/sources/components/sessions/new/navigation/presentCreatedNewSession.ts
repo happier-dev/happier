@@ -5,6 +5,7 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
+import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildOutgoingUserTextRecord,
@@ -91,6 +92,38 @@ export function getFirstTurnRefusalLabelKey(result: SessionSpawnNewInitialInputD
         ? getSessionInputFailureLabelKey({ code: result.code }) : null;
 }
 
+async function ensureCreatedSessionVisible(params: Readonly<{ sessionId: string; serverId: string }>): Promise<void> {
+    await requireSpawnedSessionVisibleForRoute({
+        sessionId: params.sessionId,
+        serverId: params.serverId,
+        getStoredSession: (sessionId) => storage.getState().sessions[sessionId] ?? null,
+        ensureSessionVisibleForMessageRoute: typeof sync.ensureSessionVisibleForMessageRoute === 'function'
+            ? sync.ensureSessionVisibleForMessageRoute
+            : null,
+    });
+}
+
+/**
+ * An unconfirmed first message may have arrived. One look at the text Home stores under its id, before a draft
+ * or a notice offers it again: equal text is delivered; no text, another text or a failed read stays unconfirmed.
+ */
+export async function confirmNewSessionFirstTurn(params: Readonly<{
+    sessionId: string;
+    authorScope: ServerAccountScope;
+    text: string | null | undefined;
+}>, result: SessionSpawnNewInitialInputDispositionV1): Promise<SessionSpawnNewInitialInputDispositionV1> {
+    if (result.status !== 'outcomeUnknown' || !params.text) return result;
+    try {
+        // Reading the stored text needs the Session's own key, which arrives with the Session.
+        await ensureCreatedSessionVisible({ sessionId: params.sessionId, serverId: params.authorScope.serverId });
+        const arrival = await readConflictingSessionMessageArrival({ scope: params.authorScope, sessionId: params.sessionId,
+            localId: result.localId, message: params.text, isCurrent: () => true });
+        return arrival === 'arrived' ? { status: 'alreadyAccepted', localId: result.localId } : result;
+    } catch {
+        return result;
+    }
+}
+
 export function projectSettledNewSessionFirstTurn(
     params: NewSessionFirstTurnProjection & Readonly<{ authorScope: ServerAccountScope }>,
     result: SessionSpawnNewInitialInputDispositionV1 | null,
@@ -155,14 +188,7 @@ export async function presentCreatedNewSession(params: Readonly<{
     operation?: QualifiedActionOperation;
 }>): Promise<PresentCreatedNewSessionResult> {
     const accountCurrentness = captureActiveServerAccountScopeCurrentness();
-    await requireSpawnedSessionVisibleForRoute({
-        sessionId: params.sessionId,
-        serverId: params.serverId,
-        getStoredSession: (sessionId) => storage.getState().sessions[sessionId] ?? null,
-        ensureSessionVisibleForMessageRoute: typeof sync.ensureSessionVisibleForMessageRoute === 'function'
-            ? sync.ensureSessionVisibleForMessageRoute
-            : null,
-    });
+    await ensureCreatedSessionVisible(params);
 
     if (!accountCurrentness.isCurrent() || (params.isStillActive && !params.isStillActive())) {
         return 'inactive';

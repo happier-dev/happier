@@ -122,6 +122,7 @@ import { createPresentedFirstTurnSettlement } from '@/components/sessions/new/mo
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
     clearLaunchingNewSessionFirstTurn,
+    confirmNewSessionFirstTurn,
     getFirstTurnRefusalLabelKey,
     presentCreatedNewSession,
     projectLaunchingNewSessionFirstTurn,
@@ -1679,7 +1680,9 @@ export function useCreateNewSession(params: Readonly<{
                         launchDialogs.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage(result));
                         return;
                     }
-                    const { sessionId, initialInput } = result.result;
+                    const { sessionId } = result.result;
+                    const initialInput = await confirmNewSessionFirstTurn({ sessionId, authorScope: executionAccountScope,
+                        text: input.initialInput?.text }, result.result.initialInput);
                     const admittedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
                     const firstTurnLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
@@ -2856,7 +2859,8 @@ export function useCreateNewSession(params: Readonly<{
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                         });
                     }
-                    initialInputResult = actionResult.result.initialInput;
+                    initialInputResult = await confirmNewSessionFirstTurn({ sessionId: createdSessionId, authorScope: executionAccountScope,
+                        text: spawnInput.initialInput?.text }, actionResult.result.initialInput);
                     initialInputLocalId = initialInputResult.status === 'accepted' || initialInputResult.status === 'alreadyAccepted'
                         ? initialInputResult.localId
                         : null;

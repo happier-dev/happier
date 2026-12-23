@@ -1,4 +1,5 @@
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -64,19 +65,25 @@ export async function readManualSessionSpawnOperationDetails(
     return response.operation;
 }
 
-/** Read the same local preparation result or join its admitted native operation. */
+/** The Machine accepted this start, but its outcome can't be read: it may have created the Session. */
+const UNREADABLE_START_OUTCOME = { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } as const satisfies SessionSpawnNewResultV1;
+
+/**
+ * Read the same local preparation result or join its admitted native operation. A read that breaks off says
+ * nothing about the accepted start: read once more, then report the outcome as unknown, never as a failed start.
+ */
 export async function awaitManualSessionSpawnOperation(
     scope: ServerAccountScope,
     userAttemptId: string,
     signal: AbortSignal,
     machineId: string,
-): Promise<ActionOperationSnapshotV1 | NonNullable<PersistedSpawnAttempt['terminalResult']> | null> {
+): Promise<ActionOperationSnapshotV1 | NonNullable<PersistedSpawnAttempt['terminalResult']> | typeof UNREADABLE_START_OUTCOME | null> {
     if (signal.aborted) return null;
     const custody = readSpawnAttemptCustodyState(scope);
     const matching = custody.status === 'valid' ? Object.values(custody.attempts).filter(attempt =>
         attempt.userAttemptId === userAttemptId.trim() && attempt.machineId === machineId) : [];
     if (matching.length === 1 && matching[0]?.terminalResult) return matching[0].terminalResult;
-    try {
+    const readOutcome = async () => {
         const { listActionOperations } = await import('@/sync/ops/actionOperations');
         const transport = { serverId: scope.serverId, accountId: scope.accountId, machineId, signal,
             timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv() };
@@ -95,9 +102,8 @@ export async function awaitManualSessionSpawnOperation(
         if (signal.aborted) return null;
         if (!operation) throw new Error('action_operation_result_unavailable');
         return await readManualSessionSpawnOperationDetails(scope, operation, () => !signal.aborted, { waitForTerminal: true, signal });
-    } catch (error) {
-        // Retiring this observation does not reject the daemon-owned operation.
-        if (signal.aborted) return null;
-        throw error;
-    }
+    };
+    // Retiring this observation does not reject the daemon-owned operation.
+    return await readOutcome().catch(() => signal.aborted ? null : readOutcome())
+        .catch(() => signal.aborted ? null : UNREADABLE_START_OUTCOME);
 }

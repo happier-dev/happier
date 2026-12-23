@@ -2942,6 +2942,49 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
+  it.each([{ brokenReads: 1 }, { brokenReads: 2 }])('never calls an accepted start failed when $brokenReads outcome read(s) break off', async ({ brokenReads }) => {
+    const context = await setupTaskHarness();
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { resolveSessionSpawnNewResultFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+    const userAttemptId = `broken-outcome-read-${brokenReads}`;
+    const result = { ...spawnSuccess('broken-read-session'), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' } };
+    const operation = { version: 1 as const, operationId: `broken-read-operation-${brokenReads}`, revision: 1,
+      actionId: 'session.spawn_new' as const, state: 'running' as const, scope: { accountId: context.scope.accountId, machineId: 'm1' },
+      requestId: userAttemptId, title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported' as const };
+    let outcomeReads = 0;
+    context.additionalBoundary.rpc = async (method) => {
+      if (method === ACTION_OPERATION_RPC_METHODS_V2.list) return { items: [operation], nextCursor: null };
+      if (method !== ACTION_OPERATION_RPC_METHODS_V2.get) return undefined;
+      outcomeReads += 1;
+      if (outcomeReads <= brokenReads) throw new TypeError('Failed to fetch');
+      return { kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3, result: projectSessionSpawnNewActionResultV1(result) } };
+    };
+    context.storageState.applySessions([createSessionFixture({ id: result.sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
+    context.sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
+      draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
+      allowedTargetServerIds: [context.scope.serverId], draftId: `broken-read-draft-${brokenReads}`, launchUserAttemptId: userAttemptId,
+      promptStore: createNewSessionPromptStore('One requester prompt'), router,
+    })));
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(outcomeReads).toBe(2);
+      expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
+      if (brokenReads === 1) {
+        expect(router.replace).toHaveBeenCalledWith(expect.stringContaining('/session/broken-read-session'), expect.anything());
+        expect(context.modalAlertSpy).not.toHaveBeenCalled();
+      } else {
+        expect(router.replace).not.toHaveBeenCalled();
+        const [, message] = context.modalAlertSpy.mock.calls[0] ?? [];
+        expect(message).toBe(resolveSessionSpawnNewResultFailureMessage({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }, userAttemptId));
+        expect(message).not.toContain('newSession.failedToStart');
+      }
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   it.each(['succeeded', 'retired'] as const)('retains requester acceptance without custodian-only operation pushes through %s and ignores a mis-wired neighbor', async terminalState => {
     const context = await setupTaskHarness();
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -3351,6 +3394,36 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(modalAlertSpy).toHaveBeenCalledWith(expectedTitle, expect.stringContaining(expectedLabel), undefined);
     expect(warnedBeforeNavigation).toBe(true);
     expect(firstPromptAtNavigation).toBe('Keep this first prompt');
+    await hook.unmount();
+  });
+
+  it('opens a Session without notice or kept draft when Home already stores its unconfirmed first message', async () => {
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope, additionalBoundary } = await setupTaskHarness();
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const sessionId = 'session-already-delivered';
+    const localId = 'input-already-delivered';
+    const prompt = 'Already delivered prompt';
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId });
+    additionalBoundary.http = async url => url.pathname === `/v2/sessions/${sessionId}/messages/by-local-id/${localId}`
+      ? Response.json({ message: { id: 'delivered', seq: 1, localId, createdAt: 1,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt } } } } })
+      : url.pathname === `/v2/sessions/${sessionId}` ? Response.json({ session }) : null;
+    harness.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: scope.serverId, encryptionMode: 'plain' })]);
+    sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({
+      ...spawnSuccess(sessionId), executionTarget: { serverId: scope.serverId, machineId: 'm1' },
+      initialInput: { status: 'outcomeUnknown', localId, code: 'machine_socket_ack_timeout' },
+    });
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      promptStore: createNewSessionPromptStore(prompt), router,
+      draftScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId], targetAccountScope: scope,
+    })));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId }))).toBeFalsy();
+    expect((storage.getState().sessionPending[sessionId]?.messages ?? []).filter(row => row.sendState === 'failed')).toEqual([]);
     await hook.unmount();
   });
 
