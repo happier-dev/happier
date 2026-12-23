@@ -247,7 +247,12 @@ describe.each([
     { scenario: 'refuses another Account', accountId: 'someone-else', sessionAccountId: 'person', marked: true, placed: false },
     { scenario: 'refuses when the Session names no person', accountId: 'person', sessionAccountId: undefined, marked: true, placed: false },
     { scenario: 'refuses a value the Session did not set', accountId: 'person', sessionAccountId: 'person', marked: false, placed: false },
-  ])('$scenario', async ({ accountId, sessionAccountId, marked, placed }) => {
+    { scenario: 'launches with the Saved Secret picked for the Run', accountId: 'person', sessionAccountId: 'person', marked: false, picked: key, placed: true },
+    { scenario: 'launches somebody else’s Run with the Saved Secret they picked', accountId: 'someone-else', sessionAccountId: 'person', marked: true, picked: key, placed: true },
+    { scenario: 'refuses another value when a different key was picked', accountId: 'person', sessionAccountId: 'person', marked: false, picked: 'OTHER_KEY', placed: false },
+    { scenario: 'refuses another Account’s Session value when a different key was picked', accountId: 'someone-else', sessionAccountId: 'person', marked: true, picked: 'OTHER_KEY', placed: false },
+  ])('$scenario', async ({ accountId, sessionAccountId, marked, picked, placed }: { accountId: string; sessionAccountId?: string;
+    marked: boolean; picked?: string; placed: boolean }) => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
     const lifetime = new AbortController();
     try {
@@ -258,7 +263,7 @@ describe.each([
         agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
         resolveRequesterIdentity: async () => ({ kind: 'isolated', separationRequired: accountId !== 'person',
           requester: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } }),
-        providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys, sessionAccountId,
+        providerEnvironmentKeys: adapter.support.authIsolation.ownedEnvKeys, sessionAccountId, pickedSecretNames: picked ? [picked] : undefined,
         machine: { readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
           prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); } } });
       const env = { [key]: 'selected' };

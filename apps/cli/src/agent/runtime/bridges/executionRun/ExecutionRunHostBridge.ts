@@ -56,6 +56,7 @@ import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAccepta
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { VoiceAgentError, VoiceAgentManager } from '../../../voice/agent/VoiceAgentManager';
@@ -471,7 +472,8 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   }>) => Promise<VoicePromptPreparation>;
   executionRunProfileCatalog?: ExecutionRunProfileContributionCatalog;
   resolveExecutionRunProfileCatalog?: (backendTarget?: ExecutionRunManagerStartParams['backendTarget'],
-    runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'], nativeRequester?: ExecutionRunManagerStartParams['nativeRequester']) =>
+    runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'], nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'],
+    pickedSecretNames?: readonly string[]) =>
     | Promise<ExecutionRunProfileCatalogResolution>
     | ExecutionRunProfileCatalogResolution;
   happyHomeDir?: string;
@@ -1445,7 +1447,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async resolveExecutionRunProfileCatalog(backendTarget?: ExecutionRunManagerStartParams['backendTarget'], runId?: string,
     reuseLiveRuntimeOnly = false, runnerAgentTarget?: ExecutionRunManagerStartParams['runnerAgentTarget'],
-    nativeRequester?: ExecutionRunManagerStartParams['nativeRequester']): Promise<Readonly<{
+    nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'],
+    secretReferenceOverlay?: SecretReferenceOverlayV1): Promise<Readonly<{
     profileCatalog: ExecutionRunProfileContributionCatalog;
     engineRegistry?: ResolvedCliEngineRegistry;
     release?: () => Promise<void>;
@@ -1465,9 +1468,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { profileCatalog: this.executionRunProfileCatalog };
     }
     const run = runId ? this.runs.get(runId) : undefined;
+    const pickedSecrets = secretReferenceOverlay ?? run?.launch?.secretReferenceOverlay;
     const resolved = await resolver(backendTarget, runnerAgentTarget
       ?? (run ? resolveExecutionRunResumeBackendOptions({ run }).runnerAgentTarget : undefined),
-      nativeRequester === undefined ? run?.nativeRequester : nativeRequester);
+      nativeRequester === undefined ? run?.nativeRequester : nativeRequester,
+      pickedSecrets ? listSecretReferenceOverlayV1BindingNames(pickedSecrets) : undefined);
     if (!isExecutionRunProfileCatalogResolution(resolved)) {
       throw executionRunContributionSnapshotUnavailable();
     }
@@ -3056,7 +3061,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (retained) await this.recoverRetainedRun(retained.runId);
     this.ensurePermissionResponseTargetHandlerRegistered();
     const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false,
-      params.runnerAgentTarget, params.nativeRequester).catch(async (error: unknown) => {
+      params.runnerAgentTarget, params.nativeRequester, params.secretReferenceOverlay).catch(async (error: unknown) => {
       await admittedAccount?.release().catch(() => {});
       throw markExecutionRunStartPreparationFailure(error, 'execution_run_contribution_snapshot_unavailable');
     });

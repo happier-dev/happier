@@ -74,7 +74,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
   NonNullable<ExecutionRunRpcHandlerContext['resolveExecutionRunProfileCatalog']> {
   const unavailable = () => { throw new PluginError({ code: 'execution_run_contribution_snapshot_unavailable',
     message: 'Execution Run executable snapshot is unavailable' }); };
-  return async (backendTarget, runnerAgentTarget, nativeRequester) => {
+  return async (backendTarget, runnerAgentTarget, nativeRequester, pickedSecretNames) => {
     const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
     if (!path) return unavailable();
     const current = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
@@ -103,7 +103,8 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
     const snapshot = await dispatch({ kind: 'execution_run.snapshot.acquire_v1',
       ...(backendTarget ? { backendTarget: readBackendTargetRefV2(backendTarget) } : {}),
       ...(runnerAgentTarget ? { runnerAgentTarget } : {}),
-      ...(nativeRequester !== undefined ? { nativeRequester } : {}) });
+      ...(nativeRequester !== undefined ? { nativeRequester } : {}),
+      ...(pickedSecretNames?.length ? { pickedSecretNames: [...pickedSecretNames] } : {}) });
     if (snapshot.kind !== 'execution_run.snapshot') return unavailable();
     let source: Awaited<ReturnType<typeof createRunnerAgentSessionRuntimeSource>> = null;
     let runnerSource: Awaited<ReturnType<typeof createRunnerAgentSessionRuntimeSource>> = null;

@@ -42,6 +42,8 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
     ingress: RpcHandlerContext;
     resolveRequesterIdentity(): Promise<HostRequesterExecutionIdentity>;
     providerEnvironmentKeys?: readonly string[];
+    /** Saved Secrets picked for this Run; its start read them for the person who started it. */
+    pickedSecretNames?: readonly string[];
     /** The person whose launch values this Run's Session holds. */
     sessionAccountId?: string | null;
     providerLaunch?: Readonly<{
@@ -71,6 +73,8 @@ export function createExecutionRunNativeOperationOwner(input: Readonly<{
                 const value = launch.env?.[key];
                 if (value === undefined || provider?.environment[key] !== undefined
                     || launch.hostPolicyEnvKeys?.includes(key)) continue;
+                // A picked Saved Secret replaces the Session's value of the same name.
+                if (!provider && input.pickedSecretNames?.includes(key)) continue;
                 if (!provider && launch.sessionEnvironmentKeys?.includes(key)) { usesSessionValue = true; continue; }
                 if (!provider || !declaredPaths.includes(value)) throw new PluginError({
                     code: 'credential_scope_denied', retryable: false,

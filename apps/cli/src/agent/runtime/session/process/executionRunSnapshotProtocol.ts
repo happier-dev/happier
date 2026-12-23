@@ -60,7 +60,9 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS = lazyActionSpecArray(() =
     runnerAgentTarget: z.optional(asHostProtocolZod(AgentExecutionTargetV1Schema)),
     // The authenticated host runner carries its admitted Agent identity, without
     // Account credentials or person break-glass. Null records withheld custody.
-    nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)) }),
+    nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
+    // Names, never values, of the Saved Secrets picked for this Run.
+    pickedSecretNames: z.optional(z.array(z.string().check(z.minLength(1)))) }),
   z.strictObject({ kind: z.literal('execution_run.snapshot.release_v1'), snapshotId: z.uuid() }),
   z.strictObject({ kind: z.literal('execution_run.native_offered_model.read_v1'),
     backendTarget: asHostProtocolZod(StrictBackendTargetRefV2Schema), modelId: z.string().check(z.minLength(1)),

@@ -40,6 +40,7 @@ type Held = Readonly<{ context: Context;
   projection: ReturnType<typeof RunnerExecutionRunSnapshotV1Schema.parse>;
   backendTarget?: ExecutionRunProviderLaunchRequest['backendTarget'];
   nativeRequester?: ExecutionRunNativeRequesterIdentity | null;
+  pickedSecretNames?: readonly string[];
   provider: { resources: ReturnType<typeof createProviderLaunchResourceScope>; retired: boolean;
     request?: ExecutionRunProviderLaunchRequest;
     preparation?: Promise<RunnerPreparedExecutionRunProviderLaunch & { voiceStreamingEndpoint?: BackgroundTaskStreamingEndpoint }> };
@@ -119,7 +120,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
           if (!await context.isCurrent()) return unavailable();
           held.set(projection.snapshotId, { context, snapshot, projection,
             ...(operation.backendTarget ? { backendTarget: operation.backendTarget } : {}),
-            nativeRequester: operation.nativeRequester,
+            nativeRequester: operation.nativeRequester, pickedSecretNames: operation.pickedSecretNames,
             provider: { resources: createProviderLaunchResourceScope(), retired: false } });
           return { ok: true as const, result: projection };
         } catch (error) {
