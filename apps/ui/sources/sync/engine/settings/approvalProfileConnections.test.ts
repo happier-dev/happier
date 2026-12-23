@@ -4,11 +4,12 @@ import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/app
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
-import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensUpdateHttpInputV1Schema,
-    accountApiTokenLabelBindingV1, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensReapplyProfileHttpInputV1Schema,
+    AccountApiTokensUpdateHttpInputV1Schema, accountApiTokenLabelBindingV1, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
+import { renderHook } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -34,9 +35,8 @@ const offline = () => { throw new TypeError('Failed to fetch'); };
  */
 async function createHome() {
     const rows = new Map<string, AccountApiTokenSummaryV1>();
-    /** Runs when a key update reaches the Home. Throwing loses the connection before the Home sees it. */
-    const listedCounts: number[] = [];
-    const listBoundary: { reportPausedKeys?: true } = {};
+    /** `beforeReapply` and `beforeUpdate` run when an update reaches the Home. Throwing loses the connection before the Home sees it. */
+    const updates: { reportPausedKeys?: true; olderHome?: true; beforeReapply?: () => void | Promise<void> } = {};
     const beforeUpdate = new Map<string, () => void | Promise<void>>();
     const readRefusal = ({ approvalProfile }: ApiTokenGrantV1) => {
         if (!approvalProfile || !('profileRevision' in approvalProfile)) return null;
@@ -57,16 +57,20 @@ async function createHome() {
             currentAccount: true,
             handleRequest: async (path, init) => {
                 const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
-                if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
-                    const tokens = [...rows.values()].filter(row => {
-                        if (body.updatingApprovalProfileId !== undefined) {
-                            return row.grant.approvalProfile?.profileId === body.updatingApprovalProfileId && row.grant.approvalProfileUpdating;
-                        }
-                        if (body.tokenIds !== undefined) return body.tokenIds.includes(row.tokenId);
-                        return body.tokenId === undefined || row.tokenId === body.tokenId;
-                    });
-                    listedCounts.push(tokens.length);
-                    return Response.json({ tokens });
+                const applied = (stored: ApiTokenGrantV1, update: AccountApiTokenApprovalProfileUpdateV1): ApiTokenGrantV1 => {
+                    const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _old, ...base } = stored;
+                    return { ...base, approvalProfile: update.binding, actions: update.actions, ...(update.actionPolicy ? { actionPolicy: update.actionPolicy } : {}) };
+                };
+                if (path === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1) {
+                    if (updates.olderHome) return new Response(null, { status: 404 });
+                    const { profileUpdate } = AccountApiTokensReapplyProfileHttpInputV1Schema.parse(body);
+                    await updates.beforeReapply?.();
+                    const error = readRefusal(applied(API_TOKEN_FULL_GRANT_V1, profileUpdate));
+                    if (error) return Response.json({ error }, { status: 403 });
+                    const stopped = [...rows.values()].filter(row => row.grant.approvalProfileUpdating
+                        && row.grant.approvalProfile?.profileId === profileUpdate.binding.profileId);
+                    for (const row of stopped) rows.set(row.tokenId, { ...row, grant: applied(row.grant, profileUpdate) });
+                    return Response.json({ updatedCount: stopped.length });
                 }
                 if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1) {
                     const update = AccountApiTokensUpdateHttpInputV1Schema.parse(body);
@@ -77,9 +81,7 @@ async function createHome() {
                     if (profileUpdate?.kind === 'retry' && stored.grant.approvalProfile?.profileId !== profileUpdate.binding.profileId) {
                         return Response.json({ error: 'approval_profile_changed' }, { status: 403 });
                     }
-                    const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _old, ...base } = stored.grant;
-                    const grant = profileUpdate ? { ...base, approvalProfile: profileUpdate.binding, actions: profileUpdate.actions,
-                        ...(profileUpdate.actionPolicy ? { actionPolicy: profileUpdate.actionPolicy } : {}) } : update.grant!;
+                    const grant = profileUpdate ? applied(stored.grant, profileUpdate) : update.grant!;
                     const error = readRefusal(grant);
                     if (error) return Response.json({ error }, { status: 403 });
                     const row = { ...stored, grant };
@@ -94,9 +96,9 @@ async function createHome() {
                 if (!answer) return null;
                 const accepted = answer.ok && (await answer.clone().json()).success === true;
                 if (accepted && init?.method === 'DELETE') stopKeys(profileId, { approvalProfileUnavailable: 'deleted' });
-                else if (accepted && (listBoundary.reportPausedKeys || url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1) !== 'true')) {
+                else if (accepted && (updates.reportPausedKeys || url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1) !== 'true')) {
                     stopKeys(profileId, { approvalProfileUpdating: true });
-                    if (listBoundary.reportPausedKeys) {
+                    if (updates.reportPausedKeys) {
                         const reply = await answer.json();
                         return Response.json({ ...reply, approvalProfileConnectionsNeedUpdate:
                             [...rows.values()].some(row => row.grant.approvalProfile?.profileId === profileId && row.grant.approvalProfileUpdating) });
@@ -120,26 +122,17 @@ async function createHome() {
     };
     /** Key requests in order, from a point in the journey on. */
     const keyRequests = (from = 0) => fixture.requests.slice(from).map(request => request.path).filter(path => path.startsWith('/v1/auth/api-tokens'));
-    return { rows, beforeUpdate, listedCounts, listBoundary, scope, issue, change, keyRequests, boundary: fixture.boundary, requests: fixture.requests,
+    return { rows, beforeUpdate, updates, scope, issue, change, keyRequests, boundary: fixture.boundary, requests: fixture.requests,
         async state(tokenId: string, profileId: string) {
-            const { readApiTokenProfileState, readApprovalProfileApplyProgress } = await connections();
-            return readApiTokenProfileState(rows.get(tokenId)!, readApprovalProfileApplyProgress(scope, profileId));
+            const { readApiTokenProfileState } = await connections();
+            return readApiTokenProfileState(rows.get(tokenId)!, await this.progress(profileId));
+        },
+        async progress(profileId: string) {
+            const { useApprovalProfileApplyProgress } = await connections();
+            const hook = await renderHook(() => useApprovalProfileApplyProgress(scope, profileId));
+            try { return hook.getCurrent(); } finally { await hook.unmount(); }
         },
         async dispose() { account.dispose(); await fixture.dispose(); } };
-}
-
-/** Holds a key's update at the Home until told how it ends. */
-function hold(home: Awaited<ReturnType<typeof createHome>>, tokenId: string) {
-    let end!: (outcome: 'continue' | 'lose') => void;
-    let signalReached!: () => void;
-    const reached = new Promise<void>(resolve => { signalReached = resolve; });
-    const ended = new Promise<'continue' | 'lose'>(resolve => { end = resolve; });
-    home.beforeUpdate.set(tokenId, async () => {
-        home.beforeUpdate.delete(tokenId);
-        signalReached();
-        if (await ended === 'lose') offline();
-    });
-    return { reached, end };
 }
 
 it('reapplies stopped keys when Home reports a rules change despite the rename hint', async () => {
@@ -147,23 +140,22 @@ it('reapplies stopped keys when Home reports a rules change despite the rename h
     try {
         const profile = await home.change({ kind: 'create', profile: opened });
         home.issue(tokenIds.first, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile));
-        home.listBoundary.reportPausedKeys = true;
+        home.updates.reportPausedKeys = true;
         const start = home.requests.length;
         await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: { ...opened, name: 'Renamed' } });
         expect(home.requests.slice(start).some(request => request.path.includes(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 + '=true'))).toBe(true);
-        expect(home.keyRequests(start)).toEqual([ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1]);
+        expect(home.keyRequests(start)).toEqual([ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1]);
         expect(await home.state(tokenIds.first, profile.id)).toEqual({ status: 'applied', profileId: profile.id });
     } finally { await home.dispose(); }
 });
 
-it('updates every paused key on its own, reports the one left behind, and retries only that one', async () => {
+it('gives every paused key the saved rules in one request, or none, and Retry reaches exactly those left behind', async () => {
     const home = await createHome();
     try {
         const profile = await home.change({ kind: 'create', profile: opened });
         const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
         home.issue(tokenIds.first, bound);
         home.issue(tokenIds.second, { ...bound, targets: { sessions: [], machines: ['machine-1'] } });
-        home.issue(tokenIds.third, bound);
         home.issue(tokenIds.unrelated, API_TOKEN_FULL_GRANT_V1);
 
         const beforeRename = home.requests.length;
@@ -172,64 +164,34 @@ it('updates every paused key on its own, reports the one left behind, and retrie
         expect(home.rows.get(tokenIds.first)!.grant).toEqual(bound);
 
         const beforeSave = home.requests.length;
-        home.beforeUpdate.set(tokenIds.second, offline);
+        home.updates.beforeReapply = offline;
         const saved = await home.change({ kind: 'update', id: profile.id, expectedRevision: renamed.revision, profile: { ...narrowed, name: 'Renamed' } });
-        const { applyApprovalProfileToApiToken, listApprovalProfileConnections, readApprovalProfileApplyProgress } = await connections();
-        expect(listApprovalProfileConnections([...home.rows.values()], profile.id).map(row => row.tokenId))
-            .toEqual([tokenIds.first, tokenIds.second, tokenIds.third]);
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({ profileId: profile.id, running: false, connectionsUnread: false,
-            connections: { [tokenIds.first]: 'updated', [tokenIds.second]: 'offline', [tokenIds.third]: 'updated' } });
-        expect(await home.state(tokenIds.first, profile.id)).toEqual({ status: 'applied', profileId: profile.id });
-        expect(await home.state(tokenIds.second, profile.id)).toEqual({ status: 'out_of_date', profileId: profile.id });
+        const { listApprovalProfileConnections, retryApprovalProfileConnections } = await connections();
+        expect(listApprovalProfileConnections([...home.rows.values()], profile.id).map(row => row.tokenId)).toEqual([tokenIds.first, tokenIds.second]);
+        expect(home.keyRequests(beforeSave)).toEqual([ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1]);
+        expect(await home.progress(profile.id)).toEqual({ running: false, updatedCount: 0, failure: 'offline' });
+        for (const tokenId of [tokenIds.first, tokenIds.second]) {
+            expect(await home.state(tokenId, profile.id)).toEqual({ status: 'out_of_date', profileId: profile.id });
+        }
         expect(await home.state(tokenIds.unrelated, profile.id)).toEqual({ status: 'none' });
-        // One list, then one update for each paused key. The unrelated key costs nothing.
-        expect(home.keyRequests(beforeSave)).toEqual([ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ...Array(3).fill(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1)]);
-        expect(home.listedCounts).toEqual([3]);
 
-        home.beforeUpdate.clear();
+        // The person moves the first key to another profile meanwhile, so Retry leaves it alone.
+        const moved = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: READ_ONLY_APPROVAL_PROFILE_ID } };
+        home.issue(tokenIds.first, moved);
+        delete home.updates.beforeReapply;
         const beforeRetry = home.requests.length;
-        expect(await applyApprovalProfileToApiToken({ scope: home.scope, tokenId: tokenIds.second, profileId: profile.id })).toMatchObject({ ok: true });
-        expect(home.keyRequests(beforeRetry)).toEqual([ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1]);
+        await retryApprovalProfileConnections(home.scope, profile.id);
+        expect(home.keyRequests(beforeRetry)).toEqual([ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1]);
+        expect(home.requests.slice(beforeRetry).filter(request => request.path.startsWith('/v1/artifacts/read'))).toHaveLength(1);
+        expect(home.rows.get(tokenIds.first)!.grant).toEqual(moved);
         expect(home.rows.get(tokenIds.second)!.grant).toEqual({ ...materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, saved),
             targets: { sessions: [], machines: ['machine-1'] } });
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)?.connections)
-            .toEqual({ [tokenIds.first]: 'updated', [tokenIds.second]: 'updated', [tokenIds.third]: 'updated' });
-    } finally { await home.dispose(); }
-});
-
-it('retries every key left behind with one profile read and one update each', async () => {
-    const home = await createHome();
-    try {
-        const profile = await home.change({ kind: 'create', profile: opened });
-        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
-        for (const tokenId of [tokenIds.first, tokenIds.second, tokenIds.third]) {
-            home.issue(tokenId, bound);
-            home.beforeUpdate.set(tokenId, offline);
-        }
-        home.issue(tokenIds.unrelated, API_TOKEN_FULL_GRANT_V1);
-        const saved = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
-        home.beforeUpdate.clear();
-        // The third key is revoked meanwhile; the person retries what the page still shows.
-        home.rows.delete(tokenIds.third);
-
-        const { applyApprovalProfileToApiTokens, readApprovalProfileApplyProgress } = await connections();
-        const before = home.requests.length;
-        expect(await applyApprovalProfileToApiTokens({ scope: home.scope, profileId: profile.id,
-            tokenIds: [tokenIds.first, tokenIds.second, tokenIds.third], retry: true })).toMatchObject({
-            [tokenIds.first]: { ok: true }, [tokenIds.second]: { ok: true }, [tokenIds.third]: { ok: false, reason: 'connection_gone' } });
-        expect(home.keyRequests(before)).toEqual(Array(3).fill(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1));
-        expect(home.listedCounts).toEqual([3]);
-        expect(home.requests.slice(before).filter(request => request.path.startsWith('/v1/artifacts/read'))).toHaveLength(1);
-        for (const tokenId of [tokenIds.first, tokenIds.second]) {
-            expect(home.rows.get(tokenId)!.grant).toEqual(materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, saved));
-        }
         expect(home.rows.get(tokenIds.unrelated)!.grant).toEqual(API_TOKEN_FULL_GRANT_V1);
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({ running: false,
-            connections: { [tokenIds.first]: 'updated', [tokenIds.second]: 'updated', [tokenIds.third]: 'connection_gone' } });
+        expect(await home.progress(profile.id)).toEqual({ running: false, updatedCount: 1, failure: null });
     } finally { await home.dispose(); }
 });
 
-it('leaves a key that now uses another profile alone on Retry, and still lets the person choose for it', async () => {
+it('leaves a key that now uses another profile alone on its own Retry, and still lets the person choose for it', async () => {
     const home = await createHome();
     try {
         const first = await home.change({ kind: 'create', profile: opened });
@@ -238,11 +200,9 @@ it('leaves a key that now uses another profile alone on Retry, and still lets th
         const moved = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, second);
         home.issue(tokenIds.first, moved);
 
-        const { applyApprovalProfileToApiTokens, applyApprovalProfileToApiToken } = await connections();
-        const before = home.requests.length;
-        expect(await applyApprovalProfileToApiTokens({ scope: home.scope, profileId: first.id, tokenIds: [tokenIds.first], retry: true }))
-            .toEqual({ [tokenIds.first]: { ok: false, reason: 'profile_changed' } });
-        expect(home.keyRequests(before)).toEqual([ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1]);
+        const { applyApprovalProfileToApiToken } = await connections();
+        expect(await applyApprovalProfileToApiToken({ scope: home.scope, profileId: first.id, tokenId: tokenIds.first, retry: true }))
+            .toEqual({ ok: false, reason: 'profile_changed' });
         expect(home.rows.get(tokenIds.first)!.grant).toEqual(moved);
 
         expect(await applyApprovalProfileToApiToken({ scope: home.scope, tokenId: tokenIds.first, profileId: first.id })).toMatchObject({ ok: true });
@@ -250,95 +210,42 @@ it('leaves a key that now uses another profile alone on Retry, and still lets th
     } finally { await home.dispose(); }
 });
 
-it('reports profile changed for a key whose update arrives after another save of the profile', async () => {
+it('reports only the newest update when a second save overtakes the first one', async () => {
     const home = await createHome();
     try {
         const profile = await home.change({ kind: 'create', profile: opened });
-        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
-        home.issue(tokenIds.first, bound);
-        home.issue(tokenIds.second, bound);
-        home.beforeUpdate.set(tokenIds.first, offline);
-        home.beforeUpdate.set(tokenIds.second, offline);
-        const saved = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
-        home.beforeUpdate.clear();
-        // Another device saves the profile after this Retry read it and updated the first key.
-        home.beforeUpdate.set(tokenIds.second, async () => {
-            home.beforeUpdate.delete(tokenIds.second);
-            await vi.waitFor(() => {
-                expect(home.rows.get(tokenIds.first)?.grant.approvalProfileUpdating).toBeUndefined();
-            });
-            const stored = home.boundary.read(profile.id)!;
-            home.boundary.replaceStoredRow({ ...stored, bodyVersion: stored.bodyVersion! + 1 });
-        });
-
-        const { applyApprovalProfileToApiTokens } = await connections();
-        expect(await applyApprovalProfileToApiTokens({ scope: home.scope, profileId: profile.id,
-            tokenIds: [tokenIds.first, tokenIds.second], retry: true })).toMatchObject({
-            [tokenIds.first]: { ok: true }, [tokenIds.second]: { ok: false, reason: 'profile_changed' } });
-        expect(home.rows.get(tokenIds.first)!.grant).toEqual(materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, saved));
-        expect(await home.state(tokenIds.second, profile.id)).toMatchObject({ status: 'out_of_date' });
-    } finally { await home.dispose(); }
-});
-
-it('keeps each overlapping Retry on its own key, so one that fails can be retried again', async () => {
-    const home = await createHome();
-    try {
-        const profile = await home.change({ kind: 'create', profile: opened });
-        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
-        home.issue(tokenIds.first, bound);
-        home.issue(tokenIds.second, bound);
-        home.beforeUpdate.set(tokenIds.first, offline);
-        home.beforeUpdate.set(tokenIds.second, offline);
-        await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
-
-        const { applyApprovalProfileToApiToken, readApprovalProfileApplyProgress } = await connections();
-        const progress = () => readApprovalProfileApplyProgress(home.scope, profile.id);
-        const retry = (tokenId: string) => applyApprovalProfileToApiToken({ scope: home.scope, tokenId, profileId: profile.id });
-        const [first, second] = [hold(home, tokenIds.first), hold(home, tokenIds.second)];
-        const firstRetry = retry(tokenIds.first);
-        await first.reached;
-        const secondRetry = retry(tokenIds.second);
-        await second.reached;
+        home.issue(tokenIds.first, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile));
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let arrive!: () => void;
+        const arrived = new Promise<void>(resolve => { arrive = resolve; });
+        home.updates.beforeReapply = async () => { arrive(); await held; };
+        const slow = home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
+        await arrived;
         expect(await home.state(tokenIds.first, profile.id)).toMatchObject({ status: 'updating' });
 
-        first.end('lose');
-        expect(await firstRetry).toEqual({ ok: false, reason: 'offline', outcomeUnknown: true });
-        expect(await home.state(tokenIds.first, profile.id)).toMatchObject({ status: 'out_of_date' });
-        expect(await home.state(tokenIds.second, profile.id)).toMatchObject({ status: 'updating' });
-        expect(progress()).toMatchObject({ running: true, connections: { [tokenIds.first]: 'offline', [tokenIds.second]: 'updating' } });
-
-        second.end('continue');
-        expect(await secondRetry).toMatchObject({ ok: true });
-        expect(progress()).toMatchObject({ running: false, connections: { [tokenIds.first]: 'offline', [tokenIds.second]: 'updated' } });
+        delete home.updates.beforeReapply;
+        const stored = home.boundary.read(profile.id)!;
+        const latest = await home.change({ kind: 'update', id: profile.id,
+            expectedRevision: { headerVersion: stored.headerVersion!, bodyVersion: stored.bodyVersion! }, profile: { ...opened, actions: { 'session.list': { enabled: true } } } });
+        release();
+        await slow;
+        expect(await home.progress(profile.id)).toEqual({ running: false, updatedCount: 1, failure: null });
+        expect(home.rows.get(tokenIds.first)!.grant).toEqual(materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, latest));
     } finally { await home.dispose(); }
 });
 
-it('keeps reporting a save whose keys are still updating when the person retries another key', async () => {
+it('claims nothing on an older Home, where the key stays out of date until its own Retry', async () => {
     const home = await createHome();
     try {
         const profile = await home.change({ kind: 'create', profile: opened });
-        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
-        home.issue(tokenIds.first, bound);
-        home.issue(tokenIds.second, bound);
-        home.beforeUpdate.set(tokenIds.first, offline);
-        const second = hold(home, tokenIds.second);
-        const saving = home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
-        await second.reached;
-
-        const { applyApprovalProfileToApiToken, readApprovalProfileApplyProgress } = await connections();
-        await vi.waitFor(async () => {
-            expect(await home.state(tokenIds.first, profile.id)).toMatchObject({ status: 'out_of_date' });
-        });
-        home.beforeUpdate.delete(tokenIds.first);
-        expect(await applyApprovalProfileToApiToken({ scope: home.scope, tokenId: tokenIds.first, profileId: profile.id })).toMatchObject({ ok: true });
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({ running: true,
-            connections: { [tokenIds.first]: 'updated', [tokenIds.second]: 'updating' } });
-
-        second.end('lose');
-        await saving;
-        expect(await home.state(tokenIds.second, profile.id)).toMatchObject({ status: 'out_of_date' });
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({ running: false,
-            connections: { [tokenIds.first]: 'updated', [tokenIds.second]: 'offline' } });
+        home.issue(tokenIds.first, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile));
+        home.updates.olderHome = true;
+        await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
+        expect(await home.progress(profile.id)).toEqual({ running: false, updatedCount: 0, failure: null });
+        expect(await home.state(tokenIds.first, profile.id)).toMatchObject({ status: 'out_of_date' });
+        const { applyApprovalProfileToApiToken } = await connections();
+        expect(await applyApprovalProfileToApiToken({ scope: home.scope, tokenId: tokenIds.first, profileId: profile.id, retry: true })).toMatchObject({ ok: true });
     } finally { await home.dispose(); }
 });
 
@@ -377,7 +284,7 @@ it('says why a key could not take a profile, and lets the person choose another 
 it('does not request the key collection when the rules save reports no connections to update', async () => {
     const home = await createHome();
     try {
-        home.listBoundary.reportPausedKeys = true;
+        home.updates.reportPausedKeys = true;
         const profile = await home.change({ kind: 'create', profile: opened });
         home.issue(tokenIds.unrelated, API_TOKEN_FULL_GRANT_V1);
 
@@ -385,83 +292,5 @@ it('does not request the key collection when the rules save reports no connectio
         const updated = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
         expect(updated.profile.actions).toEqual(narrowed.actions);
         expect(home.keyRequests(before)).toEqual([]);
-    } finally { await home.dispose(); }
-});
-
-it('runs connection updates with bounded concurrency 4 across both save and batch apply while isolating single-token failures', async () => {
-    const sixTokenIds = [
-        '00000000-0000-4000-8000-000000000011',
-        '00000000-0000-4000-8000-000000000012',
-        '00000000-0000-4000-8000-000000000013',
-        '00000000-0000-4000-8000-000000000014',
-        '00000000-0000-4000-8000-000000000015',
-        '00000000-0000-4000-8000-000000000016',
-    ] as const;
-    const failingTokenId = sixTokenIds[2];
-    const succeedingTokenIds = sixTokenIds.filter(tokenId => tokenId !== failingTokenId);
-    const home = await createHome();
-    try {
-        const profile = await home.change({ kind: 'create', profile: opened });
-        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
-        for (const tokenId of sixTokenIds) home.issue(tokenId, bound);
-
-        const installBoundedDelayHooks = () => {
-            let inFlight = 0;
-            let peakInFlight = 0;
-            home.beforeUpdate.clear();
-            for (const tokenId of sixTokenIds) {
-                home.beforeUpdate.set(tokenId, async () => {
-                    inFlight += 1;
-                    peakInFlight = Math.max(peakInFlight, inFlight);
-                    try {
-                        await new Promise<void>(resolve => setTimeout(resolve, 20));
-                        if (tokenId === failingTokenId) offline();
-                    } finally {
-                        inFlight -= 1;
-                    }
-                });
-            }
-            return () => peakInFlight;
-        };
-
-        const { applyApprovalProfileToApiTokens, readApprovalProfileApplyProgress } = await connections();
-
-        // 1. applySavedApprovalProfileToConnections via profile rules update
-        const readSavePeak = installBoundedDelayHooks();
-        const saved = await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: narrowed });
-        expect(readSavePeak()).toBe(4);
-        const expectedConnections = Object.fromEntries(
-            sixTokenIds.map(tokenId => [tokenId, tokenId === failingTokenId ? 'offline' : 'updated']),
-        );
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({
-            profileId: profile.id,
-            running: false,
-            connectionsUnread: false,
-            connections: expectedConnections,
-        });
-        for (const tokenId of succeedingTokenIds) {
-            expect(await home.state(tokenId, profile.id)).toEqual({ status: 'applied', profileId: profile.id });
-        }
-        expect(await home.state(failingTokenId, profile.id)).toEqual({ status: 'out_of_date', profileId: profile.id });
-
-        // 2. applyApprovalProfileToApiTokens across all 6 tokens
-        const readBatchPeak = installBoundedDelayHooks();
-        const results = await applyApprovalProfileToApiTokens({
-            scope: home.scope,
-            profileId: saved.id,
-            tokenIds: [...sixTokenIds],
-            retry: true,
-        });
-        expect(readBatchPeak()).toBe(4);
-        expect(Object.keys(results).sort()).toEqual([...sixTokenIds].sort());
-        for (const tokenId of succeedingTokenIds) {
-            expect(results[tokenId]).toMatchObject({ ok: true });
-        }
-        expect(results[failingTokenId]).toEqual({ ok: false, reason: 'offline', outcomeUnknown: true });
-        expect(readApprovalProfileApplyProgress(home.scope, profile.id)).toMatchObject({
-            profileId: profile.id,
-            running: false,
-            connections: expectedConnections,
-        });
     } finally { await home.dispose(); }
 });

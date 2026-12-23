@@ -104,10 +104,10 @@ function bearer(token: string): Readonly<{ authorization: string }> {
     return { authorization: `Bearer ${token}` };
 }
 
-async function createFullMachineTerminal(accountId: string): Promise<string> {
+async function createMachineTerminal(accountId: string, accessClass: "full" | "restricted"): Promise<string> {
     const signIn = await db.accountSignIn.create({ data: { accountId, kind: "terminal" } });
     await db.machine.create({ data: {
-        id: randomUUID(), accountId, signInId: signIn.id, accessClass: "full", metadata: "{}",
+        id: randomUUID(), accountId, signInId: signIn.id, accessClass, metadata: "{}",
     } });
     return auth.createToken(accountId, undefined, {
         kind: "terminal", authority: "account_automation", signIn: { existing: signIn.id },
@@ -173,7 +173,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         const app = createTestApp();
         try {
             const unbound = await issueTerminal();
-            const full = await createFullMachineTerminal(account.id);
+            const full = await createMachineTerminal(account.id, "full");
             const restricted = await issueTerminal("restricted");
             const tokenId = randomUUID();
             // Deliberately fail label admission after custody has been checked under the mint fence.
@@ -517,6 +517,22 @@ describe("authRoutes (API-token management) (integration)", () => {
             const { apiToken } = AccountApiTokensUpdateActionOutputV1Schema.parse(bind.json());
             expect(apiToken.grant).toMatchObject({ targets: target, approvalProfile: { profileId }, actions: null });
             expect((await update("retry")).statusCode).toBe(200);
+            // A CLI sign-in is normally bound to its Machine; its custody decides, as it does for a new token.
+            const full = await createMachineTerminal(account.id, "full");
+            const restricted = await createMachineTerminal(account.id, "restricted");
+            for (const kind of ["bind", "retry"] as const) {
+                const fromFull = await update(kind, bearer(full));
+                expect(fromFull.statusCode, fromFull.body).toBe(200);
+                const fromRestricted = await update(kind, bearer(restricted));
+                expect(fromRestricted.statusCode, fromRestricted.body).toBe(403);
+                expect(fromRestricted.json()).toEqual({ error: "present_user_required" });
+                const fromAutomation = await update(kind, { ...bearer(full), [AUTHORITY_CEILING_HEADER_V1]: "account_automation" });
+                expect(fromAutomation.statusCode, fromAutomation.body).toBe(403);
+            }
+            // The rest of a token's settings stay with the app.
+            const rename = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers: bearer(full),
+                payload: { tokenId, label: await preparePlainAccountApiTokenLabel(account.id, "Renamed") } });
+            expect(rename.statusCode, rename.body).toBe(403);
 
             const other = await db.account.create({ data: { encryptionMode: "plain" } });
             const otherSigned = await auth.createToken(other.id, undefined, { kind: "account", authority: "present_user",
@@ -1143,7 +1159,7 @@ describe("authRoutes (API-token management) (integration)", () => {
                 .toEqual({ error: "credential_scope_denied" });
             expect((await mint({ ...access, accountXWingPublicKey: encodeBase64(new Uint8Array(recipient.publicKey.length), "base64url") })).json())
                 .toEqual({ error: "api_token_encryption_not_ready" });
-            const terminal = await createFullMachineTerminal(accountId);
+            const terminal = await createMachineTerminal(accountId, "full");
             const refusedScope = await mint(access, {
                 ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ["scoped-session"], machines: [] },
             }, terminal);
@@ -1225,7 +1241,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         await app.ready();
 
         try {
-            const terminalToken = await createFullMachineTerminal(account.id);
+            const terminalToken = await createMachineTerminal(account.id, "full");
             const requestedTokenId = randomUUID();
             const payload = {
                 tokenId: requestedTokenId, label: await preparePlainAccountApiTokenLabel(account.id, "CI deploy"),

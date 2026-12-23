@@ -7,8 +7,9 @@ import type { AccountApiTokenApprovalProfileActionInputV1, AccountApiTokenApprov
 import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import { listCurrentAccountApiTokens, updateCurrentAccountApiToken } from '@/sync/api/account/apiTokens';
-import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { reapplyCurrentAccountApiTokensProfile, updateCurrentAccountApiToken } from '@/sync/api/account/apiTokens';
+import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -28,15 +29,12 @@ export type ApprovalProfileApplyResult =
     | Readonly<{ ok: true; apiToken: AccountApiTokenSummaryV1 }>
     | Readonly<{ ok: false; reason: ApprovalProfileApplyFailure; outcomeUnknown?: true }>;
 
-/** The last save of one profile, per key. It lives in memory: after a reload each key's stored grant says where it stands. */
+/** The last update of one profile's keys. It lives in memory: after a reload each key's stored grant says where it stands. */
 export type ApprovalProfileApplyProgress = Readonly<{
-    profileId: string;
     running: boolean;
-    /** The profile was saved, but the keys it stopped could not be listed, so none was updated. */
-    connectionsUnread: boolean;
-    connections: Readonly<Record<string, 'updating' | 'updated' | ApprovalProfileApplyFailure>>;
-    tokens: Readonly<Record<string, AccountApiTokenSummaryV1>>;
-    uncertain: readonly string[];
+    /** Keys the finished update reached. The Home updates all of them or, with a `failure`, none. */
+    updatedCount: number;
+    failure: ApprovalProfileApplyFailure | null;
 }>;
 
 export type ApiTokenProfileState =
@@ -44,26 +42,14 @@ export type ApiTokenProfileState =
     | Readonly<{ status: 'applied' | 'updating' | 'out_of_date'; profileId: string }>
     | Readonly<{ status: 'unavailable'; profileId: string; reason: 'deleted' | 'shared' }>;
 
-export type ApprovalProfileConnectionOutcome = ApprovalProfileApplyProgress['connections'][string];
-
-/** The Home's stored grant decides; progress only tells a key this app is updating now from one that was left behind. */
-export function readApiTokenProfileStateFromOutcome(
-    token: Pick<ConnectionRow, 'tokenId' | 'grant'>,
-    outcome: ApprovalProfileConnectionOutcome | undefined,
-): ApiTokenProfileState {
+/** The Home's stored grant decides; progress only tells a key being updated now from one that was left behind. */
+export function readApiTokenProfileState(token: Pick<ConnectionRow, 'grant'>, progress?: ApprovalProfileApplyProgress | null): ApiTokenProfileState {
     const { approvalProfile, approvalProfileUpdating, approvalProfileUnavailable } = token.grant;
     if (!approvalProfile) return { status: 'none' };
     const { profileId } = approvalProfile;
-    const stopped = approvalProfileUpdating || approvalProfileUnavailable;
-    if (stopped && outcome === 'updating') return { status: 'updating', profileId };
     if (approvalProfileUnavailable) return { status: 'unavailable', profileId, reason: approvalProfileUnavailable };
-    return { status: approvalProfileUpdating ? 'out_of_date' : 'applied', profileId };
-}
-
-/** The Home's stored grant decides; progress only tells a key this app is updating now from one that was left behind. */
-export function readApiTokenProfileState(token: Pick<ConnectionRow, 'tokenId' | 'grant'>,
-    progress?: ApprovalProfileApplyProgress | null): ApiTokenProfileState {
-    return readApiTokenProfileStateFromOutcome(token, progress?.connections[token.tokenId]);
+    if (!approvalProfileUpdating) return { status: 'applied', profileId };
+    return { status: progress?.running ? 'updating' : 'out_of_date', profileId };
 }
 
 /** Used by: the keys a profile decides. An embed follows its parent key, so it is not listed on its own. */
@@ -71,134 +57,34 @@ export function listApprovalProfileConnections<Token extends ConnectionRow>(toke
     return tokens.filter(token => token.parentTokenId === null && token.grant.approvalProfile?.profileId === profileId);
 }
 
-type ProgressEntry = {
-    progress: ApprovalProfileApplyProgress;
-    /** The save still listing its keys. A newer save of the same profile replaces it. */
-    listing: symbol | null;
-    /** The latest update of each key. An older one that settles later has nothing to say about that key. */
-    readonly updates: Map<string, symbol>;
-};
+type ProgressEntry = { progress: ApprovalProfileApplyProgress };
 const entries = new Map<string, ProgressEntry>();
 const listeners = new Set<() => void>();
-const listenersByKey = new Map<string, Set<() => void>>();
-const noopUnsubscribe = () => {};
 const progressKey = (scope: ServerAccountScope, profileId: string) => `${serverAccountScopeKeySuffix(scope)}\u0000${profileId}`;
-const notify = (key: string) => {
-    const scoped = listenersByKey.get(key);
-    if (scoped) for (const listener of [...scoped]) listener();
-    for (const listener of [...listeners]) listener();
-};
-function subscribeKey(key: string | null, listener: () => void): () => void {
-    if (!key) return noopUnsubscribe;
-    let bucket = listenersByKey.get(key);
-    if (!bucket) {
-        bucket = new Set();
-        listenersByKey.set(key, bucket);
-    }
-    bucket.add(listener);
-    return () => {
-        bucket.delete(listener);
-        if (bucket.size === 0 && listenersByKey.get(key) === bucket) listenersByKey.delete(key);
-    };
-}
+const notify = () => { for (const listener of [...listeners]) listener(); };
 
-/** The one record of a profile's updates. A save and any number of Retries write to it at once, each for its own keys. */
-function openProgress(account: Account, profileId: string) {
-    const scope = account.accountLifetime.scope;
-    const key = progressKey(scope, profileId);
-    let found = entries.get(key);
-    if (!found) {
-        const created: ProgressEntry = { progress: { profileId, running: false, connectionsUnread: false, connections: {}, tokens: {}, uncertain: [] }, listing: null, updates: new Map() };
-        found = created;
-        entries.set(key, created);
-        captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope, credentialKey: resolveAuthCredentialsScopeKey(account.credentials) })
-            .onRetire(() => { if (entries.get(key) === created && entries.delete(key)) notify(key); });
-    }
-    const entry = found;
-    const publish = (change: Partial<Pick<ApprovalProfileApplyProgress, 'connectionsUnread' | 'connections' | 'tokens' | 'uncertain'>>) => {
+/** Starts one update of a profile's keys and returns how to finish it. A newer save or Retry replaces it. */
+function startRun(lifetime: Pick<ActiveServerAccountScopeLifetime, 'scope' | 'onRetire'>, profileId: string) {
+    const key = progressKey(lifetime.scope, profileId);
+    const entry: ProgressEntry = { progress: { running: true, updatedCount: 0, failure: null } };
+    entries.set(key, entry);
+    lifetime.onRetire(() => { if (entries.get(key) === entry && entries.delete(key)) notify(); });
+    notify();
+    return (result: Readonly<{ updatedCount?: number; failure?: ApprovalProfileApplyFailure }>) => {
         if (entries.get(key) !== entry) return;
-        const next = { ...entry.progress, ...change };
-        entry.progress = { ...next, running: entry.listing !== null || Object.values(next.connections).includes('updating') };
-        notify(key);
+        entry.progress = { running: false, updatedCount: result.updatedCount ?? 0, failure: result.failure ?? null };
+        notify();
     };
-    return {
-        /** A save starts a new count, and keeps the Retries still under way. */
-        startSave() {
-            const save = entry.listing = Symbol('save');
-            publish({
-                connectionsUnread: false,
-                connections: Object.fromEntries(Object.entries(entry.progress.connections).filter(([, outcome]) => outcome === 'updating')),
-                tokens: Object.fromEntries(Object.entries(entry.progress.tokens).filter(([tokenId]) => entry.updates.has(tokenId))),
-                uncertain: [],
-            });
-            return {
-                finish(connectionsUnread: boolean) {
-                    if (entry.listing !== save) return;
-                    entry.listing = null;
-                    publish({ connectionsUnread });
-                },
-                token: save,
-            };
-        },
-        startUpdates(tokenIds: readonly string[], stopped: readonly AccountApiTokenSummaryV1[] = [], finishSave?: symbol) {
-            const update = Symbol('update');
-            for (const tokenId of tokenIds) entry.updates.set(tokenId, update);
-            const clearedListing = finishSave !== undefined && entry.listing === finishSave;
-            if (clearedListing) entry.listing = null;
-            publish({
-                ...(clearedListing ? { connectionsUnread: false } : {}),
-                connections: { ...entry.progress.connections, ...Object.fromEntries(tokenIds.map(tokenId => [tokenId, 'updating' as const])) },
-                tokens: { ...entry.progress.tokens, ...Object.fromEntries(stopped.map(token => [token.tokenId, token])) },
-                uncertain: entry.progress.uncertain.filter(tokenId => !tokenIds.includes(tokenId)),
-            });
-            return (tokenId: string, result: ApprovalProfileApplyResult) => {
-                if (entry.updates.get(tokenId) !== update) return;
-                entry.updates.delete(tokenId);
-                publish({
-                    connections: { ...entry.progress.connections, [tokenId]: result.ok ? 'updated' : result.reason },
-                    ...(result.ok ? { tokens: { ...entry.progress.tokens, [tokenId]: result.apiToken } }
-                        : result.reason === 'connection_gone' ? { tokens: Object.fromEntries(Object.entries(entry.progress.tokens).filter(([id]) => id !== tokenId)) }
-                            : result.outcomeUnknown ? { uncertain: [...entry.progress.uncertain, tokenId] } : {}),
-                });
-            };
-        },
-    };
-}
-
-export function readApprovalProfileApplyProgress(scope: ServerAccountScope | null | undefined, profileId: string): ApprovalProfileApplyProgress | null {
-    return scope && profileId ? entries.get(progressKey(scope, profileId))?.progress ?? null : null;
-}
-
-export function readApprovalProfileConnectionOutcome(
-    scope: ServerAccountScope | null | undefined,
-    profileId: string,
-    tokenId: string,
-): ApprovalProfileConnectionOutcome | undefined {
-    return scope && profileId ? entries.get(progressKey(scope, profileId))?.progress.connections[tokenId] : undefined;
-}
-
-export function subscribeApprovalProfileApplyProgress(listener: () => void): () => void {
-    listeners.add(listener);
-    return () => { listeners.delete(listener); };
 }
 
 export function useApprovalProfileApplyProgress(scope: ServerAccountScope | null | undefined, profileId: string): ApprovalProfileApplyProgress | null {
-    const key = scope && profileId ? progressKey(scope, profileId) : null;
-    const subscribe = React.useCallback((listener: () => void) => subscribeKey(key, listener), [key]);
-    const read = () => key ? entries.get(key)?.progress ?? null : null;
-    return React.useSyncExternalStore(subscribe, read, read);
+    const read = () => scope && profileId ? entries.get(progressKey(scope, profileId))?.progress ?? null : null;
+    return React.useSyncExternalStore(subscribeProgress, read, read);
 }
 
-/** Narrow per-token subscription so settling one connection never redraws unaffected rows on the same profile. */
-export function useApprovalProfileConnectionOutcome(
-    scope: ServerAccountScope | null | undefined,
-    profileId: string,
-    tokenId: string,
-): ApprovalProfileConnectionOutcome | undefined {
-    const key = scope && profileId ? progressKey(scope, profileId) : null;
-    const subscribe = React.useCallback((listener: () => void) => subscribeKey(key, listener), [key]);
-    const read = () => key ? entries.get(key)?.progress.connections[tokenId] : undefined;
-    return React.useSyncExternalStore(subscribe, read, read);
+function subscribeProgress(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
 }
 
 function failureReason({ errorCode }: ActionExecuteFailure): ApprovalProfileApplyFailure {
@@ -231,123 +117,54 @@ export async function executeUiApiTokenApprovalProfileAction(account: Account, i
         : prepared;
 }
 
-async function updateConnection(account: Account, tokenId: string, profileUpdate: AccountApiTokenApprovalProfileUpdateV1,
-    signal?: AbortSignal): Promise<ApprovalProfileApplyResult> {
+async function runProfileUpdate(account: Account, prepared: ReturnType<typeof prepareApiTokenApprovalProfileUpdateV1>,
+    finish: ReturnType<typeof startRun>, signal?: AbortSignal): Promise<void> {
+    if (!prepared.ok) return finish({ failure: failureReason(prepared) });
+    const updated = await reapplyCurrentAccountApiTokensProfile({ profileUpdate: { ...prepared.update, kind: 'retry' } }, { accountContext: account, signal });
+    if (!('ok' in updated)) return finish({ updatedCount: updated.updatedCount });
+    // An older Home has no such update; each key's stored grant still says where it stands.
+    finish(updated.errorCode === 'unsupported' ? {} : { failure: failureReason(updated) });
+}
+
+/** After a rules change was saved, give every key the Home stopped the saved rules. Until then they keep refusing calls. */
+export async function applySavedApprovalProfileToConnections(account: Account, profile: ReadableApprovalProfileV1, signal?: AbortSignal): Promise<void> {
+    const finish = startRun(captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: account.accountLifetime.scope,
+        credentialKey: resolveAuthCredentialsScopeKey(account.credentials) }), profile.id);
+    try { await runProfileUpdate(account, prepareApiTokenApprovalProfileUpdateV1('retry', profile.id, profile), finish, signal); }
+    catch { finish({ failure: 'failed' }); }
+}
+
+const readFailure = (error: unknown, signal?: AbortSignal): ApprovalProfileApplyFailure =>
+    classifyAccountStorageReadFailure(error, signal) === 'unreachable' ? 'offline' : 'failed';
+
+/** Retry for every key still stopped on this profile, with its latest rules. */
+export async function retryApprovalProfileConnections(scope: ServerAccountScope, profileId: string): Promise<void> {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
+    const finish = startRun(lifetime, profileId);
+    let account: Account | undefined;
     try {
-        const updated = await updateCurrentAccountApiToken({ tokenId, profileUpdate }, { accountContext: account, signal });
+        account = await captureLazyActionAccountContext(scope.serverId);
+        if (account.accountId !== scope.accountId) return finish({ failure: 'failed' });
+        await runProfileUpdate(account, await prepareConnectionProfile(account, profileId, 'retry'), finish);
+    } catch (error) { finish({ failure: readFailure(error) }); }
+    finally { account?.dispose(); }
+}
+
+/** One key's Retry (`retry: true`, the profile it still has) or another choice. */
+export async function applyApprovalProfileToApiToken(input: Readonly<{
+    scope: ServerAccountScope; tokenId: string; profileId: string; retry?: boolean;
+}>): Promise<ApprovalProfileApplyResult> {
+    const { scope, tokenId, profileId } = input;
+    let account: Account | undefined;
+    try {
+        account = await captureLazyActionAccountContext(scope.serverId);
+        if (account.accountId !== scope.accountId) return { ok: false, reason: 'failed' };
+        const updated = await executeUiApiTokenApprovalProfileAction(account, { tokenId, profileId }, input.retry ? 'retry' : 'bind');
         if (!('ok' in updated)) return { ok: true, apiToken: updated.apiToken };
         const reason = failureReason(updated);
         return updated.errorCode === 'outcome_unknown' ? { ok: false, reason, outcomeUnknown: true } : { ok: false, reason };
-    } catch { return { ok: false, reason: 'failed' }; }
-}
-
-const CONNECTION_UPDATE_CONCURRENCY = 4;
-
-async function runConnectionUpdates(
-    tokenIds: readonly string[],
-    update: (tokenId: string) => Promise<ApprovalProfileApplyResult>,
-    settle: (tokenId: string, result: ApprovalProfileApplyResult) => void,
-    signal?: AbortSignal,
-    concurrency = CONNECTION_UPDATE_CONCURRENCY,
-): Promise<void> {
-    if (tokenIds.length === 0) return;
-    let nextIndex = 0;
-    const workerCount = Math.min(Math.max(1, concurrency), tokenIds.length);
-    const worker = async (): Promise<void> => {
-        while (nextIndex < tokenIds.length) {
-            const tokenId = tokenIds[nextIndex++]!;
-            if (signal?.aborted) {
-                settle(tokenId, { ok: false, reason: 'failed' });
-                continue;
-            }
-            try {
-                settle(tokenId, await update(tokenId));
-            } catch {
-                settle(tokenId, { ok: false, reason: 'failed' });
-            }
-        }
-    };
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-}
-
-/**
- * After a rules change was saved, give each key the Home stopped the saved rules. One key that fails keeps refusing
- * calls until the person retries it; the others still get the rules.
- */
-export async function applySavedApprovalProfileToConnections(account: Account, profile: ReadableApprovalProfileV1, signal?: AbortSignal): Promise<void> {
-    const progress = openProgress(account, profile.id);
-    const save = progress.startSave();
-    const listed = await listCurrentAccountApiTokens({ updatingApprovalProfileId: profile.id }, { accountContext: account, signal }).catch(() => null);
-    if (!listed || 'ok' in listed) {
-        // An older Home saves the profile without supporting connected keys, so there is nothing to update.
-        save.finish(listed?.errorCode !== 'unsupported');
-        return;
-    }
-    const stopped = listed.tokens;
-    const tokenIds = stopped.map(token => token.tokenId);
-    const settle = progress.startUpdates(tokenIds, stopped, save.token);
-    const prepared = prepareApiTokenApprovalProfileUpdateV1('retry', profile.id, profile);
-    await applyPreparedProfile(account, tokenIds, prepared, signal, settle);
-}
-
-type ApplyResults = Readonly<Record<string, ApprovalProfileApplyResult>>;
-
-/** One Account context and at most one profile read, then one update per key. */
-async function applyToConnections(account: Account, tokenIds: readonly string[], profileId: string, retry: boolean,
-    signal: AbortSignal | undefined, settle: (tokenId: string, result: ApprovalProfileApplyResult) => void): Promise<void> {
-    const prepared = await prepareConnectionProfile(account, profileId, retry ? 'retry' : 'bind', signal);
-    await applyPreparedProfile(account, tokenIds, prepared, signal, settle);
-}
-
-async function applyPreparedProfile(account: Account, tokenIds: readonly string[],
-    prepared: ReturnType<typeof prepareApiTokenApprovalProfileUpdateV1>, signal: AbortSignal | undefined,
-    settle: (tokenId: string, result: ApprovalProfileApplyResult) => void): Promise<void> {
-    if (!prepared.ok) {
-        const reason = failureReason(prepared);
-        for (const tokenId of tokenIds) settle(tokenId, { ok: false, reason });
-        return;
-    }
-    await runConnectionUpdates(tokenIds,
-        tokenId => updateConnection(account, tokenId, prepared.update, signal), settle, signal);
-}
-
-/**
- * Retry (`retry: true`) gives keys the latest rules of the profile they still have. Choose a profile gives them another
- * one. Each key reports its own result; one that fails leaves the others alone.
- */
-export async function applyApprovalProfileToApiTokens(input: Readonly<{
-    scope: ServerAccountScope; tokenIds: readonly string[]; profileId: string; retry?: boolean; signal?: AbortSignal;
-}>): Promise<ApplyResults> {
-    const { scope, profileId, signal } = input;
-    const tokenIds = [...new Set(input.tokenIds)];
-    if (tokenIds.length === 0) return {};
-    const results: Record<string, ApprovalProfileApplyResult> = {};
-    let account: Account | undefined;
-    let progress: ((tokenId: string, result: ApprovalProfileApplyResult) => void) | undefined;
-    const settle = (tokenId: string, result: ApprovalProfileApplyResult) => {
-        if (results[tokenId]) return;
-        results[tokenId] = result;
-        progress?.(tokenId, result);
-    };
-    try {
-        account = await captureLazyActionAccountContext(scope.serverId, signal);
-        if (account.accountId !== scope.accountId) {
-            for (const tokenId of tokenIds) settle(tokenId, { ok: false, reason: 'failed' });
-            return results;
-        }
-        progress = openProgress(account, profileId).startUpdates(tokenIds);
-        await applyToConnections(account, tokenIds, profileId, input.retry === true, signal, settle);
     } catch (error) {
-        const reason = classifyAccountStorageReadFailure(error, signal) === 'unreachable' ? 'offline' : 'failed';
-        for (const tokenId of tokenIds) settle(tokenId, { ok: false, reason });
+        return { ok: false, reason: readFailure(error) };
     } finally { account?.dispose(); }
-    return results;
-}
-
-/** One key's Retry or choice. */
-export async function applyApprovalProfileToApiToken(input: Readonly<{
-    scope: ServerAccountScope; tokenId: string; profileId: string; retry?: boolean; signal?: AbortSignal;
-}>): Promise<ApprovalProfileApplyResult> {
-    const { tokenId, ...rest } = input;
-    return (await applyApprovalProfileToApiTokens({ ...rest, tokenIds: [tokenId] }))[tokenId]!;
 }

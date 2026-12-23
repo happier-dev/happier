@@ -971,6 +971,12 @@ The direct Account-server routes behind Settings and daemon verification are:
   assistant's encrypted-content consent. The Action input has no such field.
   A token that no longer exists and another Account's token both return
   `403 api_token_required`; `401` always means the caller's own sign-in failed.
+- `POST /v1/auth/api-tokens/reapply-profile` — unbound present-user Account
+  sign-in; `{profileUpdate}` carries a saved approval profile's current revision
+  and rules. Home gives them to every root that profile's save stopped, in one
+  write, keeps each key's other restrictions, and returns `{updatedCount}`. An
+  outdated revision, a missing profile or one others can edit returns `403` with
+  the typed reason and changes nothing. It uses the `account.settings` rate limit.
 - `POST /v1/auth/api-tokens/children/create` — parent API-token bearer; strict
   `{tokenId, label, expiresAt, grant, requireCreatedByChildTokenId?}`. The expiry
   is required, future and no later than the parent's, with no additional TTL

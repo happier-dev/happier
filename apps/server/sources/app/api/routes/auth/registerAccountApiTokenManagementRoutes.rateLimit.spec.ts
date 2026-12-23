@@ -6,6 +6,7 @@ import {
     ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
 } from "@happier-dev/protocol";
+import { ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { createFakeRouteApp, getRouteEntry } from "../../testkit/routeHarness";
@@ -30,6 +31,11 @@ describe("Account API-token route rate limits", () => {
                 keyGenerator: expect.any(Function),
             }));
         }
+
+        const accountWriteLimit = resolveApiHotEndpointRateLimit(process.env, "account.settings");
+        if (accountWriteLimit === false) throw new Error("Account write rate limit unexpectedly disabled");
+        expect(getRouteEntry(app, "POST", ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1).opts.config?.rateLimit)
+            .toEqual(expect.objectContaining({ max: accountWriteLimit.max, timeWindow: accountWriteLimit.timeWindow }));
 
         const readLimit = resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read");
         if (readLimit === false) throw new Error("API-token read rate limit unexpectedly disabled");

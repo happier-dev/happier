@@ -10,13 +10,17 @@ import {
     executeApprovalProfileArtifactChangeV1,
     type ApprovalProfileArtifactChangeV1,
 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import {
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
-    AccountApiTokensListHttpInputV1Schema,
+    AccountApiTokensListActionInputV1Schema,
     accountApiTokenLabelBindingV1,
+    AccountApiTokensReapplyProfileHttpInputV1Schema,
     AccountApiTokensUpdateHttpInputV1Schema,
+    type AccountApiTokenApprovalProfileUpdateV1,
     type AccountApiTokenSummaryV1,
 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -29,7 +33,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import { readApprovalProfileApplyProgress, subscribeApprovalProfileApplyProgress } from '@/sync/engine/settings/approvalProfileConnections';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -80,16 +84,22 @@ const rowText = (screen: Awaited<ReturnType<typeof renderScreen>>, testId: strin
 let account: SecretSettingsTestHarness;
 let rows: Map<string, AccountApiTokenSummaryV1>;
 let updated: string[];
-/** Runs when a key update reaches the Home. Throwing loses the connection before the Home sees it. */
+/** Runs when a key's own update reaches the Home. Throwing loses the connection before the Home sees it. */
 let beforeUpdate: Map<string, () => void | Promise<void>>;
+/** The same for the one update a save or its Retry sends for every key it stopped. */
+let beforeReapply: () => void | Promise<void>;
 /** Runs after the Home read its key rows and before the answer arrives. Throwing loses that answer. */
 let answerList: () => void | Promise<void>;
-/** Reads of the key collection (the whole list, a profile's stopped keys, or several keys); a key's own update looks up only that key. */
+/** Reads of the key collection; a key's own update looks up only that key. */
 let listReads: number;
 
 const lost = () => { throw new TypeError('Failed to fetch'); };
 const loseUpdatesOf = (...tokenIds: string[]) => { for (const tokenId of tokenIds) beforeUpdate.set(tokenId, lost); };
-const reconnect = () => { beforeUpdate.clear(); answerList = () => {}; };
+const loseReapply = () => { beforeReapply = lost; };
+const reconnect = () => { beforeUpdate.clear(); beforeReapply = () => {}; answerList = () => {}; };
+/** The Home tells every open client that this Account's keys changed. */
+const deliverKeysChange = () => publishHomeAccountChange(account.scope.serverId, [ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+    { feedPageConsumed: true, changeKinds: ['account'] });
 
 const stopKeys = (change: Pick<ApiTokenGrantV1, 'approvalProfileUpdating' | 'approvalProfileUnavailable'>) => {
     for (const row of rows.values()) if (row.grant.approvalProfile?.profileId === PROFILE) {
@@ -98,8 +108,8 @@ const stopKeys = (change: Pick<ApiTokenGrantV1, 'approvalProfileUpdating' | 'app
     }
 };
 /** The Home takes only the current revision of a profile nobody else can edit. */
-const readRefusal = ({ approvalProfile }: ApiTokenGrantV1) => {
-    if (!approvalProfile || !('profileRevision' in approvalProfile)) return null;
+const readRefusal = (approvalProfile: AccountApiTokenApprovalProfileUpdateV1['binding']) => {
+    if (!('profileRevision' in approvalProfile)) return null;
     const profile = account.artifacts.read(approvalProfile.profileId);
     if (!profile) return 'approval_profile_unavailable';
     if (account.artifacts.readGrants(profile.id).some((grant) => grant.accessLevel === 'edit')) return 'approval_profile_not_owner_exclusive';
@@ -117,6 +127,7 @@ beforeEach(async () => {
     rows = new Map();
     updated = [];
     beforeUpdate = new Map();
+    beforeReapply = () => {};
     answerList = () => {};
     listReads = 0;
     router.push.mockReset();
@@ -125,30 +136,37 @@ beforeEach(async () => {
         handleRequest: async (path, init) => {
             const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
             if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
-                // The Home's own selections (auth.ts listApiTokens): a profile's stopped roots, several roots, or one key.
-                const query = AccountApiTokensListHttpInputV1Schema.parse(body);
-                const roots = [...rows.values()].filter(row => row.parentTokenId === null);
-                const tokenId = 'tokenId' in query ? query.tokenId : undefined;
-                const tokens = 'updatingApprovalProfileId' in query
-                    ? roots.filter(row => row.grant.approvalProfile?.profileId === query.updatingApprovalProfileId && row.grant.approvalProfileUpdating === true)
-                    : 'tokenIds' in query ? roots.filter(row => query.tokenIds.includes(row.tokenId))
-                    : ('includeChildren' in query && query.includeChildren ? [...rows.values()] : roots)
-                        .filter(row => tokenId === undefined || row.tokenId === tokenId);
+                const { tokenId, includeChildren } = AccountApiTokensListActionInputV1Schema.parse(body);
+                const tokens = [...rows.values()].filter(row => (includeChildren || row.parentTokenId === null) && (tokenId === undefined || row.tokenId === tokenId));
                 if (tokenId === undefined) {
                     listReads += 1;
                     await answerList();
                 }
                 return Response.json({ tokens });
             }
-            if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1) {
-                const update = AccountApiTokensUpdateHttpInputV1Schema.parse(body);
-                await beforeUpdate.get(update.tokenId)?.();
-                const error = readRefusal(update.grant!);
+            const apply = (row: AccountApiTokenSummaryV1, { binding, actions, actionPolicy }: AccountApiTokenApprovalProfileUpdateV1) => {
+                const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _old, ...grant } = row.grant;
+                const next = { ...row, grant: { ...grant, approvalProfile: binding, actions, ...(actionPolicy ? { actionPolicy } : {}) } };
+                updated.push(row.tokenId);
+                rows.set(row.tokenId, next);
+                return next;
+            };
+            if (path === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1) {
+                const { profileUpdate } = AccountApiTokensReapplyProfileHttpInputV1Schema.parse(body);
+                await beforeReapply();
+                const error = readRefusal(profileUpdate.binding);
                 if (error) return Response.json({ error }, { status: 403 });
-                updated.push(update.tokenId);
-                const row = { ...rows.get(update.tokenId)!, grant: update.grant! };
-                rows.set(row.tokenId, row);
-                return Response.json({ apiToken: row });
+                const stopped = [...rows.values()].filter(row => row.grant.approvalProfileUpdating
+                    && row.grant.approvalProfile?.profileId === profileUpdate.binding.profileId);
+                for (const row of stopped) apply(row, profileUpdate);
+                return Response.json({ updatedCount: stopped.length });
+            }
+            if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1) {
+                const { tokenId, profileUpdate } = AccountApiTokensUpdateHttpInputV1Schema.parse(body);
+                await beforeUpdate.get(tokenId)?.();
+                const error = readRefusal(profileUpdate!.binding);
+                if (error) return Response.json({ error }, { status: 403 });
+                return Response.json({ apiToken: apply(rows.get(tokenId)!, profileUpdate!) });
             }
             const url = new URL(path, 'https://home.test');
             const target = /^\/v1\/artifacts\/([^/]+)(\/access\/grants|\/revision\/\d+\/\d+)?$/u.exec(url.pathname);
@@ -335,53 +353,36 @@ describe('saving a profile that keys use', () => {
         expect(later.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
     });
 
-    it('names the key a save did not reach, never says it worked, and Retry updates only that one', async () => {
+    it('names the keys a save did not reach, never says it worked, and Retry updates them', async () => {
         await twoKeys();
         const screen = await openAction();
-        loseUpdatesOf(ZED);
-        await editOff(screen);
-        let unsubscribe = () => {};
-        const saveFinished = new Promise<void>((resolve) => {
-            let saving = false;
-            unsubscribe = subscribeApprovalProfileApplyProgress(() => {
-                const progress = readApprovalProfileApplyProgress(account.scope, PROFILE);
-                if (progress?.running) saving = true;
-                else if (saving && progress) resolve();
-            });
-        });
-        try {
-            await React.act(async () => {
-                await screen.pressByTestIdAsync(SAVE);
-                await saveFinished;
-            });
-        } finally {
-            unsubscribe();
-        }
-        expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull();
+        loseReapply();
+        await turnOff(screen);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}partialBody(names=Claude, Zed)`));
+        expect(screen.getTextContent()).toContain(`${copy}failure.offline`);
         expect(screen.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
-        expect(updated).toEqual([CLAUDE]);
+        expect(updated).toEqual([]);
 
-        // Still offline: the same key is still named.
+        // Still offline: the same keys are still named.
         await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
-        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}partialBody(names=Claude, Zed)`));
 
         reconnect();
-        const before = listReads;
         await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
-        await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
-        expect(listReads - before).toBe(0);
+        expect(screen.findByTestId(CONNECTIONS)).toBeNull();
         expect(updated).toEqual([CLAUDE, ZED]);
         expect(rows.get(ZED)!.grant.approvalProfileUpdating).toBeUndefined();
     });
 
-    it('still says a key was not reached when the same lost connection leaves the key list unread', async () => {
+    it('still says the keys were not reached when the same lost connection leaves the key list unread', async () => {
         await twoKeys();
         const screen = await openAction();
-        // The save reads its keys, then the connection goes: no update arrives and no later list does either.
-        for (const tokenId of [CLAUDE, ZED]) beforeUpdate.set(tokenId, () => { answerList = lost; return lost(); });
-        await turnOff(screen);
-        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+        await editOff(screen);
+        beforeReapply = lost;
+        answerList = lost;
+        await screen.pressByTestIdAsync(SAVE);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}unreadTitle`));
         expect(screen.getTextContent()).toContain(`${copy}failure.offline`);
         expect(screen.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
 
@@ -391,72 +392,52 @@ describe('saving a profile that keys use', () => {
         await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
     });
 
-    it('uses the acknowledged keys without a screen list during or after a successful save', async () => {
+    it('needs no key list when a save on an Action’s page reached every key', async () => {
         await twoKeys();
         const screen = await openAction();
-        const zed = gate();
-        beforeUpdate.set(ZED, zed.pass);
+        const reapply = gate();
+        beforeReapply = reapply.pass;
         await editOff(screen);
-        // The save reads only the keys it stopped; no screen list joins it, during or after.
         const before = listReads;
         let saving: Promise<unknown> | undefined;
         try {
             await React.act(async () => {
                 saving = screen.pressByTestIdAsync(SAVE);
-                await zed.arrived;
+                await reapply.arrived;
             });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}updatingConnections`));
-            expect(listReads - before).toBe(1);
         } finally {
-            await React.act(async () => { zed.open(); await saving; });
+            await React.act(async () => { reapply.open(); await saving; });
         }
         await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
-        expect(listReads - before).toBe(1);
+        expect(listReads - before).toBe(0);
         expect(updated).toEqual([CLAUDE, ZED]);
-
-        // The acknowledged rows never stand in for the list: a fresh key list still holds every key.
-        const observeList = vi.fn();
-        function ObserveList() {
-            const state = useApiTokenSettingsControllerState(useApiTokenSettingsScopeController());
-            React.useEffect(() => { observeList(state); }, [state]);
-            return null;
-        }
-        await renderScreen(<ApiTokenSettingsScope><ObserveList /></ApiTokenSettingsScope>);
-        await vi.waitFor(() => expect(observeList).toHaveBeenLastCalledWith(expect.objectContaining({
-            phase: 'ready',
-            tokens: [CLAUDE, ZED, UNRELATED].map(tokenId => expect.objectContaining({ tokenId })),
-        })));
     });
 
-    it('drops a revoked key from the acknowledged rows when Retry finds it gone', async () => {
+    it('follows a save and its keys on a second open page without a reload', async () => {
         await twoKeys();
-        const screen = await openAction();
-        loseUpdatesOf(ZED);
-        await turnOff(screen);
-        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
-        // Mount the list to keep a full snapshot that still includes the key about to be revoked.
-        const list = await renderScreen(<ApiTokenSettingsScope><ApiTokensSettingsScreen /></ApiTokenSettingsScope>);
+        const [page, list, key] = [await openProfile(), await renderScreen(<ApiTokensSettingsScreen />), await openKey(ZED)];
+        const out = `${copy}outOfDate`;
+        await vi.waitFor(() => expect(rowText(page, usedBy(ZED))).not.toBe(''));
         await vi.waitFor(() => expect(list.getTextContent()).toContain('Zed'));
+        expect(rowText(page, usedBy(ZED))).not.toContain(out);
 
-        reconnect();
+        const before = listReads;
+        await saveElsewhere();
+        await React.act(async () => { deliverKeysChange(); });
+        await vi.waitFor(() => expect(rowText(page, usedBy(ZED))).toContain(out));
+        await vi.waitFor(() => expect(list.findByTestId(`settings-api-tokens-status:${ZED}`)).not.toBeNull());
+        await vi.waitFor(() => expect(key.findByTestId(`${NOTICE}.retry`)).not.toBeNull());
+        // One read for each open list.
+        expect(listReads - before).toBe(3);
+
         rows.delete(ZED);
-        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
-        await vi.waitFor(() => expect(readApprovalProfileApplyProgress(account.scope, PROFILE)?.connections[ZED]).toBe('connection_gone'));
-        expect(readApprovalProfileApplyProgress(account.scope, PROFILE)?.tokens[ZED]).toBeUndefined();
-        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).toBeNull());
-    });
+        await React.act(async () => { deliverKeysChange(); });
+        await vi.waitFor(() => expect(page.findByTestId(usedBy(ZED))).toBeNull());
 
-    it('drops "couldn’t be checked" once the list was read and no key waits', async () => {
-        // No key uses the profile, so there was never anything to update.
-        issue(UNRELATED, 'Unrelated', API_TOKEN_FULL_GRANT_V1);
-        await readProfile();
-        const screen = await openAction();
-        answerList = lost;
-        await turnOff(screen);
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}unreadTitle`));
-        reconnect();
-        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
-        await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
+        const quiet = listReads;
+        await React.act(async () => { publishHomeAccountChange(account.scope.serverId, ['sign-ins'], { feedPageConsumed: true, changeKinds: ['account'] }); });
+        expect(listReads).toBe(quiet);
     });
 
     it('shows keys another client’s save left behind on the profile’s page', async () => {
@@ -475,7 +456,7 @@ describe('saving a profile that keys use', () => {
         await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
         await vi.waitFor(() => expect(rowText(screen, usedBy(ZED))).not.toContain(`${copy}outOfDate`));
         expect(updated).toEqual([CLAUDE, ZED]);
-        // A two-key Retry reads the collection once to find both targets.
+        // The page reads its list once after the update.
         await vi.waitFor(() => expect(listReads - before).toBe(1));
     });
 

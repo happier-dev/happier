@@ -10,9 +10,9 @@ import {
 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
-    ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema,
+    ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, prepareApiTokenApprovalProfileUpdateV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -153,22 +153,18 @@ test('observes Connect bearer, profile save, retry, rename and no-op on disposab
             if (!rules.value.ok || !rules.value.profile) throw new Error('Could not narrow the fixture profile');
             const revised = rules.value.profile;
             const after = await pub();
-            expect(after.cursor).toBe(before.cursor + 1);
+            expect(after.cursor).toBeGreaterThan(before.cursor);
             expect(revised.revision.bodyVersion).toBe(original.revision.bodyVersion + 1);
             expect(rules.counts.artifactWrites).toBe(1);
             expect(rules.counts.tokenWrites).toBe(1);
-            const readback = await capture('F3 profile-scoped readback', () => request('POST', ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { updatingApprovalProfileId: original.id }));
-            expect(readback.value.statusCode).toBe(200);
-            const pending = AccountApiTokensListActionOutputV1Schema.parse(readback.value.json()).tokens;
-            expect(pending.map(row => row.tokenId).sort()).toEqual([left.token_id, right.token_id].sort());
-            const apply = async (tokenId: string, grant: ApiTokenGrantV1) =>
-                request('POST', ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { tokenId, grant: materializeApiTokenApprovalProfileGrantV1(grant, revised) });
-            const leftGrant = pending.find(row => row.tokenId === left.token_id)!.grant;
-            expect((await capture('F3 apply first root', () => apply(left.token_id, leftGrant))).value.statusCode).toBe(200);
+            const prepared = prepareApiTokenApprovalProfileUpdateV1('retry', original.id, revised);
+            if (!prepared.ok) throw new Error(prepared.errorCode);
             expect(await call(right.access_token, SESSION_LIST_ACTION_ID_V1)).toBe('credential_grant_updating');
-            const single = await capture('F3 retry scoped read', () => request('POST', ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { tokenId: right.token_id }));
-            const rightGrant = AccountApiTokensListActionOutputV1Schema.parse(single.value.json()).tokens[0]!.grant;
-            expect((await capture('F3 retry apply', () => apply(right.token_id, rightGrant))).value.statusCode).toBe(200);
+            const reapplied = await capture('F3 reapply every stopped root', () =>
+                request('POST', ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, { profileUpdate: prepared.update }));
+            expect(reapplied.value.json()).toEqual({ updatedCount: 2 });
+            expect(reapplied.counts.tokenWrites).toBe(1);
+            expect(await call(left.access_token, SESSION_LIST_ACTION_ID_V1)).toBe('ok');
             expect(await call(right.access_token, SESSION_LIST_ACTION_ID_V1)).toBe('ok');
             expect(await call(right.access_token, USAGE_PRICE_ACTION_IDS.get)).toBe('credential_scope_denied');
             expect(await pub()).toEqual(after);
@@ -178,13 +174,13 @@ test('observes Connect bearer, profile save, retry, rename and no-op on disposab
             expect(renamed.counts.artifactWrites).toBe(1);
             expect(renamed.counts.tokenWrites).toBe(0);
             const renamedPublication = await pub();
-            expect(renamedPublication.cursor).toBe(after.cursor + 1);
+            expect(renamedPublication.cursor).toBeGreaterThan(after.cursor);
             const renamedRevision = renamed.value.profile.revision;
             const unchanged = await capture('F4 unchanged replay', () => edit(renamedContent, renamedRevision));
             expect(unchanged.counts.artifactWrites).toBe(0);
             expect(unchanged.counts.tokenWrites).toBe(0);
             expect(await pub()).toEqual(renamedPublication);
-            console.info('CONNECT_CENSUS_PUBLICATIONS', { rootCount, rules: 1, rootApplyAndRetry: 0, rename: 1, unchanged: 0 });
+            console.info('CONNECT_CENSUS_PUBLICATIONS', { rootCount, rules: 1, reapply: 0, rename: 1, unchanged: 0 });
         }
     } finally {
         try { await app.close(); } finally { await harness.close(); }

@@ -13,7 +13,7 @@ import type { ApiTokenSettingsController, ApiTokenSettingsToken } from '@/compon
 const windowDimensions = vi.hoisted(() => ({ width: 1440, height: 900, fontScale: 1, scale: 1 }));
 const TEST_SCOPE = vi.hoisted(() => ({ serverId: 'srv-connect-perf', accountId: 'acc-connect-perf' } as const));
 const mockApiTokens = vi.hoisted(() => ({
-    listCurrentAccountApiTokens: vi.fn(),
+    reapplyCurrentAccountApiTokensProfile: vi.fn(),
     updateCurrentAccountApiToken: vi.fn(),
     createCurrentAccountApiTokenEncryptedContentProof: vi.fn(async () => 'proof-1'),
 }));
@@ -57,6 +57,13 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
         useActiveServerAccountScope: () => TEST_SCOPE,
     };
 });
+vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => {
+    const lifetime = { scope: TEST_SCOPE, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    return {
+        ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
+        captureActiveServerAccountScopeLifetime: () => lifetime,
+    };
+});
 vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
     useApprovalProfiles: () => {
         const snap = React.useSyncExternalStore(
@@ -64,7 +71,7 @@ vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
             mockApprovalProfilesStore.get,
             mockApprovalProfilesStore.get,
         );
-        return {
+        return React.useMemo(() => ({
             ready: snap.ready,
             unavailable: snap.unavailable,
             profileRows: snap.profileRows,
@@ -73,13 +80,12 @@ vi.mock('@/hooks/approvals/useApprovalProfiles', () => ({
             selectedDescriptor: null,
             binding: null,
             machineApprovalProfiles: {},
-        };
+        }), [snap]);
     },
 }));
 
 const {
     applySavedApprovalProfileToConnections,
-    subscribeApprovalProfileApplyProgress,
 } = await import('@/sync/engine/settings/approvalProfileConnections');
 const { useApiTokenProfileState } = await import('@/components/settings/apiTokens/profile/approvalProfileConnectionPresentation');
 const { useEncryptedContentConsentWrite } = await import('@/components/settings/apiTokens/encryptedContent/useEncryptedContentConsentWrite');
@@ -123,12 +129,13 @@ function toSettingsToken(summary: AccountApiTokenSummaryV1): ApiTokenSettingsTok
 }
 
 describe('Connect & Action Pages performance cost contracts', () => {
-    it('isolates per-token approval profile progress subscriptions and coalesces listing->updating publication', async () => {
+    it('redraws only the stopped keys of the profile being updated, once per step', async () => {
         const profileP = makeProfile('prof-p', 'Profile P', 1, 2);
         const profileQ = makeProfile('prof-q', 'Profile Q', 1, 1);
         const summary1 = makeTokenSummary('tok-1', profileP, true);
         const summary2 = makeTokenSummary('tok-2', profileP, true);
-        const summary3 = makeTokenSummary('tok-3', profileP, true);
+        // Already on the current rules, so an update has nothing to say about it.
+        const summary3 = makeTokenSummary('tok-3', profileP, false);
         const summaryQ = makeTokenSummary('tok-q', profileQ, true);
         const summaryUnbound = makeTokenSummary('tok-u', null, false);
 
@@ -155,61 +162,24 @@ describe('Connect & Action Pages performance cost contracts', () => {
             React.createElement(RowProbe, { token: rowU }),
         ));
 
-        const listDeferred = createDeferred<{ tokens: readonly AccountApiTokenSummaryV1[] }>();
-        const update1 = createDeferred<{ apiToken: AccountApiTokenSummaryV1 }>();
-        const update2 = createDeferred<{ apiToken: AccountApiTokenSummaryV1 }>();
-        const update3 = createDeferred<{ apiToken: AccountApiTokenSummaryV1 }>();
-        const updateByToken = new Map([['tok-1', update1], ['tok-2', update2], ['tok-3', update3]]);
-
-        mockApiTokens.listCurrentAccountApiTokens.mockImplementationOnce(() => listDeferred.promise);
-        mockApiTokens.updateCurrentAccountApiToken.mockImplementation(({ tokenId }: { tokenId: string }) => updateByToken.get(tokenId)!.promise);
-
-        let notifications = 0;
-        const unsubscribe = subscribeApprovalProfileApplyProgress(() => { notifications += 1; });
-
+        const reapply = createDeferred<{ updatedCount: number }>();
+        mockApiTokens.reapplyCurrentAccountApiTokensProfile.mockImplementationOnce(() => reapply.promise);
         const fakeAccount = {
             accountLifetime: { scope: TEST_SCOPE },
             credentials: { token: 'test-token', secret: 'test-secret' },
         } as unknown as Parameters<typeof applySavedApprovalProfileToConnections>[0];
+        const drawn = async (step: () => void | Promise<void>) => {
+            for (const key of Object.keys(renders)) renders[key] = 0;
+            await act(async () => { await step(); });
+            return { ...renders };
+        };
 
         let runPromise!: Promise<void>;
-        await act(async () => {
-            runPromise = applySavedApprovalProfileToConnections(fakeAccount, profileP);
-            await Promise.resolve();
-        });
-        // Listing started -> 1 publish.
-        expect(notifications).toBe(1);
-
-        notifications = 0;
-        await act(async () => {
-            listDeferred.resolve({ tokens: [summary1, summary2, summary3, summaryQ, summaryUnbound] });
-            await Promise.resolve();
-            await Promise.resolve();
-        });
-        // Transition from listing to updating must publish once atomically (not startUpdates + finishListing back-to-back).
-        expect(notifications).toBe(1);
-
-        // Reset per-row render counts once all 3 bound rows on Profile P are in 'updating'.
-        for (const key of Object.keys(renders)) renders[key] = 0;
-
-        // Settling tok-1 must re-render ONLY tok-1; tok-2, tok-3 (still updating on same profile), tok-q, and tok-u must stay at 0 renders.
-        await act(async () => {
-            update1.resolve({ apiToken: makeTokenSummary('tok-1', profileP, false) });
-            await Promise.resolve();
-            await Promise.resolve();
-        });
-        expect(renders['tok-1']).toBe(1);
-        expect(renders['tok-2']).toBe(0);
-        expect(renders['tok-3']).toBe(0);
-        expect(renders['tok-q']).toBe(0);
-        expect(renders['tok-u']).toBe(0);
-
-        await act(async () => {
-            update2.resolve({ apiToken: makeTokenSummary('tok-2', profileP, false) });
-            update3.resolve({ apiToken: makeTokenSummary('tok-3', profileP, false) });
-            await runPromise;
-        });
-        unsubscribe();
+        expect(await drawn(() => { runPromise = applySavedApprovalProfileToConnections(fakeAccount, profileP); }))
+            .toEqual({ 'tok-1': 1, 'tok-2': 1, 'tok-3': 0, 'tok-q': 0, 'tok-u': 0 });
+        expect(await drawn(async () => { reapply.resolve({ updatedCount: 2 }); await runPromise; }))
+            .toEqual({ 'tok-1': 1, 'tok-2': 1, 'tok-3': 0, 'tok-q': 0, 'tok-u': 0 });
+        expect(mockApiTokens.reapplyCurrentAccountApiTokensProfile).toHaveBeenCalledTimes(1);
     });
 
     it('adopts the updated token directly on encrypted-content consent toggle instead of refreshing the whole list', async () => {
@@ -218,11 +188,11 @@ describe('Connect & Action Pages performance cost contracts', () => {
 
         const adoptUpdatedTokens = vi.fn(async () => true);
         const refresh = vi.fn(async () => undefined);
-        const controller = { adoptUpdatedTokens, refresh } as unknown as ApiTokenSettingsController;
+        const controller = { adoptUpdatedTokens, refreshAfterChange: refresh } as unknown as ApiTokenSettingsController;
 
         let triggerWrite!: (allow: boolean) => Promise<void>;
         function Harness() {
-            const { write } = useEncryptedContentConsentWrite(controller, 'tok-consent');
+            const { write } = useEncryptedContentConsentWrite(controller, 'tok-consent', TEST_SCOPE);
             triggerWrite = write;
             return null;
         }
@@ -233,8 +203,8 @@ describe('Connect & Action Pages performance cost contracts', () => {
         expect(adoptUpdatedTokens).toHaveBeenCalledWith(TEST_SCOPE, [updatedSummary]);
         expect(refresh).toHaveBeenCalledTimes(0);
 
-        // On an uncertain/failed write, refresh must still run to read back what Home recorded.
-        mockApiTokens.updateCurrentAccountApiToken.mockResolvedValueOnce({ ok: false, errorCode: 'network_error', error: 'offline' });
+        // Only an unknown outcome reads back what Home recorded.
+        mockApiTokens.updateCurrentAccountApiToken.mockResolvedValueOnce({ ok: false, errorCode: 'outcome_unknown', error: 'offline' });
         await act(async () => { await triggerWrite(false); });
         expect(refresh).toHaveBeenCalledTimes(1);
     });
@@ -275,6 +245,7 @@ describe('Connect & Action Pages performance cost contracts', () => {
             await Promise.resolve();
         });
         expect(readProfileEligibility).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('api-token-grant-actions');
         expect(screen.getTextContent()).toContain('Docs bot');
 
         // If a new profile appears later (e.g., Make a copy or remote push), eligibility re-checks once.

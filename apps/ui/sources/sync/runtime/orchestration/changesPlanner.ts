@@ -11,6 +11,7 @@ import { readDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plu
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from '@happier-dev/protocol/plans/accountPlanV1';
 import {
     ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
     AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID,
@@ -819,8 +820,9 @@ export function planSyncActionsFromChanges(
                 machineResourcesAffect = true;
                 continue;
             }
-            // Devices observes this key from the existing Account wake and reads on demand.
-            if (change.entityId === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1) continue;
+            // Devices and open API key lists observe these from the existing Account wake and read on demand.
+            if (change.entityId === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1
+                || change.entityId === ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1) continue;
             if (change.entityId === ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1) {
                 // Linked providers use the same Profile read as Connected Accounts but do not change their inventory.
                 invalidateLinkedIdentities = true;

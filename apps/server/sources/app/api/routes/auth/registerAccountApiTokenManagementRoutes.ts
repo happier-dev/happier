@@ -1,6 +1,6 @@
-import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
-import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensReapplyProfileHttpInputV1Schema, AccountApiTokensReapplyProfileHttpOutputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { db } from '@/storage/db';
@@ -21,9 +21,11 @@ import {
     isPresentUserAuthTokenKind,
     PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
+    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { hasFullMachineCustody, readRequestMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { isApprovalProfileBindingRefusal } from '@/app/auth/apiTokenApprovalProfile';
 import { eventRouter } from '@/app/events/eventRouter';
 
@@ -203,7 +205,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             preHandler: app.authenticate,
             attachValidation: true,
             schema: {
-                body: AccountApiTokensListHttpInputV1Schema,
+                body: AccountApiTokensListActionInputV1Schema,
                 querystring: z.strictObject({}),
                 response: {
                     200: AccountApiTokensListActionOutputV1Schema,
@@ -287,11 +289,12 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             409: AccountApiTokensServerErrorV1Schema,
         } },
     }, async (request, reply) => {
-        // Only the profile operation can spend its already-admitted signed effect or a direct CLI sign-in.
+        // Only the profile operation can spend its already-admitted signed effect or a direct CLI sign-in, which needs
+        // the same Machine custody as creating a key.
         const profileAuthorized = request.body?.profileUpdate !== undefined && (request.externalActionExecutionAuthorized
             ? isPresentUserAuthTokenKind(request.authTokenKind)
                 && isAccountApiTokenApprovalProfileActionIdV1(request.externalActionEffectActionId ?? '')
-            : isDirectMachineSignIn(request) && !hasVerifiedMachineBinding(request.authMachineId)
+            : isDirectMachineSignIn(request) && (!hasVerifiedMachineBinding(request.authMachineId) || hasFullMachineCustody(readRequestMachineDriveReach(request)))
                 && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined);
         if (!profileAuthorized && !isNonMachinePresentUserSignIn(request)) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
@@ -323,6 +326,28 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable"
                 || error.code === EMBED_SESSION_BINDING_REQUIRED_ERROR)) {
                 return reply.code(409).send({ error: error.code });
+            }
+            throw error;
+        }
+    });
+
+    app.post(ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, {
+        // Every rules save sends one, so it shares the budget of ordinary Account writes, not the one for creating keys.
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") },
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn], attachValidation: true,
+        schema: { body: AccountApiTokensReapplyProfileHttpInputV1Schema, response: {
+            200: AccountApiTokensReapplyProfileHttpOutputV1Schema, 400: AccountApiTokensServerErrorV1Schema,
+            403: z.union([PresentUserRequiredResponseSchema, AccountApiTokensServerErrorV1Schema]),
+        } },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
+        try {
+            const { tokenIds } = await auth.reapplyApprovalProfileToApiTokens({ accountId: request.userId, profileUpdate: request.body.profileUpdate });
+            app.disconnectApiTokenSockets?.(tokenIds);
+            return reply.send({ updatedCount: tokenIds.length });
+        } catch (error) {
+            if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code))) {
+                return reply.code(403).send({ error: error.code });
             }
             throw error;
         }

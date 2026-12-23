@@ -158,7 +158,7 @@ export type ApiTokenSettingsController = Readonly<{
      * change, so it is let finish first. True once the list was read; false leaves the list as it was.
      */
     refreshAfterChange(scope?: ServerAccountScope): Promise<boolean>;
-    adoptUpdatedTokens(scope: ServerAccountScope, tokens: readonly AccountApiTokenSummaryV1[], removedTokenIds?: readonly string[]): Promise<boolean>;
+    adoptUpdatedTokens(scope: ServerAccountScope, tokens: readonly AccountApiTokenSummaryV1[]): Promise<boolean>;
     refreshEncryptionAvailability(): Promise<void>;
     setCreateDraft(draft: ApiTokenSettingsState['createDraft']): void;
     resetCreateDraft(): void;
@@ -495,7 +495,6 @@ export function createApiTokenSettingsController(
     const adoptUpdatedTokens = async (
         scope: ServerAccountScope,
         summaries: readonly AccountApiTokenSummaryV1[],
-        removedTokenIds: readonly string[] = [],
     ) => {
         if (retired) return false;
         const lifetime = captureLifetime();
@@ -503,13 +502,12 @@ export function createApiTokenSettingsController(
         // A list admitted before the acknowledgement may still hold the previous grant.
         while (listRead && lifetime.isCurrent()) await listRead;
         if (!lifetime.isCurrent() || retired) return false;
-        if (summaries.length === 0 && removedTokenIds.length === 0) return true;
+        if (summaries.length === 0) return true;
         const opened = await openApiTokens(lifetime, summaries);
         if (opened === null || !lifetime.isCurrent() || retired) return false;
         const fullList = lastKnownTokensByScope.get(lifetime);
         const byId = new Map(opened.tokens.map(row => [row.tokenId, row]));
-        const removed = new Set(removedTokenIds);
-        const tokens = (fullList ?? state.tokens).filter(row => !removed.has(row.tokenId)).map(row => {
+        const tokens = (fullList ?? state.tokens).map(row => {
             const updated = byId.get(row.tokenId);
             byId.delete(row.tokenId);
             return updated ?? row;

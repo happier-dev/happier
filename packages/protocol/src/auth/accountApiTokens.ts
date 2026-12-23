@@ -125,6 +125,14 @@ export function accountApiTokenApprovalProfileHttpInputSchemaV1(kind: AccountApi
   });
 }
 
+/** Gives a saved profile's current rules to every key that save stopped. Keys on another profile are not touched. */
+export const AccountApiTokensReapplyProfileHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
+  profileUpdate: z.extend(AccountApiTokenApprovalProfileUpdateV1Schema, { kind: z.literal('retry') }),
+}));
+export type AccountApiTokensReapplyProfileHttpInputV1 = z.infer<typeof AccountApiTokensReapplyProfileHttpInputV1Schema>;
+export const AccountApiTokensReapplyProfileHttpOutputV1Schema = lazyZodSchema(() => z.strictObject({ updatedCount: z.int().check(z.minimum(0)) }));
+export type AccountApiTokensReapplyProfileHttpOutputV1 = z.infer<typeof AccountApiTokensReapplyProfileHttpOutputV1Schema>;
+
 /** Keyholding hosts resolve the saved profile and prepare its exact revision. */
 export const AccountApiTokenApprovalProfileActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   tokenId: AccountApiTokenIdV1Schema,
@@ -272,14 +280,6 @@ export const AccountApiTokensListActionInputV1Schema = lazyZodSchema(() => z.str
 }));
 export type AccountApiTokensListActionInputV1 = z.infer<typeof AccountApiTokensListActionInputV1Schema>;
 
-/** App settlement can request affected roots without changing the public list Action. */
-export const AccountApiTokensListHttpInputV1Schema = lazyZodSchema(() => z.union([
-  AccountApiTokensListActionInputV1Schema,
-  z.strictObject({ updatingApprovalProfileId: ApprovalProfileIdV1Schema }),
-  z.strictObject({ tokenIds: z.array(AccountApiTokenIdV1Schema).check(z.minLength(1)) }),
-]));
-export type AccountApiTokensListHttpInputV1 = z.infer<typeof AccountApiTokensListHttpInputV1Schema>;
-
 /** List projections are summaries only and can never re-disclose a bearer. */
 export const AccountApiTokensListActionOutputV1Schema = lazyZodSchema(() => z.strictObject({
   tokens: z.array(AccountApiTokenSummaryV1Schema),
@@ -311,6 +311,7 @@ export const ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1 = '/v1/auth/api-tokens/revok
 export const ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1 = '/v1/auth/api-tokens/revoke-all';
 export const ACCOUNT_API_TOKEN_INTROSPECTION_HTTP_PATH_V1 = '/v1/auth/api-tokens/introspect';
 export const ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 = '/v1/auth/api-tokens/update';
+export const ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1 = '/v1/auth/api-tokens/reapply-profile';
 export const ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1 = '/v1/auth/api-tokens/children/create';
 export const ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1 = '/v1/auth/api-tokens/children/revoke';
 export const ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 = '/v1/auth/api-tokens/self';

@@ -13775,15 +13775,13 @@ the admitted PAT context for policy evaluation. Earlier strict 0.3 development
 Homes return `invalid_envelope` for the extra field. Ordinary API requests omit
 it and keep the API policy. Home MCP uses its existing authenticated ingress.
 
-The unreleased 0.3 signed `POST /v1/auth/api-tokens/list` also accepts one
-closed root selector, either `{ updatingApprovalProfileId }` for a rules save
-or `{ tokenIds }` for explicit key settlement. Both select the signed Account's
-roots and return the existing token summaries. The full census, single-key
-lookup and public list Action keep their existing inputs. Load matching App,
-Home and Protocol sources for profile settlement. Earlier strict development
-Homes reject the new selectors. The inspected 0.2 frontier `63d8351d43f`
-has no corresponding API token list or profile-binding owner. Stored data and
-the wire epoch are unchanged.
+In unreleased 0.3, a rules save sends one
+`POST /v1/auth/api-tokens/reapply-profile` for every key it stopped. The two
+development-only list selectors it replaces, `updatingApprovalProfileId` and
+`tokenIds`, are gone. Load matching App and Home sources: against an earlier
+development Home, the save succeeds and its keys stay stopped until Retry on a
+key's own page. The inspected 0.2 frontier `63d8351d43f` has no API token or
+profile-binding owner. Stored data and the wire epoch are unchanged.
 
 In unreleased 0.3, the closed Approval Profile V1 mutation and Artifact body
 accept an optional `description`. Updated readers open profiles that omit it.

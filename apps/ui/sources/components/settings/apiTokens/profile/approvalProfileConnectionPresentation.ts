@@ -1,8 +1,7 @@
 import * as React from 'react';
 
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { readApiTokenProfileStateFromOutcome, useApprovalProfileConnectionOutcome, type ApiTokenProfileState, type ApprovalProfileApplyFailure,
-    type ApprovalProfileApplyProgress, type ApprovalProfileConnectionOutcome } from '@/sync/engine/settings/approvalProfileConnections';
+import { readApiTokenProfileState, useApprovalProfileApplyProgress, type ApiTokenProfileState, type ApprovalProfileApplyFailure } from '@/sync/engine/settings/approvalProfileConnections';
 import { t, type TranslationKeyNoParams } from '@/text';
 
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
@@ -21,26 +20,15 @@ export function describeApplyFailure(failure: ApprovalProfileApplyFailure): stri
     return t(FAILURE_KEYS[failure]);
 }
 
-function readApplyFailureFromOutcome(outcome: ApprovalProfileConnectionOutcome | undefined): ApprovalProfileApplyFailure | null {
-    return outcome === undefined || outcome === 'updating' || outcome === 'updated' ? null : outcome;
-}
-
-export function readApplyFailure(progress: ApprovalProfileApplyProgress | null, tokenId: string): ApprovalProfileApplyFailure | null {
-    return readApplyFailureFromOutcome(progress?.connections[tokenId]);
-}
-
 /** Where one listed key stands with its profile: the Home's stored grant, and this app's own update while it runs. */
-export function useApiTokenProfileState(token: Pick<ApiTokenSettingsToken, 'tokenId' | 'grant'>): Readonly<{
+export function useApiTokenProfileState(token: Pick<ApiTokenSettingsToken, 'grant'>): Readonly<{
     state: ApiTokenProfileState;
     failure: ApprovalProfileApplyFailure | null;
 }> {
     const scope = useActiveServerAccountScope();
-    const profileId = token.grant.approvalProfile?.profileId ?? '';
-    const outcome = useApprovalProfileConnectionOutcome(scope, profileId, token.tokenId);
-    return React.useMemo(() => ({
-        state: readApiTokenProfileStateFromOutcome(token, outcome),
-        failure: readApplyFailureFromOutcome(outcome),
-    }), [outcome, token]);
+    // A working key follows no update, so one never redraws its row.
+    const progress = useApprovalProfileApplyProgress(token.grant.approvalProfileUpdating ? scope : null, token.grant.approvalProfile?.profileId ?? '');
+    return React.useMemo(() => ({ state: readApiTokenProfileState(token, progress), failure: progress?.failure ?? null }), [progress, token]);
 }
 
 /** The state in a word or two, for a list row; null while the key works. */

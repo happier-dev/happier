@@ -1,8 +1,11 @@
 import * as React from 'react';
 import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
+import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import {
     API_TOKEN_CREATE_RESUME_CLEARED_PARAMS,
@@ -17,7 +20,7 @@ const ApiTokenSettingsControllerContext = React.createContext<ApiTokenSettingsCo
 /**
  * One API token controller for the whole collection: the rail, the list page and every token detail
  * read the same list and share one create, edit and revoke lifecycle. It refreshes when the active
- * Account or Home changes and retires with the collection.
+ * Account or Home changes, or the Home says its keys did, and retires with the collection.
  */
 export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(props: Readonly<{
     controller?: ApiTokenSettingsController;
@@ -32,6 +35,15 @@ export const ApiTokenSettingsScope = React.memo(function ApiTokenSettingsScope(p
     React.useEffect(() => {
         if (props.readOnMount !== false) void controller.refresh();
     }, [activeServerAccountScope?.accountId, activeServerAccountScope?.serverId, controller, props.readOnMount]);
+
+    // A key stopped, changed, added or revoked elsewhere reaches every open list.
+    const serverId = activeServerAccountScope?.serverId;
+    React.useEffect(() => serverId ? subscribeHomeAccountChange((event) => {
+        // The focused Home's consumed page carries the committed change after its socket wake.
+        if (event.source === 'socket' && event.changesCatchUp) return;
+        if (event.entityIds && !event.entityIds.includes(ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+        void controller.refreshAfterChange();
+    }, { serverIds: [serverId], reconnect: { readNotCurrent: () => controller.getState().listError !== null } }) : undefined, [controller, serverId]);
 
     React.useInsertionEffect(() => {
         if (props.controller) return undefined;

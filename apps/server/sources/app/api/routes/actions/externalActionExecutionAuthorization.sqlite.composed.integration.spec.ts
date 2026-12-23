@@ -18149,10 +18149,10 @@ describe("external Action execution authorization", () => {
                 id: linkedProfile.id, expectedRevision: linkedProfile.revision, profile: profileFor(false) }));
             if (!edited.ok || !edited.profile) throw new Error(`Could not edit profile: ${JSON.stringify(edited)}`);
             const stopped = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
-                headers: person, payload: { updatingApprovalProfileId: edited.profile.id } });
+                headers: person, payload: { tokenId } });
             expect(stopped.statusCode, stopped.body).toBe(200);
-            const connection = AccountApiTokensListActionOutputV1Schema.parse(stopped.json()).tokens.find(token => token.tokenId === tokenId);
-            if (!connection) throw new Error('The saved profile did not stop the original connection for refresh');
+            const connection = AccountApiTokensListActionOutputV1Schema.parse(stopped.json()).tokens[0];
+            if (!connection?.grant.approvalProfileUpdating) throw new Error('The saved profile did not stop the original connection for refresh');
             const updateToken = (payload: object) => app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
                 headers: person, payload: { tokenId, ...payload } });
             const refreshed = await updateToken({ grant: materializeApiTokenApprovalProfileGrantV1(connection.grant, edited.profile) });

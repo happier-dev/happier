@@ -265,6 +265,9 @@ export const ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'linked-identities
 /** Recorded sign-in creation and revocation update the Account's device list. */
 export const ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'sign-ins' as const;
 
+/** A key was added, changed, stopped or revoked: its owner's key list is out of date. */
+export const ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'api-tokens' as const;
+
 /** Completion advances the Account cursor without changing its encryption identity or Settings document. */
 export const ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'account-scoped-reseal' as const;
 

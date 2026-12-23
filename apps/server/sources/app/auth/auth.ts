@@ -11,8 +11,8 @@ import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
-import { updatingApprovalProfileGrant } from './apiTokenProfileBindings';
-import type { AccountApiTokensListHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { applyProfileUpdateToGrant, markApiTokensChangedInTx, updatingApprovalProfileGrant, writeApiTokenGrantsInTx } from './apiTokenProfileBindings';
+import type { AccountApiTokensListActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
@@ -2265,6 +2265,7 @@ class AuthModule {
                     authenticationEvidence: true,
                 },
             });
+            if (!child) await markApiTokensChangedInTx(tx, accountId);
             return {
                 row,
                 label: projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId }),
@@ -2294,29 +2295,16 @@ class AuthModule {
     }
 
     /** Summaries deliberately omit the bearer secret and its stored digest. */
-    async listApiTokens(accountId: string, options: AccountApiTokensListHttpInputV1 = {}): Promise<readonly ApiTokenSummary[]> {
+    async listApiTokens(accountId: string, options: AccountApiTokensListActionInputV1 = {}): Promise<readonly ApiTokenSummary[]> {
         const ownerAccountId = accountId.trim();
         const select = selectApiTokenSummary(new Date());
         const list = (where: Prisma.AccountApiTokenWhereInput) => db.accountApiToken.findMany({
             where: { ...where, accountId: ownerAccountId }, orderBy: { createdAt: 'desc' }, select,
         });
-        const listRows = async () => {
-            if ('updatingApprovalProfileId' in options) {
-                return list({ parentTokenId: null, ...updatingApprovalProfileGrant(options.updatingApprovalProfileId) });
-            }
-            if ('tokenIds' in options) {
-                const rows: Awaited<ReturnType<typeof list>> = [];
-                for (const batch of portableQueryChunks({ values: [...new Set(options.tokenIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
-                    rows.push(...await list({ parentTokenId: null, id: { in: [...batch] } }));
-                }
-                return rows;
-            }
-            return list({ ...(options.includeChildren ? {} : { parentTokenId: null }),
-                ...(options.tokenId === undefined ? {} : { id: options.tokenId }) });
-        };
         const [owner, rows] = await Promise.all([
             db.account.findUnique({ where: { id: ownerAccountId }, select: { encryptionMode: true } }),
-            listRows(),
+            list({ ...(options.includeChildren ? {} : { parentTokenId: null }),
+                ...(options.tokenId === undefined ? {} : { id: options.tokenId }) }),
         ]);
         if (!owner) return [];
         const mode = requireApiTokenLabelMode(owner);
@@ -2380,12 +2368,7 @@ class AuthModule {
                 if (profileUpdate.kind === 'retry' && storedGrant.approvalProfile?.profileId !== profileUpdate.binding.profileId) {
                     throw new ApiTokenOperationError('approval_profile_changed');
                 }
-                const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy,
-                    ...profileBase } = storedGrant;
-                requestedGrant = {
-                    ...profileBase, approvalProfile: profileUpdate.binding, actions: profileUpdate.actions,
-                    ...(profileUpdate.actionPolicy === undefined ? {} : { actionPolicy: profileUpdate.actionPolicy }),
-                };
+                requestedGrant = applyProfileUpdateToGrant(storedGrant, profileUpdate);
             }
             if (requestedGrant !== undefined) {
                 const parsed = ApiTokenGrantV1Schema.safeParse(requestedGrant);
@@ -2458,8 +2441,33 @@ class AuthModule {
                 ...(embedConfig !== undefined ? { embedConfig: embedConfig === null
                     ? getActivePrismaRuntime().DbNull : embedConfig } : {}),
             }, select: selectApiTokenSummary(new Date()) });
+            await markApiTokensChangedInTx(tx, params.accountId);
             return { grantChanged, embedConfigChanged, authenticationEvidenceChanged, revokedTokenIds: children.map((child) => child.id),
                 apiToken: projectApiTokenSummary(updated, params.accountId, mode) };
+        });
+    }
+
+    /** A saved profile's new rules reach every key that save stopped in one write, or none of them. */
+    async reapplyApprovalProfileToApiTokens(params: Readonly<{
+        accountId: string; profileUpdate: AccountApiTokenApprovalProfileUpdateV1;
+    }>): Promise<Readonly<{ tokenIds: readonly string[] }>> {
+        const { accountId, profileUpdate } = params;
+        return await inTx(async (tx) => {
+            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+            const refusal = await readApprovalProfileBindingRefusalInTx(tx, accountId, applyProfileUpdateToGrant(API_TOKEN_FULL_GRANT_V1, profileUpdate));
+            if (refusal) throw new ApiTokenOperationError(refusal);
+            const stopped = await tx.accountApiToken.findMany({
+                where: { accountId, parentTokenId: null, ...updatingApprovalProfileGrant(profileUpdate.binding.profileId) },
+                select: { id: true, accessGrant: true },
+            });
+            if (stopped.length === 0) return { tokenIds: [] };
+            await writeApiTokenGrantsInTx(tx, stopped.map(row => {
+                const grant = ApiTokenGrantV1Schema.safeParse(applyProfileUpdateToGrant(readApiTokenGrant(row.accessGrant), profileUpdate));
+                if (!grant.success) throw new ApiTokenOperationError('credential_scope_denied');
+                return { id: row.id, grant: grant.data };
+            }));
+            await markApiTokensChangedInTx(tx, accountId);
+            return { tokenIds: stopped.map(row => row.id) };
         });
     }
 
@@ -2536,9 +2544,11 @@ class AuthModule {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "exclusive");
             const where = { id: params.tokenId, accountId: params.accountId.trim(),
                 ...(params.parentTokenId !== undefined ? { parentTokenId: params.parentTokenId } : {}) };
-            const row = await tx.accountApiToken.findFirst({ where, select: { id: true, children: { select: { id: true } } } });
+            const row = await tx.accountApiToken.findFirst({ where, select: { id: true, parentTokenId: true, children: { select: { id: true } } } });
             if (!row) return { revoked: false, revokedTokenIds: [] };
             await tx.accountApiToken.deleteMany({ where });
+            // An embed's own short-lived keys come and go without a list changing.
+            if (row.parentTokenId === null) await markApiTokensChangedInTx(tx, params.accountId);
             return { revoked: true, revokedTokenIds: [row.id, ...row.children.map((child) => child.id)] };
         });
     }
@@ -2560,6 +2570,7 @@ class AuthModule {
         const result = await tx.accountApiToken.deleteMany({
             where: { accountId: accountId.trim() },
         });
+        if (result.count > 0) await markApiTokensChangedInTx(tx, accountId.trim());
         return { revokedCount: result.count, revokedTokenIds: rows.map((row) => row.id) };
     }
 

@@ -11,10 +11,11 @@ import {
 import type { ReadableApprovalProfileV1 } from "@happier-dev/protocol/actions/approvalProfiles";
 import { deriveArtifactStoredKindV1, encodeArtifactKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import {
-    ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
     AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema,
 } from "@happier-dev/protocol/auth/accountApiTokens";
-import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, materializeApiTokenApprovalProfileGrantV1, prepareApiTokenApprovalProfileUpdateV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
@@ -387,51 +388,93 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await readGrant(owner, second.tokenId)).toMatchObject({ approve: true, approvalProfileUpdating: true });
     });
 
-    it("returns only the roots needed for profile settlement as unrelated roots grow", async () => {
+    it("gives every key a save stopped the saved rules in one write, or none when the profile moved on", async () => {
         const owner = await createPerson();
-        const profile = await save(owner, refusing);
-        const grant = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
-        const first = await createConnection(owner, grant);
-        const second = await createConnection(owner, grant);
-        const revised = await save(owner, allowing, profile);
+        const opened = await save(owner, refusing);
+        const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened);
+        const keys = [];
+        // More keys than a person may create or edit in a minute.
+        for (let index = 0; index < 12; index++) keys.push(await createConnection(owner, { ...bound, approve: index === 0 }));
+        const other = await save(owner, refusing);
+        const elsewhere = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, other));
+        await save(owner, allowing, other);
+        const reapply = async (person: Person, profile: ReadableApprovalProfileV1) => {
+            const prepared = prepareApiTokenApprovalProfileUpdateV1("retry", profile.id, profile);
+            if (!prepared.ok) throw new Error(prepared.errorCode);
+            const response = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
+                headers: person.headers, payload: { profileUpdate: prepared.update } });
+            return [response.statusCode, response.json()];
+        };
 
-        const list = (payload: object) => app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
-            headers: owner.headers, payload });
-        const roots = [first.tokenId, second.tokenId].sort();
-        const other = await createConnection(await createPerson(), API_TOKEN_FULL_GRANT_V1);
-        const measurements = [];
-        for (const rootCount of [2, 20]) {
-            const requested = [...roots, other.tokenId, first.tokenId];
-            if (rootCount === 20) {
-                const current = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, revised));
-                const child = await createEmbed(owner, current);
-                requested.push(child.tokenId);
-                const unrelated = await save(owner, refusing);
-                await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, unrelated));
-                await save(owner, allowing, unrelated);
-                for (let index = 4; index < rootCount; index++) await createConnection(owner, API_TOKEN_FULL_GRANT_V1);
-            }
-            const census = await list({});
-            const profileScope = await list({ updatingApprovalProfileId: profile.id });
-            const keyScope = await list({ tokenIds: requested });
-            const censusRows = AccountApiTokensListActionOutputV1Schema.parse(census.json()).tokens;
-            const measureScope = (response: typeof census) => {
-                if (response.statusCode !== 200) return { status: response.statusCode };
-                const tokens = AccountApiTokensListActionOutputV1Schema.parse(response.json()).tokens;
-                return { rows: tokens.length, bytes: response.rawPayload.byteLength, ids: tokens.map(token => token.tokenId).sort() };
-            };
-            const profileMeasure = measureScope(profileScope);
-            const keyMeasure = measureScope(keyScope);
-            console.log('[profile settlement list]', { rootCount, affected: roots.length,
-                census: { rows: censusRows.length, bytes: census.rawPayload.byteLength },
-                profile: { rows: profileMeasure.rows, bytes: profileMeasure.bytes, status: profileScope.statusCode },
-                keys: { rows: keyMeasure.rows, bytes: keyMeasure.bytes, status: keyScope.statusCode } });
-            expect(censusRows).toHaveLength(rootCount);
-            expect.soft(profileMeasure).toMatchObject({ rows: roots.length, ids: roots });
-            expect.soft(keyMeasure).toMatchObject({ rows: roots.length, ids: roots });
-            measurements.push([profileMeasure.bytes, keyMeasure.bytes]);
+        const widened = await save(owner, allowing, opened);
+        expect(await reapply(owner, opened)).toEqual([403, { error: "approval_profile_changed" }]);
+        expect(await reapply(await createPerson(), widened)).toEqual([403, { error: "approval_profile_unavailable" }]);
+        // A key can't bring itself or its siblings back.
+        expect(await reapply({ ...owner, headers: { authorization: `Bearer ${keys[0]!.token}` } }, widened))
+            .toEqual([403, { error: "present_user_required" }]);
+        expect(await call(keys[0]!.token)).toBe("credential_grant_updating");
+
+        let rootUpdates = 0;
+        observeStatement = sql => { if (isRootGrantUpdate(sql)) rootUpdates++; };
+        try {
+            expect(await reapply(owner, widened)).toEqual([200, { updatedCount: 12 }]);
+        } finally {
+            observeStatement = undefined;
         }
-        expect(measurements[1]).toEqual(measurements[0]);
+        expect(rootUpdates).toBe(1);
+        for (const key of keys) expect(await call(key.token)).toBe("ok");
+        expect(await readGrant(owner, keys[0]!.tokenId)).toMatchObject({ approve: true, oauth: { scope: "mcp:tools" },
+            approvalProfile: { profileId: opened.id, profileRevision: widened.revision } });
+        expect(await readGrant(owner, keys[1]!.tokenId)).toMatchObject({ approve: false });
+        expect(await call(elsewhere.token)).toBe("credential_grant_updating");
+        expect(await reapply(owner, widened)).toEqual([200, { updatedCount: 0 }]);
+    });
+
+    it("asks before deploying again when a profile gains an Action, and still updates the other keys", async () => {
+        const owner = await createPerson();
+        const actions = Object.fromEntries(API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.map(id => [id, { enabled: true }]));
+        const opened = await save(owner, { ...refusing, actions });
+        const other = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
+        const deployment = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
+        const { oauth: _oauth, ...bound } = await readGrant(owner, deployment.tokenId);
+        const automatic = ApiTokenGrantV1Schema.parse({ ...bound, approve: false, create: null, deployApproval: "automatic",
+            targets: { sessions: [], machines: [], environments: ["staging"] } });
+        await db.accountApiToken.update({ where: { id: deployment.tokenId }, data: { accessGrant: automatic } });
+
+        const widened = await save(owner, { ...refusing, actions: { ...actions, [ACTION]: { enabled: true } } }, opened);
+        const prepared = prepareApiTokenApprovalProfileUpdateV1("retry", widened.id, widened);
+        if (!prepared.ok) throw new Error(prepared.errorCode);
+        const response = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
+            headers: owner.headers, payload: { profileUpdate: prepared.update } });
+
+        expect([response.statusCode, response.json()]).toEqual([200, { updatedCount: 2 }]);
+        expect(await call(other.token)).toBe("ok");
+        const updated = await readGrant(owner, deployment.tokenId);
+        expect(updated.targets).toEqual(automatic.targets);
+        expect(updated).not.toHaveProperty("deployApproval");
+        expect(updated).not.toHaveProperty("approvalProfileUpdating");
+    });
+
+    it("tells the person's other devices whenever a key in their list is added, changed, stopped or revoked", async () => {
+        const owner = await createPerson();
+        const change = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
+            accountId: owner.id, kind: "account", entityId: ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } }, select: { cursor: true } });
+        const marks = async (perform: () => Promise<unknown>) => {
+            const before = (await change())?.cursor ?? 0;
+            await perform();
+            return ((await change())?.cursor ?? 0) > before;
+        };
+        const opened = await save(owner, refusing);
+        let key!: Awaited<ReturnType<typeof createConnection>>;
+        expect(await marks(async () => { key = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened)); })).toBe(true);
+        let widened!: ReadableApprovalProfileV1;
+        expect(await marks(async () => { widened = await save(owner, allowing, opened); })).toBe(true);
+        expect(await marks(async () => { expect(await apply(owner, key.tokenId, widened)).toBe("ok"); })).toBe(true);
+        const updated = { ...key, grant: await readGrant(owner, key.tokenId) };
+        expect(await marks(() => createEmbed(owner, updated))).toBe(false);
+        expect(await marks(() => call(key.token))).toBe(false);
+        expect(await marks(() => auth.revokeApiToken({ accountId: owner.id, tokenId: key.tokenId }))).toBe(true);
+        expect(await marks(() => auth.revokeAllApiTokens(owner.id))).toBe(false);
     });
 
     it("reports an already-paused key when a second rules save updates no root rows", async () => {
