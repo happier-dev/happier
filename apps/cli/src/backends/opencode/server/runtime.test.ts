@@ -14163,8 +14163,16 @@ describe('OpenCode V2 steer delivery', () => {
   });
 
   it('discovers a background child request even when its parent completes during the inventory read', async () => {
-    const permissionHandler = createFakePermissionHandler();
-    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ permissionHandler });
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({ overrides: {
+      sessionId: session.sessionId,
+      getAgentStateSnapshot: () => agentState,
+      updateAgentState: async (updater) => { agentState = updater(agentState); },
+      updateAgentStateRequestSettlement: async (updater) => { agentState = updater(agentState); },
+    } });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session, permissionHandler });
     let finishInventory: ((requests: unknown[]) => void) | undefined;
     try {
       await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
@@ -14182,6 +14190,12 @@ describe('OpenCode V2 steer delivery', () => {
         { id: 'perm-retired-parent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'] },
         { id: 'perm-child', sessionID: 'ses_child', permission: 'bash', patterns: ['ls'] },
       ]);
+      await expect.poll(() => Object.keys(agentState.requests ?? {})).toEqual(['perm-child']);
+      await permissionSession.rpcHandlerManager.invokeLocal('permission', {
+        id: 'perm-child',
+        approved: true,
+        decision: 'approved',
+      });
       await expect.poll(() => client.permissionReply.mock.calls).toEqual([
         [{ requestId: 'perm-child', reply: 'once' }],
       ]);
