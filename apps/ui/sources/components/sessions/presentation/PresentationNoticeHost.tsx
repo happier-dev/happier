@@ -213,9 +213,11 @@ function PositionedNoticeStack(props: StackProps) {
     const clear = (rects: readonly OpenMenuRect[]) => [...rects].sort((a, b) => (b.y + b.height) - (a.y + a.height))
         .reduce((bottom, rect) => windowHeight - rect.y - rect.height < bottom + stackHeight && windowHeight - rect.y + theme.space.s12 > bottom
             ? windowHeight - rect.y + theme.space.s12 : bottom, chromeDockBottom);
-    const aboveMenus = clear([...composerRects, ...menuRects.filter((rect) => rect.x < stackRight && rect.x + rect.width > stackLeft)]);
-    // A menu as tall as the window leaves no room above it: the notice then stays in place, over it, with its Undo.
-    const dockBottom = aboveMenus + stackHeight + safeArea.top <= windowHeight ? aboveMenus : clear(composerRects);
+    const menusHere = menuRects.filter((rect) => rect.x < stackRight && rect.x + rect.width > stackLeft);
+    const fits = (bottom: number) => bottom + stackHeight + safeArea.top <= windowHeight;
+    // On a phone a card's menu can reach the top of the window: the notice then stands under the menu, over the card
+    // nobody can use while the menu is open. A menu as tall as the window leaves no room at all, and is covered.
+    const dockBottom = [clear([...composerRects, ...menusHere]), clear(menusHere)].find(fits) ?? clear(composerRects);
     const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {

@@ -24,6 +24,8 @@ const { Popover } = await import('@/components/ui/popover/Popover');
 const { View } = await import('react-native');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
+const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } =
+    await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 
 afterEach(() => {
     retirePresentationNotice();
@@ -34,9 +36,10 @@ afterEach(() => {
 const noticeBottom = () => Number.parseFloat(document.querySelector<HTMLElement>('[data-testid="presentation-notice-stack"]')!.style.bottom);
 
 it.each([
-    { menu: 'with room above it', top: 500, height: 380, clears: true },
-    { menu: 'as tall as the window', top: 0, height: 900, clears: false },
-])('steps aside for an open menu $menu and keeps its Undo working while the menu is open', async ({ top, height, clears }) => {
+    { menu: 'with room above it', top: 500, height: 380, card: null, stands: 'above the menu' },
+    { menu: 'that reaches the top of the window from a docked card', top: 0, height: 520, card: { y: 500, height: 380 }, stands: 'under the menu' },
+    { menu: 'as tall as the window', top: 0, height: 900, card: null, stands: 'in place' },
+])('steps aside for an open menu $menu and keeps its Undo working while the menu is open', async ({ top, height, card, stands }) => {
     vi.useFakeTimers();
     const container = document.createElement('div');
     document.body.append(container);
@@ -47,22 +50,29 @@ it.each([
     });
     const undo = vi.fn();
     const onRequestClose = vi.fn();
+    function DockedCard() {
+        const report = useReportSessionCockpitComposerChromeHeight(card !== null);
+        React.useEffect(() => { if (card) report(0, 0, 0, { x: 400, width: 700, centred: false, ...card }); }, [report]);
+        return null;
+    }
     function Page({ open }: Readonly<{ open: boolean }>) {
         const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
-        return <>
+        return <SessionCockpitChromeRegistryProvider>
+            <DockedCard />
             <View ref={anchor} testID="plus" />
             <Popover open={open} anchorRef={anchor} placement="top" backdrop={false} portal={{ web: true }} onRequestClose={onRequestClose}>
                 {() => <div data-menu="">Run a workflow</div>}
             </Popover>
             <PresentationNoticeHost />
-        </>;
+        </SessionCockpitChromeRegistryProvider>;
     }
     try {
         publishPresentationNotice({ key: 'k', message: 'Moved', severity: 'info', sticky: true, undo: { label: 'Undo', run: undo } });
         await act(async () => { root.render(<Page open={false} />); await vi.advanceTimersByTimeAsync(400); });
         const resting = noticeBottom();
         await act(async () => { root.render(<Page open />); await vi.advanceTimersByTimeAsync(400); });
-        if (clears) expect(noticeBottom()).toBeGreaterThan(viewport.height - top);
+        if (stands === 'above the menu') expect(noticeBottom()).toBeGreaterThan(viewport.height - top);
+        else if (stands === 'under the menu') expect(noticeBottom()).toBeLessThan(viewport.height - top - height);
         else expect(noticeBottom()).toBe(resting);
 
         // A finger on Undo runs it at once: the press belongs to the notice, not to closing the menu.
