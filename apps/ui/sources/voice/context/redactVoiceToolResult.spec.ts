@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -523,6 +524,28 @@ describe('redactVoiceToolResultValue', () => {
     expect(redactVoiceToolResultForProvider('listAgentModels', { ok: true, source: 'auto', title: 'Agent and model',
       runner: { modelSelection: { providerConnectionId: 'private-ref' } },
     }, prefs)).toEqual({ ok: true, source: 'auto', title: 'Agent and model' });
+  });
+
+  it('decides every free-text field a Session read returns under the summary preference', () => {
+    type Node = Readonly<{ type?: string; enum?: unknown; const?: unknown; anyOf?: Node[]; oneOf?: Node[]; allOf?: Node[]; items?: Node;
+      properties?: Readonly<Record<string, Node>> }>;
+    const kept = new Set<string>();
+    // One sample per free-text field, at its real place in the result, through the real redactor.
+    const visit = (node: Node, path: readonly string[]) => {
+      for (const branch of [...node.anyOf ?? [], ...node.oneOf ?? [], ...node.allOf ?? []]) visit(branch, path);
+      if (node.items) visit(node.items, path);
+      if (node.type === 'string' && node.enum === undefined && node.const === undefined && path.length > 0) {
+        const sample = path.reduceRight<unknown>((value, key) => ({ [key]: value }), 'FREE_TEXT');
+        const sent = JSON.stringify(redactVoiceToolResultValue(sample, { ...SHARE_ALL, shareSessionSummary: false }));
+        if (sent.includes('FREE_TEXT')) kept.add(path.join('.'));
+      }
+      for (const [key, child] of Object.entries(node.properties ?? {})) visit(child, [...path, key]);
+    };
+    visit(z.toJSONSchema(getActionSpec('session.activity.get').outputSchema!, { unrepresentable: 'any' }) as Node, []);
+    // Ids and places only. A new field fails here until someone decides whether it describes the Session's work.
+    expect([...kept].sort()).toEqual(['lineage.sourceSessionId', 'manager.sessionId', 'origin.discussionParticipant.discussionId',
+      'origin.discussionParticipant.participantSlotId', 'origin.runId', 'permissionRequestIds', 'sessionId', 'workspace.machineId',
+      'workspace.path', 'workspace.projectName', 'workspace.worktreeName']);
   });
 
   it('withholds awareness request state and private work without changing the canonical result', () => {

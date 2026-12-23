@@ -59,9 +59,9 @@ export type VoiceToolResultRedactionPrefs = Readonly<{
  * tool result carrying a session under a `label`/`name` key would survive `shareSessionSummary=false`
  * on the raw `VOICE_TOOL_RESULTS_JSON` channel (X-L2). Retained human summaries
  * follow the same rule when sharing is withdrawn before delivery. So do a Session's status note and
- * its now line, which repeats that note, the current task or the goal.
+ * its now line, which repeats that note, the current task or the goal, and its Recap.
  */
-const SESSION_SUMMARY_KEYS: ReadonlySet<string> = new Set(['title', 'label', 'name', 'currentWork', 'summary', 'nowLine', 'statusReason']);
+const SESSION_SUMMARY_KEYS: ReadonlySet<string> = new Set(['title', 'label', 'name', 'currentWork', 'summary', 'nowLine', 'statusReason', 'recap']);
 
 /**
  * Current-UI presentation is admitted and privacy-qualified by the current
