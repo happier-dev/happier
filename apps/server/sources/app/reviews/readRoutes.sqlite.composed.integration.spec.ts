@@ -33,7 +33,7 @@ import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/
 import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { createCredentialedAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '../../../../cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
-import { createReviewRunCommentService } from '../../../../cli/src/agent/executionRuns/profiles/review/reviewComments';
+import { bindRequesterReviewRunPorts, createReviewRunCommentService } from '../../../../cli/src/agent/executionRuns/profiles/review/reviewComments';
 import { ReviewProfile } from '../../../../cli/src/agent/executionRuns/profiles/review/ReviewProfile';
 import { finishExecutionRun } from '../../../../cli/src/agent/runtime/bridges/executionRun/finishExecutionRun';
 import { resolveExecutionRunRuntimeBackendTarget, resolveExecutionRunRuntimeBackendId } from '../../../../cli/src/agent/runtime/bridges/executionRun/backendTargets';
@@ -353,6 +353,93 @@ describe('Review read Actions through authenticated HTTP', () => {
             expect(headers.map(header => header.status === 'fulfilled' ? header.value?.header.title : header.reason)).toEqual([
                 'Rename the settings panel · acme/desktop #17', 'Rename the settings panel · acme/web #29',
             ]);
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('keeps own and requester Reviews of one shared Session listed across settle, a second round and reload until access ends (%s)', async mode => {
+        const person = async () => {
+            const rotated = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+            const accountId = rotated?.accountId ?? (await db.account.create({ data: { encryptionMode: mode } })).id;
+            const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const credentials = { token, encryption: rotated ? { type: 'dataKey' as const, publicKey: rotated.retiredContent.publicKey,
+                machineKey: rotated.retiredContent.secretKey, contentRoot: rotated.rotatedRoot } : null };
+            // Every call opens a new store, so each read is a reload.
+            const store = () => createCredentialedAccountArtifactStore(credentials);
+            const records = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(store()));
+            const list = async () => {
+                const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                    headers: { authorization: `Bearer ${token}` }, payload: {} });
+                expect(response.statusCode, response.body).toBe(200);
+                const rows = ReviewListResponseV1Schema.parse(response.json()).items;
+                return Promise.all(rows.map(async row => ({ round: row.currentRoundOrdinal, state: row.state,
+                    title: (await records().read(row.reviewId))?.title })));
+            };
+            return { accountId, credentials, store, records, list };
+        };
+        const [owner, requester, viewer, outsider] = [await person(), await person(), await person(), await person()];
+        const session = await db.session.create({ data: { accountId: owner.accountId, tag: randomUUID(), metadata: '{}', encryptionMode: mode } });
+        await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account', accountId: requester.accountId,
+            createdByAccountId: owner.accountId, accessLevel: 'edit' } });
+        await makeShareEligibleForTest(requester.accountId, [owner.accountId, viewer.accountId]);
+
+        await runWithServerHttpBaseUrl(origin, async () => {
+            // The requester's Run holds the requester's own credentials, not the Session owner's.
+            const requesterPorts = bindRequesterReviewRunPorts({ bootstrap: { credentials: requester.credentials, serverHttpBaseUrl: origin,
+                attribution: { serverId: origin, accountId: requester.accountId, machineId: randomUUID(), installationId: randomUUID() } } });
+            if (!requesterPorts) throw new Error('Expected requester Review ports');
+            type Records = typeof requesterPorts.reviewRecords;
+            const runRound = async (records: Records, reviewId: string, title: string, round: { newRound?: true }, whileRunning: () => Promise<void>) => {
+                const { reviewRound, updateHandle } = await records.start({ reviewId, title, subjectKind: 'comparison', sourceKind: 'direct',
+                    sourceSessionId: session.id, reviewerIds: ['reviewer'], startedAt: Date.now(), ...round });
+                const run = { kind: 'execution' as const, runId: randomUUID(), machineId: randomUUID(), sessionId: session.id };
+                await records.linkExecutionRun({ ...reviewRound, run, updateHandle });
+                await whileRunning();
+                await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(), runs: [run],
+                    reviewerOutcomes: [{ key: 'reviewer', outcome: 'completed', reviewOutcome: 'complete', runId: run.runId,
+                        materialization: { kind: 'complete' } }] });
+            };
+            const own = (round: number, state = 'completed') => ({ round, state, title: 'Owner review' });
+            const requested = (round: number, state = 'completed') => ({ round, state, title: 'Requested review' });
+            const expectList = async (who: typeof owner, rows: readonly ReturnType<typeof own>[]) => {
+                const actual = await who.list();
+                expect(actual).toHaveLength(rows.length);
+                expect(actual).toEqual(expect.arrayContaining([...rows]));
+            };
+            const ownId = randomUUID(), requestedId = randomUUID();
+
+            await runRound(owner.records(), ownId, 'Owner review', {}, () => expectList(owner, [own(1, 'running')]));
+            await expectList(owner, [own(1)]);
+            await runRound(requesterPorts.reviewRecords, requestedId, 'Requested review', {}, () => expectList(requester, [requested(1, 'running')]));
+            // A shared Session shares neither person's Review.
+            await expectList(requester, [requested(1)]);
+            await expectList(owner, [own(1)]);
+            for (const stranger of [viewer, outsider]) await expectList(stranger, []);
+
+            const { accessGrants } = requester.store();
+            const share = (accountId: string, accessLevel: 'view' | 'edit') => accessGrants.set({ artifactId: requestedId,
+                principal: { kind: 'account', accountId }, accessLevel });
+            expect(await share(viewer.accountId, 'view')).toMatchObject({ changed: true });
+            expect(await share(owner.accountId, 'edit')).toMatchObject({ changed: true });
+            await expectList(viewer, [requested(1)]);
+            await expectList(owner, [own(1), requested(1)]);
+
+            // The edit receiver runs the requester's second round; the owner runs their own.
+            await runRound(owner.records(), requestedId, 'Requested review', { newRound: true }, () => expectList(viewer, [requested(2, 'running')]));
+            await runRound(owner.records(), ownId, 'Owner review', { newRound: true }, () => expectList(owner, [own(2, 'running'), requested(2)]));
+            await expectList(owner, [own(2), requested(2)]);
+            await expectList(requester, [requested(2)]);
+            await expectList(viewer, [requested(2)]);
+            await expectList(outsider, []);
+            await expect(runRound(viewer.records(), requestedId, 'Requested review', { newRound: true }, async () => {})).rejects.toThrow();
+
+            for (const receiver of [viewer, owner]) {
+                expect(await accessGrants.remove({ artifactId: requestedId, principal: { kind: 'account', accountId: receiver.accountId } }))
+                    .toMatchObject({ changed: true });
+                expect(await receiver.records().read(requestedId)).toBeNull();
+            }
+            await expectList(viewer, []);
+            await expectList(owner, [own(2)]);
+            await expectList(requester, [requested(2)]);
         });
     });
 
