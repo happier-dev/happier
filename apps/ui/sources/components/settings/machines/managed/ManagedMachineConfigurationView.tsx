@@ -513,7 +513,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const credentialReason = credentialStep === 'connectAccount'
         ? flowHeading && !props.presetOnly ? t('managedOneOff.connectToStart', { provider: title }) : t('managedMachines.credential.required')
         : t('managedMachines.credential.choose');
-    const flowTitle = !presentation.kindTitle ? title : t('managedOneOff.startTitle', { provider: title, kind: presentation.kindTitle });
+    // A saved preset starts under the name the person gave it; a one-off names the kind of machine.
+    const flowTitle = props.presetId && preset ? preset.name : !presentation.kindTitle ? title : t('managedOneOff.startTitle', { provider: title, kind: presentation.kindTitle });
     // A refusal stays in the sheet and names itself (lab o-fail): the step's question becomes what failed, and its
     // subtitle what that left behind. The cause and its guidance stand under the fields; the footer offers the way on.
     const flowFailure = flowHeading && !props.presetOnly && error && !(poolUnavailableAtReview && error.during === 'read') ? error : null;
@@ -1748,9 +1749,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     </>}
             </ManagedFlowMoreSettings>
             {/* Checked, the hint names the preset it saves, under the name the step gives the machine (lab o-2more). */}
-            <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')}
+            {props.presetId ? null : <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')}
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
-                checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />
+                checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />}
             </>}
             {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling serverId={props.serverId} /> : null}
             {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}

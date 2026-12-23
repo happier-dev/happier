@@ -476,6 +476,34 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('starts a saved preset under its own name and does not offer to save it again', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://start-saved-preset.example',
+      serverIdentityId: 'srv_start_saved_preset', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const preset = createPlainManagedMachinePresetFixture({ id: 'workshop', homeId: 'srv_start_saved_preset', revision: 2, name: 'Workshop',
+      owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
+      launch: { provider: sandbox.contribution, schemaVersion: 1, name: 'Workshop', choices: {} } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const headings: string[] = [];
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} presetId="workshop" initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={heading => { headings.push(heading); }} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.more')).not.toBeNull());
+      expect(headings.at(-1)).toBe('Workshop');
+      expect(screen.findByTestId('managed-config.flow.save-preset')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, "Also save as a preset" can be ticked before the form is complete and rides on Start (lab o-2, owner 2026-12-07)', async () => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-save-preset.example',
       serverIdentityId: 'srv_one_off_save_preset', accountId: 'owner', currentAccount: true });
