@@ -2712,7 +2712,7 @@ export const it: TranslationStructure = {
       read: 'Segna come letto',
       dismiss: 'Ignora',
       readUnavailable: 'Nessuna sessione non letta selezionata.',
-      confirmDismiss: ({ count }: { count: number }) => `Ignorare ${count} avvisi selezionati? Le richieste di approvazione non riceveranno risposta.`,
+      confirmDismiss: ({ count }: { count: number }) => `Ignorare ${count} ${plural({ count, singular: 'avviso selezionato', plural: 'avvisi selezionati' })}? Le richieste di approvazione non riceveranno risposta.`,
     },
         work: inboxWorkTranslations.it,
         ...actionOperationInboxTranslations,

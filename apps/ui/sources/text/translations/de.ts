@@ -2508,7 +2508,7 @@ export const de: TranslationStructure = {
       read: 'Als gelesen markieren',
       dismiss: 'Ausblenden',
       readUnavailable: 'Keine ungelesenen Sessions ausgewählt.',
-      confirmDismiss: ({ count }: { count: number }) => `${count} ausgewählte Hinweise ausblenden? Genehmigungsanfragen werden nicht beantwortet.`,
+      confirmDismiss: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'ausgewählten Hinweis', plural: 'ausgewählte Hinweise' })} ausblenden? Genehmigungsanfragen werden nicht beantwortet.`,
     },
         work: inboxWorkTranslations.de,
         ...actionOperationInboxTranslations,
