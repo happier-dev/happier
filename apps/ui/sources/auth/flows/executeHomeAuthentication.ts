@@ -409,6 +409,11 @@ async function runExecutableHomeAuthentication(
         serverUrl: resolvedTarget.endpointUrl.replace(/\/+$/, ''),
     };
     if (request.execution.kind === 'oauth') {
+        // A saved Home's return is stored under its own address; its requests still go to the one the person kept.
+        const callbackTarget = {
+            serverId: resolvedTarget.serverIdentityId,
+            serverUrl: (request.authority.target.kind === 'saved_profile' ? resolvedTarget.addressAnchorUrl : resolvedTarget.endpointUrl).replace(/\/+$/, ''),
+        };
         const providerId = request.execution.providerId;
         if (options.teamAdmission && options.teamAdmission.accountSelection !== 'another') {
             const existing = await TokenStorage.getCredentialsForServerUrl(

@@ -6,6 +6,7 @@ import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopS
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
@@ -307,6 +308,67 @@ it.each([
     expect(router.replace).toHaveBeenCalledWith(
         `/teams/team-1/sign-in?target=${encodeURIComponent(fixture.home.connectionDescriptor.homeServerIdentityId)}`,
     );
+});
+
+/** A Home whose own address the person declined: it is used at `keptAddress`. */
+async function adoptHomeAtKeptAddress() {
+    const declined = 'https://declined-home.example.test';
+    const keptAddress = 'http://kept-home.localhost:3033';
+    const home = await adoptHomeProfile({
+        descriptor: { serverUrl: declined, canonicalServerUrl: declined, displayName: 'Kept Home', homeServerIdentityId: 'srv_kept_home' },
+        source: 'manual', preserveUserLabel: true,
+        addressSelection: { serverIdentityId: 'srv_kept_home', enteredUrl: keptAddress, canonicalServerUrl: declined, useCanonical: false },
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { server: { canonicalServerUrl: declined },
+        serverIdentity: { serverIdentityId: 'srv_kept_home' } } });
+    const asked: { origin: string; path: string }[] = [];
+    boundary.request.mockImplementation(async (origin: string, path: string) => {
+        asked.push({ origin, path: path.split('?')[0]! });
+        if (path.startsWith('/v1/features')) return Response.json(features);
+        if (path.includes('/params?')) return Response.json({ url: 'https://github.com/login/oauth/authorize?state=kept' });
+        return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    return { home, declined, keptAddress, asked };
+}
+
+it('finishes a provider reset at the address the person kept for that Home', async () => {
+    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress();
+    boundary.params.accountMode = '';
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', secret: Buffer.alloc(32, 7).toString('base64url'), intent: 'reset',
+        serverUrl: home.serverUrl, serverId: 'srv_kept_home', returnTo: '/restore' }, { serverUrl: home.serverUrl, serverId: 'srv_kept_home' })).toBe(true);
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    // The reset proves its new key first, so the challenge is its first request beyond discovery.
+    await vi.waitFor(() => expect(asked.map(({ path }) => path)).toContain('/v1/auth/challenge'));
+    expect([...new Set(asked.map(({ origin }) => origin))]).toEqual([keptAddress]);
+});
+
+it('starts a provider sign-in at the address the person kept and keeps its return', async () => {
+    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress();
+    const assign = vi.fn();
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { value: { localStorage: globalThis.localStorage, location: { assign } }, configurable: true, writable: true });
+    try {
+        const target = { kind: 'saved_profile', profileRef: home.id } as const;
+        await executeHomeAuthentication({
+            request: {
+                method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }], presentation: { displayName: 'GitHub' } },
+                action: { id: 'login', mode: 'keyless' },
+                execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+                authority: { purpose: 'home', target }, intendedHome: target,
+            },
+            loginWithCredentials: async () => { throw new Error('An OAuth start commits no credential'); },
+            returnTo: '/setup/wizard',
+        });
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(assign).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?state=kept');
+        expect([...new Set(asked.map(({ origin }) => origin))]).toEqual([keptAddress]);
+        // The browser comes back to this Home and has to find what it left behind.
+        expect(await TokenStorage.readPendingExternalAuthState()).toMatchObject({ serverMismatch: false, value: { provider: 'github' } });
+    } finally {
+        if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+        else delete (globalThis as { window?: unknown }).window;
+    }
 });
 
 it('starts a fresh OAuth request on the same Home only after Start again', async () => {

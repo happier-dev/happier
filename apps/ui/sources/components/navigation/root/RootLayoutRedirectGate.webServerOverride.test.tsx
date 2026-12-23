@@ -7,6 +7,8 @@ import { renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createSignInServiceFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 
 installTokenStorageWebPlatformMocks();
@@ -333,7 +335,12 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
-    it.each([true, false])('sends no requests to the baked or advertised Home with analytics mounted before explicit URL confirmation (useCanonical=%s)', async (useCanonical) => {
+    // After Keep, every way to sign in asks the kept address; the address the person declined hears nothing.
+    it.each([
+        { useCanonical: true, surface: 'sign-in options' }, { useCanonical: false, surface: 'sign-in options' },
+        { useCanonical: false, surface: 'own sign-in service' }, { useCanonical: false, surface: 'QR code' },
+        { useCanonical: false, surface: 'provider reset' },
+    ] as const)('sends no requests to the baked or advertised Home with analytics mounted before explicit URL confirmation (useCanonical=$useCanonical, $surface)', async ({ useCanonical, surface }) => {
         const address = 'http://happier-qa.localhost:3033';
         const bakedDefault = 'https://baked-default.example.test';
         const previousDefault = process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
@@ -350,7 +357,20 @@ describe('supplied Home admission before shell mount', () => {
             location,
             history: { state: null, replaceState: vi.fn() },
         });
+        const features = createSignInServiceFeaturesResponse(bakedDefault);
+        if (surface === 'own sign-in service') features.signInService = { v: 1, mode: 'self' };
+        if (surface === 'QR code') {
+            tryWriteServerEnabledBitInPlace(features, 'auth.pairing.desktopQrMobileScan', true);
+            tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true);
+            features.homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.parse({ v: 1, revision: 1,
+                homeServerIdentityId: 'srv_accounts_entry', canonicalServerUrl: bakedDefault, endpoints: [{ kind: 'https', url: bakedDefault }] });
+        }
+        if (surface === 'provider reset') {
+            tryWriteServerEnabledBitInPlace(features, 'auth.recovery.providerReset', true);
+            features.capabilities.auth.recovery.providerReset.providers = ['github'];
+        }
         const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
         // The question is a card; answering it is the only thing the person does here.
         type AddressQuestion = { props: { finish: (readChoice: () => 'entered' | 'suggested' | null) => void } };
         const question = vi.spyOn(Modal, 'show').mockClear().mockReturnValue('home-address-question');
@@ -361,10 +381,13 @@ describe('supplied Home admission before shell mount', () => {
             const url = new URL(String(rawUrl));
             if (url.pathname === '/health') return Response.json({ status: 'ok' });
             if (url.pathname === '/v1/auth/entry') return new Response('', { status: 404 });
-            return Response.json(createSignInServiceFeaturesResponse(bakedDefault));
+            if (url.pathname.startsWith('/v1/auth/external/github/params')) return Response.json({ url: 'https://github.com/login/oauth/authorize' });
+            return url.pathname.startsWith('/v1/features') ? Response.json(features) : new Response('{}', { status: 404 });
         });
         const { AuthProvider } = await import('@/auth/context/AuthContext');
-        const { useAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
+        const { useAuthEntryOptions, useWelcomeAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
+        const { RestoreQrView } = await import('@/components/account/restore/RestoreQrView');
+        const { LostAccessView } = await import('@/components/account/restore/LostAccessView');
         const { WebServerOverrideGate } = await import('./RootLayoutRedirectGate');
         const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
         const { SettingsAnalyticsRuntime } = await import('@/track/settingsAnalytics/SettingsAnalyticsRuntime');
@@ -372,10 +395,29 @@ describe('supplied Home admission before shell mount', () => {
         const { tracking } = await import('@/track/tracking');
         expect(config.postHogKey).toBe('ph_home_entry_test');
         expect(tracking).not.toBeNull();
-        function SignIn(): null {
+        function SignInOptions(): null {
             useAuthEntryOptions();
             return null;
         }
+        function OwnSignInService(): null {
+            useWelcomeAuthEntryOptions();
+            return null;
+        }
+        function SignIn(): React.ReactElement {
+            if (surface === 'own sign-in service') return <OwnSignInService />;
+            if (surface === 'QR code') return <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profiles.getActiveServerId()} />;
+            if (surface === 'provider reset') return <LostAccessView />;
+            return <SignInOptions />;
+        }
+        /** The request that shows this way to sign in has reached its Home. */
+        const asked = (address: string) => runtimeFetch.mock.calls.filter(([url, init]) => {
+            const { origin, pathname } = new URL(String(url));
+            if (origin !== address) return false;
+            if (surface === 'QR code') return pathname === '/v2/auth/account/request';
+            if (surface === 'provider reset') return pathname === '/v1/auth/external/github/params';
+            return pathname === '/v1/auth/entry' && (surface !== 'own sign-in service'
+                || String((init as RequestInit | undefined)?.body).includes('account_service'));
+        });
         const screen = await renderScreen(<>
             {tracking ? <SettingsAnalyticsRuntime /> : null}
             <AuthProvider initialCredentials={null}><AppPaneModalProvider><WebServerOverrideGate><SignIn /></WebServerOverrideGate></AppPaneModalProvider></AuthProvider>
@@ -388,8 +430,11 @@ describe('supplied Home admission before shell mount', () => {
             const admittedAddress = useCanonical ? bakedDefault : address;
             await vi.waitFor(async () => {
                 await act(async () => {});
+                if (surface === 'provider reset' && asked(admittedAddress).length === 0 && screen.findByTestId('lost-access-provider-github')) {
+                    await screen.pressByTestIdAsync('lost-access-provider-github');
+                }
                 const urls = runtimeFetch.mock.calls.map(([url]) => String(url));
-                expect(urls, JSON.stringify({ urls, snapshot: profiles.getActiveServerSnapshot(), href: location.href })).toContain(`${admittedAddress}/v1/auth/entry`);
+                expect(urls, JSON.stringify({ urls, snapshot: profiles.getActiveServerSnapshot(), href: location.href })).toSatisfy(() => asked(admittedAddress).length > 0);
             });
             if (!useCanonical) expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
         } finally {

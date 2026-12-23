@@ -49,6 +49,7 @@ import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenti
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -477,13 +478,14 @@ function OAuthProviderReturnBody() {
                 }
 
                 const base = typeof ctx.serverUrl === 'string' ? ctx.serverUrl.trim().replace(/\/+$/, '') : '';
-                // An ordinary sign-in keeps the address it started on, which can need this device's certificate.
+                // An ordinary sign-in keeps the address it started on: the one the person kept for this Home, which can
+                // need this device's certificate.
                 const acquired = base
                     ? await acquireAccountServiceAuthTransport({
                         serverIdentityId: ctx.accountContinuation?.homeServerIdentityId ?? ctx.serverId ?? '',
                         canonicalServerUrl: base,
                         certificateScope: 'home',
-                    }, ctx.accountContinuation ? undefined : { runtimeOrigin: base })
+                    }, ctx.accountContinuation ? undefined : { runtimeOrigin: resolveSavedHomeRuntimeOrigin(base) ?? base })
                     : null;
                 if (acquired) closeTransport = acquired.close;
                 if (!await ownsContinuation()) return;
