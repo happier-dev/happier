@@ -37,12 +37,15 @@ import { WidgetSummaryPicture } from '@/components/widgets/frame/WidgetSummaryPi
 import {
     automationRunStatusTone,
     projectLatestAutomationRuns,
+    resolveNextRunToday,
     summarizeLatestAutomationRuns,
     type LatestAutomationRunRow,
     type LatestAutomationRunTone,
 } from './latestAutomationRuns';
 
 const AUTOMATIONS_ROUTE = '/automations';
+/** A tick's height reads minutes, so a long Run stands over a short one. */
+const MINUTE_MS = 60_000;
 
 type VisibleAutomationsSlice = Readonly<{
     hasAny: boolean;
@@ -117,6 +120,16 @@ function useVisibleAutomationDefinitions(
     return useStorage(selector, scope);
 }
 
+/** Today's next scheduled Run, from the definitions the card already keeps; it draws again only when that time changes. */
+function useNextRunToday(presented: boolean): number | null {
+    const previousRef = React.useRef<number | null>(null);
+    const selector = React.useCallback((state: StorageState): number | null => {
+        if (presented) previousRef.current = resolveNextRunToday(Object.values(state.automations ?? {}), Date.now());
+        return previousRef.current;
+    }, [presented]);
+    return useStorage(selector, presented ? EMPTY_IDS_AUTOMATIONS_SCOPE : EMPTY_STORAGE_SCOPE);
+}
+
 /**
  * Nothing has run yet: the scene, what will appear, and, before any workflow exists, the one way to make
  * the first. No size: the widget frame's state step sizes and centres it. The `/dev/home` showcase draws it too.
@@ -170,6 +183,8 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
         count: HOME_WIDGET_BODY_ROWS,
     }), [automationSlice.automations, triggerSets, visibleRuns]);
 
+    const small = props.widgetPresentation?.size === 'small';
+    const nextRunAt = useNextRunToday(presented && small);
     const countedRows = React.useMemo(() => {
         const runs = runWindow.rows.flatMap(row => row.automation ? [row.automation] : []);
         return projectLatestAutomationRuns({ automations: EMPTY_AUTOMATION_DEFINITIONS, runs, count: runs.length });
@@ -218,7 +233,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
     if (hasRows) {
         body = {
             kind: 'content',
-            children: <LatestRunsBody rows={rows} countedRows={countedRows} historyComplete={!runWindow.hasMore} onOpen={openRun} />,
+            children: <LatestRunsBody rows={rows} countedRows={countedRows} nextRunAt={nextRunAt} historyComplete={!runWindow.hasMore} onOpen={openRun} />,
         };
     } else if (failed) {
         body = latestRunsErrorBody(refresh);
@@ -269,11 +284,13 @@ export function LatestRunsBody(props: Readonly<{
     rows: readonly LatestAutomationRunRow[];
     /** Every Run the card has read, which its Small body counts; the rows it lists when absent. */
     countedRows?: readonly LatestAutomationRunRow[];
+    /** Today's next scheduled Run, drawn after Now in the Small body. */
+    nextRunAt?: number | null;
     historyComplete: boolean;
     onOpen: (row: LatestAutomationRunRow) => void;
 }>) {
     // Small has room for no list (lab Small): how the runs went, and the runs themselves on a time ribbon.
-    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.countedRows ?? props.rows} historyComplete={props.historyComplete} />;
+    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.countedRows ?? props.rows} nextRunAt={props.nextRunAt ?? null} historyComplete={props.historyComplete} />;
     return <>{props.rows.map(row => <LatestRunRow key={row.run.id} row={row} onOpen={props.onOpen} />)}</>;
 }
 
@@ -281,7 +298,7 @@ export function LatestRunsBody(props: Readonly<{
  * Latest runs at Small (Home widgets r5): the summary on the left (how many went well of those counted, today when the
  * window holds the whole day, and the longest), the runs on the right as ticks by duration up to now.
  */
-const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ rows: readonly LatestAutomationRunRow[]; historyComplete: boolean }>) {
+const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ rows: readonly LatestAutomationRunRow[]; nextRunAt: number | null; historyComplete: boolean }>) {
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const nowMs = Date.now();
@@ -290,9 +307,13 @@ const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ 
     const sinceMs = summary.sinceMs;
     const ticks = React.useMemo(() => props.rows.flatMap((row): TickRibbonTick[] =>
         row.startedAt === null || (sinceMs !== null && row.startedAt < sinceMs) ? []
-            : [{ at: row.startedAt, magnitude: row.durationMs ?? 0, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs]);
+            : [{ at: row.startedAt, magnitude: (row.durationMs ?? 0) / MINUTE_MS, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs]);
     const first = ticks.reduce((earliest, tick) => Math.min(earliest, tick.at), nowMs);
-    const domain = React.useMemo(() => ({ start: first - (nowMs - first) * 0.08 - 1, end: nowMs }), [first, nowMs]);
+    // Only a day's time line has room for what is still to come: older Runs would squeeze into its edge.
+    const next = summary.period === 'today' && props.nextRunAt !== null && props.nextRunAt > nowMs ? props.nextRunAt : null;
+    const domain = React.useMemo(() => ({ start: first - (nowMs - first) * 0.08 - 1, end: next ?? nowMs }), [first, next, nowMs]);
+    const marks = next === null ? ticks : [...ticks, { at: next, magnitude: 0, marked: true, outlined: true }];
+    const nowLabel = t('homeWidgets.latestRunsNow');
     const reading = [t('homeWidgets.latestRunsSummaryOf', { succeeded: summary.succeededCount, total: summary.runCount }),
         t('homeWidgets.latestRunsWentWell', { period: summary.period, total: summary.runCount })].join(' ');
     // Today's Runs start at a time of day; older ones say how long ago the first was.
@@ -308,8 +329,10 @@ const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ 
             }}
             picture={ticks.length === 0 ? null : room => (
                 <CorePluginUiPresentationScope>
-                    <TickRibbon theme={pluginTheme} testID="home-automations.ribbon" label={reading} ticks={ticks} domain={domain}
-                        height={room.height} markColor={theme.colors.text.primary} startLabel={startLabel} endLabel={t('homeWidgets.latestRunsNow')} />
+                    <TickRibbon theme={pluginTheme} testID="home-automations.ribbon" label={reading} ticks={marks} domain={domain}
+                        height={room.height} markColor={theme.colors.text.primary} startLabel={startLabel}
+                        endLabel={next === null ? nowLabel : formatWithCachedDateTimeFormatter(next, undefined, { hour: 'numeric', minute: '2-digit' })}
+                        guides={next === null ? undefined : [{ at: nowMs, label: nowLabel }]} />
                 </CorePluginUiPresentationScope>
             )} />
     );

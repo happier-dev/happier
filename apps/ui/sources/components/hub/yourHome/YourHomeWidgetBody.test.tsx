@@ -20,7 +20,9 @@ const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
-const { YourHomeWidgetBody } = await import('./YourHomeWidgetBody');
+const { YourHomeWidgetBody, YourHomeWidgetView } = await import('./YourHomeWidgetBody');
+const { buildYourHomeModel } = await import('./yourHomeModel');
+const { placeOrbitMoonLabel } = await import('@/components/atmosphere/orbit/homeOrbitScene');
 const { HomeOrbitMap } = await import('@/components/atmosphere/orbit/HomeOrbitMap');
 const before = storage.getState();
 
@@ -161,6 +163,21 @@ it('does not redraw the Your Home map when a Session write changes no Machine\u2
       await act(async () => storage.getState().applySessions([{ ...session, updatedAt: 10 + i, seq: 1 + i }]));
     }
     expect(renders).toBe(0);
+  } finally { await screen.unmount(); }
+});
+
+it('names its machines whole on the orbit under the summary in a regular-height Small card', async () => {
+  const machine = (id: string, name: string, online = true) => ({ id, name, online, lastSeenAt: null, isThisComputer: false, sessions: online ? ['work' as const] : [] });
+  const model = buildYourHomeModel([machine('studio', 'Studio Mac'), machine('cabin', 'Cabin server'), machine('air', 'MacBook Air', false)]);
+  const screen = await renderScreen(
+    <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'medium')!, geometry: { width: 321, height: 232 }, bodyAllowance: 232 }}>
+      <YourHomeWidgetView model={model} homeName={null} testID="your-home" />
+    </WidgetPresentationProvider>,
+  );
+  try {
+    const { scene, labels } = screen.findByType(HomeOrbitMap).props;
+    expect(scene.moons.map((moon: { key: string; x: number; y: number; r: number }) => placeOrbitMoonLabel(moon, labels[moon.key], scene, 12).text))
+      .toEqual(['Studio Mac', 'Cabin server', 'MacBook Air']);
   } finally { await screen.unmount(); }
 });
 

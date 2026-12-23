@@ -57,7 +57,7 @@ export function HomeSmallCardsSpecimen(props: Readonly<{ state: HomeSmallCardsSt
         const workflows = id === 'automations';
         const yourHome = id.endsWith('your_home');
         const body: WidgetFrameBody = workflows
-            ? state === 'content' ? { kind: 'content', children: <LatestRunsBody rows={runs.slice(0, 4)} countedRows={runs} historyComplete onOpen={NEVER_OPENS} /> }
+            ? state === 'content' ? { kind: 'content', children: <LatestRunsBody rows={runs.slice(0, 4)} countedRows={runs} nextRunAt={Date.now() + 90 * MINUTE_MS} historyComplete onOpen={NEVER_OPENS} /> }
                 : state === 'empty' ? latestRunsEmptyBody(NEVER_OPENS) : latestRunsErrorBody(NEVER_OPENS)
             : { kind: 'content', children: yourHome
                 ? <YourHomeWidgetView testID={`${testID}.body`} homeName={null} model={state === 'content' ? LAB_HOME : state === 'empty' ? NO_HOME

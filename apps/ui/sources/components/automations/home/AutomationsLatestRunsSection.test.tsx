@@ -425,6 +425,43 @@ describe('Automations · Latest runs on Home', () => {
         expect(screen.findByTestId('home-automations.empty')).toBeTruthy();
     });
 
+    it('draws today\'s next scheduled run after Now, and none that is off, past or on another day', async () => {
+        const { resolveNextRunToday } = await import('./latestAutomationRuns');
+        const now = new Date(2026, 11, 23, 11, 0).getTime();
+        const hour = 3_600_000;
+        const schedule = (id: string, nextRunAt: number | null, options: { on?: boolean; triggerOn?: boolean } = {}) => ({
+            enabled: options.on ?? true, triggers: [{ kind: 'schedule' as const, id, enabled: options.triggerOn ?? true, nextRunAt }],
+        });
+        expect(resolveNextRunToday([schedule('a', now + 9 * hour), schedule('b', now + 4 * hour)], now)).toBe(now + 4 * hour);
+        expect(resolveNextRunToday([schedule('off', now + hour, { on: false }), schedule('paused', now + hour, { triggerOn: false }),
+            schedule('past', now - hour), schedule('none', null), schedule('tomorrow', now + 20 * hour), { enabled: true, triggers: [{ kind: 'pluginEvent' as const }] }], now)).toBeNull();
+
+        const { LatestRunsBody } = await import('./AutomationsLatestRunsSection');
+        const { projectLatestAutomationRuns } = await import('./latestAutomationRuns');
+        const { resolveHomeHubCardPresentation } = await import('@/components/hub/HomeHubSectionList');
+        const { TickRibbon } = await import('@happier-dev/plugin-ui/presentation');
+        const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+        const at = Date.now();
+        const rows = projectLatestAutomationRuns({ automations: [], count: 4,
+            runs: [{ ...run('a', 'triage', at - 60_000, 'succeeded'), startedAt: at - 60_000, finishedAt: at - 30_000 }] });
+        const ribbon = async (nextRunAt: number | null) => {
+            const screen = await renderScreen(
+                <WidgetPresentationProvider value={resolveHomeHubCardPresentation('small', { ownsRow: false, inRowOfThree: true, leads: false })}>
+                    <LatestRunsBody rows={rows} nextRunAt={nextRunAt} historyComplete onOpen={() => {}} />
+                </WidgetPresentationProvider>);
+            const props = screen.findAllByType(TickRibbon)[0]!.props;
+            await screen.unmount();
+            return props;
+        };
+        const next = await ribbon(at + hour);
+        expect(next.domain.end).toBe(at + hour);
+        expect(next.ticks.at(-1)).toMatchObject({ at: at + hour, outlined: true });
+        expect(next.guides).toMatchObject([{ label: t('homeWidgets.latestRunsNow') }]);
+        const without = await ribbon(null);
+        expect(without.endLabel).toBe(t('homeWidgets.latestRunsNow'));
+        expect(without.ticks).toHaveLength(1);
+    });
+
     it('presented in Home\'s row of smalls, holds the same body room as a small widget there, empty or not (owner 24(2))', async () => {
         const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
         const { readHomeHubCardSizeV1 } = await import('@happier-dev/protocol/home');

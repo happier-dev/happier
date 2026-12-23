@@ -205,7 +205,7 @@ const SmallOrbit = React.memo(function SmallOrbit(
   const orbiting = machines.slice(0, SMALL_ORBITS);
   const pr = short ? 26 * fit(width, height, 282, 118) : 40 * fit(width, height, 262, 162);
   const scene = layoutHomeOrbitScene(width, height, orbitBodies(orbiting), {
-    small: short, pr, radii: radii(short ? [1.55, 1.95, 2.3] : [1.55, 1.97, 2.4], pr), angles: short ? [-14, 196, 166] : [-38, 214, 128],
+    small: short, pr, radii: radii(short ? [1.55, 1.95, 2.3] : [1.55, 1.97, 2.4], pr), angles: short ? [-14, 196, 166] : [-38, 220, 128],
   });
   return (
     <HomeOrbitMap scene={scene} small={short}

@@ -101,3 +101,21 @@ export function summarizeLatestAutomationRuns(
     }
     return { period: today ? 'today' : 'recent', succeededCount, runCount, longestDurationMs, sinceMs: today ? bucketStartMs : earliest };
 }
+
+type ScheduledDefinition = Pick<AutomationDefinition, 'enabled'> & Readonly<{
+    triggers: readonly Readonly<{ kind: string; enabled?: boolean; nextRunAt?: number | null }>[];
+}>;
+
+/** The next time a schedule that is on starts a Run, while that is still today; the day's time line ends there. */
+export function resolveNextRunToday(definitions: Iterable<ScheduledDefinition>, nowMs: number): number | null {
+    const { bucketEndMs } = resolveUsageBucketBounds('day', nowMs, -new Date(nowMs).getTimezoneOffset());
+    let next: number | null = null;
+    for (const definition of definitions) {
+        if (!definition.enabled) continue;
+        for (const trigger of definition.triggers) {
+            if (trigger.kind !== 'schedule' || !trigger.enabled || trigger.nextRunAt == null) continue;
+            if (trigger.nextRunAt > nowMs && trigger.nextRunAt < bucketEndMs && (next === null || trigger.nextRunAt < next)) next = trigger.nextRunAt;
+        }
+    }
+    return next;
+}

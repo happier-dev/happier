@@ -36,7 +36,7 @@ export type HappierWidgetSummaryProps = Readonly<{
   /** Measured inline room when the summary is in a subcolumn of the frame body. */
   widthPx?: number | undefined;
   /**
-   * The unit takes a line of its own when it does not fit beside the figure, instead of ending in an ellipsis. Only for a
+   * The unit takes a line of its own, or two, when it does not fit beside the figure, instead of an ellipsis. Only for a
    * body that measures its summary: the summary's reserved height does not know the words.
    */
   unitWraps?: boolean;
@@ -203,7 +203,7 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
           {props.unit ? (
             <HappierText
               style={{ ...unitStyle, flexShrink: 1, minWidth: 0 }}
-              numberOfLines={1}
+              numberOfLines={props.unitWraps ? 2 : 1}
             >
               {props.unit}
             </HappierText>

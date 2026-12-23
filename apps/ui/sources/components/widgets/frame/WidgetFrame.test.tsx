@@ -256,6 +256,20 @@ describe('WidgetFrame', () => {
                 body={{ kind: 'content', children: <SurfaceStateCard testID="empty" kind="empty" replacesContent scene="noNotes" title="No usage" reason="Later" /> }} />);
             expect(screen.findByType(SceneArt).props.size).toBe(art);
         });
+    it('gives a Small card at the regular height the same total room with or without a footer', async () => {
+        const allowance = async (footer: boolean, size: 'small' | 'medium') => {
+            let observed: ReturnType<typeof useWidgetPresentation>;
+            function Body() { observed = useWidgetPresentation(); return <>words</>; }
+            const screen = await renderScreen(<WidgetFrame testID="foot" frameStyle="card" placement="home" title="Workflows"
+                widgetPresentation={{ size, footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' } }}
+                footer={footer ? { kind: 'open', label: 'Open Workflows', onPress: () => {} } : null} body={{ kind: 'content', children: <Body /> }} />);
+            await screen.unmount();
+            return observed!.bodyAllowance!;
+        };
+        // Its picture gives way to the footer row, so cards beside it or above it in a phone's stack stand at one height.
+        expect(await allowance(false, 'small') - await allowance(true, 'small')).toBe(40);
+        expect(await allowance(true, 'medium')).toBe(await allowance(false, 'medium'));
+    });
     it('lets a grouped widget grow with its rows while preserving its declared room', async () => {
         const { HappierScrollArea } = await import('@happier-dev/plugin-ui/presentation');
         let observed: ReturnType<typeof useWidgetPresentation>;

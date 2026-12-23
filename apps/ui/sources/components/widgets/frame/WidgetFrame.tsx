@@ -312,7 +312,24 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         dividerColor: theme.colors.border.default,
     } satisfies HappierWidgetFrameSummary : undefined);
     const summaryHeight = summary ? resolveHappierWidgetSummaryGeometry(summary, Platform.OS, textScale).height : 0;
-    const declaredRoomHeight = Math.max(0, (props.viewportHeight ?? rows * rowHeight) - summaryHeight);
+    // The one footer row: a failed refresh or a pending change says so first; else the page a plugin body names
+    // ("Open Tasks", lent through `PaneHeaderContent onOpen`) leads past whatever its glance left out, in place of
+    // the placement's generic Open. A headerless frame belongs to a page section that draws its own link row.
+    const [lentOpen, setLentOpen] = React.useState<WidgetFrameBodyOpen | null>(null);
+    const hidesOpen = loadingBody || bodyStates.some(report => report.ownsAction);
+    const placementFooter = props.footer ?? null;
+    const [headerAction, setHeaderAction] = React.useState<React.ReactNode>(null);
+    const footer = React.useMemo<WidgetFrameFooter | null>(() => (
+        placementFooter?.kind === 'refreshFailed' || placementFooter?.kind === 'pending' ? placementFooter
+            : hidesOpen ? null
+            : lentOpen === null || props.title === null ? placementFooter
+            : { kind: 'open', label: t('homeWidgets.open', { destination: lentOpen.destination }), onPress: lentOpen.onPress, attention: lentOpen.attention }
+    ), [lentOpen, hidesOpen, placementFooter, props.title]);
+    // A Small card at the regular height draws one picture to fit: it gives way to the footer row, so the cards beside it
+    // (or above it in a phone's stack) stand at one height.
+    const footerRoom = footer !== null && props.placement === 'home' && props.widgetPresentation?.size === 'small'
+        && props.widgetPresentation.footprint.height === 'regular' ? FOOTER_MIN_TARGET_PX + inset : 0;
+    const declaredRoomHeight = Math.max(0, (props.viewportHeight ?? rows * rowHeight) - summaryHeight - footerRoom);
     const updateViewportLayout = React.useCallback(({ width, height }: NonNullable<WidgetBodyPresentation['geometry']>) => {
         if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height < 0) return;
         // Only a fixed viewport supplies its own height. A content-sized body can draw a plot plus an
@@ -386,19 +403,6 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         bodyFades.onContentSizeChange(event.nativeEvent.layout.width, event.nativeEvent.layout.height);
     }, [bodyFades.onContentSizeChange]);
     const bodyFadeMask = Platform.OS === 'web' ? resolveVerticalScrollEdgeMaskStyle(bodyFades.visibility) : null;
-    // The one footer row: a failed refresh or a pending change says so first; else the page a plugin body names
-    // ("Open Tasks", lent through `PaneHeaderContent onOpen`) leads past whatever its glance left out, in place of
-    // the placement's generic Open. A headerless frame belongs to a page section that draws its own link row.
-    const [lentOpen, setLentOpen] = React.useState<WidgetFrameBodyOpen | null>(null);
-    const hidesOpen = loadingBody || bodyStates.some(report => report.ownsAction);
-    const placementFooter = props.footer ?? null;
-    const [headerAction, setHeaderAction] = React.useState<React.ReactNode>(null);
-    const footer = React.useMemo<WidgetFrameFooter | null>(() => (
-        placementFooter?.kind === 'refreshFailed' || placementFooter?.kind === 'pending' ? placementFooter
-            : hidesOpen ? null
-            : lentOpen === null || props.title === null ? placementFooter
-            : { kind: 'open', label: t('homeWidgets.open', { destination: lentOpen.destination }), onPress: lentOpen.onPress, attention: lentOpen.attention }
-    ), [lentOpen, hidesOpen, placementFooter, props.title]);
     const [refreshingResources, setRefreshingResources] = React.useState<ReadonlySet<symbol>>(() => new Set());
     const reportResourceActivity = React.useCallback((key: symbol, refreshing: boolean) => {
         setRefreshingResources(previous => {
