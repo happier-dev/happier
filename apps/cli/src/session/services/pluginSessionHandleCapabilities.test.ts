@@ -31,8 +31,10 @@ vi.mock('./setSessionTitle', () => ({
 vi.mock('@/features/serverFeaturesClient', () => ({
   fetchServerFeaturesSnapshot: (...args: unknown[]) => fetchServerFeaturesSnapshot(...args),
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: (...args: unknown[]) => fetchAccountEncryptionCurrentness(...args),
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+  fetchAccountEncryptionCurrentness,
+  fetchAccountEncryptionCurrentnessFromServer: fetchAccountEncryptionCurrentness,
 }));
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById: (...args: unknown[]) => fetchSessionById(...args),
