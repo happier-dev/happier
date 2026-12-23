@@ -60,6 +60,8 @@ export function useProviderBindingStatus(input: Readonly<{
     declarationContext?: ProviderDeclarationContext;
     completedTurnObservedAt?: number | null;
     bindingRefusalObservedAt?: number | null;
+    /** Whether the Session's Machine answers; null while unknown. Losing or regaining it re-reads the binding. */
+    machineReachable?: boolean | null;
 }>) {
     const { describeProviderBindingStatus, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(input.serverId);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -257,6 +259,15 @@ export function useProviderBindingStatus(input: Readonly<{
             void refresh();
         }
     }, [input.completedTurnObservedAt, input.bindingRefusalObservedAt, refresh, stateMatchesScope, state.error, state.status]);
+
+    const lastKnownMachineReachable = React.useRef(input.machineReachable ?? null);
+    React.useEffect(() => {
+        const reachable = input.machineReachable ?? null;
+        if (reachable === null) return;
+        const previous = lastKnownMachineReachable.current;
+        lastKnownMachineReachable.current = reachable;
+        if (previous !== null && previous !== reachable) void refresh();
+    }, [input.machineReachable, refresh]);
 
     return {
         status: stateMatchesScope ? state.status : null,

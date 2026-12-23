@@ -4,6 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
 import type { ProviderBindingCompatibilityV1 } from './compatibility/v1.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
+import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { ConnectedServiceCredentialKindRecoverySchema, type ConnectedServiceCredentialKindRecovery } from '../connect/connectedServiceCredentialKind.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
@@ -256,6 +257,14 @@ export function providerErrorFromRpcFailure(
   const transportCode = failure?.failureCause?.errorCode ?? outcomeCode;
   const recovery = outcomeRecovery ?? (transportCode === outcomeCode ? undefined : readProviderRecoveryCode(transportCode));
   if (recovery) return createProviderErrorV1(recovery, errorContext);
+  // Home explains why a Machine cannot answer; that reason outranks the transport code carrying it.
+  const availability = MachineAvailabilityDiagnosticV1Schema.safeParse(failure?.details);
+  if (availability.success && availability.data.requiredFact === 'machine_online') {
+    return createProviderErrorV1('machine_offline', errorContext);
+  }
+  if (failureCause.errorCode === 'machine_unavailable') {
+    return createProviderErrorV1('provider_machine_unavailable', errorContext);
+  }
   const rpcErrorCode = failure ? transportCode : readRpcErrorCode(caught);
   const message = caught instanceof Error ? caught.message : undefined;
 

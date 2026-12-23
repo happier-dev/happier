@@ -1018,6 +1018,7 @@ export function useSessionComposerController({
         declarationContext,
         completedTurnObservedAt: sessionRuntimeStatusSource.latestTurnStatus === 'completed' ? sessionRuntimeStatusSource.latestTurnStatusObservedAt : null,
         bindingRefusalObservedAt: session.lastRuntimeIssue?.code === 'provider_binding_changed' ? session.lastRuntimeIssue.occurredAt : null,
+        machineReachable: machineReachability === 'unknown' ? null : machineReachability === 'reachable',
     });
     const [providerModelPickerDemanded, setProviderModelPickerDemanded] = React.useState(false);
     const boundConnectedServices = React.useMemo(() => agentId

@@ -181,6 +181,28 @@ describe('useProviderBindingStatus', () => {
         expect(describeProviderBindingStatus.mock.calls.length - initialReads).toBe(1);
     });
 
+    it('names a computer that goes offline while the Session is open and clears it when the computer returns', async () => {
+        const offline = createProviderErrorV1('machine_offline', { connectionId: 'pc_launch', machineId: 'machine-a' });
+        describeProviderBindingStatus.mockResolvedValueOnce({ status: 'current' }).mockRejectedValueOnce(offline)
+            .mockResolvedValueOnce({ status: 'current' });
+        const rendered = await renderHook(({ machineReachable }: { machineReachable: boolean | null }) => {
+            const result = useProviderBindingStatus({ enabled: true, machineId: 'machine-a', serverId, selection, launchBinding, machineReachable });
+            return { ...result, banner: presentSessionProviderBinding({ binding: launchBinding, status: result.status, error: result.error }).banner };
+        }, { initialProps: { machineReachable: null as boolean | null } });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().status).toEqual({ status: 'current' }));
+
+        await rendered.rerender({ machineReachable: true });
+        expect(describeProviderBindingStatus).toHaveBeenCalledTimes(1);
+
+        await rendered.rerender({ machineReachable: false });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().banner).toMatchObject({ kind: 'status-error',
+            errorPresentation: { titleKey: 'settingsProviders.errors.machineOfflineTitle' } }));
+
+        await rendered.rerender({ machineReachable: true });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent()).toMatchObject({ status: { status: 'current' }, banner: null }));
+        expect(describeProviderBindingStatus).toHaveBeenCalledTimes(3);
+    });
+
     it('does no binding RPC work for healthy completed turns', async () => {
         describeProviderBindingStatus.mockResolvedValue({ status: 'current' });
         const rendered = await renderHook(({ completedTurnObservedAt }: { completedTurnObservedAt: number | null }) =>

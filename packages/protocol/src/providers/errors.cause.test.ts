@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorV1Schema } from './errors.js';
-import { RpcError, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '../rpc/errors.js';
 
 describe('Provider launch failure cause retention', () => {
   it('retains the source cause when a launch boundary chooses its recovery code', () => {
@@ -24,6 +24,22 @@ describe('Provider launch failure cause retention', () => {
       code: expected, failureCause: { errorCode: code, phase: 'dispatch' },
     });
     expect(JSON.stringify(result)).not.toContain(caught.message);
+  });
+
+  it.each([
+    ['the Machine is gone while the call runs', { errorCode: 'target_unavailable' }],
+    ['Machine admission refuses the call', { errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } }],
+  ])('names the offline Machine when %s', (_case, refusal) => {
+    const caught = createRpcCallError({ error: 'PRIVATE_UPSTREAM_CONTEXT', ...refusal,
+      machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+    expect(providerErrorFromRpcFailure(caught)).toMatchObject({ code: 'machine_offline', retryable: true });
+  });
+
+  it('names an unavailable Machine that Home did not explain further', () => {
+    const caught = createRpcCallError({ error: 'PRIVATE_UPSTREAM_CONTEXT', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } });
+    expect(providerErrorFromRpcFailure(caught)).toMatchObject({ code: 'provider_machine_unavailable' });
   });
 
   it('keeps an uncoded exception class instead of dropping its cause entirely', () => {
