@@ -208,7 +208,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
         ? !isBrokerFailure || ProviderErrorCodeV1Schema.safeParse(code).success
         : issue?.source === 'team_credential' && isBrokerFailure
           || issue?.source === 'dependency_failure' && !isBrokerFailure
-            && readSessionPreparationFailureCode(code) !== null);
+            && (readSessionPreparationFailureCode(code) ?? readAgentStartupFailureCode(code)) !== null);
       const runnerStartTimeMs = tracked ? resolveTrackedSessionRunnerIdentity(tracked)?.processStartTimeMs : undefined;
       // A retained failure from an older runner cannot explain this launch.
       if (code && tracked?.happySessionId === sessionId && issue?.scope === 'primary_session'

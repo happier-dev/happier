@@ -139,6 +139,7 @@ describe('runner-owned Agent session-open attestation', () => {
     ['acp_session_start_failed', 'current'], ['acp_session_start_failed', 'predecessor'],
     ['acp_session_start_failed', 'current-turn'],
     ['agent_isolation_unavailable', 'current'], ['agent_isolation_unavailable', 'predecessor'],
+    ['agent_cli_update_required', 'current'], ['agent_cli_update_required', 'predecessor'],
   ] as const)('attributes %s only to its %s runner birth', async (code, age) => {
     const { tracked, runner, subscribeChanges } = createFixture();
     tracked.pid = runner.pid - 1;
@@ -153,7 +154,7 @@ describe('runner-owned Agent session-open attestation', () => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error',
       error: code === 'acp_session_start_failed' ? nativeAcpRefusal
         : code === 'plugin_services_managed_provider_authority_unavailable' || code === 'agent_startup_transport_failed'
-          ? { code } : new SessionTeamCredentialLaunchUnavailableError(code),
+          || code === 'agent_cli_update_required' ? { code } : new SessionTeamCredentialLaunchUnavailableError(code),
       ...(code === 'acp_session_start_failed' && age !== 'current-turn' ? { startupPhase: 'client_start' } : {}),
       occurredAt: runner.processStartTimeMs + (age === 'predecessor' ? -1 : 1) });
     expect(await awaitTrackedRunnerAgentSessionOpen({ sessionId: 'session-child',

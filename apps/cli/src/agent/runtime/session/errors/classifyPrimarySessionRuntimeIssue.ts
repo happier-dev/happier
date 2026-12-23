@@ -696,6 +696,7 @@ export function classifyPrimarySessionRuntimeIssue(
       && !startupFailureCode && !sessionPreparationFailureCode && !runtimeAuthSource && !declaredSource
     ? 'preparation_pending' : null;
   const source = missingCli || catalogUnavailable || metadataPrivacyUpgradeRequired || reLinkRequired || promptPreparationCode
+    || startupFailureCode === 'agent_cli_update_required'
     || sessionPreparationFailureCode === 'agent_isolation_unavailable'
     || sessionPreparationFailureCode === 'agent_cli_not_runnable'
     || sessionPreparationFailureCode === 'mcp_catalog_unavailable'
@@ -758,6 +759,8 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? (promptPreparationCode ? 'Prompt context could not be prepared. Check the selected documents and Home connection, then retry the Session.' : null)
       ?? (sessionPreparationFailureCode === 'agent_cli_not_runnable'
         ? readSessionStartupFailurePreview(sessionPreparationFailureCode, agentId ? resolveAgentDisplayTitle(agentId) : null) : null)
+      // Only the Agent knows which version is missing and how to update it.
+      ?? (startupFailureCode === 'agent_cli_update_required' ? nativeFailurePreview ?? diagnosticPreview : null)
       ?? (startupFailureCode ? nativeFailurePreview
         ?? readSessionStartupFailurePreview(startupFailureCode, null, nativeConstructionFailure ?? (failureCause.success ? failureCause.data : undefined)) : null)
       ?? (teamCredentialReason ? presentSessionTeamCredentialRefusalPreview(teamCredentialReason) : null)
