@@ -84,6 +84,11 @@ function invalidSessionCreateArgument(
   });
 }
 
+function invalidSessionCreateAgent(agent: string | null | undefined,
+  reason: Extract<SessionCreateArgumentDetails, { reason: `agent_${string}` }>['reason']): never {
+  return invalidSessionCreateArgument(`no Agent "${agent}" can be started.`, { reason });
+}
+
 function defaultNormalizerDeps(): SessionCreateSpawnRequestNormalizerDeps {
   return {
     activeServerId: configuration.activeServerId,
@@ -198,7 +203,7 @@ async function resolveAgentTarget(
           const parsed = parseBackendTargetKeyV2(BackendTargetKeyV2InputSchema.parse(request.backendTargetKey));
           return parseBackendTargetKeyV2(buildBackendTargetKeyV2(parsed));
         } catch {
-          return invalidSessionCreateArgument('--backend does not identify an executable Agent.', { reason: 'agent_target_parse_failed' });
+          return invalidSessionCreateAgent(request.backendTargetKey, 'agent_target_parse_failed');
         }
       })()
     : null;
@@ -238,12 +243,12 @@ async function resolveAgentTarget(
           ? 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'
           : 'Account plugin execution is unavailable.');
     }
-    invalidSessionCreateArgument('--backend does not identify an executable Agent.', { reason: 'agent_identity_unavailable' });
+    invalidSessionCreateAgent(requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : selectedAgentId, 'agent_identity_unavailable');
   }
   const agentTarget = requestedTarget?.kind === 'agent'
     ? { ...requestedTarget, identity: agent.identity }
     : listAgentExecutionTargetsV1(agent.identity)[0];
-  if (!agentTarget) invalidSessionCreateArgument('--backend does not identify an executable Agent.', { reason: 'agent_execution_target_unavailable' });
+  if (!agentTarget) invalidSessionCreateAgent(agent.id, 'agent_execution_target_unavailable');
   return {
     agentId: agent.id,
     agentTarget,

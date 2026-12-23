@@ -92,14 +92,14 @@ describe('normalizeSessionCreateSpawnRequest', () => {
   );
 
   it.each([
-    ['not-a-target', 'claude', [], 'agent_target_parse_failed'],
-    ['backend:pi', 'pi', [{ id: 'pi' }], 'agent_identity_unavailable'],
-    [null, 'custom-acp', [{ id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }], 'agent_execution_target_unavailable'],
-  ] as const)('distinguishes executable Agent refusal %s / %s', async (backendTargetKey, defaultAgentId, definitions, reason) => {
+    ['not-a-target', 'claude', [], 'agent_target_parse_failed', 'not-a-target'],
+    ['backend:pi', 'pi', [{ id: 'pi' }], 'agent_identity_unavailable', '"pi"'],
+    [null, 'custom-acp', [{ id: 'custom-acp', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }], 'agent_execution_target_unavailable', 'custom-acp'],
+  ] as const)('names the Agent it refuses %s / %s', async (backendTargetKey, defaultAgentId, definitions, reason, named) => {
     await expect(normalizeSessionCreateSpawnRequest({ directory: '/repo/project', backendTargetKey }, createDeps({
       defaultAgentId, readAgentDefinitions: () => definitions,
     }))).rejects.toMatchObject({
-      message: 'Invalid session create argument: --backend does not identify an executable Agent.',
+      message: expect.stringContaining(named),
       details: { reason },
     });
   });

@@ -24,8 +24,12 @@ export function isRemovedLegacyProfileId(profileId: string): boolean {
   return resolveRemovedLegacyProfileId(profileId) !== null;
 }
 
-export class RemovedLegacyProfileError extends Error {
-  readonly code = 'legacy_profile_removed' as const;
+/** The person's own command named a preset it can't start; every command prints this text as it is. */
+class ProfileArgumentError extends Error {
+  readonly code = 'invalid_arguments' as const;
+}
+
+export class RemovedLegacyProfileError extends ProfileArgumentError {
   readonly profileId: string;
 
   constructor(profileId: string) {
@@ -35,8 +39,7 @@ export class RemovedLegacyProfileError extends Error {
   }
 }
 
-export class MigratedLegacyProfileError extends Error {
-  readonly code = 'legacy_profile_migrated' as const;
+export class MigratedLegacyProfileError extends ProfileArgumentError {
   readonly profileId: string;
 
   constructor(profileId: string) {
@@ -46,8 +49,7 @@ export class MigratedLegacyProfileError extends Error {
   }
 }
 
-export class ProviderProfileSetupRequiredError extends Error {
-  readonly code = 'legacy_profile_requires_provider_setup' as const;
+export class ProviderProfileSetupRequiredError extends ProfileArgumentError {
   readonly profileId: string;
 
   constructor(profileId: string) {
@@ -79,7 +81,7 @@ function formatCandidatesList(candidates: ReadonlyArray<Readonly<{ id: string; n
 
 export function assertProfileCompatibleWithBackendTarget(profile: CliAiLaunchProfile, backendTarget: BackendTargetRefV2Input): void {
   if (!isProfileCompatibleWithBackendTarget(profile, backendTarget)) {
-    throw new Error(`Profile "${profile.name}" (${profile.id}) is not compatible with ${readBackendTargetKeyV2(backendTarget)}.`);
+    throw new ProfileArgumentError(`Profile "${profile.name}" (${profile.id}) is not compatible with ${readBackendTargetKeyV2(backendTarget)}.`);
   }
 }
 
@@ -99,7 +101,7 @@ export function resolveProfileForAgent(params: Readonly<{
   const queriedProfile = params.customProfiles.find((profile) => profile.id === params.query)
     ?? params.customProfiles.find((profile) => profile.name.toLocaleLowerCase() === params.query.toLocaleLowerCase());
   if (queriedProfile?.enabled === false) {
-    throw Object.assign(new Error(`Profile "${queriedProfile.name}" (${queriedProfile.id}) is disabled.`), { code: 'profile_disabled' });
+    throw new ProfileArgumentError(`Profile "${queriedProfile.name}" (${queriedProfile.id}) is disabled.`);
   }
   const removedLegacyProfileId = resolveRemovedLegacyProfileId(params.query);
   if (removedLegacyProfileId) {
@@ -109,7 +111,7 @@ export function resolveProfileForAgent(params: Readonly<{
   const exactSlim = slimProfiles.find((profile) => profile.id === params.query);
   const slimNameMatches = exactSlim ? [] : slimProfiles.filter((profile) => profile.name.toLocaleLowerCase() === params.query.toLocaleLowerCase());
   if (slimNameMatches.length > 1) {
-    throw new Error(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(slimNameMatches)}. Use --profile <id>.`);
+    throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(slimNameMatches)}. Use --profile <id>.`);
   }
   const slim = exactSlim ?? slimNameMatches[0];
   const migrationSourceProfileId = migrationSourceProfileIdForQuery(params.query);
@@ -127,17 +129,17 @@ export function resolveProfileForAgent(params: Readonly<{
   }
   const resolved = resolveBackendProfile({ query: params.query, customProfiles: legacyProfiles });
   if (slim && resolved.ok && !exactSlim) {
-    throw new Error(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --profile <id>.`);
+    throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --profile <id>.`);
   }
   if (slim) return assertCompatible(slim);
 
   if (!resolved.ok) {
     if (resolved.reason === 'ambiguous_name') {
-      throw new Error(
+      throw new ProfileArgumentError(
         `Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --profile <id>.`,
       );
     }
-    throw new Error(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
+    throw new ProfileArgumentError(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
   }
 
   const profile = resolved.profile;
@@ -156,7 +158,7 @@ export function resolveProfileForAgent(params: Readonly<{
 
   const supportedAgentIds = AGENT_IDS.filter((agentId) => isProfileCompatibleWithAgent(profile, agentId));
   const supportedList = supportedAgentIds.length > 0 ? supportedAgentIds.join(', ') : '(none)';
-  throw new Error(`Profile "${profile.name}" (${profile.id}) is not compatible with ${readBackendTargetKeyV2(backendTarget)}. Supported agents: ${supportedList}.`);
+  throw new ProfileArgumentError(`Profile "${profile.name}" (${profile.id}) is not compatible with ${readBackendTargetKeyV2(backendTarget)}. Supported agents: ${supportedList}.`);
 }
 
 /** Resolves one Account Profile through the canonical catalog and migration-facts owners. */

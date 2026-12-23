@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 
-import { ProviderProfileSetupRequiredError, RemovedLegacyProfileError, resolveProfileForAgent } from './resolveProfileForAgent';
+import { normalizeCliActionThrownError } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { MigratedLegacyProfileError, ProviderProfileSetupRequiredError, RemovedLegacyProfileError, resolveProfileForAgent } from './resolveProfileForAgent';
 
 describe('resolveProfileForAgent', () => {
+  it.each(['11111111-2222-4333-8444-555555555555', 'Twice', 'Resting', 'codex', 'deepseek'])(
+    'names the preset %s that a command could not start', (query) => {
+      const preset = (id: string, name: string, enabled: boolean) => ({ v: 3 as const, id, name, enabled, extraEnvironmentVariables: [],
+        defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
+        createdAt: 1, updatedAt: 1 });
+      let thrown: unknown;
+      try {
+        resolveProfileForAgent({ query, customProfiles: [preset('one', 'Twice', true), preset('two', 'Twice', true), preset('three', 'Resting', false)] });
+      } catch (error) { thrown = error; }
+      const { failure, unexpected } = normalizeCliActionThrownError(thrown);
+      expect(unexpected).toBe(false);
+      expect(failure).toMatchObject({ errorCode: 'invalid_arguments', errorMessage: expect.stringContaining(query) });
+    });
   it('resolves a profile before an implicit target is selected and applies canonical deny-only compatibility to exact targets', () => {
     const profile = { v: 2 as const, id: 'configured', name: 'Configured', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
@@ -26,7 +40,7 @@ describe('resolveProfileForAgent', () => {
       enabled: false, profileRecordRevision: 4, createdAt: 1, updatedAt: 1 };
     for (const query of [profile.id, profile.name]) {
       expect(() => resolveProfileForAgent({ agentId: 'claude', query, customProfiles: [profile] }))
-        .toThrow(expect.objectContaining({ code: 'profile_disabled' }));
+        .toThrow(expect.objectContaining({ message: expect.stringContaining('disabled') }));
     }
   });
   it('launches the exact retained legacy identity instead of its trimmed neighbor', () => {
@@ -47,7 +61,7 @@ describe('resolveProfileForAgent', () => {
       try {
         resolveProfileForAgent({ agentId: 'claude', query: id, customProfiles: [] });
       } catch (error) {
-        expect(error).toMatchObject({ code: 'legacy_profile_removed' });
+        expect(error).toMatchObject({ code: 'invalid_arguments' });
         expect((error as Error).message).toContain('omit --profile');
       }
     }
@@ -102,14 +116,14 @@ describe('resolveProfileForAgent', () => {
       expect(resolveProfileForAgent({ agentId: 'claude', query, customProfiles: [retained, slim],
         terminalMigratedProfileIds: new Set() })).toEqual(retained);
       expect(() => resolveProfileForAgent({ agentId: 'claude', query, customProfiles: [retained, slim],
-        terminalMigratedProfileIds: new Set([retained.id]) })).toThrow(expect.objectContaining({ code: 'legacy_profile_migrated' }));
+        terminalMigratedProfileIds: new Set([retained.id]) })).toThrow(MigratedLegacyProfileError);
     }
     expect(resolveProfileForAgent({ agentId: 'claude', query: slim.id, customProfiles: [retained, slim] })).toEqual(slim);
   });
 
   it('prefers a retained slim profile by id or name after its legacy source migrated', () => {
     const slim = {
-      v: 2 as const, id: 'deepseek', name: 'DeepSeek retained preferences', extraEnvironmentVariables: [{ name: 'API_TIMEOUT_MS', value: '600000' }],
+      v: 3 as const, id: 'deepseek', name: 'DeepSeek retained preferences', extraEnvironmentVariables: [{ name: 'API_TIMEOUT_MS', value: '600000' }],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       createdAt: 1, updatedAt: 2,
     };
