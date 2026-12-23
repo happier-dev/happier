@@ -1,3 +1,4 @@
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,6 @@ import 'fake-indexeddb/auto';
 import { renderHook, renderScreen, renderSettingsView, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
@@ -95,15 +95,19 @@ describe('remaining preference Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const declined = holdNativeConfirmation();
             await act(async () => { void write(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(declined.presented).toHaveLength(1));
             expect(choice.read()).toBe(false);
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+            await act(async () => { declined.settle(false); });
             expect(choice.read()).toBe(false);
+            const approved = holdNativeConfirmation();
             await act(async () => { void write(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
+            await vi.waitFor(() => expect(approved.presented).toHaveLength(1));
+            await act(async () => { approved.settle(true); });
             await vi.waitFor(() => expect(choice.read()).toBe(true));
+            // The person's own control asks in place; it leaves no Inbox item behind.
+            expect(account.artifacts.list()).toHaveLength(0);
             expect(storage.getState().localSettings.uiFontScale).toBe(1);
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui', 'agent', 'mcp'] } },
@@ -175,14 +179,16 @@ describe('remaining preference Action ingress', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const declined = holdNativeConfirmation();
             await act(async () => { void change(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(declined.presented).toHaveLength(1));
             expect(read()).toBe(before);
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+            await act(async () => { declined.settle(false); });
             expect(read()).toBe(before);
+            const approved = holdNativeConfirmation();
             await act(async () => { void change(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
+            await vi.waitFor(() => expect(approved.presented).toHaveLength(1));
+            await act(async () => { approved.settle(true); });
             await vi.waitFor(() => expect(read()).toBe(after));
             if (control === 'language') await vi.waitFor(() => expect(getPreferredLanguage()).toBe('fr'));
             expect(account.persistedSettings.memoryUseInNewSessions).toBe(baseline.memoryUseInNewSessions);
@@ -216,7 +222,8 @@ describe('remaining preference Action ingress', () => {
             expect(encryptedOnlySwitch()?.props.value).toBe(false);
             await act(async () => { await encryptedOnlySwitch()!.props.onValueChange(true); });
             await vi.waitFor(() => expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.encryptedContentOnly).toBe(true));
-            expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.defaultPreviewBehavior).toBe('status_only');
+            // The switch writes its own choice only; each delivery event keeps its own preview default.
+            expect(account.persistedSettings.attentionDeliveryPolicyV1.privacy.defaultPreviewBehavior).toBeUndefined();
             await vi.waitFor(() => expect(encryptedOnlySwitch()?.props.value).toBe(true));
         } finally { standardCleanup(); await account.dispose(); }
     });

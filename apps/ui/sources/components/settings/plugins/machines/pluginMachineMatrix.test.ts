@@ -1,3 +1,4 @@
+import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -32,7 +33,7 @@ function machine(input: Readonly<{
     online?: boolean;
     revoked?: boolean;
 }>): MachineDisplayRenderable {
-    return {
+    const row: MachineDisplayRenderable = {
         id: input.id,
         updatedAt: NOW,
         active: input.online !== false,
@@ -41,6 +42,9 @@ function machine(input: Readonly<{
         metadataVersion: 1,
         metadata: { displayName: input.displayName ?? input.id },
     };
+    // The Home has answered this row's presence; an unanswered row stays unknown.
+    publishMachineActivities([{ machine: row, activity: row, projections: [] }]);
+    return row;
 }
 
 function resolvedSnapshot(input: Readonly<{

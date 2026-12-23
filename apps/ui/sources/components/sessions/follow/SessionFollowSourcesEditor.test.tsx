@@ -1,3 +1,4 @@
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -87,6 +88,13 @@ afterEach(async () => {
 });
 
 const RULE_HOME = 'srv_follow_editor';
+
+/** A Machine row whose presence the Home has answered; an unanswered row stays unknown. */
+function answeredMachine(input: Parameters<typeof createMachineFixture>[0]): Machine {
+    const machine = createMachineFixture(input);
+    publishMachineActivityForTest([machine]);
+    return machine;
+}
 
 /** Private rule reads and writes share real Home credentials, admission and content codecs. */
 async function activateRuleCensus(input: unknown) {
@@ -206,7 +214,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -270,7 +278,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -328,7 +336,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -348,7 +356,7 @@ describe('SessionFollowSourcesEditor', () => {
                 .toBe('session.follow.policy.quiet');
         });
 
-        followState.machinesByServer['home-a'] = [createMachineFixture({
+        followState.machinesByServer['home-a'] = [answeredMachine({
             id: 'runner-a',
             kind: 'ephemeral_session_runner',
             active: false,
@@ -363,7 +371,7 @@ describe('SessionFollowSourcesEditor', () => {
         await act(async () => { await Promise.resolve(); });
         expect(preparation.run).toHaveBeenCalledTimes(1);
 
-        followState.machinesByServer['home-a'] = [createMachineFixture({
+        followState.machinesByServer['home-a'] = [answeredMachine({
             id: 'runner-a',
             kind: 'ephemeral_session_runner',
             active: true,
@@ -378,7 +386,7 @@ describe('SessionFollowSourcesEditor', () => {
         await act(async () => { await Promise.resolve(); });
         expect(preparation.run).toHaveBeenCalledTimes(1);
 
-        followState.machinesByServer['home-a'] = [createMachineFixture({
+        followState.machinesByServer['home-a'] = [answeredMachine({
             id: 'runner-b',
             kind: 'ephemeral_session_runner',
             active: true,
@@ -418,7 +426,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -434,7 +442,7 @@ describe('SessionFollowSourcesEditor', () => {
         />);
         await vi.waitFor(() => expect(preparation.run).toHaveBeenCalledTimes(1));
 
-        followState.machinesByServer['home-a'] = [createMachineFixture({
+        followState.machinesByServer['home-a'] = [answeredMachine({
             id: 'runner-b',
             kind: 'ephemeral_session_runner',
             active: true,
@@ -587,7 +595,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -654,7 +662,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 active: true,
                 activeAt: Date.now(),
@@ -701,7 +709,7 @@ describe('SessionFollowSourcesEditor', () => {
         await screen.unmount();
 
         api.set.mockClear();
-        followState.machinesByServer['home-a'] = [createMachineFixture({
+        followState.machinesByServer['home-a'] = [answeredMachine({
             id: 'runner-a',
             active: true,
             activeAt: Date.now(),
@@ -797,7 +805,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 active: true,
                 activeAt: Date.now(),
@@ -1127,12 +1135,12 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a', active: true, operationProtocolCapabilities: {
                     sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
                 },
             })],
-            'home-b': [createMachineFixture({
+            'home-b': [answeredMachine({
                 id: 'runner-b', active: true, operationProtocolCapabilities: {
                     sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
                 },
@@ -1221,12 +1229,12 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a', active: true, operationProtocolCapabilities: {
                     sessionFollow: { contextV1: true, wakeOnHumanChangeV1: true },
                 },
             })],
-            'home-b': [createMachineFixture({
+            'home-b': [answeredMachine({
                 id: 'runner-b', active: true, operationProtocolCapabilities: {
                     sessionFollow: { contextV1: true },
                 },
@@ -1300,7 +1308,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({ id: 'runner-a', active: true })],
+            'home-a': [answeredMachine({ id: 'runner-a', active: true })],
         };
 
         const screen = await renderPage(<SessionFollowSourcesEditor
@@ -1369,7 +1377,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -1414,7 +1422,7 @@ describe('SessionFollowSourcesEditor', () => {
             },
         };
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
@@ -1457,7 +1465,7 @@ describe('SessionFollowSourcesEditor', () => {
         await unavailable.unmount();
 
         followState.machinesByServer = {
-            'home-a': [createMachineFixture({
+            'home-a': [answeredMachine({
                 id: 'runner-a',
                 kind: 'ephemeral_session_runner',
                 active: true,
