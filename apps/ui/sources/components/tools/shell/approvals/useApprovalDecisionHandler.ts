@@ -87,6 +87,8 @@ export function presentApprovalFailure(
     const code = typeof error === 'object' && error !== null
         ? 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null
         : error;
+    // The owner changed this person's access to the Machine after the Ask was made: say what changed and what to do.
+    if (code === 'access_denied' || code === 'credential_scope_denied') return { reason: t('approvals.accessChanged'), code };
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
@@ -175,6 +177,7 @@ export function alertApprovalFailure(error: unknown, fallbackMessage = t('approv
     const { reason, code } = presentApprovalFailure(error, fallbackMessage);
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
     alertActionFailure({ reason, code, requestId: diagnostic?.requestId,
+        ...(code === 'access_denied' || code === 'credential_scope_denied' ? { title: t('approvals.couldntRun') } : {}),
         context: {
             ...readSafeFailureDetails(diagnostic?.details),
             ...diagnostic?.failureCause,
