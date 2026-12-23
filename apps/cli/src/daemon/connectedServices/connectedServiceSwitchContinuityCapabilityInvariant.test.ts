@@ -91,7 +91,7 @@ async function declarationAdvertisesSwitchTransition(
 
 function createChangedConnectedProfileParams(
   agentId: CatalogAgentId,
-  serviceId: ConnectedServiceId,
+  serviceId: ConnectedServiceSwitchContinuityParams['serviceId'],
 ): ConnectedServiceSwitchContinuityParams {
   return {
     sessionId: 'session-1',
