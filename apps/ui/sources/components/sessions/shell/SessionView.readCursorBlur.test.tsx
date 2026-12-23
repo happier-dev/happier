@@ -36,7 +36,6 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
         return { v: 1, ok: true, admittedSessionIds: [] };
     });
 });
-const scheduledInteractionCallbacks = vi.hoisted<(() => void)[]>(() => []);
 const sessionState = vi.hoisted(() => ({
     current: {
         id: 's1',
@@ -69,81 +68,13 @@ vi.mock('expo-router/build/react-navigation/native/index', () => ({
 }));
 
 
-vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
-    AgentContentView: (props: any) => React.createElement('AgentContentView', props, props.input ?? null),
-}));
-vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
-    AppPaneScopeHost: (props: any) => React.createElement('AppPaneScopeHost', props, props.main ?? null),
-}));
-vi.mock('@/components/sessions/panes/useRegisterSessionPaneDriver', () => ({
-    useRegisterSessionPaneDriver: () => 'session:s1',
-}));
-vi.mock('@/components/sessions/panes/url/useSessionPaneUrlSync', () => ({
-    useSessionPaneUrlSync: () => {},
-}));
-vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
-    SessionPaneHeader: () => null,
-}));
-vi.mock('@/components/sessions/transcript/ChatList', () => ({
-    ChatList: () => React.createElement('ChatList'),
-}));
-vi.mock('@/components/ui/empty/EmptyMessages', () => ({
-    EmptyMessages: () => React.createElement('EmptyMessages'),
-}));
-vi.mock('@/components/ui/forms/Deferred', () => ({
-    Deferred: (props: any) => React.createElement(React.Fragment, null, props.children),
-}));
-vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
-    SessionHeaderActionMenu: () => null,
-}));
 
-vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
-    AttachmentFilePicker: () => null,
-}));
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: () => false,
-}));
-vi.mock('@/hooks/server/useSessionExecutionRunsSupported', () => ({
-    useSessionExecutionRunsSupported: () => false,
-}));
-vi.mock('@/hooks/session/files/useWarmRepositoryDirectoryCacheOnSessionOpen', () => ({
-    useWarmRepositoryDirectoryCacheOnSessionOpen: () => {},
-}));
-vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/utils/platform/responsive')>(),
-    getDeviceType: () => 'tablet',
-    useDeviceType: () => 'tablet',
-    useHeaderHeight: () => 0,
-    useIsLandscape: () => false,
-    useIsTablet: () => true,
-}));
-vi.mock('@/components/sessions/model/inactiveSessionUi', () => ({
-    getInactiveSessionUiState: () => ({ noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true }),
-}));
-vi.mock('@/components/sessions/model/useSessionMachineReachability', () => ({
-    useSessionMachineReachability: () => ({ machineReachable: true, machineOnline: true, machineRpcTargetAvailable: true }),
-    useSessionReachableMachineTarget: () => null,
-}));
-vi.mock('@/voice/session/voiceSession', () => ({
-    useVoiceSessionSnapshot: () => ({ status: 'disconnected' }),
-    voiceSessionManager: {},
-}));
-vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
-    createDefaultActionExecutor: () => ({ execute: vi.fn() }),
-}));
-vi.mock('@/components/sessions/agentInput', () => ({
-    AgentInput: () => null,
-}));
 installSessionShellCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
             useWindowDimensions: () => ({ width: 1200, height: 800 }),
             Platform: { OS: 'ios' },
-            InteractionManager: { runAfterInteractions: (callback: () => void) => {
-                scheduledInteractionCallbacks.push(callback);
-                return { cancel: () => {} };
-            } },
         });
     },
     router: async () => {
@@ -156,105 +87,6 @@ installSessionShellCommonModuleMocks({
     },
     storage: async importOriginal => importOriginal(),
 });
-vi.mock('@/agents/hooks/useResumeCapabilityOptions', () => ({
-    useResumeCapabilityOptions: () => [],
-}));
-vi.mock('@/sync/domains/input/slashCommands/resolveSessionComposerSend', () => ({
-    resolveSessionComposerSend: () => null,
-}));
-vi.mock('@/sync/domains/input/slashCommands/expandPromptTemplateInvocation', () => ({
-    expandPromptTemplateInvocation: () => null,
-}));
-vi.mock('@/sync/domains/permissions/permissionModeApply', () => ({
-    applyPermissionModeSelection: vi.fn(),
-}));
-vi.mock('@/track', () => ({
-    tracking: null,
-    trackMessageSent: vi.fn(),
-}));
-vi.mock('@/utils/platform/platform', () => ({
-    isRunningOnMac: () => false,
-}));
-vi.mock('@/platform/randomUUID', () => ({
-    randomUUID: () => 'uuid',
-}));
-vi.mock('@/utils/system/versionUtils', () => ({
-    isVersionSupported: () => true,
-    MINIMUM_CLI_VERSION: '0.0.0',
-}));
-vi.mock('@/utils/system/fireAndForget', () => ({
-    fireAndForget: (promise: Promise<unknown> | void) => promise,
-}));
-vi.mock('@/capabilities/ensureAgentInstallablesBackground', () => ({
-    ensureAgentInstallablesBackground: () => {},
-}));
-vi.mock('@/sync/domains/pending/pendingQueueWake', () => ({
-    getPendingQueueWakeResumeOptions: () => null,
-}));
-vi.mock('@/sync/domains/permissions/permissionModeOverride', () => ({
-    getPermissionModeOverrideForSpawn: () => null,
-}));
-vi.mock('@/sync/domains/models/modelOverride', () => ({
-    getModelOverrideForSpawn: () => null,
-}));
-vi.mock('@/components/sessions/agentInput/routing/RecipientChip', () => ({
-    RecipientChip: () => null,
-}));
-vi.mock('@/components/sessions/agentInput/routing/useSessionRecipientState', () => ({
-    useSessionRecipientState: () => ({
-        recipientId: null,
-        recipientChipProps: null,
-        participantSidechainIds: [],
-        selectedParticipant: null,
-    }),
-}));
-vi.mock('@/components/sessions/agentInput/routing/ExecutionRunRequestedActionChip', () => ({
-    ExecutionRunRequestedActionChip: () => null,
-}));
-vi.mock('@/sync/domains/input/participants/resolveParticipantRoutedSend', async () => {
-    const actual = await vi.importActual<typeof import('@/sync/domains/input/participants/resolveParticipantRoutedSend')>(
-        '@/sync/domains/input/participants/resolveParticipantRoutedSend',
-    );
-    return {
-        ...actual,
-        resolveParticipantRoutedSend: () => null,
-    };
-});
-vi.mock('@/hooks/session/useEnsureSidechainsLoaded', () => ({
-    useEnsureSidechainsLoaded: () => {},
-}));
-vi.mock('@/hooks/session/useSessionSubagents', () => ({
-    useSessionSubagents: () => ({ subagents: [], participantTargets: [], sidechainIds: [] }),
-}));
-vi.mock('@/agents/registry/sessionSubagentUiBehavior', () => ({
-    hasSessionSubagentLaunchCards: () => false,
-}));
-vi.mock('@/sync/runtime/time', () => ({
-    nowServerMs: () => 0,
-}));
-vi.mock('@/sync/domains/session/resume/resumeSessionBase', () => ({
-    buildResumeSessionBaseOptionsFromSession: () => null,
-}));
-vi.mock('@/sync/domains/session/resume/happierReplayPrompt', () => ({
-    resolveHappierReplayConfig: () => null,
-}));
-vi.mock('@/sync/domains/session/control/submitMode', () => ({
-    chooseSubmitMode: () => 'submit',
-}));
-vi.mock('@/sync/domains/session/control/sessionLocalControl', () => ({
-    getSessionLocalControlState: () => null,
-    isSessionLocallyAttached: () => true,
-}));
-vi.mock('@/sync/domains/session/control/effectiveRuntimeControlSurface', () => ({
-    resolveEffectiveConfiguredRuntimeControlSurface: () => ({ localControl: { supported: true } }),
-}));
-vi.mock('@/sync/domains/session/control/localControlSwitch', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/sync/domains/session/control/localControlSwitch')>(),
-    shouldRenderChatTimelineForSession: () => true,
-}));
-vi.mock('@/sync/domains/session/control/controlSwitchUiTimeout', () => ({
-    readControlSwitchUiTimeoutMsFromEnv: () => 1000,
-}));
 
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/hooks/session/useDraft');
@@ -304,7 +136,6 @@ describe('SessionView read cursor on blur', () => {
         markSessionViewedSpy = vi.spyOn(sync, 'markSessionViewed');
         markSessionViewedSpy.mockClear();
         readCursorRequests.length = 0;
-        scheduledInteractionCallbacks.length = 0;
     });
 
     afterEach(async () => {
@@ -330,30 +161,24 @@ describe('SessionView read cursor on blur', () => {
         }, {
             initialProps: {
                 address: { serverId: 'server-1', sessionId: 's1' },
-                visibleReadSeq: 2,
+                visibleReadSeq: null,
                 surfaceFocused: true,
             },
         });
 
-        // Ignore work scheduled on initial focus; we care about the blur path.
-        scheduledInteractionCallbacks.length = 0;
-        markSessionViewedSpy.mockClear();
 
+        // The rows became visible just before leaving, so only the blur marks them.
+        await hook.rerender({ address: { serverId: 'server-1', sessionId: 's1' }, visibleReadSeq: 2, surfaceFocused: true });
+        expect(markSessionViewedSpy).not.toHaveBeenCalled();
         await hook.rerender({
             address: { serverId: 'server-1', sessionId: 's1' },
             visibleReadSeq: 2,
             surfaceFocused: false,
         });
 
-        expect(scheduledInteractionCallbacks).toHaveLength(1);
-
         // Simulate a later assistant message landing after navigation away.
         applyVisibleFixtureSeq(4);
-
-        await act(async () => {
-            const callback = scheduledInteractionCallbacks.shift();
-            callback?.();
-        });
+        await act(async () => {});
 
         expect(markSessionViewedSpy).toHaveBeenCalledTimes(1);
         expect(markSessionViewedSpy).toHaveBeenCalledWith({ serverId: 'server-1', sessionId: 's1' }, { sessionSeq: 2 });
@@ -377,24 +202,21 @@ describe('SessionView read cursor on blur', () => {
         }, {
             initialProps: {
                 address: { serverId: 'home-b', sessionId: 'same-session' },
-                visibleReadSeq: 2,
+                visibleReadSeq: null,
                 surfaceFocused: true,
             },
         });
 
-        scheduledInteractionCallbacks.length = 0;
-        markSessionViewedSpy.mockClear();
 
+        // The rows became visible just before leaving, so only the blur marks them.
+        await hook.rerender({ address: { serverId: 'home-b', sessionId: 'same-session' }, visibleReadSeq: 2, surfaceFocused: true });
+        expect(markSessionViewedSpy).not.toHaveBeenCalled();
         await hook.rerender({
             address: { serverId: 'home-a', sessionId: 'same-session' },
             visibleReadSeq: 9,
             surfaceFocused: false,
         });
 
-        expect(scheduledInteractionCallbacks).toHaveLength(1);
-        await act(async () => {
-            scheduledInteractionCallbacks.shift()?.();
-        });
 
         expect(markSessionViewedSpy).toHaveBeenCalledTimes(1);
         expect(markSessionViewedSpy).toHaveBeenCalledWith(
@@ -426,7 +248,6 @@ describe('SessionView read cursor on blur', () => {
             },
         });
 
-        scheduledInteractionCallbacks.length = 0;
         markSessionViewedSpy.mockClear();
 
         await hook.rerender({
@@ -435,11 +256,7 @@ describe('SessionView read cursor on blur', () => {
             surfaceFocused: true,
         });
 
-        await act(async () => {
-            while (scheduledInteractionCallbacks.length > 0) {
-                scheduledInteractionCallbacks.shift()?.();
-            }
-        });
+        await act(async () => {});
 
         expect(markSessionViewedSpy).toHaveBeenCalledWith({ serverId: 'server-1', sessionId: 's1' }, { sessionSeq: 2 });
         expect(markSessionViewedSpy).toHaveBeenCalledWith({ serverId: 'server-1', sessionId: 's2' }, { sessionSeq: 9 });
@@ -473,7 +290,6 @@ describe('SessionView read cursor on blur', () => {
             },
         });
 
-        scheduledInteractionCallbacks.length = 0;
         markSessionViewedSpy.mockClear();
 
         const activationId = getCurrentSessionViewingActivationId('s1');
@@ -494,7 +310,6 @@ describe('SessionView read cursor on blur', () => {
             vi.useRealTimers();
         }
 
-        expect(scheduledInteractionCallbacks).toHaveLength(0);
         expect(markSessionViewedSpy).not.toHaveBeenCalled();
 
         await hook.unmount();
@@ -524,7 +339,6 @@ describe('SessionView read cursor on blur', () => {
             initialProps: initialHookProps,
         });
 
-        scheduledInteractionCallbacks.length = 0;
         markSessionViewedSpy.mockClear();
 
         vi.useFakeTimers();
@@ -577,7 +391,6 @@ describe('SessionView read cursor on blur', () => {
             },
         });
 
-        scheduledInteractionCallbacks.length = 0;
         markSessionViewedSpy.mockClear();
 
         vi.useFakeTimers();
@@ -623,11 +436,7 @@ describe('SessionView read cursor on blur', () => {
             },
         });
 
-        await act(async () => {
-            while (scheduledInteractionCallbacks.length > 0) {
-                scheduledInteractionCallbacks.shift()?.();
-            }
-        });
+        await act(async () => {});
 
         expect(markSessionViewedSpy).not.toHaveBeenCalled();
 
@@ -642,11 +451,7 @@ describe('SessionView read cursor on blur', () => {
             </AppPaneProvider>,
         );
 
-        await act(async () => {
-            while (scheduledInteractionCallbacks.length > 0) {
-                scheduledInteractionCallbacks.shift()?.();
-            }
-        });
+        await act(async () => {});
 
         expect(markSessionViewedSpy).toHaveBeenCalledWith({ serverId: 'server-1', sessionId: 's1' }, { sessionSeq: 2 });
 
