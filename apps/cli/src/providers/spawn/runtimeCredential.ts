@@ -1,3 +1,4 @@
+import type { AgentProviderCredentialTransport } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { renderProviderCredentialDestinationV1 } from '@happier-dev/protocol/providers/credentials/v1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -140,7 +141,7 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
 
 export function renderProviderProbeCredential(
   value: string,
-  transport: ProviderCredentialTransportV1,
+  transport: Pick<ProviderCredentialTransportV1, 'destination'>,
 ): ProviderProbeCredential {
   return renderProviderCredentialDestinationV1(value, transport.destination);
 }
@@ -155,7 +156,9 @@ export function readProviderLaunchCredentialRedactionValues(
 
 export async function resolveRuntimeProviderCredential(
   input: Readonly<{
-    credentialRef: ProviderProbeHostCredentialReference;
+    credentialRef: Omit<ProviderProbeHostCredentialReference, 'transport'> & Readonly<{
+      transport: Pick<AgentProviderCredentialTransport, 'destination' | 'additionalCredentials'>;
+    }>;
     getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
     sourceKind?: 'inline';
     secretSources?: TargetSecretSourcesV1;
@@ -241,7 +244,7 @@ export async function resolveRuntimeProviderCredential(
       if (resolved.credential.kind !== 'apiKey') throw new Error('Provider credential disappeared');
       const material = resolved.credential.additionalCredentials?.find(row => row.slotId === declaration.slotId);
       if (!material) throw new Error('Provider companion credential is missing');
-      return renderProviderProbeCredential(material.value, { ...input.credentialRef.transport, destination: declaration.destination });
+      return renderProviderProbeCredential(material.value, { destination: declaration.destination });
     });
     const credential = { ...primary, ...(additionalCredentials.length ? { additionalCredentials } : {}) };
     const redaction = createProviderRedactionLease({

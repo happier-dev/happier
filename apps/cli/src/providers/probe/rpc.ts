@@ -65,10 +65,15 @@ export type ProviderSavedModelsRpcRow = Readonly<Omit<DaemonProviderModelRowV1, 
 
 /** Host projections accept string identities and immutable rows; the RPC
  * schema owns validation/branding and all wire fields and discriminants. */
+type ProviderSavedModelsWireResult = Extract<DaemonProviderModelsResponseV1, { status: 'success' }>;
+
 export type ProviderSavedModelsRpcResult =
-  | Readonly<Omit<Extract<DaemonProviderModelsResponseV1, { status: 'success' }>, 'connectionId' | 'models'> & {
+  | Readonly<Omit<ProviderSavedModelsWireResult, 'connectionId' | 'models' | 'sourceCatalogs'> & {
       connectionId: string;
       models: readonly ProviderSavedModelsRpcRow[];
+      sourceCatalogs?: readonly Readonly<Omit<NonNullable<ProviderSavedModelsWireResult['sourceCatalogs']>[number], 'models'> & {
+        models: readonly ProviderSavedModelsRpcRow[];
+      }>[];
     }>
   | Extract<DaemonProviderModelsResponseV1, { status: 'error' }>;
 

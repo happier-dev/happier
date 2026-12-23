@@ -2,6 +2,7 @@ import { projectProviderModelLoadCapability, resolveProviderSourceCatalog } from
 import { projectProviderCatalogGatewaySlots } from '../catalog/assemble';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { randomUUID } from 'node:crypto';
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { lookup } from 'node:dns/promises';
 
@@ -1520,8 +1521,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
               signal.throwIfAborted();
               throw createProviderErrorV1('provider_endpoint_unavailable', identity);
             }
-            return new Response([204, 205, 304].includes(response.status) ? null : response.body,
-              { status: response.status, headers: response.headers });
+            return toManagedServiceResponse({ ...response, statusText: '',
+              body: [204, 205, 304].includes(response.status) ? null : response.body });
           },
         };
         const result = await batch.run(request.batch, batchContext);
@@ -1985,7 +1986,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       'manual_refresh',
       // Draft resolution and dispatch run inside the admitted slot and are
       // shared between waiters, so the slot carries the deadline only.
-      async (signal) => {
+      async (signal): Promise<ProviderCatalogRefreshResult> => {
         const lifetime = createProviderOperationLifetime({ signal });
         const snapshot = getSnapshot();
         if (snapshot?.scopeKey !== accountSettingsScopeKey) return {

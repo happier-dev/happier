@@ -5,13 +5,16 @@ import type {
   TeamCredentialProviderModelCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
 
+import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol';
+
 /** Source observations have no consuming Agent or recipient selection. */
-export type TeamCredentialSourceCatalogRow = Omit<TeamCredentialProviderModelCatalogEntryV1, 'application' | 'selection'> & Readonly<{
+export type TeamCredentialSourceCatalogRow = Omit<TeamCredentialProviderModelCatalogEntryV1, 'application' | 'selection' | 'descriptor'> & Readonly<{
   application: ProviderBrokerSourceApplicationBindingV1;
+  descriptor: ProviderModelDescriptorV1;
   selection?: TeamCredentialProviderModelCatalogEntryV1['selection'];
 }>;
 
-type TeamCredentialModelDescriptor = TeamCredentialProviderModelCatalogEntryV1['descriptor'];
+type TeamCredentialModelDescriptor = ProviderModelDescriptorV1;
 
 export type TeamCredentialRequestModelCatalog = Readonly<{
   models: readonly Readonly<{ id: string; name?: string }>[];
@@ -76,7 +79,7 @@ export function createTeamCredentialExternalModelCatalog(
 ): TeamCredentialExternalModelCatalog | null {
   if (catalogs.length === 0) return null;
   const applicationsByKey = new Map<string, ProviderBrokerSourceApplicationBindingV1>();
-  const descriptorById = new Map<string, TeamCredentialProviderModelCatalogEntryV1['descriptor']>();
+  const descriptorById = new Map<string, TeamCredentialModelDescriptor>();
   const candidatesBySpelling = new Map<string, Set<string>>();
   for (const catalog of catalogs) {
     applicationsByKey.set(applicationKey(catalog.application), catalog.application);

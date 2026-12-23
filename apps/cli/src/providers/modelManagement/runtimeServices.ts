@@ -114,7 +114,6 @@ import {
 import { resolveAgentSpawnPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { DaemonProviderModelProjectionGroupV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectConnectedAccountCatalog, readConnectedAccountModelCatalog, readConnectedAccountCatalogSources, readProviderConnectedAccountSessionBindings, type ResolveManagedProviderPurposeBindingIntentSelection } from './connectedAccountCatalog';
 import { qualifySessionTeamCredentialProviderModels, selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCatalog, projectCurrentProviderConnectionBrokerCatalogs } from './providerConnectionSourceCatalog';
@@ -250,7 +249,7 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   projectModels(
     request: DaemonProviderModelProjectionRequestV1,
     signal?: AbortSignal,
-    context?: RpcHandlerContext,
+    context?: Pick<RpcHandlerContext, 'machineAdmission' | 'callerInputAuthorization' | 'localActionContext'>,
   ): Promise<DaemonProviderModelProjectionResponseV1>;
   projectModelsForAccount(
     request: DaemonProviderModelProjectionRequestV1,
@@ -560,7 +559,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     accountContext?: RuntimeProviderAccountModelProjectionContext,
     signal?: AbortSignal,
     observeSnapshot?: (signal?: AbortSignal) => ReturnType<typeof readAdmittedSnapshot>,
-    rpcContext?: RpcHandlerContext,
+    rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'callerInputAuthorization' | 'localActionContext'>,
     sourceDelivery?: 'vendor-native',
   ): Promise<DaemonProviderModelProjectionResponseV1> => {
     const foreignRequester = !hasInstalledRuntimeAccountCustody(rpcContext?.machineAdmission,
@@ -844,11 +843,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             if (purpose && !provider) return { status: 'error', error: createProviderErrorV1('provider_incompatible_with_agent') };
             sources.push({ target: request.connectedAccountTarget, provider: provider ?? undefined, catalogPurpose: purpose?.purpose });
           }
-          const catalogCustodianMachineId = !accountContext && sources.length > 0 && input.readConnectedAccountCatalogCustodianMachineId
-            ? await awaitWithinProviderOperation(
-                Promise.resolve(input.readConnectedAccountCatalogCustodianMachineId(operationLifetime.signal)), operationLifetime)
+          const readCatalogCustodian = input.readConnectedAccountCatalogCustodianMachineId;
+          const catalogCustodianMachineId = !accountContext && sources.length > 0 && readCatalogCustodian
+            ? await awaitAbortableWithinProviderOperation(async signal => readCatalogCustodian(signal), operationLifetime)
             : undefined;
-          const groups: DaemonProviderModelProjectionGroupV1[] = [];
+          const groups: Awaited<ReturnType<typeof projectConnectedAccountCatalog>>['groups'] = [];
           const { connectedServices: _selectedServices, ...sourceRequest } = request;
           const providerSettings = managedSnapshot?.providerConnectionsCatalog?.status === 'ready'
             ? readProviderSettingsForCli(managedSnapshot).settings
@@ -1481,7 +1480,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         : { status: 'error' as const, error: managedSourceProjection.error };
       return DaemonProviderModelProjectionResponseV1Schema.parse({
         ...savedConnections,
-        groups: [...savedConnections.groups, ...(managedSources.status === 'success' ? managedSourceProjection.groups : [])],
+        groups: [...savedConnections.groups, ...(managedSourceProjection.status === 'success' ? managedSourceProjection.groups : [])],
         combinedProjection: {
           savedConnections: {
             status: 'success',
@@ -1972,16 +1971,17 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               return { status: 'incompatible', error: providerManagedPurposeBindingError(error, errorContext) };
             }
           }
+          const catalogSnapshot = snapshot;
           let runtimeCatalogSelection: Awaited<ReturnType<typeof resolveProviderRuntimeCatalogSelectionObservation>>;
           try {
             runtimeCatalogSelection = await observeProviderOperationPhase(operationLifetime, 'catalog', () =>
               awaitAbortableWithinProviderOperation(signal => resolveProviderRuntimeCatalogSelectionObservation({
                 selection: request.selection,
                 machineId: request.machineId,
-                accountSettings: snapshot.settings,
-                accountSettingsScopeKey: snapshot.scopeKey,
-                savedSecretResources: snapshot.savedSecretResources,
-                savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+                accountSettings: catalogSnapshot.settings,
+                accountSettingsScopeKey: catalogSnapshot.scopeKey,
+                savedSecretResources: catalogSnapshot.savedSecretResources,
+                savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(catalogSnapshot, {
                   isCurrent: () => !operationLifetime.signal?.aborted,
                 }),
                 providerSettings,
@@ -2092,8 +2092,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
 
   const batchForAccount: RuntimeProviderModelManagementServices['batchForAccount'] = (request, context) =>
     sharedRuntime.batchForAccount(request, createProviderAccountOperationScope(context), context.signal);
-  const probeForAccount: RuntimeProviderModelManagementServices['probeForAccount'] = (request, context) =>
-    sharedRuntime.probeForAccount(request, createProviderAccountOperationScope(context), { signal: context.signal });
+  const probeForAccount: RuntimeProviderModelManagementServices['probeForAccount'] = async (request, context) => {
+    const result = await sharedRuntime.probeForAccount(request, createProviderAccountOperationScope(context), { signal: context.signal });
+    return result.status === 'success' ? { ...result, models: [...result.models] } : result;
+  };
   const resolveBindingStatusForAccount: RuntimeProviderModelManagementServices['resolveBindingStatusForAccount'] =
     (request, context) => resolveBindingStatus(request, undefined, context);
   const projectModelsForAccount: RuntimeProviderModelManagementServices['projectModelsForAccount'] =
@@ -2133,7 +2135,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     models: sharedRuntime.models,
     summary: sharedRuntime.summary,
     resolveCatalogContext: sharedRuntime.resolveCatalogContext,
-    projectModels: (request: DaemonProviderModelProjectionRequestV1, signal?: AbortSignal, context?: RpcHandlerContext) =>
+    projectModels: (request: DaemonProviderModelProjectionRequestV1, signal?: AbortSignal, context?: Pick<RpcHandlerContext, 'machineAdmission' | 'callerInputAuthorization' | 'localActionContext'>) =>
       projectModels(request, undefined, signal, undefined, context),
     projectModelsForAccount,
     readSourceModelCatalogs,

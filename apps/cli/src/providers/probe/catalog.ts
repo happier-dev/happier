@@ -121,13 +121,13 @@ function projectLoadedInstanceIds(loadStates: ProviderCatalogGetResult['catalog'
 
 function replaceObservedModelLoadStates(
   records: ProviderRuntimeStateFileV1['modelLoadStates'],
-  observation: Readonly<{ machineId: string; connectionId: string; catalogObservationId: string; observedAt: number }>,
+  observation: Omit<ProviderRuntimeStateFileV1['modelLoadStates'][number]['key'], 'modelId'> & Readonly<{ observedAt: number }>,
   loadStates: ProviderCatalogGetResult['catalog']['loadStates'],
 ): ProviderRuntimeStateFileV1['modelLoadStates'] {
   const { machineId, connectionId, catalogObservationId, observedAt } = observation;
   return records
     .filter((row) => !(row.key.machineId === machineId && row.key.connectionId === connectionId))
-    .concat(loadStates.map(({ modelId, loadState, loadedInstance }) => ({
+    .concat(loadStates.map<ProviderRuntimeStateFileV1['modelLoadStates'][number]>(({ modelId, loadState, loadedInstance }) => ({
       key: { machineId, connectionId, catalogObservationId, modelId },
       loadState,
       ...(loadedInstance ? { loadedInstance } : {}),

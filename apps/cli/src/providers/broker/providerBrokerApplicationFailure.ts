@@ -5,7 +5,7 @@ import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/p
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { TeamCredentialUsageLimitDenialV1Schema } from '@happier-dev/protocol/teams/credentials/usageV1';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
+import { toManagedServiceResponse, type ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import {
     PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
     PROVIDER_BROKER_APPLICATION_LIMIT_METRIC_HEADER,
@@ -99,7 +99,7 @@ export class ProviderBrokerApplicationFailureError extends Error {
 
 export async function unwrapTrustedManagedBrokerResponse(response: ManagedServiceResponse): Promise<ManagedServiceResponse> {
     const failure = await readTrustedProviderBrokerApplicationResponseFailure(response.status, response.headers,
-        () => new Response(response.body).json());
+        () => toManagedServiceResponse(response).json());
     if (!failure) return response;
     await response.body?.cancel().catch(() => undefined);
     throw new ProviderBrokerApplicationFailureError(failure);

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { bindBackgroundTaskGeneration, bindManagedBackgroundTaskBrokerRequest } from './backgroundTaskRequest';
-import { providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders } from './providerBrokerApplicationFailure';
+import { providerBrokerApplicationFailureBody, providerBrokerApplicationFailureHeaders, unwrapTrustedManagedBrokerResponse } from './providerBrokerApplicationFailure';
 import { readProviderBrokerGenerationRouteV1 } from './requestPolicyV1';
 
 const signal = new AbortController().signal;
@@ -88,6 +88,29 @@ describe('brokered background task generation', () => {
             code: 'source_unavailable', failureCause: cause,
             details: { ...refusal, providerError: { code: 'provider_endpoint_unavailable', failureCause: cause } },
         });
+    });
+
+    it('keeps the typed cause in a trusted portable Broker response', async () => {
+        const failureCause = projectActionFailureCauseV1(Object.assign(new Error('private upstream text'), { code: 'ECONNREFUSED' }), 'providers.background_task');
+        const refusal: Parameters<typeof providerBrokerApplicationFailureBody>[0] = { ok: false, reasonCode: 'source_unavailable', failureCause };
+        const stream = Response.json(providerBrokerApplicationFailureBody(refusal, undefined)).body;
+        if (!stream) throw new Error('Expected a response body');
+        await expect(unwrapTrustedManagedBrokerResponse({ ok: false, status: 503, statusText: '',
+            headers: providerBrokerApplicationFailureHeaders(refusal),
+            body: { getReader: () => stream.getReader(), cancel: reason => stream.cancel(reason) } })).rejects.toMatchObject({ failure: refusal });
+    });
+
+    it('reads a portable managed response stream for background generation', async () => {
+        const response = Response.json({ choices: [{ message: { content: 'Managed task result' } }] });
+        const stream = response.body;
+        if (!stream) throw new Error('Expected a response body');
+        const request = bindManagedBackgroundTaskBrokerRequest({ endpointUrl: 'http://127.0.0.1/v1', signal,
+            request: async () => ({ ok: true, status: response.status, statusText: response.statusText,
+                headers: Object.fromEntries(response.headers),
+                body: { getReader: () => stream.getReader(), cancel: reason => stream.cancel(reason) } }),
+        });
+        await expect(requestBackgroundTaskText({ protocol: 'openai-chat', modelId: 'selected-model', request }))
+            .resolves.toBe('Managed task result');
     });
 
     it('does not interpret raw managed upstream headers as Broker authority', async () => {

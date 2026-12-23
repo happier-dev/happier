@@ -4,7 +4,8 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import type { AgentProviderRequirementsV1, ProviderSettingsV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
+import type { AgentProviderRequirementsV1, ProviderModelDescriptorV1, ProviderSettingsV1, ConnectedAccountPurposeDeclarationV1, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { DaemonProviderModelProjectionGroupV1, DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -124,7 +125,7 @@ export type ConnectedAccountCatalogSource = Awaited<ReturnType<typeof readConnec
  * connection-shaped wire envelope is read-only: its identity never creates a
  * Provider connection, binding or grant. Confirmations name its exact source. */
 type ConnectedAccountCatalogInput = Readonly<{
-  request: Omit<DaemonProviderModelProjectionRequestV1, 'agentTargetKey' | 'application'> & Readonly<{
+  request: Omit<DaemonProviderModelProjectionRequestV1, 'agentTargetKey' | 'application' | 'currentSelection'> & Readonly<{
     agentTargetKey?: string;
     application?: ProviderBrokerSourceApplicationBindingV1;
   }>;
@@ -322,16 +323,27 @@ export async function readConnectedAccountModelCatalog(
   }
 }
 
+type ConnectedAccountProjectionRow = Omit<DaemonProviderModelProjectionGroupV1['rows'][number], 'descriptor'> & Readonly<{
+  descriptor: ProviderModelDescriptorV1;
+}>;
+
+type ConnectedAccountProjectionGroup = Omit<DaemonProviderModelProjectionGroupV1, 'rows' | 'suppressedConnectedServiceIds'> & Readonly<{
+  rows: readonly ConnectedAccountProjectionRow[];
+  suppressedConnectedServiceIds: readonly string[];
+}>;
+
 /** Worker presentation wraps the same source observation with its exact ref. */
 export async function projectConnectedAccountCatalog(input: ConnectedAccountCatalogInput & Readonly<{
-  request: DaemonProviderModelProjectionRequestV1;
+  request: Omit<DaemonProviderModelProjectionRequestV1, 'currentSelection'> & Readonly<{
+    currentSelection?: PersonalSessionModelRef;
+  }>;
 }>): Promise<Readonly<{
-  groups: DaemonProviderModelProjectionGroupV1[];
+  groups: ConnectedAccountProjectionGroup[];
   error?: ProviderErrorV1;
   isCurrent(): Promise<boolean>;
 }>> {
   const source = await readConnectedAccountModelCatalog(input);
-  const groups: DaemonProviderModelProjectionGroupV1[] = source.groups.flatMap(group => {
+  const groups: ConnectedAccountProjectionGroup[] = source.groups.flatMap(group => {
     // A custom native upstream cannot turn gateway compatibility declarations
     // into account membership. Only the source owner's observation admits rows.
     if (input.agentPurpose && !group.catalogObserved) return [];
@@ -345,7 +357,8 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
           agent: input.support, adapterVersion: input.adapterVersion, endpoints: [facts.endpoint],
           credential: brokerCredential?.credential ?? facts.credential, compatibilityOverrides: facts.compatibilityOverrides, model: row.descriptor })
         : row.compatibility;
-      return [{ ...row, descriptor: input.support ? projectProviderModelReasoningForAgent(row.descriptor, input.support, group.application.protocol) : row.descriptor,
+      return [{ ...row, descriptor: input.support
+        ? projectProviderModelReasoningForAgent(row.descriptor, input.support, group.application.protocol) : row.descriptor,
         application: { ...row.application, agentTargetKey: input.request.agentTargetKey },
         ref: input.sessionPurpose ? {
           source: 'connected_account' as const, purpose: input.sessionPurpose,
@@ -390,7 +403,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
   if (!input.agentPurpose) return { ...source, groups };
   // An Agent selection consumes one endpoint. Keep declaration order
   // among equally admitted rows, as launch does, without duplicating model refs.
-  const selected = new Map<string, DaemonProviderModelProjectionGroupV1['rows'][number]>();
+  const selected = new Map<string, ConnectedAccountProjectionRow>();
   for (const group of groups) {
     for (const row of group.rows) {
       const previous = selected.get(row.ref.modelId);

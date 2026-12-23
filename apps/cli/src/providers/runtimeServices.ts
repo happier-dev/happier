@@ -59,6 +59,7 @@ export type RuntimeRequesterProviderDescribe = (machineId: string, projection: P
 type RuntimeProviderOperationsMachineServices = MachineProviderRpcServices & Pick<
   RuntimeProviderModelManagementServices,
   'resolveTeamCredentialBrokerSourceSelection' | 'projectModelsForAccount' | 'readSourceModelCatalogs' | 'prepareTeamCredentialNativeSource'
+  | 'observeConnectedAccountSourceModels'
 >;
 
 export type RuntimeProviderOperationsBinding = Readonly<{
@@ -119,7 +120,7 @@ export function createCurrentRuntimeProviderOperationsSource(
         return producer.bind(binding);
       };
       const service: ProvidersService = {
-        batch: Object.freeze({ run: (request, options) => readBound().batch.run(request, options) }),
+        batch: Object.freeze<ProvidersService['batch']>({ run: (request, options) => readBound().batch.run(request, options) }),
         connections: {
           describe: async (request, options) =>
             await readBound().connections.describe(request, options),
@@ -315,7 +316,7 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
               parseResult: ProviderBatchResultV1Schema.parse };
             const route = resolveProviderActionRpcRouteV1(PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1[parsed.batch.operation]);
             return route.mutation ? executeMutation({ ...execution,
-              failure: error => ({ status: 'error', error }),
+              failure: error => ({ status: 'error' as const, error }),
               errorContext: ({ machineId, connectionId }) => ({ machineId, connectionId }),
             }) : executeRead(execution);
           },

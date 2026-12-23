@@ -1320,7 +1320,7 @@ function completeProviderSpawnAuthorization(
       compatibilityFingerprint: compatibility.compatibilityFingerprint,
     };
     const ticket = mintProviderBindingAuthorizationTicket({
-      connectionId,
+      connectionId: record.connectionId,
       connectionRevision: record.connection.revision,
       machineId: input.machineId,
       connectionSecurityFingerprint: record.connectionSecurityFingerprint,
@@ -1476,7 +1476,7 @@ function completeProviderSpawnAuthorization(
   };
   const reference = credentialReferenceResult.reference;
   const ticket = mintProviderBindingAuthorizationTicket({
-    connectionId,
+    connectionId: record.connectionId,
     connectionRevision: record.connection.revision,
     machineId: input.machineId,
     connectionSecurityFingerprint: record.connectionSecurityFingerprint,

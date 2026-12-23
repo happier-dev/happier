@@ -1,6 +1,6 @@
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
-import type { ManagedServiceRequest, ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
+import { toManagedServiceResponse, type ManagedServiceRequest, type ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { buildProviderThinkingControlBody, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
@@ -55,7 +55,8 @@ export function bindManagedBackgroundTaskBrokerRequest(input: Readonly<{
         if (bodyForbidden) await response.body?.cancel().catch(() => undefined);
         const headers = new Headers(response.headers);
         for (const header of PROVIDER_BROKER_APPLICATION_CONTROL_HEADERS) headers.delete(header);
-        return new Response(bodyForbidden ? null : response.body, { status: response.status, headers });
+        return toManagedServiceResponse({ status: response.status, statusText: '', body: bodyForbidden ? null : response.body,
+            headers: Object.fromEntries(headers) });
     };
 }
 

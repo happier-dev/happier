@@ -464,7 +464,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         ...readProviderLaunchCredentialRedactionValues(agentCredential, credentialTransport),
         ...composed.additionalRedactionValues,
       ]),
-      ...(backgroundTaskRequest ? { backgroundTaskRequest } : {}),
+      backgroundTaskRequest,
       cleanup() {
         if (closed) return Promise.resolve();
         cleanupInFlight ??= (async () => {
