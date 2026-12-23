@@ -2514,16 +2514,18 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(replies).toHaveLength(afterChange);
     });
 
-    it('runs a Machine client Action an agent calls while no surface presents its plugin', async () => {
+    /** An App with nothing on screen, listening for an agent on `machine-1`. `beforeAnswer` runs between the Machine's read and its answer. */
+    async function mountAgentClientAction(pluginId: string, machineIds: readonly string[] = ['machine-1'],
+        beforeAnswer?: (read: number) => Promise<void>) {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         await import('@/sync/syncEngine');
         const { ClientActionReverseRuntime } = await import('@/components/appShell/runtime/ClientActionReverseRuntime');
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         const defaultActionExecutor = await import('@/sync/ops/actions/defaultActionExecutor');
         const { resolveCurrentContributedAction } = await import('@/components/appShell/currentUiContext/contributedActionInvocation');
-        storageState.machines = [createLiveMachine('machine-1')];
+        storageState.machines = machineIds.map(id => createLiveMachine(id));
         persistentStorage.setState({ settingsScope: { serverId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId } });
-        const fixture = await createAppShellClientActionFixture({ pluginId: 'acme.agent-open', machineId: 'machine-1' });
+        const fixture = await createAppShellClientActionFixture({ pluginId, machineId: 'machine-1' });
         const identity = { pluginId: fixture.pluginId, localId: fixture.actionId };
         const key = `${fixture.pluginId}/${fixture.actionId}`;
         const bundleKey = `reactNativeBundle:${fixture.pluginId}:${fixture.actionId}`;
@@ -2540,7 +2542,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
             if (asked.selection !== undefined) throw new Error('Expected the shared projection');
             if (asked.sectionRead) return frames.read(asked.sectionRead.digest, asked.sectionRead.offset, asked.sectionRead.includeDigests);
             demands.push(asked.sectionDemand);
-            return frames.describe(asked.sectionDemand);
+            const answer = frames.describe(asked.sectionDemand);
+            return beforeAnswer ? beforeAnswer(demands.length).then(() => answer) : answer;
         });
         appShellClientExecutableRuntimeState.loaderBackend = { backendId: 'commonJs', available: true,
             loadInstalledBundle: vi.fn(async () => (api: PluginClientApi) => { api.actions.register(fixture.actionId, async () => 'opened'); }) };
@@ -2566,6 +2569,11 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const receive = registered.mock.calls.find(([id, method]) => id === 'machine-1' && method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE)?.[2];
         if (!receive) throw new Error('The App never listened for contributed Actions');
         const request = { v: 1, action: identity, input: {}, surface: 'agent', expectedContributorOccurrenceId: action.occurrenceId };
+        return { fixture, request, receive, execute, demands };
+    }
+
+    it('runs a Machine client Action an agent calls while no surface presents its plugin', async () => {
+        const { fixture, request, receive, execute, demands } = await mountAgentClientAction('acme.agent-open');
         let reply: unknown;
         await act(async () => { reply = await receive(request); });
         expect(reply).toEqual({ ok: true, result: 'opened' });
@@ -2580,6 +2588,50 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(reply).toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted' });
         expect(execute).toHaveBeenCalledTimes(1);
         expect(deferredProjectionDescribe).toHaveBeenCalledTimes(reads);
+    });
+
+    it('reads again when the Machine changes its plugins while an agent\'s Action read is under way', async () => {
+        const { request, receive, execute, demands } = await mountAgentClientAction('acme.agent-changed', ['machine-1'], async read => {
+            // The daemon has just started, or a plugin was updated: this answer describes the registry before the change.
+            if (read === 1) publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId: APP_SCOPE_FIXTURE.serverId }, 'refresh');
+        });
+        const cancel = new AbortController();
+        onTestFinished(() => cancel.abort());
+        let reply: unknown;
+        await act(async () => { void receive(request, { signal: cancel.signal }).then((answer: unknown) => { reply = answer; }); });
+        await flushHookEffects({ cycles: 8 });
+        await vi.waitFor(() => expect(reply).toEqual({ ok: true, result: 'opened' }));
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(demands).toHaveLength(2);
+    });
+
+    it('ends an agent\'s wait when its Machine goes away while another Machine is still establishing', async () => {
+        const { prepareAppShellMachineAction } = await import('./appShellWidgetDeclarations');
+        const { createAppShellPluginUiProjectionPublication } = await import('./appShellPluginUiProjectionPublication');
+        const { createPluginAccountAvailabilityReaderStore } = await import('@/sync/domains/plugins/availability/reader');
+        const { fixture, demands } = await mountAgentClientAction('acme.agent-left', ['machine-1', 'machine-2']);
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [] });
+        store.replace({ scope: lifetime.scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        // Its own publication, so this test decides when a Machine reports.
+        const publication = createAppShellPluginUiProjectionPublication();
+        const cancel = new AbortController();
+        onTestFinished(() => { cancel.abort(); publication.dispose(); store.clear(); });
+        const machines = ['machine-1', 'machine-2'];
+        publication.publishSources({ accountLifetime: lifetime, availabilityInputs: store.bind(lifetime.scope).readUiProjectionInputs(),
+            hostBundledUiEnabled: false, activeServerId: lifetime.scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
+            onlineMachineIds: machines, selectableMachineIds: machines });
+        const settled = vi.fn();
+        void prepareAppShellMachineAction(publication, lifetime, { scope: lifetime.scope, machineId: 'machine-1', pluginId: fixture.pluginId },
+            cancel.signal).then(settled);
+        await vi.waitFor(() => expect(demands).toHaveLength(1));
+        await flushHookEffects({ cycles: 6 });
+        expect(settled).not.toHaveBeenCalled();
+        publication.publishMachineCurrentness('machine-1', lifetime, { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'retainedOffline', unavailableReasonCode: 'plugin_machine_unreachable', interactionEnabled: false,
+            machineId: 'machine-1', serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime });
+        await flushHookEffects({ cycles: 2 });
+        expect(settled).toHaveBeenCalledWith({ reasonCode: 'plugin_machine_unreachable' });
     });
 
     it.each([

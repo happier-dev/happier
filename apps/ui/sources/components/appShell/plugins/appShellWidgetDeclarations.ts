@@ -1,13 +1,55 @@
-import { loadDaemonMergedProjectionCacheEntry, loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { loadDaemonMergedProjectionCacheEntry, type DaemonProjectionSectionDemand } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { matchesProjectionCurrentness } from '@/agents/backendCatalog/projectionCurrentness';
 import { createPluginConnectionSettlement } from '@/components/plugins/surfaces/connectionSettlement';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { MOUNTED_PLUGIN_UI_SECTIONS, mountedPluginUiSections, PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { getMachineContributionRegistryProjectionRevision, subscribeMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { getPreferredLanguage } from '@/text';
 
-import type { AppShellPluginUiProjectionPublication } from './appShellPluginUiProjectionPublication';
+import type { AppShellPluginProjectionTarget, AppShellPluginUiProjectionPublication } from './appShellPluginUiProjectionPublication';
 import type { AppShellMachineActionPreparation, AppShellMachineActionRequest, AppShellWidgetDeclarationRequest } from './committedPluginUiProjection';
+
+/**
+ * Asks one Machine for these sections and waits until AppShell, which only observes answers, has published them.
+ * A registry change retires an answer that AppShell will never publish, so the question is asked again. The wait
+ * ends on the Machine's own report too: away, refused or removed. Returns the last answer.
+ */
+async function readMachineUntilPublished(
+    publication: Pick<AppShellPluginUiProjectionPublication, 'getSnapshot' | 'subscribe'>,
+    lifetime: ActiveServerAccountScopeLifetime,
+    target: AppShellPluginProjectionTarget,
+    sections: DaemonProjectionSectionDemand,
+    { signal, isCurrent, isPublished }: Readonly<{ signal: AbortSignal; isCurrent(): boolean; isPublished(): boolean }>,
+) {
+    const { machineId } = target;
+    const settlement = createPluginConnectionSettlement();
+    // Every Machine report, not only the 'committed' ones: another Machine still establishing would hide this one leaving.
+    const unsubscribeReports = publication.subscribe(settlement.notify);
+    const unsubscribeRegistry = subscribeMachineContributionRegistryProjectionInvalidation(target, settlement.notify);
+    const retirement = lifetime.onRetire(settlement.notify);
+    try {
+        for (;;) {
+            const answer = await loadDaemonMergedProjectionCacheEntry({ ...target, accountLifetime: lifetime, sections, reuseFreshReady: true, signal });
+            if (!isCurrent() || answer?.kind !== 'ready') return answer;
+            const isRetired = () => !matchesProjectionCurrentness(answer, { locale: getPreferredLanguage(), accountScope: lifetime.scope,
+                projectionRevision: getMachineContributionRegistryProjectionRevision(target) });
+            await settlement.wait({ signal, isCurrent, isPending: () => {
+                const snapshot = publication.getSnapshot();
+                const phase = snapshot.currentnessForActiveAccountByMachineId.get(machineId)?.phase;
+                return !isPublished() && !isRetired() && phase !== 'unavailable' && phase !== 'retainedOffline'
+                    && snapshot.projectionTargets.some(candidate => candidate.machineId === machineId);
+            } });
+            if (!isCurrent() || isPublished() || !isRetired()) return answer;
+        }
+    } finally {
+        retirement.dispose();
+        unsubscribeRegistry();
+        unsubscribeReports();
+    }
+}
 
 export async function prepareAppShellWidgetDeclarations(
     publication: Pick<AppShellPluginUiProjectionPublication, 'getSnapshot' | 'subscribe'>,
@@ -55,21 +97,8 @@ export async function prepareAppShellWidgetDeclarations(
         if (!targets.length) return hasCoverage();
 
         const sections = request.pluginId === undefined ? MOUNTED_PLUGIN_UI_SECTIONS : mountedPluginUiSections(request.pluginId);
-        const answered = await Promise.all(targets.map(async target => {
-            const input = await loadDaemonMergedProjectionInputs({ ...target, accountLifetime: lifetime, sections, signal });
-            return input?.pluginProjectionV2 ? target.machineId : null;
-        }));
-        if (!isCurrent()) return false;
-
-        // The passive AppShell reader must publish the answer before the catalogue can use it.
-        await settlement.wait({ signal, isCurrent, isPending: () => {
-            const snapshot = publication.getSnapshot();
-            return answered.some(id => {
-                if (!id || isCovered(id) || !snapshot.projectionTargets.some(target => target.machineId === id)) return false;
-                const phase = snapshot.currentnessForActiveAccountByMachineId.get(id)?.phase;
-                return phase !== 'unavailable' && phase !== 'retainedOffline';
-            });
-        } });
+        await Promise.all(targets.map(target => readMachineUntilPublished(publication, lifetime, target, sections,
+            { signal, isCurrent, isPublished: () => isCovered(target.machineId) })));
         return isCurrent() && hasCoverage();
     } finally {
         retirement.dispose();
@@ -102,25 +131,11 @@ export async function prepareAppShellMachineAction(
             || report?.mountedPresentationPluginIds?.has(pluginId) === true;
     };
     if (!isPresented()) {
-        const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime,
-            sections: slicePluginSections(PRESENTED_PLUGIN_SLICE_SECTIONS, pluginId), reuseFreshReady: true, signal });
+        const answer = await readMachineUntilPublished(publication, lifetime, { machineId, serverId: lifetime.scope.serverId },
+            slicePluginSections(PRESENTED_PLUGIN_SLICE_SECTIONS, pluginId), { signal, isCurrent, isPublished: isPresented });
         if (!isCurrent()) return null;
-        if (loaded?.kind === 'error') return { reasonCode: loaded.reason };
-        if (loaded?.kind !== 'ready') return null;
-        const settlement = createPluginConnectionSettlement();
-        const unsubscribe = publication.subscribe(settlement.notify, 'committed');
-        const retirement = lifetime.onRetire(settlement.notify);
-        try {
-            await settlement.wait({ signal, isCurrent, isPending: () => {
-                const phase = readReport()?.phase;
-                return !isPresented() && phase !== 'unavailable' && phase !== 'retainedOffline'
-                    && publication.getSnapshot().projectionTargets.some(target => target.machineId === machineId);
-            } });
-        } finally {
-            retirement.dispose();
-            unsubscribe();
-        }
-        if (!isCurrent()) return null;
+        if (answer?.kind === 'error') return { reasonCode: answer.reason };
+        if (answer?.kind !== 'ready') return null;
         if (!isPresented()) {
             const reasonCode = readReport()?.unavailableReasonCode;
             return reasonCode ? { reasonCode } : null;
