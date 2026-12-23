@@ -54,7 +54,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const { feature, scope, accountLifetime, selection, targetTitle, execute } = input;
     const sourceId = selection?.sourceId;
     const readShare = feature?.readComputerShare ?? readNoComputerShare;
-    const binding = React.useSyncExternalStore(feature?.subscribeComputerShare ?? noSubscription, readShare, readShare);
+    const binding = React.useSyncExternalStore(feature?.subscribeShare ?? noSubscription, readShare, readShare);
     const active = binding && binding.sourceId === sourceId && binding.source.machineId === scope.machineId
         && areServerAccountScopesEqual(binding.accountScope, accountLifetime.scope) ? binding : null;
     const [editing, setEditing] = React.useState(false);

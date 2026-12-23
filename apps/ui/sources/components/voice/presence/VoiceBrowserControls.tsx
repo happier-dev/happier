@@ -63,7 +63,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     }, [attemptId]);
     const readShare = mounted?.feature.readComputerShare ?? readNoComputerShare;
     const computerShare = React.useSyncExternalStore(
-        mounted?.feature.subscribeComputerShare ?? noSubscription, readShare, readShare,
+        mounted?.feature.subscribeShare ?? noSubscription, readShare, readShare,
     );
     const readComputerResult = () => computerShare ? mounted?.feature.readComputerControlResult(computerShare) ?? null : null;
     const controlResult = React.useSyncExternalStore(

@@ -1207,7 +1207,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         ? event.item.content.map((part: { text: string }) => part.text) : []);
       // Only the shared-source updates; the large initial context makes a failing diff too slow to settle.
       const computerUpdates = () => contextUpdates()
-        .filter(text => /^(\[Context update\]\n)?(A Computer (window|display) is shared|No Computer window or display is shared)/.test(text));
+        .filter(text => /^(\[Context update\]\n)?(A Computer (window|display) is shared|A Browser tab is shared|Nothing is shared)/.test(text));
       await share('see');
       await vi.waitFor(() => expect(computerUpdates()).toEqual(expect.arrayContaining([
         expect.stringMatching(/Computer window.*see.*computer.capture/i),
@@ -1312,7 +1312,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expectSmallPicture(toolResult().image.image_url, 'image/jpeg');
       expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
       binding.release();
-      await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/no Computer window or display is shared/i));
+      await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/nothing is shared/i));
+
+      const row = { key: 'form', browserSessionId: 'browser', viewId: 'view', navigationGeneration: 0,
+        url: 'https://form.example.test/', title: 'Form', platform: 'web' as const };
+      const shareTab = (access: 'see' | 'use') => feature.mountVoiceBrowserPicker({ machineId: 'machine', accountLifetime,
+        processingDestination: 'Happier Voice', listViews: () => [row], readView: () => row,
+      }, mount.signal)?.disclose({ key: 'form', access })?.share();
+      expect(shareTab('see')).toBe(true);
+      await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*see mode.*semanticSnapshot/i));
+      expect(computerUpdates().at(-1)).not.toContain('setValue');
+      expect(shareTab('use')).toBe(true);
+      await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*use mode.*setValue.*reviewedClick/i));
+      feature.stopSharing(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!);
+      await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/nothing is shared/i));
     } finally {
       mount.abort();
       const lifecycle = getVoiceSessionLifecycleController();

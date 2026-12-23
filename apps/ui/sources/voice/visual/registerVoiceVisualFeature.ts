@@ -471,7 +471,14 @@ export async function registerVoiceVisualFeature(
         readComputerRecording: () => computerRecording,
         readSharedContext() {
             const computer = registered.readComputerShare();
-            if (!computer) return null;
+            if (!computer) {
+                const browser = registered.readVoiceVisualSelection(attempt.attemptId);
+                if (!browser) return null;
+                const fill = browser.access === 'use'
+                    ? ' Fill each field with browser.automation.setValue. To send, call browser.automation.click with reviewedClick; the person reviews the draft before it is sent. Say a field is filled only after its call succeeded.'
+                    : '';
+                return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot or browser.automation.queryElements.${fill} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
+            }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
             const input = computer.access === 'use'
@@ -482,7 +489,7 @@ export async function registerVoiceVisualFeature(
         readAccountScope: attempt.readAccountScope,
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()
             && feature.recordComputerPicturePoint(binding, pictureKey, point, randomUUID),
-        subscribeSharedContext: registered.subscribeComputerShare,
+        subscribeSharedContext: registered.subscribeShare,
         readSharedObservation(label, turnKind) {
             if (readPrivateEntryMediaSignal().aborted) return null;
             const computer = registered.readComputerShare();

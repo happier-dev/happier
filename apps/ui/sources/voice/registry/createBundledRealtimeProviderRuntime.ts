@@ -1582,7 +1582,7 @@ export function createBundledRealtimeProviderRuntime(
             const next = feature.readSharedContext();
             if (next === lastContext) return;
             lastContext = next;
-            for (const event of config.encodeContextUpdate(next ?? 'No Computer window or display is shared with Voice now.')) {
+            for (const event of config.encodeContextUpdate(next ?? 'Nothing is shared with Voice now.')) {
               fireAndForget(connection.sendControl(event), { tag: 'VoiceConversation.sharedContext' });
             }
           };

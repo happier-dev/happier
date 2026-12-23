@@ -38,14 +38,12 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
     > | null;
     let selected: Selection = null;
-    const computerShareListeners = new Set<() => void>();
+    const shareListeners = new Set<() => void>();
     const readComputerShare = () => selected?.kind === 'computer' ? selected.binding : null;
     function setSelected(next: Selection): void {
-        const previousComputerShare = readComputerShare();
+        if (selected === next) return;
         selected = next;
-        if (previousComputerShare !== readComputerShare()) {
-            for (const listener of computerShareListeners) listener();
-        }
+        for (const listener of shareListeners) listener();
     }
 
     function clearVoiceVisualTarget(selection: VoiceVisualSelection): void {
@@ -132,9 +130,9 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             });
         },
         readComputerShare,
-        subscribeComputerShare(listener) {
-            computerShareListeners.add(listener);
-            return () => { computerShareListeners.delete(listener); };
+        subscribeShare(listener) {
+            shareListeners.add(listener);
+            return () => { shareListeners.delete(listener); };
         },
         async executeComputerAction(actionId, operands, scope, dispatch, signal, share = readComputerShare(), refreshPicture = false) {
             if (!share || !host.accountScopesEqual(share.accountScope, scope)) return refuse('target_unavailable');
