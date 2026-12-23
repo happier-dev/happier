@@ -29,7 +29,7 @@ import {
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
-import { createVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import {
   normalizeVoiceRuntimeFailureCode,
   recordVoiceRuntimeFailure,
@@ -265,6 +265,8 @@ type Attempt = {
   currentTurnInput: ResponseInput | null;
   responseInputs: Map<string, ResponseInput>;
   decisionLedger: VoiceSpokenDecisionLedger;
+  unregisterDecisionLedger: () => void;
+  currentResponseInterrupted: boolean;
 };
 
 function clearInputOrigins(attempt: Attempt): void {
@@ -383,6 +385,7 @@ export function createVoiceConversationController(
   };
 
   const releaseTerminalOwnership = (attempt: Attempt): void => {
+    attempt.unregisterDecisionLedger();
     attempt.abortController.abort();
     if (current === attempt) current = null;
   };
@@ -829,6 +832,7 @@ export function createVoiceConversationController(
             continue;
           }
           if (event.type === 'response_created') {
+            attempt.currentResponseInterrupted = false;
             if (!attempt.responseInputs.has(event.responseId)) {
               attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
               attempt.pendingResponseInput = null;
@@ -838,6 +842,9 @@ export function createVoiceConversationController(
           if (event.type === 'response_finished') {
             // Decoder order admits this response's tool batch before retirement.
             attempt.responseInputs.delete(event.responseId);
+            if (!attempt.currentResponseInterrupted && !attempt.activeToolResponseIds.has(event.responseId)) {
+              attempt.decisionLedger.markObservedRequestsReadOut();
+            }
             continue;
           }
           if (event.type === 'transcript') {
@@ -983,8 +990,14 @@ export function createVoiceConversationController(
       pendingResponseInput: null,
       currentTurnInput: null,
       responseInputs: new Map(),
-      decisionLedger: createVoiceSpokenDecisionLedger(),
+      decisionLedger: (() => {
+        const ledger = createVoiceSpokenDecisionLedger();
+        return ledger;
+      })(),
+      unregisterDecisionLedger: () => {},
+      currentResponseInterrupted: false,
     };
+    attempt.unregisterDecisionLedger = registerActiveVoiceDecisionLedger(attempt.decisionLedger);
     const claiming = claimAttemptOwnership(attempt);
     if (claiming) await claiming;
 
@@ -1242,6 +1255,9 @@ export function createVoiceConversationController(
     }
     const encoded = deps.adapter.encodeTurnControl(action, payload);
     if (encoded === null) return { status: 'unavailable', code: 'voice_turn_action_unsupported' };
+    if (action === 'interrupt' || action === 'cancel_response') {
+      attempt.currentResponseInterrupted = true;
+    }
     const connection = attempt.connection;
     await connection.sendControl(encoded);
     if (action === 'commit_input') {

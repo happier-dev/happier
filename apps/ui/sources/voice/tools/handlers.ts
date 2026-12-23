@@ -724,6 +724,7 @@ export function createVoiceToolHandlers(
       },
       context?.turnOrigin,
       deps.playHostText,
+      { ledger: resolveDecisionLedger(), personTurnSeq: context?.personTurnSeq },
     );
     return serializeVoiceActionExecuteResult('session.user_action.answer', res, {
       failurePayload: { sessionId, requestId },

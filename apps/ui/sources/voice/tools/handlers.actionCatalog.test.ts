@@ -450,7 +450,10 @@ describe('Voice Action reference catalog', () => {
     } } });
     const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' });
     home.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine } });
-    const session = createSessionFixture({ id: 'permission-target', serverId, active: true });
+    const session = createSessionFixture({
+      id: 'permission-target', serverId, active: true,
+      agentState: { requests: { 'plan-1': { tool: 'ExitPlanMode', kind: 'user_action', arguments: {}, createdAt: 1 } } },
+    });
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().applySessions([session]);
     const response = createPlainSessionByIdResponseFixture(session);
@@ -461,11 +464,11 @@ describe('Voice Action reference catalog', () => {
     const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'permission-call', status: 'connected', mode: 'listening', canStop: true });
     let readBack = false;
-    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { createVoiceSpokenDecisionLedger, recordActiveVoiceSpokenRequestObserved, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const decisionLedger = createVoiceSpokenDecisionLedger();
+    const unregisterLedger = registerActiveVoiceDecisionLedger(decisionLedger);
     const presentedTurn = decisionLedger.beginPersonTurn();
-    decisionLedger.recordRequestPresented(`permission:${session.id}:request`, presentedTurn);
-    const replyTurn = decisionLedger.beginPersonTurn();
+    recordActiveVoiceSpokenRequestObserved(`permission:${session.id}:request`);
     const handlers = createVoiceToolHandlers({ resolveSessionId: () => session.id, currentServerId: serverId,
       decisionLedger,
       playHostText: async ({ text }) => {
@@ -476,17 +479,35 @@ describe('Voice Action reference catalog', () => {
       },
     });
     try {
-      const sameTurnRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
+      // Permission with sessionTitle only (no sessionId) fails closed.
+      const missingSessionIdRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
+        input: { sessionTitle: 'Demo', requestId: 'request', decision: 'allow' } },
+      { serverId, effectId: 'model-permission-grant-title-only', turnOrigin: 'person', personTurnSeq: presentedTurn }));
+      expect(missingSessionIdRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      // Interrupted read-out (before markObservedRequestsReadOut) fails closed even on a new turn.
+      const interruptedTurn = decisionLedger.beginPersonTurn();
+      const interruptedRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
         input: { sessionId: session.id, requestId: 'request', decision: 'allow' } },
-      { serverId, effectId: 'model-permission-grant-same-turn', turnOrigin: 'person', personTurnSeq: presentedTurn }));
-      expect(sameTurnRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      { serverId, effectId: 'model-permission-grant-interrupted', turnOrigin: 'person', personTurnSeq: interruptedTurn }));
+      expect(interruptedRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      // Plan approval (session.user_action.answer approve) in same turn fails closed.
+      const planSameTurnRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.user_action.answer',
+        input: { sessionId: session.id, requestId: 'plan-1', decision: 'approve' } },
+      { serverId, effectId: 'plan-approve-same-turn', turnOrigin: 'person', personTurnSeq: interruptedTurn }));
+      expect(planSameTurnRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      // After read-out completes, a subsequent person turn reaches host read-back.
+      decisionLedger.markObservedRequestsReadOut();
+      const replyTurn = decisionLedger.beginPersonTurn();
       const outcome = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
         input: { sessionId: session.id, requestId: 'request', decision: 'allow' } },
       { serverId, effectId: 'model-permission-grant', turnOrigin: 'person', personTurnSeq: replyTurn }));
       expect(readBack, JSON.stringify(outcome)).toBe(true);
       expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
       expect(home.artifacts(serverId).list()).toEqual([]);
-    } finally { resetVoiceSessionStoreForTests(); }
+    } finally {
+      unregisterLedger();
+      resetVoiceSessionStoreForTests();
+    }
   });
   it.each(['completed', 'declined', 'end', 'unavailable', 'failed', 'not_reached'] as const)(
     'settles native host-summary playback through the real Action owner (%s)', async playback => {
@@ -1055,6 +1076,7 @@ describe('Voice Action reference catalog', () => {
         expect(version).toBe(1);
       } finally { mountedAccount.dispose(); }
     }
+    if (decisionPath === 'voice') decisionLedger.markObservedRequestsReadOut();
     const replyTurn = decisionPath === 'voice' ? decisionLedger.beginPersonTurn() : undefined;
     const decided = decisionPath === 'voice'
       ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }, { turnOrigin: 'person', personTurnSeq: replyTurn }))

@@ -14,6 +14,7 @@ import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/rea
 import { storage } from '@/sync/domains/state/storage';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { VOICE_CONFIG } from '@/voice/runtime/voiceConfig';
+import { recordActiveVoiceSpokenRequestObserved } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { getVoiceContextSinkForSession } from '@/voice/context/getVoiceContextSinkForSession';
 import type { VoiceContextSink } from '@/voice/context/VoiceContextSink';
 import { resolveEffectiveVoiceTargetState } from '@/voice/context/resolveEffectiveVoiceTargetState';
@@ -321,6 +322,9 @@ export const voiceHooks = {
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
     reportSession(sink, address);
+    recordActiveVoiceSpokenRequestObserved(
+      requestKind === 'user_action' ? `user_action:${sessionId}:${requestId}` : `permission:${sessionId}:${requestId}`,
+    );
     const prefs = getVoiceContextPrefs(address);
     announceAssistantText(
       sink,

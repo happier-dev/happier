@@ -1,5 +1,11 @@
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import {
+  APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+  APPROVAL_REQUEST_GET_ACTION_ID_V1,
+  APPROVAL_REQUEST_LIST_ACTION_ID_V1,
+  SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+  type ActionId,
+} from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -12,13 +18,17 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   /** Host-only: advances only when a new person utterance/text turn enters this conversation. */
   beginPersonTurn(): number;
   currentPersonTurnSeq(): number;
-  recordRequestPresented(requestKey: string, atTurnSeq?: number, options?: Readonly<{ created?: boolean }>): void;
+  /** Records a request observed by Voice at the current turn; still unanswerable until read-out completes. */
+  recordRequestObserved(requestKey: string): void;
+  /** Host-only: called only when the spoken reply after observation finishes without interruption. */
+  markObservedRequestsReadOut(): void;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
   consumeDecision(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
 }>;
 
 export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
+  const pendingReadout = new Set<string>();
   const presentedAtTurn = new Map<string, number>();
   const consumedTurns = new Set<number>();
 
@@ -31,6 +41,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     if (typeof personTurnSeq !== 'number' || !Number.isInteger(personTurnSeq) || personTurnSeq <= 0) return false;
     if (personTurnSeq !== currentTurnSeq) return false;
     if (consumedTurns.has(personTurnSeq)) return false;
+    if (pendingReadout.has(requestKey)) return false;
     const presentedAt = presentedAtTurn.get(requestKey);
     return presentedAt !== undefined && personTurnSeq > presentedAt;
   };
@@ -43,13 +54,24 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     currentPersonTurnSeq() {
       return currentTurnSeq;
     },
-    recordRequestPresented(requestKey, atTurnSeq, options) {
+    recordRequestObserved(requestKey) {
       if (!requestKey) return;
-      const effectiveTurn = typeof atTurnSeq === 'number' && Number.isInteger(atTurnSeq) && atTurnSeq >= 0
-        ? atTurnSeq : currentTurnSeq;
-      if (options?.created || !presentedAtTurn.has(requestKey)) {
-        presentedAtTurn.set(requestKey, effectiveTurn);
+      // Always bind observation to the current turn when the request appears
+      // (never a stale turn from when an async tool call started).
+      if (!presentedAtTurn.has(requestKey)) {
+        pendingReadout.add(requestKey);
+      } else {
+        // Re-observing a newly created request requires a fresh read-out + reply.
+        presentedAtTurn.delete(requestKey);
+        pendingReadout.add(requestKey);
       }
+    },
+    markObservedRequestsReadOut() {
+      if (pendingReadout.size === 0) return;
+      for (const key of pendingReadout) {
+        presentedAtTurn.set(key, currentTurnSeq);
+      }
+      pendingReadout.clear();
     },
     canDecide,
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
@@ -71,11 +93,39 @@ export function readOrCreateVoiceSpokenDecisionLedger(owner: object): VoiceSpoke
   return ledger;
 }
 
+const activeVoiceDecisionLedgers = new Set<VoiceSpokenDecisionLedger>();
+
+export function registerActiveVoiceDecisionLedger(ledger: VoiceSpokenDecisionLedger): () => void {
+  activeVoiceDecisionLedgers.add(ledger);
+  return () => { activeVoiceDecisionLedgers.delete(ledger); };
+}
+
+export function recordActiveVoiceSpokenRequestObserved(requestKey: string): void {
+  if (!requestKey) return;
+  for (const ledger of activeVoiceDecisionLedgers) {
+    ledger.recordRequestObserved(requestKey);
+  }
+}
+
 function readTrimmedId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-/** Canonical request key for Voice approval and Session permission decisions. */
+/** True for every Voice Action that grants human approval or consent. */
+export function isVoiceSpokenDecisionAction(actionId: ActionId, input: unknown): boolean {
+  if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+    || actionId === 'session.permission.respond'
+    || actionId === 'session.permission.remote.respond'
+    || actionId === 'execution.run.permission.respond') {
+    return true;
+  }
+  if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1) {
+    return readRecord(input).decision === 'approve';
+  }
+  return false;
+}
+
+/** Canonical request key for Voice approval, permission, and plan-approval decisions. */
 export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown): string | null {
   const record = readRecord(input);
   if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
@@ -92,34 +142,47 @@ export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: 
     const requestId = readTrimmedId(record.requestId);
     return runId && requestId ? `run_permission:${runId}:${requestId}` : null;
   }
+  if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && record.decision === 'approve') {
+    const sessionId = readTrimmedId(record.sessionId);
+    const requestId = readTrimmedId(record.requestId);
+    return sessionId && requestId ? `user_action:${sessionId}:${requestId}` : null;
+  }
   return null;
 }
 
-/** Records newly created or read-out open approval requests at the active turn sequence. */
+/** Records newly created or observed open approval/permission requests at the current turn. */
 export function recordVoiceSpokenDecisionRequestsFromResult(
   ledger: VoiceSpokenDecisionLedger,
   actionId: ActionId,
   execution: ActionExecuteResult,
-  atTurnSeq?: number,
 ): void {
   if (!execution.ok) return;
   const result = readRecord(execution.result);
   if (result.kind === 'approval_request_created') {
     const artifactId = readTrimmedId(result.artifactId);
-    if (artifactId) ledger.recordRequestPresented(`approval:${artifactId}`, atTurnSeq, { created: true });
+    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`);
     return;
   }
   if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) {
     const request = readRecord(result.request);
     const id = readTrimmedId(result.artifactId) || readTrimmedId(request.artifactId) || readTrimmedId(request.id);
-    if (id && request.status === 'open') ledger.recordRequestPresented(`approval:${id}`, atTurnSeq);
+    if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`);
     return;
   }
   if (actionId === APPROVAL_REQUEST_LIST_ACTION_ID_V1 && Array.isArray(result.items)) {
     for (const entry of result.items) {
       const request = readRecord(entry);
       const id = readTrimmedId(request.artifactId) || readTrimmedId(request.id);
-      if (id && request.status === 'open') ledger.recordRequestPresented(`approval:${id}`, atTurnSeq);
+      if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`);
+    }
+    return;
+  }
+  if (actionId === 'session.permission.remote.pending.list' && Array.isArray(result.items)) {
+    for (const entry of result.items) {
+      const item = readRecord(entry);
+      const sessionId = readTrimmedId(item.sessionId);
+      const requestId = readTrimmedId(item.requestId) || readTrimmedId(item.id);
+      if (sessionId && requestId) ledger.recordRequestObserved(`permission:${sessionId}:${requestId}`);
     }
   }
 }

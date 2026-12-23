@@ -17,6 +17,7 @@ import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutput
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
+import { readOrCreateVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
   createDurableVoiceTextTurnError,
@@ -474,6 +475,11 @@ async function dispatchVoiceTextTurn(
             queueSpokenChunk(toSpeechText(assistantText));
           }
           await finalizeStreamedTurn();
+          if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch)) {
+            readOrCreateVoiceSpokenDecisionLedger(
+              params.voiceAgentSessions.readVoiceAgentHandle?.(sessionId) ?? params.voiceAgentSessions,
+            ).markObservedRequestsReadOut();
+          }
           return;
         }
 
@@ -491,6 +497,11 @@ async function dispatchVoiceTextTurn(
             voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
           },
         });
+        if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch)) {
+          readOrCreateVoiceSpokenDecisionLedger(
+            params.voiceAgentSessions.readVoiceAgentHandle?.(sessionId) ?? params.voiceAgentSessions,
+          ).markObservedRequestsReadOut();
+        }
       };
 
       await runVoiceAgentTurnWithTools({

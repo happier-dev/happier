@@ -5,6 +5,7 @@ import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import {
+  isVoiceSpokenDecisionAction,
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
   type VoiceApprovalGuidance,
@@ -53,15 +54,15 @@ export async function executeSpokenAction(
   if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }
-  const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
-  if (decisionKey !== null && decisionTurn) {
-    if (!decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
+  if (isVoiceSpokenDecisionAction(actionId, input)) {
+    const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
+    if (!decisionKey || !decisionTurn || !decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
       return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
     }
   }
   const recordResult = (result: ActionExecuteResult): ActionExecuteResult => {
     if (decisionTurn) {
-      recordVoiceSpokenDecisionRequestsFromResult(decisionTurn.ledger, actionId, result, decisionTurn.personTurnSeq);
+      recordVoiceSpokenDecisionRequestsFromResult(decisionTurn.ledger, actionId, result);
     }
     return result;
   };

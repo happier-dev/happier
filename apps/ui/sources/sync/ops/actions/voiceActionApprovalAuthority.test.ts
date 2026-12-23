@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createVoiceSpokenDecisionLedger,
+  isVoiceSpokenDecisionAction,
+  recordActiveVoiceSpokenRequestObserved,
   recordVoiceSpokenDecisionRequestsFromResult,
+  registerActiveVoiceDecisionLedger,
   resolveVoiceSpokenDecisionRequestKey,
 } from './voiceActionApprovalAuthority';
 
@@ -13,7 +16,7 @@ describe('VoiceSpokenDecisionLedger', () => {
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'session.spawn_new', {
       ok: true,
       result: { kind: 'approval_request_created', artifactId: 'ask-1', actionId: 'session.spawn_new' },
-    }, turn1);
+    });
 
     const key = resolveVoiceSpokenDecisionRequestKey('approval.request.decide', { artifactId: 'ask-1', decision: 'approve' });
     expect(key).toBe('approval:ask-1');
@@ -21,40 +24,53 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision(key!, 'person', turn1)).toBe(false);
   });
 
-  it('allows a decision only after a new person turn arrives following presentation/read-back', () => {
+  it('refuses decision until spoken read-out finishes, then allows on the subsequent person turn', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     const turn1 = ledger.beginPersonTurn();
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
       ok: true,
       result: { artifactId: 'ask-2', request: { status: 'open' } },
-    }, turn1);
+    });
 
-    expect(ledger.canDecide('approval:ask-2', 'person', turn1)).toBe(false);
+    // Interrupted or incomplete read-out: even if turn 2 arrives, un-read-out request stays refused.
+    const turn2BeforeReadout = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:ask-2', 'person', turn2BeforeReadout)).toBe(false);
 
-    const turn2 = ledger.beginPersonTurn();
-    expect(ledger.canDecide('approval:ask-2', 'person', turn2)).toBe(true);
-    expect(ledger.consumeDecision('approval:ask-2', 'person', turn2)).toBe(true);
-    // Consumed turn cannot be reused even for the same request.
-    expect(ledger.canDecide('approval:ask-2', 'person', turn2)).toBe(false);
+    // Once read-out completes at turn 2, turn 2 itself still cannot approve; turn 3 can.
+    ledger.markObservedRequestsReadOut();
+    expect(ledger.canDecide('approval:ask-2', 'person', turn2BeforeReadout)).toBe(false);
+
+    const turn3 = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:ask-2', 'person', turn3)).toBe(true);
+    expect(ledger.consumeDecision('approval:ask-2', 'person', turn3)).toBe(true);
+    expect(ledger.canDecide('approval:ask-2', 'person', turn3)).toBe(false);
   });
 
-  it('refuses a yes from before the request existed or for an unpresented request', () => {
+  it('records a request at the current turn when the person speaks while creation is in flight', () => {
     const ledger = createVoiceSpokenDecisionLedger();
-    const turn1 = ledger.beginPersonTurn();
-    // Unpresented request cannot be decided even on a valid person turn.
-    expect(ledger.canDecide('approval:unseen', 'person', turn1)).toBe(false);
-    // Request created after turn 1 cannot be approved using turn 1's proof.
-    ledger.recordRequestPresented('approval:later', turn1, { created: true });
-    expect(ledger.canDecide('approval:later', 'person', turn1)).toBe(false);
+    const _turn1 = ledger.beginPersonTurn();
+    // Person speaks turn 2 while turn 1 tool call is still creating the request.
+    const turn2 = ledger.beginPersonTurn();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'session.spawn_new', {
+      ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'ask-inflight', actionId: 'session.spawn_new' },
+    });
+    ledger.markObservedRequestsReadOut();
+    // Turn 2 spoke before/during creation, so turn 2 cannot approve it.
+    expect(ledger.canDecide('approval:ask-inflight', 'person', turn2)).toBe(false);
+
+    const turn3 = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision('approval:ask-inflight', 'person', turn3)).toBe(true);
   });
 
   it('enforces one yes, one request across two open requests', () => {
     const ledger = createVoiceSpokenDecisionLedger();
-    const turn1 = ledger.beginPersonTurn();
+    const _turn1 = ledger.beginPersonTurn();
     recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
       ok: true,
       result: { items: [{ artifactId: 'ask-a', status: 'open' }, { artifactId: 'ask-b', status: 'open' }] },
-    }, turn1);
+    });
+    ledger.markObservedRequestsReadOut();
 
     const turn2 = ledger.beginPersonTurn();
     expect(ledger.consumeDecision('approval:ask-a', 'person', turn2)).toBe(true);
@@ -65,40 +81,33 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision('approval:ask-b', 'person', turn3)).toBe(true);
   });
 
-  it('enforces the same turn proof for Session permission responses and rejects synthetic/before_person_input/stale turns', () => {
-    const ledger = createVoiceSpokenDecisionLedger();
-    const turn1 = ledger.beginPersonTurn();
-    const permKey = resolveVoiceSpokenDecisionRequestKey('session.permission.respond', {
-      sessionId: 'sess-1', requestId: 'perm-1', decision: 'approved',
-    });
-    expect(permKey).toBe('permission:sess-1:perm-1');
-    ledger.recordRequestPresented(permKey!, turn1);
+  it('fails closed when sessionId is missing (e.g. sessionTitle only) and enforces session.user_action.answer approve', () => {
+    expect(isVoiceSpokenDecisionAction('session.permission.respond', { sessionTitle: 'My Session', requestId: 'req-1', decision: 'allow' })).toBe(true);
+    expect(resolveVoiceSpokenDecisionRequestKey('session.permission.respond', { sessionTitle: 'My Session', requestId: 'req-1', decision: 'allow' })).toBeNull();
 
-    expect(ledger.canDecide(permKey!, 'person', turn1)).toBe(false);
-    expect(ledger.canDecide(permKey!, 'synthetic', turn1)).toBe(false);
-    expect(ledger.canDecide(permKey!, 'before_person_input', turn1)).toBe(false);
-    expect(ledger.canDecide(permKey!, 'person', undefined)).toBe(false);
-
-    const turn2 = ledger.beginPersonTurn();
-    expect(ledger.canDecide(permKey!, 'synthetic', turn2)).toBe(false);
-    expect(ledger.canDecide(permKey!, 'person', turn1)).toBe(false);
-    expect(ledger.consumeDecision(permKey!, 'person', turn2)).toBe(true);
+    expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe(true);
+    expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'reject' })).toBe(false);
+    expect(resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe('user_action:s1:plan-1');
   });
 
-  it('does not advance person turn proof on continuation, interruption, or reconnect in VoiceConversationController', async () => {
-    const { createVoiceSpokenDecisionLedger: createLedger } = await import('./voiceActionApprovalAuthority');
-    const ledger = createLedger();
-    // Turn 1: person asks Voice to perform an action, which creates ask-rt-1.
-    const turn1 = ledger.beginPersonTurn();
-    ledger.recordRequestPresented('approval:ask-rt-1', turn1, { created: true });
-    // Continuation of turn 1 carries the same personTurnSeq (never advances).
-    expect(ledger.canDecide('approval:ask-rt-1', 'person', turn1)).toBe(false);
-    // Interruption or reconnect produces no new person turn (sequence stays at turn1).
-    expect(ledger.currentPersonTurnSeq()).toBe(turn1);
-    expect(ledger.canDecide('approval:ask-rt-1', 'person', turn1)).toBe(false);
-    expect(ledger.canDecide('approval:ask-rt-1', 'synthetic', turn1)).toBe(false);
-    // Only a genuine subsequent person utterance (turn 2) unlocks one decision.
-    const turn2 = ledger.beginPersonTurn();
-    expect(ledger.consumeDecision('approval:ask-rt-1', 'person', turn2)).toBe(true);
+  it('records active Voice session permissions via host observation and requires completed read-out before next-turn decision', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    const unregister = registerActiveVoiceDecisionLedger(ledger);
+    try {
+      const turn1 = ledger.beginPersonTurn();
+      recordActiveVoiceSpokenRequestObserved('permission:sess-1:perm-1');
+      // Same turn refused
+      expect(ledger.canDecide('permission:sess-1:perm-1', 'person', turn1)).toBe(false);
+      // Interrupted read-out refused even on turn 2
+      const turn2 = ledger.beginPersonTurn();
+      expect(ledger.canDecide('permission:sess-1:perm-1', 'person', turn2)).toBe(false);
+      // After read-out completes, turn 3 succeeds
+      ledger.markObservedRequestsReadOut();
+      const turn3 = ledger.beginPersonTurn();
+      expect(ledger.canDecide('permission:sess-1:perm-1', 'synthetic', turn3)).toBe(false);
+      expect(ledger.consumeDecision('permission:sess-1:perm-1', 'person', turn3)).toBe(true);
+    } finally {
+      unregister();
+    }
   });
 });
