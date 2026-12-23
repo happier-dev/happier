@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -26,7 +27,8 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-async function fixture(accessLevel: 'view' | 'admin', actionId = 'machines.command.run', input: Record<string, unknown> = { command: 'printf replay' }) {
+async function fixture(accessLevel: 'view' | 'admin', actionId = 'machines.command.run', input: Record<string, unknown> = { command: 'printf replay' },
+  confirmation?: Readonly<{ runId: string }>) {
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
   const installation = nacl.sign.keyPair();
@@ -47,7 +49,9 @@ async function fixture(accessLevel: 'view' | 'admin', actionId = 'machines.comma
   const target = { kind: 'machine' as const, machineId: machine.id };
   const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
   const mint = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
-    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: machine.id, envelope } });
+    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: machine.id, envelope,
+      ...(confirmation ? { workflowRequesterConfirmation: { ...confirmation, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+        requesterDisclosure: { custodianAccountId: owner.id, effectiveAccessClass: 'full' } } } : {}) } });
   return { owner, guest, machine, app, grant, actionId, target, installation, installationId, mint,
     remove: () => inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
       principal: { kind: 'account', accountId: guest.id } })),
@@ -93,5 +97,23 @@ it('lets a guest on Can use allow an Ask that never needed more', async () => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse(f.mint.json());
     const replay = await f.replay(root, true);
     expect(replay.statusCode, replay.body).toBe(200);
+  } finally { await f.app.close(); }
+});
+
+it("refuses a Workflow step's allowed Ask through the Run's start once its guest lost Can manage", async () => {
+  // A Workflow keeps one signed root, its start; the daemon verifies that root when a step's Ask is allowed.
+  const runId = crypto.randomUUID();
+  const f = await fixture('admin', 'workflow.run.start', { runId,
+    source: { kind: 'inline', definition: { version: 1, blocks: ['work'] } } }, { runId });
+  try {
+    expect(f.mint.statusCode, f.mint.body).toBe(200);
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse(f.mint.json());
+    const admitted = await f.replay(root, true);
+    expect(admitted.statusCode, admitted.body).toBe(200);
+    await f.grant('view');
+    const lowered = await f.replay(root, true);
+    expect(lowered.statusCode, lowered.body).toBe(403);
+    expect(lowered.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+    expect((await f.replay(root, false)).statusCode).toBe(200);
   } finally { await f.app.close(); }
 });

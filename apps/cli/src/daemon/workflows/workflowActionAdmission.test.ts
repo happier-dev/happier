@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -11,7 +11,7 @@ import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
-import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -323,6 +323,57 @@ describe('accepted Workflow Action approval replay', () => {
     const wrongRequest = await read({ ...request, context: { ...request.context, actionRequestId: 'another-send' } });
     expect(wrongRequest).toBeNull();
     expect(await read({ ...request, context: { ...request.context, runtimeAccountId: 'other-account' } })).toBeNull();
+  });
+
+  it("asks Home for the guest's current role when a Workflow step's Ask is allowed, not while the Run works", async () => {
+    // The guest ('owner' of the Run) started it on somebody else's computer.
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start-root', binding: {
+      serverIdentityId: 'identity', accountId: 'owner', custodianAccountId: 'computer-owner', admittedMachineRole: 'manage',
+      machineId: 'host', installationId: 'installation', actionId: 'workflow.run.start', requestId: 'signed-start',
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'host' } } });
+    const h = await pausedWorkflow(false, false, root);
+    let role: 'manage' | 'use' = 'manage';
+    const roleChecks: unknown[] = [];
+    const storageBoundary = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      if (url !== 'https://home.example/v1/actions/workflow.run.start/execution-authorization/verify') return await storageBoundary(url, body, config);
+      const marked = config?.headers?.[APPROVED_ASK_REPLAY_VERIFY_HEADER_V1];
+      roleChecks.push(marked);
+      return marked === '1' && role !== 'manage' ? { status: 403,
+        data: { error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' } } : { status: 200, data: { ok: true } };
+    });
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const origin = buildApprovalExecutionOriginV1({ actionId: h.actionId, input: h.actionInput, targetSessionId: null,
+      context: { actionRequestId: h.context.actionRequestId, externalActionExecutionAuthorization: root, surface: 'agent',
+        authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: h.runId,
+          authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' },
+            externalActionExecutionAuthorization: root } },
+        serverId: 'home', serverIdentityId: 'identity', runtimeAccountId: h.accountId, callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: 'host' },
+        signExternalActionApprovalInput: ({ actionId, input, target }) => signExternalActionApprovalInputV1({
+          authorizationToken: root.token, actionId, input, target, privateKey: keys.secretKey }) } });
+    if (!origin) throw new Error('Expected canonical signed approval origin');
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'agent' }, actionId: h.actionId, actionArgs: h.actionInput, summary: 'Tear down',
+      executionOriginV1: origin, decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } });
+    const current = createDaemonApprovalExecutionOriginCurrentness({ accountId: h.accountId, machineId: 'host', serverId: 'home',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'identity', machineId: 'host' }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'account-token', encryption: null } }),
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }), externalActionMachinePublicKey: keys.publicKey,
+      verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+        privateKey: keys.secretKey, installationId: 'installation', serverHttpBaseUrl: 'https://home.example' }),
+      readWorkflowActionAdmission: h.readAdmission });
+    const reportStale = vi.fn();
+    expect(await current({ origin, request, reportStale })).toBe(true);
+    role = 'use';
+    expect(await current({ origin, request, reportStale })).toBe(false);
+    expect(reportStale).toHaveBeenCalledTimes(1);
+    expect(reportStale.mock.calls[0]?.[0]).toBe('credential_changed');
+    // One Home check for each Allow; the Run's own next step asks nothing.
+    expect(await current({ origin, actionInput: h.actionInput })).toBe(true);
+    expect(roleChecks).toEqual(['1', '1']);
   });
 
   it('compares signed host replay against the accepted ceiling rather than editable approval content', async () => {

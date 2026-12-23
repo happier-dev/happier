@@ -275,12 +275,16 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         const retainedWorkflow = principalMatches && origin.caller.kind === 'workflowRun';
         const switchedForeignWorkflow = principalMatches && Boolean(externalAuthorization.invocationTransportKey
           && binding.workflowActionOrigin && origin.originalActionEnvelope);
+        // A Workflow's running steps keep their admitted start. Allowing a guest's Ask is new admission, so Home decides it.
+        const verifiesWorkflowRoot = retainedWorkflow && !switchedForeignWorkflow;
+        const verifiesAtHome = !verifiesWorkflowRoot
+          || (request !== undefined && binding.accountId !== binding.custodianAccountId);
         if (
           (request ? request.v !== 2 : actionInput === undefined)
           || !origin.externalActionInputSignature
           || !origin.target
           || !input.externalActionMachinePublicKey
-          || ((!retainedWorkflow || switchedForeignWorkflow) && !input.verifyExternalExecutionAuthorization)
+          || (verifiesAtHome && !input.verifyExternalExecutionAuthorization)
           || !principalMatches
           || (!acceptedSession && !retainedWorkflow && origin.caller.kind !== 'host' && origin.caller.kind !== 'plugin')
           || origin.serverIdentityId !== externalAuthorization.binding.serverIdentityId
@@ -308,13 +312,14 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         const target = origin.target;
         let authorizationStaleReason: DaemonApprovalExecutionOriginStaleReason = 'credential_changed';
         let authorizationFailureCause: ActionFailureCauseV1 | undefined;
-        if ((!retainedWorkflow || switchedForeignWorkflow) && !await phase('external_authorization', () => input.verifyExternalExecutionAuthorization!({
+        if (verifiesAtHome && !await phase('external_authorization', () => input.verifyExternalExecutionAuthorization!({
           authorization: externalAuthorization,
           // Account currentness verifies the retained root; the installation
           // signature above binds its exact approved effect. PAT currentness
           // also enforces the captured grant against that resolved effect.
-          effectActionId: 'authentication' in binding ? binding.actionId : origin.actionId,
-          target,
+          // A retained Workflow root was granted for its start, not for the step's Action and target.
+          effectActionId: 'authentication' in binding || verifiesWorkflowRoot ? binding.actionId : origin.actionId,
+          target: verifiesWorkflowRoot ? binding.target : target,
           // Only an Ask's replay passes its stored request; a managed continuation of running work passes its input.
           ...(request ? { approvedAskReplay: true as const } : {}),
           // Generic retained publications keep their incumbent local caller
