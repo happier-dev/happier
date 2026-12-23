@@ -30,8 +30,8 @@ import { buildRecapStorySlides, type RecapStorySlide, type RecapStorySlideId } f
 import { Icon } from '@/components/ui/icons/Icon';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { DotLattice, readDotFigure } from './DotFigure';
-import { MixBar, PlanetDots } from './UsageStatCard';
-import { buildUsageStatCardModel } from './usageStatCardModel';
+import { describeMixGroup, MixBar, PlanetDots } from './UsageStatCard';
+import { buildUsageStatCardModel, type UsageStatCardMixGroup } from './usageStatCardModel';
 import { fitUsageStatFigureSize, resolveUsageStatCardPalette, type UsageStatCardPalette, type UsageStatCardTone } from './usageStatCardStyles';
 
 /**
@@ -169,13 +169,11 @@ function StoryFigure(props: DrawProps & Readonly<{ column: number }>) {
     return <Text allowFontScaling={false} style={style}>{name}</Text>;
 }
 
-function StoryVisual(props: DrawProps & Readonly<{ recap: UsageRecapComposed | undefined; timeZoneOffsetMinutes: number }>) {
-    const { slide, width, palette, tone } = props;
-    const mix = React.useMemo(() => slide.id === 'agentMix' && props.recap
-        ? buildUsageStatCardModel(props.recap).mixGroups.find(group => group.kind === 'agentMix') : undefined, [slide.id, props.recap]);
+function StoryVisual(props: DrawProps & Readonly<{ mix: UsageStatCardMixGroup | undefined; timeZoneOffsetMinutes: number }>) {
+    const { slide, width, palette, tone, mix } = props;
     const visual = slide.visual;
     const quiet = [styles.footerText, { color: palette.inkSecondary }];
-    if (mix && mix.rows.length > 0) return <MixBar group={mix} palette={palette} />;
+    if (mix) return <MixBar group={mix} palette={palette} />;
     if (visual?.kind === 'activityMatrix') {
         const days = readRecentDays(visual.activity, visual.squareCount);
         if (!days) return null;
@@ -222,11 +220,11 @@ function StoryVisual(props: DrawProps & Readonly<{ recap: UsageRecapComposed | u
 }
 
 /** What the frame says, in reading order: its label, its figure, its sentence, its evidence and its drawn values. */
-function describeSlide(slide: RecapStorySlide): string {
+function describeSlide(slide: RecapStorySlide, mix: UsageStatCardMixGroup | undefined): string {
     const figure = [slide.qualifier, formatIdentifierLabel(slide.value), slide.sentence].filter(Boolean).join(' ');
     const rows = slide.visual?.kind === 'rankBars' ? slide.visual.rows.map(row =>
         `${row.label}: ${row.value === null ? t('usage.board.plans.cellUnknown') : formatWithCachedNumberFormatter(row.value)}`) : [];
-    return [`${slide.label}: ${figure}`, slide.note, ...rows].filter(Boolean).join('. ');
+    return [`${slide.label}: ${figure}`, slide.note, ...rows, mix ? describeMixGroup(mix).join(', ') : null].filter(Boolean).join('. ');
 }
 
 export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactElement | null {
@@ -303,7 +301,9 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
         else turn();
     };
 
-    const spoken = slide ? describeSlide(slide) : null;
+    const mix = React.useMemo(() => slide?.id === 'agentMix' && props.recap
+        ? buildUsageStatCardModel(props.recap).mixGroups.find(group => group.kind === 'agentMix' && group.rows.length > 0) : undefined, [slide?.id, props.recap]);
+    const spoken = slide ? describeSlide(slide, mix) : null;
     React.useEffect(() => {
         if (spoken) announceAccessibilityMessage(t('releaseNotes.storyDeck.slideAnnouncement',
             { title: spoken, current: activeIndex + 1, total: slides.length }));
@@ -347,7 +347,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                         <View style={[styles.body, { left: inset, width, top: bodyTop, bottom: horizon + (activity ? VALUES_HEIGHT : 0) }]}>
                             {/* Gives way first, so a short frame moves its words up instead of running under the footer. */}
                             <View style={{ flexShrink: 1, height: Math.max(0, size.height * scene.body - bodyTop) }} />
-                            <View testID="usage-recap-story-facts" accessible accessibilityRole="summary" accessibilityLabel={describeSlide(slide)}
+                            <View testID="usage-recap-story-facts" accessible accessibilityRole="summary" accessibilityLabel={describeSlide(slide, mix)}
                                 style={[styles.facts, short && styles.shortFacts]}>
                                 <View style={styles.sentenceGroup}>
                                     {slide.qualifier ? <Text style={[styles.qualifier, { color: palette.inkSecondary }]}>{slide.qualifier}</Text> : null}
@@ -357,7 +357,7 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                                     <Text style={[styles.sentence, { color: palette.inkSecondary }]}>{slide.sentence}</Text>
                                     {slide.note ? <Text style={[styles.note, { color: palette.inkSecondary }]}>{slide.note}</Text> : null}
                                 </View>
-                                {short ? null : <StoryVisual {...draw} recap={props.recap} timeZoneOffsetMinutes={timeZoneOffsetMinutes} />}
+                                {short ? null : <StoryVisual {...draw} mix={mix} timeZoneOffsetMinutes={timeZoneOffsetMinutes} />}
                             </View>
                         </View>
                     </StoryEnter>

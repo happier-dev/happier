@@ -213,14 +213,19 @@ function mixCaption(group: UsageStatCardMixGroup): string {
   return `${name} · ${qualifyUsageRecapTotal(formatTokenCount(group.totalTokens), group.totalQualifier)} ${t('usage.board.recap.tokensUnit')}`;
 }
 
+/** The strip in words: its caption, then every share it draws. */
+export function describeMixGroup(group: UsageStatCardMixGroup): string[] {
+  return [
+    mixCaption(group),
+    ...group.rows.map((row) => [row.label, formatHappierDataShare(row.share)].filter(Boolean).join(' ')),
+  ];
+}
+
 function describeCard(model: UsageStatCardModel): string {
   return [
     model.periodLabel,
     model.headline ? [model.headline.qualifier, model.headline.value, model.headline.unit].filter(Boolean).join(' ') : null,
-    ...drawnMixGroups(model).flatMap((group) => [
-      mixCaption(group),
-      ...group.rows.map((row) => [row.label, formatHappierDataShare(row.share)].filter(Boolean).join(' ')),
-    ]),
+    ...drawnMixGroups(model).flatMap(describeMixGroup),
     ...model.stats.map((stat) => [stat.qualifier, stat.value, stat.label].filter(Boolean).join(' ')),
   ]
     .filter(Boolean)
