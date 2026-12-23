@@ -406,7 +406,8 @@ test('npm-e2e-smoke local relay upgrade builds the explicit local-source relay i
 
 test('relay upgrade pins the discovered predecessor image before changing persisted state', async () => {
   const runnerRaw = await readFile(join(smokeDir, 'run.sh'), 'utf8');
-  const upgrade = runnerRaw.slice(runnerRaw.indexOf('run_relay_upgrade_smoke()'));
+  const start = runnerRaw.indexOf('run_relay_upgrade_smoke()');
+  const upgrade = runnerRaw.slice(start, runnerRaw.indexOf('\n}\n', start));
 
   assert.match(upgrade, /docker pull "\$from_image"/);
   assert.match(upgrade, /docker image inspect[\s\S]*?RepoDigests/);
