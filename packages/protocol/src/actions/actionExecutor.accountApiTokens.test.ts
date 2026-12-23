@@ -108,7 +108,8 @@ describe('createActionExecutor (account.apiTokens)', () => {
       apiToken: token,
     }));
     const accountApiTokensListAction = vi.fn(async () => ({ tokens: [token] }));
-    const accountApiTokensRevokeAction = vi.fn(async () => ({ revoked: true }));
+    // Home revokes one of the Account's own tokens by its id.
+    const homeDomainAction = vi.fn(async () => ({ revoked: true }));
     const accountApiTokensRevokeAllAction = vi.fn(async () => ({ revokedCount: 1 }));
     const observeActionExecution = vi.fn();
     const deps = Object.assign(createDeps({
@@ -120,7 +121,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
     }), {
       accountApiTokensCreateAction,
       accountApiTokensListAction,
-      accountApiTokensRevokeAction,
+      homeDomainAction,
       accountApiTokensRevokeAllAction,
     });
     const executor = createActionExecutor(deps);
@@ -157,6 +158,8 @@ describe('createActionExecutor (account.apiTokens)', () => {
       ok: true,
       result: { revoked: true },
     });
+    expect(homeDomainAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      actionId: REVOKE_ACTION_ID, input: { tokenId: token.tokenId } }));
     await expect(executor.execute(REVOKE_ALL_ACTION_ID, {}, context)).resolves.toEqual({
       ok: true,
       result: { revokedCount: 1 },
@@ -178,7 +181,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
   it.each([
     { tokenId: token.tokenId, label: storedLabel },
     { tokenId: token.tokenId, label: storedLabel, encryption: { access: encryptionAccess } },
-  ])('rejects generic API creation before approval or issuance', async (actionInput) => {
+  ])('refuses a token that asks for another token before approval or issuance', async (actionInput) => {
     const observeActionExecution = vi.fn();
     const accountApiTokensCreateAction = vi.fn(async () => ({
       token: `hap_v1_${token.tokenId}_${'A'.repeat(43)}`,
@@ -194,7 +197,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
     }));
     await expect(executor.execute(CREATE_ACTION_ID, actionInput, {
       surface: 'api',
-      authority: 'present_user',
+      authority: 'account_automation',
       actionCaller: { kind: 'host' },
       serverId: 'srv_home_alpha',
       actionRequestId: 'req_account_api_token_create',
@@ -205,7 +208,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
       },
     })).resolves.toMatchObject({
       ok: false,
-      errorCode: 'action_disabled',
+      errorCode: 'present_user_required',
     });
     expect(accountApiTokensCreateAction).not.toHaveBeenCalled();
     expect(approvalsCreate).not.toHaveBeenCalled();
@@ -214,9 +217,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
       actionId: CREATE_ACTION_ID,
       result: {
         ok: false,
-        errorCode: 'action_disabled',
-        error: 'action_disabled',
-        details: expect.objectContaining({ reason: 'unsupported_surface', surface: 'api' }),
+        errorCode: 'present_user_required',
       },
     });
   });
@@ -250,12 +251,12 @@ describe('createActionExecutor (account.apiTokens)', () => {
       apiToken: token,
     }));
     const accountApiTokensListAction = vi.fn(async () => ({ tokens: [token] }));
-    const accountApiTokensRevokeAction = vi.fn(async () => ({ revoked: true }));
+    const homeDomainAction = vi.fn(async () => ({ revoked: true }));
     const accountApiTokensRevokeAllAction = vi.fn(async () => ({ revokedCount: 1 }));
     const deps = Object.assign(createDeps(), {
       accountApiTokensCreateAction,
       accountApiTokensListAction,
-      accountApiTokensRevokeAction,
+      homeDomainAction,
       accountApiTokensRevokeAllAction,
     });
     const executor = createActionExecutor(deps);
@@ -287,7 +288,7 @@ describe('createActionExecutor (account.apiTokens)', () => {
       input: {},
       context: expect.objectContaining(automationContext),
     });
-    expect(accountApiTokensRevokeAction).not.toHaveBeenCalled();
+    expect(homeDomainAction).not.toHaveBeenCalled();
     expect(accountApiTokensRevokeAllAction).not.toHaveBeenCalled();
   });
 
