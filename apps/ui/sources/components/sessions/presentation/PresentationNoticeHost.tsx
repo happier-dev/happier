@@ -27,6 +27,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
+import { useOpenMenuRects, type OpenMenuRect } from '@/components/ui/overlays/openMenuRects';
 import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
 import {
     useSessionCockpitBottomChromeHeight,
@@ -170,7 +171,8 @@ function PositionedNoticeStack(props: StackProps) {
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
     const composerTopFromBottom = useSessionCockpitComposerChromeTop();
     const composerRects = useSessionCockpitComposerRects();
-    const { height: windowHeight } = useWindowDimensions();
+    const menuRects = useOpenMenuRects();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
     const keyboardHeight = useKeyboardHeight();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
     const [stackHeight, setStackHeight] = React.useState(0);
@@ -203,10 +205,17 @@ function PositionedNoticeStack(props: StackProps) {
         composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
     // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
     const chromeDockBottom = Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12);
-    // A docked New session card reports where it stands, not a band: one that reaches into the notice's place is cleared too.
-    const cardTop = composerRects.reduce((top, rect) => windowHeight - rect.y - rect.height < chromeDockBottom + stackHeight
-        ? Math.max(top, windowHeight - rect.y) : top, 0);
-    const dockBottom = Math.max(chromeDockBottom, cardTop === 0 ? 0 : cardTop + theme.space.s12);
+    const stackLeft = (sheetBounds && desktopPane ? sheetBounds.left : safeArea.left) + horizontalGutter;
+    const stackRight = sheetBounds && desktopPane ? sheetBounds.left + sheetBounds.width - horizontalGutter
+        : windowWidth - safeArea.right - horizontalGutter;
+    // A docked New session card and an open menu report where they stand, not a band: from the bottom up, the stack
+    // moves above each one that reaches into its place.
+    const clear = (rects: readonly OpenMenuRect[]) => [...rects].sort((a, b) => (b.y + b.height) - (a.y + a.height))
+        .reduce((bottom, rect) => windowHeight - rect.y - rect.height < bottom + stackHeight && windowHeight - rect.y + theme.space.s12 > bottom
+            ? windowHeight - rect.y + theme.space.s12 : bottom, chromeDockBottom);
+    const aboveMenus = clear([...composerRects, ...menuRects.filter((rect) => rect.x < stackRight && rect.x + rect.width > stackLeft)]);
+    // A menu as tall as the window leaves no room above it: the notice then stays in place, over it, with its Undo.
+    const dockBottom = aboveMenus + stackHeight + safeArea.top <= windowHeight ? aboveMenus : clear(composerRects);
     const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
@@ -260,7 +269,7 @@ function NoticeStack({ notices, visible, position, web, onLayout }: StackProps &
             pointerEvents={pointer.nativePointerEvents}
             onLayout={onLayout}
             testID="presentation-notice-stack"
-            {...{ dataSet: themeSurfaceDataSet('toast', 'stack', 'default') }}
+            {...{ dataSet: { ...themeSurfaceDataSet('toast', 'stack', 'default'), happyNoticeLayer: '' } }}
         >
             {notices.map((notice) => <NoticeCard key={notice.key} notice={notice} leaving={!visible} />)}
         </Animated.View>

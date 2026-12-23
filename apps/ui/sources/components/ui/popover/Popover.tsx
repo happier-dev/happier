@@ -40,6 +40,7 @@ import type {
     ResolvedPopoverPlacement,
 } from './_types';
 import { getFallbackBoundaryRect, measureDomRectInWindow, measureInWindow, measureLayoutRelativeTo } from './measure';
+import { useReportOpenMenuRect } from '../overlays/openMenuRects';
 import { useWebPopoverContentMeasure } from './useWebPopoverContentMeasure';
 import { resolvePortalRelativeAnchorRect } from './resolvePortalRelativeAnchor';
 import { PopoverBackdrop } from './backdrop';
@@ -412,7 +413,8 @@ function getWebPopoverTargetScope(
 
     // A global dialog renders through its provider. A popover inside that dialog still owns its own boundary.
     const targetElement = target instanceof Element ? target : target.parentElement;
-    const modalLayer = targetElement?.closest('[data-happy-modal-layer]');
+    // A notice floats above the menu in the same way: its Undo works while the menu stays open.
+    const modalLayer = targetElement?.closest('[data-happy-modal-layer], [data-happy-notice-layer]');
     if (modalLayer && content && !modalLayer.contains(content)) return 'modal';
 
     // For pointer presses an open submenu owns dismissal, even for a press outside both popovers.
@@ -600,6 +602,12 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     React.useLayoutEffect(() => {
         if (reportHeight) return () => reportHeight(0);
     }, [reportHeight]);
+    const reportMenuRect = useReportOpenMenuRect();
+    const onSheetFrameHeightChange = useEventCallback((height: number) => {
+        reportHeight?.(height);
+        reportMenuRect(props.open && height > 0 ? { x: 0, y: windowHeight - height, width: windowWidth, height } : null);
+    });
+    React.useLayoutEffect(() => { if (!props.open) reportMenuRect(null); }, [props.open, reportMenuRect]);
     // A sheet about the screen keeps the upper half of that screen in view (the first-open Home look sheet).
     const aboutScreen = props.sheetBackdrop === 'none';
     const frameHeight = aboutScreen ? Math.round(windowHeight / 2) : Math.max(0, windowHeight - insets.top);
@@ -629,7 +637,7 @@ function PhonePopoverSheet(props: PopoverShellProps) {
         <ModalCardFrame
             presentation="sheet"
             testID="popover-phone-sheet"
-            onFrameHeightChange={reportHeight}
+            onFrameHeightChange={onSheetFrameHeightChange}
             scrollHost="bounded"
             bodyScroll="auto"
             header={pushed ? 'band' : props.sheetHeader}
@@ -2271,6 +2279,23 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         return 1;
     })();
     const motionVisible = open && (!(shouldPortalWeb || shouldPortalNative) || portalOpacity > 0);
+    // A hover preview or a passive tip leaves on its own: only what a person opened is reported.
+    const reportsMenuRect = motionVisible && !props.passive && props.layer !== 'hoverCard';
+    const reportMenuRect = useReportOpenMenuRect();
+    const { top: menuTop, left: menuLeft, right: menuRight, bottom: menuBottom } = placementStyle;
+    React.useLayoutEffect(() => {
+        if (!reportsMenuRect) {
+            reportMenuRect(null);
+            return;
+        }
+        if (Platform.OS === 'web') {
+            reportMenuRect(measureDomRectInWindow(contentContainerRef.current));
+            return;
+        }
+        let current = true;
+        void measureInWindow(contentContainerRef.current).then(rect => { if (current) reportMenuRect(rect); });
+        return () => { current = false; };
+    }, [reportsMenuRect, reportMenuRect, contentRectState, menuTop, menuLeft, menuRight, menuBottom]);
 
     useWebPopoverContentMeasure({
         enabled: Platform.OS === 'web' && open && shouldPortalWeb && anchorRectState !== null,
