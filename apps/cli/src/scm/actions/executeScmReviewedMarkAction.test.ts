@@ -7,7 +7,10 @@ import { createCliScmReviewedMarkAction } from './executeScmReviewedMarkAction';
 
 const network = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 // Only the HTTP boundary is replaced; currentness, encryption and intent reconciliation are real.
-vi.mock('axios', () => ({ default: network }));
+vi.mock('axios', async importOriginal => {
+  const { default: axios } = await importOriginal<typeof import('axios')>();
+  return { default: { ...network, defaults: {}, getUri: axios.getUri.bind(axios), interceptors: axios.interceptors } };
+});
 const comparison: ScmComparison = { id: 'basis', source: { kind: 'workingTree' }, repository: { rootPath: '/repo' },
   endpoints: { before: 'old', after: 'new' }, inventory: { state: 'complete', reasons: [], files: [{
     path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,

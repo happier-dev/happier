@@ -46,14 +46,16 @@ const plainEventStorageParams = {
     resolveAccountStorage: async () => fixtureAccountStorage('plain'),
 };
 
-vi.mock('axios', () => ({
-    default: {
-        defaults: {},
+// Axios still resolves the request address the credential transport admits. Only the network calls are replaced.
+vi.mock('axios', async importOriginal => {
+    const { default: axios } = await importOriginal<typeof import('axios')>();
+    return { default: {
+        defaults: {}, getUri: axios.getUri.bind(axios), interceptors: axios.interceptors,
         post: vi.fn(),
         get: vi.fn(),
         patch: vi.fn(),
-    },
-}));
+    } };
+});
 
 /**
  * Every private plan string carries `PRIVATE-`, so one substring sweep over the

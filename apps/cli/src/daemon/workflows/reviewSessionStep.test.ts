@@ -147,7 +147,7 @@ it('names secret masking when the stored Session review reply no longer parses',
     perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'failed', errorCode: 'invalid_output' }] } });
 });
 
-it('retains failed Session review receipts while leaving attention and cancellation with the Session owner', async () => {
+it('retains failed Session review receipts and a stopped reviewer, while leaving attention with the Session owner', async () => {
   const issue = { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const,
     code: 'agent_cli_not_ready', source: 'agent_session_error' as const, occurredAt: 1 };
   const failed = await executeSessionReview({ kind: 'failed', runtimeIssueV1: issue });
@@ -157,7 +157,12 @@ it('retains failed Session review receipts while leaving attention and cancellat
   expect(ReviewStartTerminalValueV1Schema.safeParse(failed.result).success).toBe(true);
   expect(await executeSessionReview({ kind: 'failed', runtimeIssueV1: { ...issue, source: 'usage_limit' } }))
     .toMatchObject({ kind: 'needs_attention', code: 'session_input_failed' });
-  expect(await executeSessionReview({ kind: 'cancelled' })).toMatchObject({ kind: 'cancelled', code: 'session_input_cancelled' });
+  // Stopping one reviewer is that reviewer's own result, so the other reviewers finish.
+  const stopped = await executeSessionReview({ kind: 'cancelled' });
+  expect(stopped).toMatchObject({ kind: 'completed', result: { reviewRound,
+    perEngineOutcome: [{ key: 'step-1-reviewer-1', outcome: 'cancelled' }] } });
+  if (stopped.kind !== 'completed') throw new Error('Expected a retained stopped reviewer');
+  expect(ReviewStartTerminalValueV1Schema.safeParse(stopped.result).success).toBe(true);
 });
 
 

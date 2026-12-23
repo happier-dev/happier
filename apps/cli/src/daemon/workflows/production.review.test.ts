@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   WorkflowCheckpointEnvelopeV1Schema, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
-  openWorkflowProgressStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  openWorkflowProgressSnapshotV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -24,9 +24,10 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { classifyWorkflowAbort, workflowInvocationKey } from './coordinator';
 import { executeClaimedRun } from '../automation/automationRunExecutor';
-import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createWorkflowAcceptedAuthorizationCurrentness } from './daemonRuntime';
 import { bindAutomationWorkflowInputs } from './input';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 
 const runId = '11111111-1111-4111-8111-111111111111';
@@ -427,13 +428,17 @@ describe('durable review coordinator', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('initializes a claimed Workflow across Account sequence writes but refuses changed content identity (%s)', async mode => {
+    const secret = new Uint8Array(32).fill(7);
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-      material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+      material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
     const accountEncryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: encryption.witness }
       : { kind: 'available', witness: { mode, version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption,
+    const census = mode === 'plain' ? createPlainWorkflowRunKeyCensusFixture({ runId, accountId })
+      : await createEncryptedWorkflowRunKeyCensusFixture({ runId, accountId, witness: accountEncryption.witness,
+        recoverySecret: secret, randomBytes: length => new Uint8Array(length).fill(5) });
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, census,
       randomBytes: length => new Uint8Array(length).fill(3) });
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
     const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
@@ -451,9 +456,8 @@ describe('durable review coordinator', () => {
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
       } }));
     const boundary = createWorkflowRunStorageTestkit({ runId, machineId: 'machine', origin: { kind: 'direct' },
-      acceptedEnvelope, state: 'claimed', keyCensus: { runId, ownerAccountId: accountId, access: 'owner', visibleTeamId: null,
-        encryptionMode: mode, ownerAccountCurrentness: accountEncryption.witness, dataEncryptionKey: ownerEnvelope,
-        callerDataEncryptionKey: ownerEnvelope, recipients: [] } });
+      acceptedEnvelope, state: 'claimed', keyCensus: { ...census, dataEncryptionKey: ownerEnvelope,
+        callerDataEncryptionKey: ownerEnvelope } });
     // Another Session/Run can publish after the claim response and before the
     // coordinator opens it. Account.seq is not the content's encryption identity.
     let current = structuredClone(accountEncryption);
@@ -493,11 +497,12 @@ describe('durable review coordinator', () => {
     const initialized = boundary.calls.find(call => call.operation === 'initialize');
     expect(initialized).toMatchObject({ rootLifecycle: 'running' });
     if (!initialized) throw new Error('Workflow root was not initialized');
-    expect(openWorkflowProgressStoredEnvelopeV1({
+    expect(openWorkflowProgressSnapshotV1({
       ...prepared.runCrypto,
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: initialized.rootInvocation.id,
         sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
       envelope: parseWorkflowStoredContentEnvelopeV1(initialized.rootInvocation.contentEnvelope),
+      destinationEnvelopes: initialized.rootInvocation.destinationWrites?.map(write => write.contentEnvelope),
     })).toMatchObject({ kind: 'available', content: { stepProgress: { completed: 0, skipped: 0, total: 1,
       destinations: [{ sourceKey: '$root', blockId: 'human', sessionIds: [] }] } } });
     current.witness.version = 4;
