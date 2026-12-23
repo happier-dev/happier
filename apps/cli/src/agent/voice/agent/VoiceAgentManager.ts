@@ -574,8 +574,9 @@ export class VoiceAgentManager {
     settled = true;
     if (unsubscribe) this.unsubscribeBestEffort(unsubscribe);
     throw new VoiceAgentError(
-      result.status === 'unsupported' ? 'VOICE_AGENT_UNSUPPORTED' : 'VOICE_AGENT_START_FAILED',
-      result.diagnostic.message ?? `Voice prompt was not admitted (${result.status})`,
+      result.status === 'unsupported' ? 'VOICE_AGENT_UNSUPPORTED'
+        : result.status === 'rejected' ? result.diagnostic.code : 'VOICE_AGENT_START_FAILED',
+      result.diagnostic.message ?? `Voice prompt was not admitted (${result.diagnostic.code})`,
     );
   }
 
