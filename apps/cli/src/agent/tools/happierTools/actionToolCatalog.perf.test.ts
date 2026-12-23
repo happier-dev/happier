@@ -12,7 +12,7 @@ import { createActionToolExecutorBridge } from './createActionToolExecutorBridge
 function buildPluginCatalog(count: number): readonly ProjectedPluginToolCatalogEntry[] {
   const entries: ProjectedPluginToolCatalogEntry[] = [];
   for (let i = 0; i < count; i += 1) {
-    entries.push(Object.freeze({
+    const entry: ProjectedPluginToolCatalogEntry = {
       toolId: `perf.plugin/tool-${i}`,
       name: `perf_plugin_tool_${i}`,
       actionId: `perf.plugin/actions/tool-${i}`,
@@ -23,7 +23,8 @@ function buildPluginCatalog(count: number): readonly ProjectedPluginToolCatalogE
       safety: 'safe',
       toolExposure: { agent: 'direct', mcp: 'direct' },
       expectedContributorOccurrenceId: `occ-${i}`,
-    }));
+    };
+    entries.push(Object.freeze(entry));
   }
   return Object.freeze(entries);
 }
