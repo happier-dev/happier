@@ -44,7 +44,8 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         const url = new URL(String(input));
         const accountId = url.searchParams.get('metadata[reference_id]') ?? '';
         const subscription = subscriptions.get(accountId);
-        if (url.pathname === '/v1/subscriptions/') subscriptionReads.push(accountId);
+        // The daily pass also lists the plan products once; only a read of one Account counts here.
+        if (url.pathname === '/v1/subscriptions/' && accountId) subscriptionReads.push(accountId);
         const items = url.pathname === '/v1/subscriptions/' && subscription ? [subscription] : [];
         return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
     };
