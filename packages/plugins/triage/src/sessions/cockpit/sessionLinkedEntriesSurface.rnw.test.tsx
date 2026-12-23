@@ -1114,6 +1114,35 @@ describe('the mounted Session cockpit', () => {
         await vi.waitFor(async () => { await expect(fixture.getByText('Recovered linked pull request')).resolves.toBeDefined(); });
     });
 
+    // J39: with the Machine off every row fell back to its bare path.
+    it('keeps what a linked row already said when a new read gets no answer from its Machine', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const link = linkRow();
+        const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
+            kind: 'present', locator: { v: 1, displayPath: link.displayPathAtLink },
+            snapshot: testkitSnapshot({ title: 'Keep the cart' }), viewer: { involvement: [] },
+        } });
+        const links = [{ entryRef: link.entryRef, sourceInstanceId: observation.sourceInstanceId, sessionId: SESSION_ID,
+            linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink }];
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        let machineOff = false;
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
+            undefined, true, undefined, async () => ({ kind: 'partial', links }), () => scope, false, true, renderSessionLinkedEntriesSurface, undefined, async () => {
+                if (machineOff) throw new Error('The Machine is off.');
+                const { entryRef, ...value } = observation;
+                return { kind: 'observed', entryRef, observation: value };
+            });
+        await vi.waitFor(async () => { await expect(fixture.getByText('Keep the cart')).resolves.toBeDefined(); });
+        const reads = () => actionCalls.filter(call => call.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1).length;
+        machineOff = true;
+        const before = reads();
+        await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Refresh' })); });
+        await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        await expect(fixture.getByText('Keep the cart')).resolves.toBeDefined();
+        await expect(fixture.queryByText(link.displayPathAtLink)).resolves.toBeUndefined();
+    });
+
     it('renews a stale off-window linked entry exact read on explicit cockpit Refresh', async () => {
         const scope = createTriageEphemeralSharedScopeFixture();
         const link = linkRow();
