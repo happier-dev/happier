@@ -82,7 +82,7 @@ export function terminalLinkProblemMessage(params: Readonly<{
             testID: 'terminal-connect-next',
             label: retry ? t('common.retry') : openMachines ? t('terminal.openMachines')
                 : params.linkState === 'native_direct' ? t('terminal.scanCode')
-                : !params.signedIn ? t('connect.enterUrlManually')
+                : !params.signedIn ? t('connect.pasteTheLink')
                 : params.linkState === 'expired' || params.linkState === 'gone' ? t('terminal.useNewLink')
                 : params.linkState === 'invalid' ? t('terminal.scanCode') : t('connect.scanNewQr'),
             onPress: retry ?? (openMachines ? () => params.navigate(MACHINES_RAIL_ROOT) : undefined) ?? params.onScan

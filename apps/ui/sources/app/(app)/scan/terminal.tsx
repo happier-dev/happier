@@ -28,7 +28,6 @@ export default function ScanTerminalQrScreen() {
             pasteTitle={t('terminal.pasteTitle')}
             permissionRequiredMessage={t('modals.cameraPermissionsRequiredToConnectTerminal')}
             manualEntryPlaceholder={t('connect.terminalUrlPlaceholder')}
-            manualEntrySubmitText={t('common.authenticate')}
         />
     );
 }

@@ -192,7 +192,7 @@ describe('terminal link problems', () => {
         const { screen, navigate } = await renderProblem(linkState, false);
         const next = screen.findByTestId('terminal-connect-next');
         expect(next).not.toBeNull();
-        expect(screen.getTextContent()).toContain('connect.enterUrlManually');
+        expect(screen.getTextContent()).toContain('connect.pasteTheLink');
         await next!.props.onPress?.();
         expect(navigate).toHaveBeenCalledWith('/restore?view=link');
     });

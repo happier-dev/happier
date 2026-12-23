@@ -49,7 +49,6 @@ function renderScanner(credentials: AuthCredentials | null = null) {
         permissionRequiredMessage="Camera permission required"
         end="phone"
         pasteTitle="Paste the link"
-        manualEntrySubmitText="Continue"
         testIDPrefix="auth-qr"
     /></InjectedAuthProvider>);
 }

@@ -17,7 +17,6 @@ export default function ScanAccountQrScreen() {
             pasteTitle={t('connect.pasteDeviceLinkTitle')}
             permissionRequiredMessage={t('modals.cameraPermissionsRequiredToScanQr')}
             manualEntryPlaceholder={t('connect.accountUrlPlaceholder')}
-            manualEntrySubmitText={t('common.continue')}
         />
     );
 }

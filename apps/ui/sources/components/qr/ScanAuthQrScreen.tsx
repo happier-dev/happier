@@ -30,7 +30,6 @@ type ScanAuthQrScreenBaseProps = Readonly<{
     /** The question while pasting the link instead. */
     pasteTitle: string;
     manualEntryPlaceholder?: string;
-    manualEntrySubmitText: string;
     testIDPrefix: string;
 }>;
 
@@ -133,7 +132,6 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
                     onSubmit={processAuthUrl}
                     title={null}
                     placeholder={props.manualEntryPlaceholder}
-                    submitLabel={props.manualEntrySubmitText}
                     backLabel={t('connect.scanItsCodeInstead')}
                 />
             </View>,
