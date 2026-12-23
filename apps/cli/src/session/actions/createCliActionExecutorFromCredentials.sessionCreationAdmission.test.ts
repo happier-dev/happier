@@ -419,6 +419,9 @@ describe('paired terminal Action admission', () => {
             const postCount = post.mock.calls.length;
             const observed = await invoke({ ...input, observeSessionCommit: true });
             expect(observed).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+            // An Agent can only repair its input when the refusal names the field.
+            expect(await invoke({ ...input, directory: '/tmp' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+                details: { issues: expect.arrayContaining([expect.objectContaining({ path: ['directory'] })]) } });
             expect(transported).toHaveLength(1);
             expect(post).toHaveBeenCalledTimes(postCount);
         });

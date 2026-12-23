@@ -1,5 +1,6 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationRequesterInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
@@ -1797,7 +1798,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         // terminal authoring admission as compiled whole-input CLI commands.
         const cliInput = spec.cli.wholeInputSchema.safeParse(admittedInput);
         if (!cliInput.success) return { context,
-          invocation: createOneShotPatInvocation(async () => actionFailure('invalid_parameters')) };
+          invocation: createOneShotPatInvocation(async () => actionInputValidationFailure(cliInput.error)) };
         admittedInput = cliInput.data;
       }
       if (originalCliCaller && actionId === 'session.spawn_new' && !context.sessionCreationDefaults
