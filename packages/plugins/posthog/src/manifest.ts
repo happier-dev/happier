@@ -318,6 +318,7 @@ export const POSTHOG_PLUGIN = definePlugin({
         [POSTHOG_CONNECTED_ACCOUNT_PURPOSE]: {
             declaration: {
                 title: { key: 'plugins.posthog.account.title', fallback: 'PostHog account' },
+                ui: { shortName: 'PostHog' },
                 description: {
                     key: 'plugins.posthog.account.description',
                     fallback: 'PostHog deployment and personal API key used to read'

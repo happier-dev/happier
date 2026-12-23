@@ -295,6 +295,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     [BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID]: {
       declaration: {
         title: 'Bitbucket account',
+        ui: { shortName: 'Bitbucket' },
         description: 'Bitbucket account used for repository and pull-request operations.',
         authentication: {
           account: { artifactId: 'bitbucket-account-runtime', exportName: 'activate' },

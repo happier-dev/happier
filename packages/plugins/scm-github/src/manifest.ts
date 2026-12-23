@@ -1016,7 +1016,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: 'GitHub account',
-        ui: { iconResourceId: 'service-mark' },
+        ui: { iconResourceId: 'service-mark', shortName: 'GitHub' },
         description: 'GitHub account used for repository and pull-request operations.',
         authentication: {
           native: { systemTool: 'gh' },

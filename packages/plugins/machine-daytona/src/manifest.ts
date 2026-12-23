@@ -78,7 +78,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Daytona account', ui: { category: 'cloud-machines' }, authentication: {
+    declaration: { title: 'Daytona account', ui: { category: 'cloud-machines', shortName: 'Daytona' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://app.daytona.io/dashboard/keys', createKeyTitle: 'Open Daytona API keys',

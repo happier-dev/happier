@@ -87,6 +87,7 @@ function ScopedQuotaRows({ scope, resourceId }: Props) {
         <ItemGroup>
             <Item testID="team-credential-remaining-quota" title={t('teams.credentials.remainingQuota.title')}
                 subtitle={result?.ok === false ? refusalLine(result) : undefined}
+                detail={result === null && !loading ? t('connectedServicesCollection.checkUsageResetOutcome') : undefined}
                 loading={loading} disabled={loading} onPress={read} showChevron={false} />
             {result?.ok === true ? result.windows.map(window => (
                 <Item key={window.meterId} title={window.label} detail={`${Math.round(window.remainingPct)}%`}

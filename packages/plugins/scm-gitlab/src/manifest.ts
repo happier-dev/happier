@@ -128,6 +128,7 @@ export const GITLAB_PLUGIN = definePlugin({
     [GITLAB_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: 'GitLab account',
+        ui: { shortName: 'GitLab' },
         description: 'GitLab deployment and personal access token used to read merge requests and issues.',
         authentication: {
           account: { artifactId: 'gitlab-account-runtime', exportName: 'activate' },

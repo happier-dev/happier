@@ -290,6 +290,8 @@ describe('TeamCredentialDetailScreen', () => {
             : { status: 403, body: { ok: false, reasonCode } } });
         const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-remaining-quota')).not.toBeNull());
+        // Before it is read the row offers the read; a bare title looks like an empty section.
+        expect(screen.getTextContent()).toContain('connectedServicesCollection.checkUsageResetOutcome');
         await screen.pressByTestIdAsync('team-credential-remaining-quota');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Rolling quota'));
         expect(screen.getTextContent()).toContain('43%');

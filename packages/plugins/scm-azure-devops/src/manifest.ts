@@ -413,6 +413,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
     [AZURE_DEVOPS_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: { key: 'plugins.azureDevops.account.title', fallback: 'Azure DevOps account' },
+        ui: { shortName: 'Azure DevOps' },
         description: {
           key: 'plugins.azureDevops.account.description',
           fallback: 'Azure DevOps deployment and personal access token used to read pull requests.',

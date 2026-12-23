@@ -354,6 +354,7 @@ export const SENTRY_PLUGIN = definePlugin({
     [SENTRY_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: { key: 'plugins.sentry.account.title', fallback: 'Sentry account' },
+        ui: { shortName: 'Sentry' },
         description: {
           key: 'plugins.sentry.account.description',
           fallback: 'Sentry deployment and auth token used to read organizations and issues.',

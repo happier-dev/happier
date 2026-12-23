@@ -49,7 +49,7 @@ export const JIRA_PLUGIN = definePlugin({
     connectedAccountDescriptors: {
         [JIRA_ACCOUNT_PURPOSE]: {
             declaration: {
-                title: 'Jira Cloud account', description: 'A Jira Cloud site and a personal Atlassian API token.',
+                title: 'Jira Cloud account', ui: { shortName: 'Jira Cloud' }, description: 'A Jira Cloud site and a personal Atlassian API token.',
                 authentication: { account: { artifactId: 'jira-account-runtime', exportName: 'activate' }, defaultModeId: 'api-token', modes: [{
                     id: 'api-token', kind: 'manual', title: 'Personal API token (without scopes)', outcomeReconciliation: 'none',
                     setup: {
