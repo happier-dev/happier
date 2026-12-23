@@ -1,8 +1,5 @@
 import type { CollectionSpaceIconV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
-import type { PluginUiIconTokenV1 } from '@happier-dev/protocol/plugins/ui';
-
-import { findPluginUiIconTokenForIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
-import { SESSION_SECTION_ICON_CHOICES } from '@/components/sessions/organization/sessionSectionIcons';
+import { SECTION_AND_CREW_ICON_TOKENS_V1, type PluginUiIconTokenV1 } from '@happier-dev/protocol/plugins/ui';
 
 const SPACE_OWN_GLYPHS: readonly PluginUiIconTokenV1[] = [
   'list',
@@ -20,9 +17,7 @@ const SPACE_OWN_GLYPHS: readonly PluginUiIconTokenV1[] = [
 export const COLLECTION_SPACE_GLYPHS: readonly PluginUiIconTokenV1[] = [
   ...new Set([
     ...SPACE_OWN_GLYPHS,
-    ...SESSION_SECTION_ICON_CHOICES.flatMap(
-      (choice) => findPluginUiIconTokenForIconName(choice, SPACE_OWN_GLYPHS) ?? [],
-    ),
+    ...SECTION_AND_CREW_ICON_TOKENS_V1,
   ]),
 ];
 

@@ -60,6 +60,7 @@ export const ruCrews = {
     roleOwn: ({ name }: { name: string }) => `Как у роли «${name}»`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · следует роли`,
     sameAsLead: 'Как у ведущего',
+    usedBy: 'Используется в',
     usedByRowOnly: 'Только для этой строки',
     customAgentAdd: 'Свой агент…',
     customAgentHint: 'Задайте модель, аккаунт, разрешения и инструменты',

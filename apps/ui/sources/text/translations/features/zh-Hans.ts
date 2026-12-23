@@ -17768,6 +17768,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const zhHans: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `尚未启动：${names}`,
+        crew: "智能体小队",
+        subagents: "子智能体",
+        editedHere: "在此处编辑",
+        editedFrom: ({ name }) => `在 ${name} 中编辑`,
+        editedInParent: "在父会话中编辑",
+        fromNamed: ({ name }) => `来自 ${name}`,
+        origins: {
+            project_personal: "来自你的项目设置",
+            project: "来自项目",
+            member: "来自你的成员设置",
+            group: "来自你的群组",
+            team: "来自你的团队",
+            home: "来自你的 Home",
+            account: "来自你的账户",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? '发送' : `立即发送 ${count} 个`,
         sent: '已发送',
@@ -17827,7 +17845,8 @@ const zhHans: typeof en = {
         checkIn: '等待你确认',
         exchangeStopped: '交流已停止',
     },
-    title: '工作',
+    title: '代理',
+    steps: '步骤',
     subtitle: {
         sessions: ({ count }) => `${count} 个会话`,
         runs: ({ count }) => `${count} 次运行`,
@@ -17839,7 +17858,7 @@ const zhHans: typeof en = {
         stopped: '已停止',
     },
     view: {
-        a11y: '工作视图',
+        a11y: '代理视图',
         list: '列表',
         map: '地图',
         expandMap: '在会话旁打开地图',
@@ -18742,6 +18761,12 @@ const shareSheetTranslations = { 'zh-Hans': {
                 shared: '已共享',
                 loadFailed: '无法加载使用此配置文件的工作流。',
                 notNow: '暂不',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `也与 ${audience} 共享此小队使用的内容吗？`,
+                hint: '没有这些内容，使用它们的行无法启动。',
+                shareAll: '全部共享',
+                loadFailed: '无法加载此小队使用的内容。',
             },
             errors: {
                 unavailable: '此处暂不支持共享。',

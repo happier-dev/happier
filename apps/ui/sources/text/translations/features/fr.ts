@@ -17923,6 +17923,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const fr: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `En attente de démarrage : ${names}`,
+        crew: "Équipe d’agents",
+        subagents: "Sous-agents",
+        editedHere: "Modifiée ici",
+        editedFrom: ({ name }) => `Modifiée dans ${name}`,
+        editedInParent: "Modifiée dans la session parente",
+        fromNamed: ({ name }) => `De ${name}`,
+        origins: {
+            project_personal: "De tes réglages du projet",
+            project: "Du projet",
+            member: "De tes réglages de membre",
+            group: "De ton groupe",
+            team: "De ton équipe",
+            home: "De ton espace Home",
+            account: "De ton compte",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Envoyer' : `En envoyer ${count} maintenant`,
         sent: 'Envoyée',
@@ -17982,7 +18000,8 @@ const fr: typeof en = {
         checkIn: 'Attend ta validation',
         exchangeStopped: 'Échange arrêté',
     },
-    title: 'Travail',
+    title: 'Agents',
+    steps: 'Étapes',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 session' : `${count} sessions`),
         runs: ({ count }) => (count === 1 ? '1 exécution' : `${count} exécutions`),
@@ -17994,7 +18013,7 @@ const fr: typeof en = {
         stopped: 'Arrêtée',
     },
     view: {
-        a11y: 'Vue du travail',
+        a11y: 'Vue des agents',
         list: 'Liste',
         map: 'Carte',
         expandMap: 'Ouvrir la carte à côté de la session',
@@ -18942,6 +18961,12 @@ const shareSheetTranslations = { fr: {
                 shared: 'Partagé',
                 loadFailed: 'Impossible de charger les workflows qui utilisent ce profil.',
                 notNow: 'Pas maintenant',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Partager aussi ce qu’utilise cette équipe avec ${audience} ?`,
+                hint: 'Sans cela, les lignes qui l’utilisent ne peuvent pas démarrer.',
+                shareAll: 'Tout partager',
+                loadFailed: 'Impossible de charger ce qu’utilise cette équipe.',
             },
             errors: {
                 unavailable: 'Le partage n’est pas encore disponible ici.',

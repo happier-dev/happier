@@ -35,7 +35,7 @@ import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ItemCompactAccessoryContext, type ItemCompactAccessory } from './itemCompactAccessory';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_FOCUS_RING_V1, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, resolveHappierTreeConnector, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
@@ -188,6 +188,11 @@ export interface ItemProps {
      * row's full width (lab fFolders: a picked subfolder's fill runs edge to edge). Callers pass levels × the tree step.
      */
     treeIndentPx?: number;
+    /**
+     * Elbow connectors drawn in the tree indent (lab crewPage, startAs:ext, agentsPanel): `continues[i]` keeps ancestor
+     * level i's line running past this row; `last` ends this row's own line at its elbow. Rows without it draw none.
+     */
+    treeGuide?: Readonly<{ continues: readonly boolean[]; last: boolean }>;
     /**
      * Render `bottomElement` below the row's Pressable instead of inside it. Use this when the bottom
      * content holds its own controls (a repair button, a link): each keeps its own activation and the
@@ -994,6 +999,7 @@ function ItemRow(props: ItemProps & Readonly<{
         bottomElement,
         bottomElementInset,
         treeIndentPx,
+        treeGuide,
         bottomElementOutsidePressable = false,
         titleAccessory,
         titleQualifier,
@@ -2496,7 +2502,27 @@ function ItemRow(props: ItemProps & Readonly<{
     const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
-    const treeIndentNode = React.useMemo(() => (treeIndentPx ? <View style={{ width: treeIndentPx }} /> : null), [treeIndentPx]);
+    const treeIndentNode = React.useMemo(() => {
+        if (!treeIndentPx) return null;
+        if (!treeGuide) return <View style={{ width: treeIndentPx }} />;
+        // Each level is one tree step; a line runs under its parent's glyph centre and turns into this row's glyph.
+        const level = treeGuide.continues.length;
+        const step = treeIndentPx / (level + 1);
+        const centre = resolvedIconBoxSize / 2;
+        const left = level * step + centre;
+        const reach = Math.max(0, step - centre - theme.space.s4);
+        const { stroke, line, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border.default, reach);
+        return <View style={{ width: treeIndentPx, alignSelf: 'stretch' }} pointerEvents="none">
+            {treeGuide.continues.map((runs, index) => runs
+                ? <View key={index} style={[line, { top: 0, bottom: 0, width: stroke, left: index * step + centre }]} />
+                : null)}
+            {treeGuide.last ? <View style={[elbow, { top: 0, height: '50%', left, width: reach,
+                borderLeftWidth: stroke, borderBottomWidth: stroke, borderBottomLeftRadius: elbowRadius }]} /> : <>
+                <View style={[line, { top: 0, bottom: 0, width: stroke, left }]} />
+                <View style={[line, { top: '50%', height: stroke, left, width: reach }]} />
+            </>}
+        </View>;
+    }, [resolvedIconBoxSize, theme.colors.border.default, theme.space.s4, treeGuide, treeIndentPx]);
     const content = React.useMemo(() => (
         <>
             <View style={[containerCore, containerPadding, style]} onLayout={measuresRowWidth ? handleRowLayout : undefined}>

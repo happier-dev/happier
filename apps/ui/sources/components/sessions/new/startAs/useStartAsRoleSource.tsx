@@ -39,12 +39,8 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
           color={theme.colors.text.secondary}
         />
       );
-      const reason =
-        item.unavailable === 'role'
-          ? t('roles.rail.unavailableRole')
-          : item.unavailable === 'engine'
-            ? t('roles.rail.chooseEngine')
-            : null;
+      // A new Session can choose an available Agent after selecting its Role.
+      const reason = item.unavailable === 'role' ? t('roles.rail.unavailableRole') : null;
       return {
         kind: 'role',
         id: item.roleId,

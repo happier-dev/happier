@@ -8,6 +8,7 @@ import type { HoverPreviewHandlers } from '@/components/ui/popover/useHoverPrevi
 import type { ScrollEdgeVisibility } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputSelectionPopover } from '@/components/sessions/agentInput/selection/AgentInputSelectionPopover';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -45,6 +46,11 @@ export type AgentInputContentPopoverHeader = Readonly<{
 
 export type AgentInputContentPopoverConfig = Readonly<{
     renderContent: AgentInputPopoverContent;
+    selectionIcon?: IconName;
+    /** The current choice can't be used: its icon takes the warning colour. */
+    selectionUnavailable?: boolean;
+    /** Names the field and its choice when the visible label alone doesn't. */
+    selectionAccessibilityLabel?: string;
     header?: AgentInputContentPopoverHeader;
     onRequestOpen?: () => void;
     /** Invoked before the shared overlay closes so content-owned async work can be invalidated. */

@@ -4,6 +4,7 @@ import { isCommunityIndexCatalogUrlV1 } from '@happier-dev/protocol/registries';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { CommunityIndexReportTarget } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 
 function originOf(url: string | undefined): string | null {
@@ -24,13 +25,16 @@ export function useCommunityReportTarget(
   const scope = useAccountSettingsScope();
   const serverId = scope?.serverId;
   const accountId = scope?.accountId;
-  return React.useMemo(() => {
-    if (!sourceUrl || !isCommunityIndexCatalogUrlV1(sourceUrl))
-      return null;
-    if (!serverId || !accountId) return { kind: 'public', catalogUrl: sourceUrl };
-    const home = originOf(getServerProfileById(serverId)?.serverUrl);
-    return home !== null && home === originOf(sourceUrl)
-      ? { kind: 'governed', scope: { serverId, accountId } }
-      : { kind: 'public', catalogUrl: sourceUrl };
-  }, [accountId, serverId, sourceUrl]);
+  return React.useMemo(() => resolveCommunityReportTarget(sourceUrl,
+    serverId && accountId ? { serverId, accountId } : null), [accountId, serverId, sourceUrl]);
+}
+
+export function resolveCommunityReportTarget(
+  sourceUrl: string | undefined, scope: ServerAccountScope | null,
+): CommunityIndexReportTarget | null {
+  if (!sourceUrl || !isCommunityIndexCatalogUrlV1(sourceUrl)) return null;
+  const home = scope ? originOf(getServerProfileById(scope.serverId)?.serverUrl) : null;
+  return scope && home !== null && home === originOf(sourceUrl)
+    ? { kind: 'governed', scope }
+    : { kind: 'public', catalogUrl: sourceUrl };
 }

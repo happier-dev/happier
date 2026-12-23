@@ -132,6 +132,7 @@ export interface NewSessionWizardProfilesProps {
     selectedProfileId: string | null;
     startAsLabel?: string;
     roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+    crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
     openStartAs?: () => void;
     closeStartAs?: () => void;
     onPressDefaultEnvironment: () => void;
@@ -941,7 +942,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                     machineId={selectedMachineId}
                                                     serverId={serverId}
                                                     machineName={machineDisplayName}
-                                                    previewDisplay="below-list"
                                                     inlinePreviewSpacingTop={16}
                                                     renderListContent={(profilesListProps) => (
                                                         <ProfilesList {...profilesListProps} presentation="embedded" section={profileSection} />

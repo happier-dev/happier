@@ -1,5 +1,5 @@
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
-import { ArtifactListInputV1Schema } from '../../artifacts/artifactActionsV1.js';
+import { ArtifactHeaderV1Schema, ArtifactListInputV1Schema } from '../../artifacts/artifactActionsV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -7,11 +7,15 @@ import type { CrewActionIdV1 } from './crewActionIdsV1.js';
 import { CrewArtifactHeaderV1Schema, CrewArtifactV1Schema, CrewStoreCopyV1Schema } from './crewArtifactV1.js';
 
 const identity = { crewId: z.string().check(z.minLength(1)) };
+/** Whose it is, and what its manager may do. A Team's crew has no owner Account, so `access` alone can't say either. */
+const readOwnership = () => {
+  const { owner, canManageGrants, canDelete } = ArtifactHeaderV1Schema.shape;
+  return { access: ArtifactCallerAccessV1Schema, owner, canManageGrants, canDelete };
+};
 const saved = { ...identity, revision: ArtifactRevisionV1Schema };
 const CrewActionSummaryV1Schema = lazyZodSchema(() => {
   const { title: name, description, icon, startable, marks, storeCopy } = CrewArtifactHeaderV1Schema.shape;
-  return z.strictObject({ ...identity, name, description, icon, startable, marks, storeCopy,
-    access: ArtifactCallerAccessV1Schema });
+  return z.strictObject({ ...identity, name, description, icon, startable, marks, storeCopy, ...readOwnership() });
 });
 
 export const CrewActionInputSchemasV1 = {
@@ -44,7 +48,7 @@ export const CrewActionOutputSchemasV1 = {
     items: z.array(CrewActionSummaryV1Schema), nextCursor: ArtifactListInputV1Schema.shape.cursor,
   })),
   'crews.get': lazyZodSchema(() => z.strictObject({
-    ...saved, crew: CrewArtifactV1Schema, access: ArtifactCallerAccessV1Schema,
+    ...saved, crew: CrewArtifactV1Schema, ...readOwnership(),
     storeCopy: z.optional(CrewStoreCopyV1Schema),
   })),
   'crews.create': lazyZodSchema(() => z.strictObject(saved)),

@@ -1,6 +1,24 @@
 
 
 export const en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Not started yet: ${names}`,
+        crew: 'Crew',
+        subagents: 'Subagents',
+        editedHere: 'Edited here',
+        editedFrom: ({ name }: { name: string }) => `Edited in ${name}`,
+        editedInParent: 'Edited in the parent session',
+        fromNamed: ({ name }: { name: string }) => `From ${name}`,
+        origins: {
+            project_personal: 'From your project settings',
+            project: 'From the project',
+            member: 'From your member settings',
+            group: 'From your group',
+            team: 'From your team',
+            home: 'From your Home',
+            account: 'From your account',
+        },
+    },
     scheduled: {
         writesHere: "Writes here",
         empty: "No workflows are scheduled to write here.",
@@ -49,7 +67,8 @@ export const en = {
         checkIn: 'Waits for your check-in',
         exchangeStopped: 'Exchange stopped',
     },
-    title: 'Work',
+    title: 'Agents',
+    steps: 'Steps',
     subtitle: {
         sessions: ({ count }: { count: number }) => (count === 1 ? '1 session' : `${count} sessions`),
         runs: ({ count }: { count: number }) => (count === 1 ? '1 run' : `${count} runs`),
@@ -61,7 +80,7 @@ export const en = {
         stopped: 'Stopped',
     },
     view: {
-        a11y: 'Work view',
+        a11y: 'Agents view',
         list: 'List',
         map: 'Map',
         expandMap: 'Open the map beside the session',

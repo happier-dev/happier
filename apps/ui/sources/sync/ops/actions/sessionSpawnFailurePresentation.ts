@@ -223,6 +223,18 @@ export function resolvePendingDeliveryFailureMessage(failure: PendingDeliveryFai
     return diagnostic ? label + '\n' + (presentSessionStartupFailureCause(diagnostic.code) ?? t(diagnostic.bodyKey)) : label;
 }
 
+/** Why a row of a Session's crew could not start, for a Session and for a Subagent alike; null for any other code. */
+export function describeCrewRowStartRefusal(code: string): string | null {
+    switch (code) {
+        case 'crew_row_unavailable':
+            return t('crews.memberGone');
+        case 'role_target_unavailable':
+            return t('crews.memberRoleGone');
+        default:
+            return null;
+    }
+}
+
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
     if (result.errorCode === 'role_target_unavailable') return t('newSession.startRoleUnavailable');
@@ -239,6 +251,8 @@ function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; 
 }
 
 function presentSessionCreationRefusal(code: string): string | null {
+    const crewRow = describeCrewRowStartRefusal(code);
+    if (crewRow) return crewRow;
     switch (code) {
         case SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE:
             return t('newSession.automationsUnsupportedOnRestrictedMachine');

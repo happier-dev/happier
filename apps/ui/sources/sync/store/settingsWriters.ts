@@ -3,7 +3,7 @@ import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAccountSettingsScope, useSetting } from './settingsReadHooks';
 export { useAccountSettingsScope } from './settingsReadHooks';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeMachineIdentityString } from '@/sync/domains/machines/identity/machineIdentityTypes';
 
 import type { LocalSettings } from '../domains/settings/localSettings';
@@ -199,6 +199,8 @@ export function useApplySessionReminderPresetIntent(): (intent: SessionReminderP
 }
 
 export type ProfileActionExecutionOptions = Readonly<{
+  /** The Account that owns the write. Omitted uses the focused Account; `null` is a surface with no Account yet. */
+  scope?: ServerAccountScope | null;
   onApprovalPending?: (registration: ActionApprovalContinuation) => void;
 }>;
 
@@ -224,8 +226,8 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
 
 /** One thin mounted ingress; Profile decisions remain in the admitted domain owner. */
 export function useProfileActionExecute(options?: ProfileActionExecutionOptions) {
-  const scope = useAccountSettingsScope();
-  const { execute } = useMountedActionExecution(scope, options);
+  const focusedScope = useAccountSettingsScope();
+  const { execute } = useMountedActionExecution(options?.scope === undefined ? focusedScope : options.scope, options);
   return React.useCallback(async (request: ProfileActionRequestV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
     const result = await execute(request.actionId, request.input, operation);
     if (!result.ok) throw createActionExecuteFailureError(result);

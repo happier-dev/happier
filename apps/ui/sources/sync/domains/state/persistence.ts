@@ -236,6 +236,7 @@ export interface NewSessionDraft {
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
     authoredAgentChoice?: AuthoredAgentChoiceV1;
+    keepRunningAsBot?: true;
     approvalProfileId?: SessionAuthoringValueV1['approvalProfileId'];
     multiProviderPoolId?: SessionAuthoringValueV1['multiProviderPoolId'];
     selectedSecretId: string | null;
@@ -858,6 +859,8 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(checkoutDraft.checkoutCreationDraft ? { checkoutCreationDraft: checkoutDraft.checkoutCreationDraft } : {}),
             selectedProfileId,
             ...(authoredAgentChoice.success ? { authoredAgentChoice: authoredAgentChoice.data } : {}),
+            ...(authoredAgentChoice.success && authoredAgentChoice.data.kind === 'crew' && parsed.keepRunningAsBot === true
+                ? { keepRunningAsBot: true as const } : {}),
             ...(approvalProfile.success && approvalProfile.data !== undefined ? { approvalProfileId: approvalProfile.data } : {}),
             ...(multiProviderPoolId.success && multiProviderPoolId.data !== undefined ? { multiProviderPoolId: multiProviderPoolId.data } : {}),
             ...(projectContext.success && projectContext.data !== undefined ? { projectContext: projectContext.data } : {}),

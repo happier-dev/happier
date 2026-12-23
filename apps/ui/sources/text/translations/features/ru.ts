@@ -17925,6 +17925,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ru: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Ещё не запущены: ${names}`,
+        crew: "Команда агентов",
+        subagents: "Субагенты",
+        editedHere: "Изменено здесь",
+        editedFrom: ({ name }) => `Изменено в сеансе «${name}»`,
+        editedInParent: "Изменено в родительском сеансе",
+        fromNamed: ({ name }) => `Из «${name}»`,
+        origins: {
+            project_personal: "Из ваших настроек проекта",
+            project: "Из проекта",
+            member: "Из ваших настроек участника",
+            group: "Из вашей группы",
+            team: "Из вашей команды",
+            home: "Из вашего пространства Home",
+            account: "Из вашего аккаунта",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Отправить' : `Отправить сейчас: ${count}`,
         sent: 'Отправлено',
@@ -17984,7 +18002,8 @@ const ru: typeof en = {
         checkIn: 'Ждёт вашего подтверждения',
         exchangeStopped: 'Обмен остановлен',
     },
-    title: 'Работа',
+    title: 'Агенты',
+    steps: 'Шаги',
     subtitle: {
         sessions: ({ count }) => `Сессий: ${count}`,
         runs: ({ count }) => `Запусков: ${count}`,
@@ -17996,7 +18015,7 @@ const ru: typeof en = {
         stopped: 'Остановлена',
     },
     view: {
-        a11y: 'Вид работы',
+        a11y: 'Вид агентов',
         list: 'Список',
         map: 'Карта',
         expandMap: 'Открыть карту рядом с сессией',
@@ -18905,6 +18924,12 @@ const shareSheetTranslations = { ru: {
                 shared: 'Общий доступ открыт',
                 loadFailed: 'Не удалось загрузить рабочие процессы, использующие этот профиль.',
                 notNow: 'Не сейчас',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Поделиться также тем, что использует эта команда, с ${audience}?`,
+                hint: 'Без этого строки, которые это используют, не запустятся.',
+                shareAll: 'Поделиться всем',
+                loadFailed: 'Не удалось загрузить то, что использует эта команда.',
             },
             errors: {
                 unavailable: 'Общий доступ здесь пока недоступен.',

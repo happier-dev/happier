@@ -1,0 +1,167 @@
+import * as React from 'react';
+import { useRouter } from 'expo-router';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+
+import type { ProfilesListProps } from '@/components/profiles/ProfilesList';
+import { CREWS_COLLECTION_ROOT, crewSettingsHref, newCrewRoute } from '@/components/settings/crews/crewCollectionRoutes';
+import { PROFILES_COLLECTION_ROOT } from '@/components/settings/profiles/profileCollectionRoutes';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+
+import { StartAsPicker } from './StartAsPicker';
+import type { NewSessionCrewSelection, StartAsChoice, StartAsFact, StartAsRow, StartAsSection } from './startAsPickerTypes';
+import { useStartAsCrewSource } from './useStartAsCrewSource';
+import { useStartAsPresetSource } from './useStartAsPresetSource';
+import { useStartAsRoleSource } from './useStartAsRoleSource';
+
+type Props = Readonly<{
+  maxHeight: number;
+  presentation?: 'popover' | 'sheet';
+  requestClose: () => void;
+  /** The composer's Preset choice and its callbacks, the same ones every Preset list uses. */
+  profilesListProps: ProfilesListProps;
+  serverId?: string | null;
+  machineName?: string | null;
+  /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
+  roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
+  crewSelection?: NewSessionCrewSelection;
+}>;
+
+/**
+ * The New session composer's Start as body: Presets, Crews and Roles from their owners, mounted only while the
+ * picker is open. The choice goes to the composer's existing owners (`onPressProfile`, `crewSelection`, `roleSelection`).
+ */
+export function NewSessionStartAsContent(props: Props) {
+  const router = useRouter();
+  const lastUsedProfile = useAuthoringMemoryField('lastUsedProfile');
+  const { crewSelection, profilesListProps, requestClose, roleSelection } = props;
+  const { getProfileDisabled, getProfileSubtitleExtra, onEditProfile, onPressProfile } = profilesListProps;
+  const describeUnavailable = React.useCallback(
+    (profile: AIBackendProfile) => getProfileDisabled?.(profile)
+      ? getProfileSubtitleExtra?.(profile) ?? t('common.unavailable') : null,
+    [getProfileDisabled, getProfileSubtitleExtra],
+  );
+  const describeNote = React.useCallback(
+    (profile: AIBackendProfile) => getProfileDisabled?.(profile) ? null : getProfileSubtitleExtra?.(profile) ?? null,
+    [getProfileDisabled, getProfileSubtitleExtra],
+  );
+  const presets = useStartAsPresetSource({
+    profiles: profilesListProps.customProfiles,
+    favoriteProfileIds: profilesListProps.favoriteProfileIds,
+    machineId: profilesListProps.machineId,
+    serverId: props.serverId,
+    defaultPresetId: DEFAULT_SESSION_PRESET_ID,
+    describeUnavailable,
+    describeNote,
+    onEditPreset: onEditProfile,
+  });
+  const roles = useStartAsRoleSource(props.serverId);
+  const { serverId } = props;
+  const onNewCrew = React.useCallback(
+    () => router.push(crewSettingsHref(newCrewRoute(), serverId ?? undefined)),
+    [router, serverId],
+  );
+  const crews = useStartAsCrewSource(crewSelection, onNewCrew, serverId);
+
+  const project = crewSelection?.project ?? null;
+  const projectRows = project ? [...projectPresetRows(project, presets.source), ...crews.projectRows] : [];
+  const sections: StartAsSection[] = [
+    ...(projectRows.length > 0 ? [{
+      id: 'project',
+      title: project?.name ?? t('newSession.crewStart.project'),
+      leads: true,
+      source: { status: 'ready' as const, rows: projectRows },
+    }] : []),
+    { id: 'presets', title: t('newSession.startAs.presetsTitle'), description: t('newSession.startAs.presetsDescription'), source: presets.source },
+    ...(crewSelection ? [{ id: 'crews', title: t('newSession.startAs.crewsTitle'), description: t('newSession.startAs.crewsDescription'), source: crews.source }] : []),
+    ...(roleSelection ? [{ id: 'roles', title: t('newSession.startAs.rolesTitle'), description: t('newSession.startAs.rolesDescription'), source: roles }] : []),
+  ];
+
+  const selected: StartAsChoice = crewSelection?.value ? { kind: 'crew', id: crewSelection.value }
+    : roleSelection?.value ? { kind: 'role', id: roleSelection.value }
+      : { kind: 'preset', id: profilesListProps.selectedProfileId || DEFAULT_SESSION_PRESET_ID };
+  // Recent: what was chosen when the picker opened, then the last Preset a Session started with. It stays put
+  // while the picker is open, so choosing a Crew never moves the row under the pointer.
+  const [recent] = React.useState((): StartAsChoice[] => {
+    const lastId = typeof lastUsedProfile === 'string' && lastUsedProfile.length > 0 ? lastUsedProfile : null;
+    return lastId && !(selected.kind === 'preset' && selected.id === lastId)
+      ? [selected, { kind: 'preset', id: lastId }]
+      : [selected];
+  });
+
+  const composerFacts = React.useMemo((): StartAsFact[] => props.machineName
+    ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }]
+    : [], [props.machineName]);
+
+  const onChoose = (row: StartAsRow) => {
+    if (row.kind === 'role') roleSelection?.onChange(row.id);
+    else if (row.kind === 'crew') crewSelection?.onChange(row.id);
+    else if (row.id === DEFAULT_SESSION_PRESET_ID) profilesListProps.onPressDefaultEnvironment?.();
+    else {
+      const profile = presets.profileById.get(row.id);
+      if (profile) void onPressProfile?.(profile);
+    }
+  };
+
+  return (
+    <StartAsPicker
+      sections={sections}
+      recent={recent}
+      selected={selected}
+      composerFacts={composerFacts}
+      onChoose={onChoose}
+      onEditAll={() => {
+        if (crewSelection?.value) router.push(crewSettingsHref(CREWS_COLLECTION_ROOT, props.serverId ?? undefined));
+        else router.push(PROFILES_COLLECTION_ROOT);
+      }}
+      editAllLabel={crewSelection?.value ? t('newSession.crewStart.editCrews') : undefined}
+      pagination={crews.pagination}
+      pinnedRow={crewSelection?.value ? (
+        <Item
+          title={t('newSession.crewStart.keepRunningAsBot')}
+          subtitle={t('newSession.crewStart.botDescription')}
+          showChevron={false}
+          rightElement={(
+            <Switch
+              testID="new-session-crew-bot"
+              value={crewSelection.keepRunningAsBot}
+              accessibilityLabel={t('newSession.crewStart.keepRunningAsBot')}
+              onValueChange={crewSelection.onKeepRunningAsBotChange}
+            />
+          )}
+        />
+      ) : undefined}
+      maxHeight={props.maxHeight}
+      presentation={props.presentation}
+      onRequestClose={requestClose}
+    />
+  );
+}
+
+/** The Project's winning default Preset, tagged; one this person can't open stays listed and says why. */
+function projectPresetRows(
+  project: NonNullable<NewSessionCrewSelection['project']>,
+  presets: ReturnType<typeof useStartAsPresetSource>['source'],
+): StartAsRow[] {
+  if (!project.presetId) return [];
+  const tag = t('newSession.crewStart.projectDefault');
+  const listed = presets.status === 'ready' ? presets.rows.find((row) => row.id === project.presetId) : undefined;
+  if (listed) return [{ ...listed, tag }];
+  return [{
+    kind: 'preset',
+    id: project.presetId,
+    title: t('newSession.wizardSection.profile'),
+    tag,
+    summary: '',
+    mark: <Icon name="sliders-horizontal" size={ICON_SIZE.sm} />,
+    details: { sections: [] },
+    unavailable: {
+      reason: project.unlistedPreset?.label ?? t('projects.sessionDefaults.referenceUnavailable'),
+      pending: project.unlistedPreset?.unavailable === false,
+    },
+  }];
+}

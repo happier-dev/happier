@@ -17878,6 +17878,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const pt: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Ainda não iniciados: ${names}`,
+        crew: "Equipe de agentes",
+        subagents: "Subagentes",
+        editedHere: "Editada aqui",
+        editedFrom: ({ name }) => `Editada em ${name}`,
+        editedInParent: "Editada na sessão pai",
+        fromNamed: ({ name }) => `De ${name}`,
+        origins: {
+            project_personal: "Das suas configurações do projeto",
+            project: "Do projeto",
+            member: "Das suas configurações de membro",
+            group: "Do seu grupo",
+            team: "Da sua equipe",
+            home: "Da sua Home",
+            account: "Da sua conta",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Enviar' : `Enviar ${count} agora`,
         sent: 'Enviada',
@@ -17937,7 +17955,8 @@ const pt: typeof en = {
         checkIn: 'Aguarda sua confirmação',
         exchangeStopped: 'Troca interrompida',
     },
-    title: 'Trabalho',
+    title: 'Agentes',
+    steps: 'Etapas',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sessão' : `${count} sessões`),
         runs: ({ count }) => (count === 1 ? '1 execução' : `${count} execuções`),
@@ -17949,7 +17968,7 @@ const pt: typeof en = {
         stopped: 'Parada',
     },
     view: {
-        a11y: 'Vista do trabalho',
+        a11y: 'Vista dos agentes',
         list: 'Lista',
         map: 'Mapa',
         expandMap: 'Abrir o mapa ao lado da sessão',
@@ -18852,6 +18871,12 @@ const shareSheetTranslations = { pt: {
                 shared: 'Compartilhado',
                 loadFailed: 'Não foi possível carregar os fluxos de trabalho que usam este perfil.',
                 notNow: 'Agora não',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Compartilhar também o que esta equipe usa com ${audience}?`,
+                hint: 'Sem isso, as linhas que usam esses itens não podem começar.',
+                shareAll: 'Compartilhar tudo',
+                loadFailed: 'Não foi possível carregar o que esta equipe usa.',
             },
             errors: {
                 unavailable: 'O compartilhamento ainda não está disponível aqui.',

@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/popover/phoneSheetPush';
 import {
   SelectionList,
+  type SelectionListProps,
   type SelectionListOption,
     type SelectionListSectionDescriptor,
   type SelectionListStep,
@@ -44,7 +45,7 @@ function StartAsPaneDetails({ row }: Readonly<{ row: StartAsRow }>) {
 }
 
 export type StartAsPickerProps = Readonly<{
-  /** In order: a Project's own section first when there is one, then Presets, Roles and Crews. */
+  /** In order: a Project's own section first when there is one (`leads`), then Presets, Crews and Roles. */
   sections: ReadonlyArray<StartAsSection>;
   /** Lifted out of their own sections into "Recent" while nothing is typed. */
   recent: ReadonlyArray<StartAsChoice>;
@@ -53,6 +54,10 @@ export type StartAsPickerProps = Readonly<{
   composerFacts: ReadonlyArray<StartAsFact>;
   onChoose: (row: StartAsRow) => void;
   onEditAll: () => void;
+  /** Names the footer's edit link when it opens one kind ("Edit crews"). */
+  editAllLabel?: string;
+  /** More rows of a paged source, loaded at the end of the list. */
+  pagination?: SelectionListProps['pagination'];
   /** Pinned above the footer while it applies (a chosen Crew's "Keep running as a Bot"). */
   pinnedRow?: React.ReactNode;
   maxHeight: number;
@@ -82,13 +87,20 @@ export function StartAsPicker(props: StartAsPickerProps) {
   const [detailRow, setDetailRow] = React.useState<StartAsRow | null>(null);
   const closeDetails = React.useCallback(() => setDetailRow(null), []);
   const { onChoose, onRequestClose } = props;
+  const selectedKey = props.selected ? startAsChoiceKey(props.selected) : null;
   const choose = React.useCallback(
     (row: StartAsRow) => {
       if (row.unavailable) return;
+      // Choosing the chosen row again is done with it.
+      if (row.keepsOpen && startAsChoiceKey(row) !== selectedKey) {
+        onChoose(row);
+        setDetailRow(null);
+        return;
+      }
       onChoose(row);
       onRequestClose();
     },
-    [onChoose, onRequestClose],
+    [onChoose, onRequestClose, selectedKey],
   );
 
   const recentKeys = React.useMemo(
@@ -108,12 +120,24 @@ export function StartAsPicker(props: StartAsPickerProps) {
       ),
     [props.sections],
   );
+  const leadingSet = React.useMemo(
+    () =>
+      new Set(
+        props.sections.flatMap((section) =>
+          section.leads && section.source.status === 'ready'
+            ? section.source.rows.map(startAsChoiceKey)
+            : [],
+        ),
+      ),
+    [props.sections],
+  );
   const recentRows = React.useMemo(
     () =>
       recentKeys
+        .filter((key) => !leadingSet.has(key))
         .map((key) => readyRows.get(key))
         .filter((row): row is StartAsRow => row !== undefined),
-    [readyRows, recentKeys],
+    [leadingSet, readyRows, recentKeys],
   );
   const recentSet = React.useMemo(
     () => new Set(recentRows.map(startAsChoiceKey)),
@@ -159,9 +183,11 @@ export function StartAsPicker(props: StartAsPickerProps) {
   );
 
   const rootStep = React.useMemo<SelectionListStep>(() => {
-    const sections: SelectionListSectionDescriptor[] = [];
+    const leading: SelectionListSectionDescriptor[] = [];
+    const recent: SelectionListSectionDescriptor[] = [];
+    const others: SelectionListSectionDescriptor[] = [];
     if (recentRows.length > 0) {
-      sections.push({
+      recent.push({
         kind: 'static',
         id: RECENT_SECTION_ID,
         title: t('newSession.startAs.recent'),
@@ -171,6 +197,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
     }
     for (const section of props.sections) {
       const { source } = section;
+      const sections = section.leads ? leading : others;
       if (source.status === 'ready') {
         if (source.rows.length === 0 && source.empty) {
           const empty = source.empty;
@@ -201,17 +228,20 @@ export function StartAsPicker(props: StartAsPickerProps) {
           });
           continue;
         }
+        const rows = section.leads
+          ? source.rows
+          : source.rows.filter((row) => !leadingSet.has(startAsChoiceKey(row)));
         sections.push({
           kind: 'static',
           id: section.id,
           title: section.title,
           description: section.description,
-          options: source.rows
+          options: rows
             .filter((row) => !recentSet.has(startAsChoiceKey(row)))
             .map(toOption),
           // A search finds every row of the section, the recent ones included.
           filterOptions: (query) =>
-            source.rows.filter((row) => matchesQuery(row, query)).map(toOption),
+            rows.filter((row) => matchesQuery(row, query)).map(toOption),
         });
         continue;
       }
@@ -236,9 +266,10 @@ export function StartAsPicker(props: StartAsPickerProps) {
       id: 'start-as',
       inputPlaceholder: t('newSession.startAs.search'),
       emptyStateLabel: t('newSession.startAs.noMatches'),
-      sections,
+      sections: [...leading, ...recent, ...others],
     };
   }, [
+    leadingSet,
     onRequestClose,
     props.sections,
     recentRows,
@@ -256,7 +287,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
         onRequestClose();
       }}
     >
-      <Text style={styles.footerLink}>{t('newSession.startAs.editAll')}</Text>
+      <Text style={styles.footerLink}>{props.editAllLabel ?? t('newSession.startAs.editAll')}</Text>
     </HappierPressable>
   );
 
@@ -296,9 +327,9 @@ export function StartAsPicker(props: StartAsPickerProps) {
             maxHeight={props.maxHeight}
             heightBehavior="fixedToMaxHeight"
             autoFocusInputOnWeb
-            selectedOptionId={
-              props.selected ? startAsChoiceKey(props.selected) : null
-            }
+            listAccessibilityLabel={t('newSession.wizardSection.startAs')}
+            selectedOptionId={selectedKey}
+            pagination={props.pagination}
             {...(sheet ? {} : { detailPane: START_AS_DETAIL_PANE })}
             pinnedRow={props.pinnedRow}
             footerAction={editAll}

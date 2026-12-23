@@ -12,8 +12,10 @@ import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 describe('useNewSessionAuthoringState', () => {
-    it('sends a selected Role through Start as and persists the authored choice', async () => {
-        const choice = { kind: 'role' as const, roleId: 'assistant' };
+    it.each([
+        { choice: { kind: 'role' as const, roleId: 'assistant' }, keepRunningAsBot: undefined, expected: { roleId: 'assistant' } },
+        { choice: { kind: 'crew' as const, crewId: 'release-crew' }, keepRunningAsBot: true as const, expected: { crewId: 'release-crew', keepRunningAsBot: true } },
+    ])('carries a selected $choice.kind from the composer draft to Session creation', async ({ choice, keepRunningAsBot, expected }) => {
         const params: Parameters<typeof useNewSessionAuthoringState>[0] = {
             automationDraft: DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, automationFeatureEnabled: false,
             selectedMachineId: null, selectedMachine: null, targetServerId: 'home-a',
@@ -23,7 +25,7 @@ describe('useNewSessionAuthoringState', () => {
             promptStore: createNewSessionPromptStore('Reply ready'), staticAgentId: 'codex',
             backendTarget: { kind: 'backend', backendId: 'codex' },
             agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex }, transcriptStorage: 'persisted',
-            useProfiles: true, selectedProfileId: 'restored-preset', authoredAgentChoice: choice, selectedSecretId: null,
+            useProfiles: true, selectedProfileId: 'restored-preset', authoredAgentChoice: choice, keepRunningAsBot, selectedSecretId: null,
             selectedSecretIdByProfileIdByEnvVarName: {}, getSessionOnlySecretValueEncByProfileIdByEnvVarName: () => ({}),
             resumeSessionId: '', permissionMode: 'default', modelSelection: null, capabilitySelection: null,
             agentNewSessionOptions: null, settings: settingsParse({}), effectiveWindowsRemoteSessionLaunchMode: null,
@@ -37,9 +39,9 @@ describe('useNewSessionAuthoringState', () => {
                 draft: mounted.currentAuthoringDraft, creationKey: 'chosen-role',
                 permissionMode: 'default', configurationUpdatedAtMs: 125, initialMessage: 'Reply ready',
             });
-            expect(launch.roleId).toBe(choice.roleId);
+            expect(launch).toMatchObject(expected);
             expect(launch.profileId).toBeUndefined();
-            expect(mounted.buildCurrentPersistedDraft()).toMatchObject({ authoredAgentChoice: choice });
+            expect(mounted.buildCurrentPersistedDraft()).toMatchObject({ authoredAgentChoice: choice, ...(keepRunningAsBot ? { keepRunningAsBot } : {}) });
         } finally { await hook.unmount(); }
     });
 

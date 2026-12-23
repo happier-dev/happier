@@ -5,10 +5,11 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { ProfileRowMutationV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { CREW_CREATE_ACTION_ID_V1, CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { AlertButton } from '@/modal/types';
@@ -51,9 +52,10 @@ const { ProfileSettingsIndex } = await import('./ProfileSettingsIndex');
 const { CollectionList } = await import('@/components/ui/lists/collection/CollectionList');
 const { default: ProfileEditScreen } = await import('@/app/(app)/new/pick/profile-edit');
 const { LaunchProfileEditForm } = await import('@/components/profiles/edit');
+const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profileMutations');
 
-async function setupAcknowledgedSave(options: Readonly<{ initialRecord?: ProfileRecordV1; holdInitialCatalog?: boolean; useProfiles?: boolean }> = {}) {
+async function setupAcknowledgedSave(options: Readonly<{ artifacts?: Pick<ArtifactStoreBoundary, 'handle'>; initialRecord?: ProfileRecordV1; holdInitialCatalog?: boolean; useProfiles?: boolean }> = {}) {
         await loadSyncSingletonForTests();
         const initial = storage.getState();
         navigation.replace.mockClear();
@@ -80,6 +82,8 @@ async function setupAcknowledgedSave(options: Readonly<{ initialRecord?: Profile
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain',
                 v: options.useProfiles === undefined ? {} : { useProfiles: options.useProfiles } } });
+            const artifactResponse = options.artifacts?.handle(`${path}${new URL(String(url)).search}`, init);
+            if (artifactResponse) return artifactResponse;
             // An exact-kind read (shared launch Profiles) answers the filtered envelope.
             if (path === '/v1/artifacts') return createArtifactListHttpResponse(new URL(String(url)), []);
             if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
@@ -127,6 +131,7 @@ async function setupAcknowledgedSave(options: Readonly<{ initialRecord?: Profile
         storage.getState().activateProfileScope(scope);
         if (!options.holdInitialCatalog) await refreshProfileCatalog(scope);
         return {
+            scope,
             loadCatalog: () => { holdCatalog = false; catalogRelease.resolve(); },
             failCatalog: () => { catalogFailed = true; holdCatalog = false; catalogRelease.resolve(); },
             recoverCatalog: () => { catalogFailed = false; },
@@ -270,6 +275,44 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { save.acknowledge(); });
         await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${save.writtenId()}`));
         expect(alerts).not.toHaveBeenCalled();
+    });
+
+    it('saves and reopens a Crew selected from the Preset Starts as catalog', async () => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
+        const target = { kind: 'profile', profileId: source.id } as const;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+        const save = await setupAcknowledgedSave({ artifacts, initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } });
+        const execute = createFrontDoorActionExecute();
+        const name = 'Release Crew';
+        const result = await execute(CREW_CREATE_ACTION_ID_V1, {
+            crew: { name, lead: { rowId: 'lead', as: 'session', label: 'Coordinator', job: '' }, members: [] },
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: save.scope.serverId, expectedAccountId: save.scope.accountId });
+        if (!result.ok) throw new Error(`Crew create was refused: ${result.errorCode}`);
+        const { crewId } = CrewActionOutputSchemasV1[CREW_CREATE_ACTION_ID_V1].parse(result.result);
+
+        const screen = await renderScreen(<ProfileDetailScreen target={target} />);
+        await screen.pressByTestIdAsync('profile-slim-starts-as');
+        const option = `profile-slim-starts-as:crew:${crewId}`;
+        await vi.waitFor(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+        await screen.pressByTestIdAsync(option);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(name));
+        expect(save.writtenId()).toBeNull();
+
+        await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
+        await vi.waitFor(() => expect(save.writtenId()).toBe(source.id));
+        expect(save.writtenRecord()?.definition).toMatchObject({ kind: 'inline',
+            profile: { startsAs: { kind: 'crew', crewId } } });
+        await act(async () => { save.acknowledge(); });
+        await vi.waitFor(() => expect(save.catalog()?.data?.find(row => row.record.id === source.id)).toMatchObject({ revision: 2 }));
+        await screen.unmount();
+
+        const reopened = await renderScreen(<ProfileDetailScreen target={target} />);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(name));
+        expect(save.writtenId()).toBe(source.id);
     });
 
     it('saves one Automation through the Preset draft and reopens it after the Home acknowledgement', async () => {

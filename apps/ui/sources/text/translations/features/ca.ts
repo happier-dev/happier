@@ -17884,6 +17884,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ca: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Encara no han començat: ${names}`,
+        crew: "Equip d’agents",
+        subagents: "Subagents",
+        editedHere: "Editat aquí",
+        editedFrom: ({ name }) => `Editat a ${name}`,
+        editedInParent: "Editat a la sessió superior",
+        fromNamed: ({ name }) => `De ${name}`,
+        origins: {
+            project_personal: "De la teva configuració del projecte",
+            project: "Del projecte",
+            member: "De la teva configuració de membre",
+            group: "Del teu grup",
+            team: "Del teu equip",
+            home: "De la teva llar",
+            account: "Del teu compte",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Envia' : `Envia'n ${count} ara`,
         sent: 'Enviada',
@@ -17943,7 +17961,8 @@ const ca: typeof en = {
         checkIn: 'Espera la teva confirmació',
         exchangeStopped: 'Intercanvi aturat',
     },
-    title: 'Feina',
+    title: 'Agents',
+    steps: 'Passos',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sessió' : `${count} sessions`),
         runs: ({ count }) => (count === 1 ? '1 execució' : `${count} execucions`),
@@ -17955,7 +17974,7 @@ const ca: typeof en = {
         stopped: 'Aturada',
     },
     view: {
-        a11y: 'Vista de la feina',
+        a11y: 'Vista dels agents',
         list: 'Llista',
         map: 'Mapa',
         expandMap: 'Obre el mapa al costat de la sessió',
@@ -18880,6 +18899,12 @@ const shareSheetTranslations = { ca: {
                 shared: 'Compartit',
                 loadFailed: 'No s’han pogut carregar els fluxos de treball que fan servir aquest perfil.',
                 notNow: 'Ara no',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Vols compartir també el que fa servir aquest equip amb ${audience}?`,
+                hint: 'Sense això, les files que ho fan servir no poden començar.',
+                shareAll: 'Comparteix-ho tot',
+                loadFailed: 'No s’ha pogut carregar el que fa servir aquest equip.',
             },
             errors: {
                 unavailable: 'Compartir encara no està disponible aquí.',

@@ -44,6 +44,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'selectedProfileId'
         | 'startAsLabel'
         | 'roleSelection'
+        | 'crewSelection'
         | 'openStartAs'
         | 'closeStartAs'
         | 'onPressDefaultEnvironment'

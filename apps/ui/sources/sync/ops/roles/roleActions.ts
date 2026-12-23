@@ -42,7 +42,7 @@ function runSession(
 
 export const roleActions = {
     setApprovalReviewer: (sessionId: string, enabled: boolean | null, scope?: SessionRoleActionScope) => runSession('session.approval_reviewer.set', sessionId, { enabled }, scope),
-    create: (role: RoleArtifactV1) => run('roles.create', { role }),
+    create: (role: RoleArtifactV1, executeAction: RoleActionExecute = run) => executeAction('roles.create', { role }),
     update: (roleId: string, role: RoleArtifactV1, expectedRevision: RoleArtifactRevision) =>
         run('roles.update', { roleId, role, expectedRevision }),
     // A mounted author can supply the existing captured Action/approval owner; the role intent stays here.

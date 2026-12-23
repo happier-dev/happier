@@ -17915,6 +17915,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const pl: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Jeszcze nie rozpoczęto: ${names}`,
+        crew: "Załoga agentów",
+        subagents: "Podagenci",
+        editedHere: "Zmieniono tutaj",
+        editedFrom: ({ name }) => `Zmieniono w sesji ${name}`,
+        editedInParent: "Zmieniono w sesji nadrzędnej",
+        fromNamed: ({ name }) => `Źródło: ${name}`,
+        origins: {
+            project_personal: "Z Twoich ustawień projektu",
+            project: "Z projektu",
+            member: "Z Twoich ustawień członkowskich",
+            group: "Z Twojej grupy",
+            team: "Z Twojego zespołu",
+            home: "Z Twojego Home",
+            account: "Z Twojego konta",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Wyślij' : `Wyślij teraz ${count}`,
         sent: 'Wysłano',
@@ -17974,7 +17992,8 @@ const pl: typeof en = {
         checkIn: 'Czeka na twoje potwierdzenie',
         exchangeStopped: 'Wymiana zatrzymana',
     },
-    title: 'Praca',
+    title: 'Agenci',
+    steps: 'Kroki',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sesja' : `${count} sesje`),
         runs: ({ count }) => (count === 1 ? '1 uruchomienie' : `${count} uruchomienia`),
@@ -17986,7 +18005,7 @@ const pl: typeof en = {
         stopped: 'Zatrzymana',
     },
     view: {
-        a11y: 'Widok pracy',
+        a11y: 'Widok agentów',
         list: 'Lista',
         map: 'Mapa',
         expandMap: 'Otwórz mapę obok sesji',
@@ -18894,6 +18913,12 @@ const shareSheetTranslations = { pl: {
                 shared: 'Udostępniono',
                 loadFailed: 'Nie udało się wczytać przepływów pracy korzystających z tego profilu.',
                 notNow: 'Nie teraz',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Udostępnić też to, czego używa ta załoga, dla ${audience}?`,
+                hint: 'Bez tego wiersze, które z tego korzystają, nie wystartują.',
+                shareAll: 'Udostępnij wszystko',
+                loadFailed: 'Nie udało się wczytać tego, czego używa ta załoga.',
             },
             errors: {
                 unavailable: 'Udostępnianie nie jest tu jeszcze dostępne.',

@@ -1,3 +1,4 @@
+import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -30,7 +31,7 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     if (isWorkspaceSyncRelationshipWriteActionId(actionId)) return true;
     const parsed = ActionIdSchema.safeParse(readUiAdmittedActionId(actionId, input));
     if (!parsed.success) return false;
-    if (projectExternalSessionCloudActionScopeV1(parsed.data, input)) return true;
+    if (projectExternalSessionCloudActionScopeV1(parsed.data, input) || readCrewRunRowSelectorV1(parsed.data, input)) return true;
     if (isSessionSpawnNewActionIdV1(parsed.data)) {
         return resolveActionExecutionPlacementForInput(getActionSpec(parsed.data), input, undefined, 'ui') === 'machine';
     }

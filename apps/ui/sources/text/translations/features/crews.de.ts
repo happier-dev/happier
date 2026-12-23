@@ -60,6 +60,7 @@ export const deCrews = {
     roleOwn: ({ name }: { name: string }) => `Standard von ${name}`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · folgt der Rolle`,
     sameAsLead: 'Wie die Leitung',
+    usedBy: 'Verwendet von',
     usedByRowOnly: 'Nur für diese Zeile',
     customAgentAdd: 'Eigener Agent…',
     customAgentHint: 'Modell, Konto, Berechtigungen und Tools festlegen',

@@ -4,13 +4,21 @@ import { invalidActionOutputFailure } from '../../actions/executor/resultProject
 import { readArtifactDeleteHeaderV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
 import { CREW_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
+import type { z } from '../../zodRuntimePolicy.js';
 import {
   ArtifactActionOutputSchemasV1,
+  type ArtifactHeaderV1Schema,
   type ArtifactActionInputV1,
   type ArtifactActionIdV1,
 } from '../../artifacts/artifactActionsV1.js';
 import type { CrewActionRequestV1 } from './crewActionsV1.js';
 import { buildCrewArtifactHeaderV1, CrewArtifactHeaderV1Schema, isCrewArtifactHeaderV1, readCrewArtifactV1 } from './crewArtifactV1.js';
+
+function projectCrewOwnership({ access, owner, canManageGrants, canDelete }: Pick<z.output<typeof ArtifactHeaderV1Schema>,
+  'access' | 'owner' | 'canManageGrants' | 'canDelete'>) {
+  return { access, ...(owner ? { owner } : {}), ...(canManageGrants === undefined ? {} : { canManageGrants }),
+    ...(canDelete === undefined ? {} : { canDelete }) };
+}
 
 /** Typed Crew operations use the existing requester's key-holding Artifact port. */
 export async function executeCrewActionV1(
@@ -32,12 +40,13 @@ export async function executeCrewActionV1(
     if (refused) return refused;
     const page = ArtifactActionOutputSchemasV1['artifact.list'].parse(result);
     return { ok: true, result: {
-      items: page.items.flatMap(({ artifactId, access, header }) => {
+      items: page.items.flatMap(item => {
+        const { artifactId, header } = item;
         const parsed = CrewArtifactHeaderV1Schema.safeParse(header);
         if (!parsed.success) return [];
         const { title, description, icon, startable, marks, storeCopy } = parsed.data;
         return [{
-          crewId: artifactId, name: title, startable, marks, access,
+          crewId: artifactId, name: title, startable, marks, ...projectCrewOwnership(item),
           ...(description !== undefined ? { description } : {}),
           ...(icon !== undefined ? { icon } : {}),
           ...(storeCopy ? { storeCopy } : {}),
@@ -72,8 +81,7 @@ export async function executeCrewActionV1(
     const storeCopy = CrewArtifactHeaderV1Schema.safeParse(artifact.header).data?.storeCopy;
     const crew = readCrewArtifactV1(artifact);
     if (!crew) return { ok: false, errorCode: 'crew_content_unavailable', error: 'crew_content_unavailable' };
-    const { revision, access } = artifact;
-    return { ok: true, result: { crewId, crew, revision, access,
+    return { ok: true, result: { crewId, crew, revision: artifact.revision, ...projectCrewOwnership(artifact),
       ...(storeCopy ? { storeCopy } : {}),
     } };
   }

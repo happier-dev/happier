@@ -10,13 +10,18 @@ import { WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js
 import { z } from '../zodRuntimePolicy.js';
 import type { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from './registryActionsV1.js';
 import { projectRegistryAssetPackListingV1 } from './registryAssetPackV1.js';
-import { RegistryItemPointerV1Schema } from './registryContentRefV1.js';
+import { RegistryItemPointerV1Schema, type RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { hashRegistryCopyContentV1 } from './registryCopyLineageV1.js';
 import { isWave2CommunityPayloadV1 } from './registryItemsV1.js';
-import { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 } from './registrySourcesV1.js';
+import { WAVE2_COMMUNITY_ARTIFACT_KINDS_V1, type Wave2CommunityArtifactKindV1 } from './registrySourcesV1.js';
+
+/** A Crew opens as a draft before it is saved, so its listing isn't copied in one step. */
+export type StoreAdoptKindV1 = 'asset' | Exclude<Wave2CommunityArtifactKindV1, 'crew'>;
+const STORE_ADOPT_KINDS_V1: readonly StoreAdoptKindV1[] = ['asset',
+  ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1.filter((kind): kind is Exclude<Wave2CommunityArtifactKindV1, 'crew'> => kind !== 'crew')];
 
 export const StoreAdoptInputV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['asset', ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1]),
+  kind: z.enum(STORE_ADOPT_KINDS_V1),
   source: RegistryItemPointerV1Schema,
 }));
 export const StoreAdoptResultV1Schema = lazyZodSchema(() => z.strictObject({ artifactId: z.string().check(z.minLength(1)) }));
@@ -25,7 +30,7 @@ type RegistryReadItem = z.infer<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)['regi
 
 /** Project an exact public Registry item to the existing Account Artifact create contract. */
 export function materializeStoreItemCopyV1(
-  { kind, source }: z.infer<typeof StoreAdoptInputV1Schema>,
+  { kind, source }: Readonly<{ kind: 'asset' | Wave2CommunityArtifactKindV1; source: RegistryItemPointerV1 }>,
   item: RegistryReadItem,
   artifactId: string,
   scope: Readonly<{ serverId: string; accountId: string }>,

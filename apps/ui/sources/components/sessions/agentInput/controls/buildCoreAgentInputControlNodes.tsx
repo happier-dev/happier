@@ -42,6 +42,8 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     hasProfile: boolean;
     profileChipAnchorRef: React.RefObject<View | null>;
     profileIcon: IconName;
+    profileIconColor?: string;
+    profileAccessibilityLabel?: string;
     profileLabel: string | null;
     onProfilePress: () => void;
     hasEnvVars: boolean;
@@ -120,6 +122,8 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     const profileChip = pinnedIds.has('profile') && params.hasProfile ? createProfileActionChip({
         anchorRef: params.profileChipAnchorRef,
         profileIcon: params.profileIcon,
+        profileIconColor: params.profileIconColor,
+        accessibilityLabel: params.profileAccessibilityLabel,
         profileLabel: params.profileLabel,
         tint: params.tint,
         showLabel: params.showChipLabels,

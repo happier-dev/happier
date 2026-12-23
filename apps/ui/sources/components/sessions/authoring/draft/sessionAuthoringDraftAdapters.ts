@@ -417,6 +417,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         transcriptStorage: params.transcriptStorage ?? null,
         profileId: params.profileId === '' ? '' : normalizeOptionalString(params.profileId),
         ...(params.authoredAgentChoice ? { authoredAgentChoice: params.authoredAgentChoice } : {}),
+        ...(params.authoredAgentChoice?.kind === 'crew' && params.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
         approvalProfileId: params.approvalProfileId,
         ...(params.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.multiProviderPoolId }),
         environmentVariables: params.environmentVariables ?? null,
@@ -475,6 +476,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     transcriptStorage?: SessionAuthoringDraft['transcriptStorage'];
     profileId?: SessionAuthoringDraft['profileId'];
     authoredAgentChoice?: SessionAuthoringDraft['authoredAgentChoice'];
+    keepRunningAsBot?: true;
     approvalProfileId?: SessionAuthoringDraft['approvalProfileId'];
     multiProviderPoolId?: SessionAuthoringDraft['multiProviderPoolId'];
     environmentVariables?: SessionAuthoringDraft['environmentVariables'];
@@ -524,8 +526,10 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         displayText: params.displayText ?? params.prompt,
         agentTarget: params.agentTarget ?? null,
         transcriptStorage: params.transcriptStorage ?? null,
-        profileId: params.authoredAgentChoice?.kind === 'role' ? null : params.profileId ?? null,
+        profileId: params.authoredAgentChoice?.kind === 'role' || params.authoredAgentChoice?.kind === 'crew'
+            ? null : params.profileId ?? null,
         ...(params.authoredAgentChoice ? { authoredAgentChoice: params.authoredAgentChoice } : {}),
+        ...(params.authoredAgentChoice?.kind === 'crew' && params.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
         approvalProfileId: params.approvalProfileId,
         multiProviderPoolId: params.multiProviderPoolId,
         environmentVariables: params.environmentVariables ?? null,
@@ -625,6 +629,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         transcriptStorage: source.source.transcriptStorage ?? null,
         profileId: resolveNewSessionSourceProfileId(source) ?? null,
         authoredAgentChoice: source.source.authoredAgentChoice,
+        keepRunningAsBot: source.source.keepRunningAsBot,
         approvalProfileId: source.source.approvalProfileId,
         multiProviderPoolId: source.source.multiProviderPoolId,
         environmentVariables: null,
@@ -1231,6 +1236,10 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(fields.modelSelection ? { modelSelection: fields.modelSelection } : {}),
         ...(fields.profileId ? { profileId: fields.profileId } : {}),
         ...(params.draft.authoredAgentChoice?.kind === 'role' ? { roleId: params.draft.authoredAgentChoice.roleId } : {}),
+        ...(params.draft.authoredAgentChoice?.kind === 'crew' ? {
+            crewId: params.draft.authoredAgentChoice.crewId,
+            ...(params.draft.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
+        } : {}),
         ...(fields.approvalProfileId === undefined ? {} : { approvalProfileId: fields.approvalProfileId }),
         permissionMode: params.permissionMode,
         ...(fields.agentModeId ? { agentModeId: fields.agentModeId } : {}),
@@ -1579,6 +1588,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         ...(backendTarget ? { backendTarget } : {}),
         selectedProfileId: params.draft.profileId,
         ...(params.draft.authoredAgentChoice ? { authoredAgentChoice: params.draft.authoredAgentChoice } : {}),
+        ...(params.draft.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
         approvalProfileId: params.draft.approvalProfileId,
         ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
         transcriptStorage: params.draft.transcriptStorage ?? undefined,
@@ -1684,6 +1694,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.draft.checkoutCreationDraft ? { checkoutCreationDraft: params.draft.checkoutCreationDraft } : {}),
         selectedProfileId: params.draft.profileId ?? null,
         ...(params.draft.authoredAgentChoice ? { authoredAgentChoice: params.draft.authoredAgentChoice } : {}),
+        ...(params.draft.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
         approvalProfileId: params.draft.approvalProfileId,
         multiProviderPoolId: params.draft.multiProviderPoolId,
         selectedSecretId: params.selectedSecretId,

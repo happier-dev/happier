@@ -1787,10 +1787,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return `${t('status.unknown')} (${shortId})`;
         }, [props.profileId, props.profileSelectionLabel, currentProfile]);
 
-            const profileIcon = React.useMemo<IconName>(() => {
-                // Always show a stable "profile" icon so the chip reads as Profile selection (not "current provider").
-                return 'user-circle';
-            }, []);
+    const profileIcon: IconName = props.profilePopover?.selectionIcon ?? 'user-circle';
+    const profileIconColor = props.profilePopover?.selectionUnavailable ? theme.colors.state.warning.foreground : undefined;
 
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
     const agentInputEnterToSendNative = useSetting('agentInputEnterToSendNative');
@@ -4250,6 +4248,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hasProfile,
         profileChipAnchorRef,
         profileIcon,
+        profileIconColor,
+        profileAccessibilityLabel: props.profilePopover?.selectionAccessibilityLabel,
         profileLabel,
         onProfilePress: handleProfilePress,
         hasEnvVars,

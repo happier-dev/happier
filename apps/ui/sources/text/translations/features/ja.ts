@@ -17828,6 +17828,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const ja: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `未開始：${names}`,
+        crew: "クルー",
+        subagents: "サブエージェント",
+        editedHere: "ここで編集",
+        editedFrom: ({ name }) => `${name} で編集`,
+        editedInParent: "親セッションで編集",
+        fromNamed: ({ name }) => `${name} から`,
+        origins: {
+            project_personal: "プロジェクトの個人設定から",
+            project: "プロジェクトから",
+            member: "メンバー設定から",
+            group: "グループから",
+            team: "チームから",
+            home: "ホームから",
+            account: "アカウントから",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? '送信' : `${count}件を今すぐ送信`,
         sent: '送信済み',
@@ -17887,7 +17905,8 @@ const ja: typeof en = {
         checkIn: 'チェックイン待ち',
         exchangeStopped: 'やり取りを停止',
     },
-    title: '作業',
+    title: 'エージェント',
+    steps: 'ステップ',
     subtitle: {
         sessions: ({ count }) => `${count} 件のセッション`,
         runs: ({ count }) => `${count} 件の実行`,
@@ -17899,7 +17918,7 @@ const ja: typeof en = {
         stopped: '停止中',
     },
     view: {
-        a11y: '作業の表示',
+        a11y: 'エージェントの表示',
         list: 'リスト',
         map: 'マップ',
         expandMap: 'セッションの横にマップを開く',
@@ -18802,6 +18821,12 @@ const shareSheetTranslations = { ja: {
                 shared: '共有済み',
                 loadFailed: 'このプロファイルを使うワークフローを読み込めませんでした。',
                 notNow: '今はしない',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `このクルーが使うものも ${audience} と共有しますか？`,
+                hint: '共有しないと、それらを使う行は開始できません。',
+                shareAll: 'すべて共有',
+                loadFailed: 'このクルーが使うものを読み込めませんでした。',
             },
             errors: {
                 unavailable: 'ここではまだ共有を利用できません。',

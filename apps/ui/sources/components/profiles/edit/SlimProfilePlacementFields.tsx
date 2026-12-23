@@ -35,11 +35,16 @@ const NONE = '__none__';
 const AUTOMATIC = 'automatic';
 const ASK = 'ask';
 const FIXED = 'fixed';
+const MANAGED = 'managed';
+
+type FixedPlacement = Extract<PlacementPreference, { fixed: unknown }>;
+const fixedOf = (placement: PlacementPreference): FixedPlacement | null =>
+    placement && typeof placement === 'object' && 'fixed' in placement ? placement : null;
 
 export function readSlimProfilePlacementSelectionV1(placement: PlacementPreference): string {
-    if (placement === undefined) return NONE;
-    if (placement === 'automatic' || placement === 'ask') return placement;
-    return FIXED;
+    if (placement == null) return NONE;
+    if (typeof placement === 'string') return placement;
+    return 'fixed' in placement ? FIXED : MANAGED;
 }
 
 /**
@@ -57,8 +62,9 @@ export function nextSlimProfilePlacementV1(
     target: Readonly<{ serverId: string; machineId: string }> | null,
 ): PlacementPreference {
     if (selection === AUTOMATIC || selection === ASK) return selection;
+    if (selection === MANAGED) return { kind: 'managed' };
     if (selection !== FIXED) return undefined;
-    const heldFixed = held !== undefined && held !== 'automatic' && held !== 'ask' ? held : null;
+    const heldFixed = fixedOf(held);
     if (heldFixed !== null) return heldFixed;
     return target === null ? undefined : { fixed: target };
 }
@@ -67,11 +73,12 @@ export function withSlimProfilePlacementDirectoryV1(
     held: PlacementPreference,
     directory: string,
 ): PlacementPreference {
-    if (held === undefined || held === 'automatic' || held === 'ask') return held;
+    const pinned = fixedOf(held);
+    if (pinned === null) return held;
     const trimmed = directory.trim();
     return trimmed.length === 0
-        ? { fixed: held.fixed }
-        : { fixed: held.fixed, directory: trimmed };
+        ? { fixed: pinned.fixed }
+        : { fixed: pinned.fixed, directory: trimmed };
 }
 
 export function SlimProfilePlacementFields(props: Readonly<{
@@ -88,16 +95,13 @@ export function SlimProfilePlacementFields(props: Readonly<{
         ? { serverId: props.serverId, machineId: props.machineId }
         : null;
     const selection = readSlimProfilePlacementSelectionV1(props.placement);
-    const pinned = props.placement !== undefined
-        && props.placement !== 'automatic'
-        && props.placement !== 'ask'
-        ? props.placement
-        : null;
+    const pinned = fixedOf(props.placement);
 
     const placementItems = [
         { id: NONE, title: t('profiles.launchPlacement.none') },
         { id: AUTOMATIC, title: t('profiles.launchPlacement.automatic') },
         { id: ASK, title: t('profiles.launchPlacement.ask') },
+        { id: MANAGED, title: t('newSession.folder.noFolder') },
         // Offered when this editor can name a machine, and also when the
         // profile already names one — otherwise a held pin would have no row to
         // show as selected and would read as "no preference".

@@ -5,7 +5,6 @@ import type { AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/rea
 import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 
 import { EnvironmentVariablesList, type EnvironmentVariableAddition } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
-import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -20,6 +19,7 @@ import { SlimProfilePlacementFields } from './SlimProfilePlacementFields';
 import { SlimProfilePromptBehaviorFields } from './SlimProfilePromptBehaviorFields';
 import { SlimProfileRoutingFields } from './SlimProfileRoutingFields';
 import { useSlimProfileAgentEntries } from './useSlimProfileAgentEntries';
+import { usePresetStartsAsMenu } from './usePresetStartsAsMenu';
 import { ProfileSkillSeedsSection } from './ProfileSkillSeedsSection';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { ProfileEditActions } from './ProfileEditActions';
@@ -83,7 +83,6 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const [automations, setAutomations] = React.useState(props.profile.automations);
     const [toolCalls, setToolCalls] = React.useState(props.profile.toolCalls);
     const [startsAs, setStartsAs] = React.useState(props.profile.startsAs ?? null);
-    const [roleMenuOpen, setRoleMenuOpen] = React.useState(false);
     const [selectedSkillIds, setSelectedSkillIds] = React.useState<readonly string[]>(props.profile.capabilitySelection?.skills?.forceIncludeSkillIds ?? []);
     const skillsLibrary = useSkillsLibrary();
     const initialSnapshot = React.useRef(JSON.stringify({
@@ -106,9 +105,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         props.machineId,
         props.serverId,
     );
-    const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, serverId);
-    const startsAsRoleId = startsAs?.kind === 'role' ? startsAs.roleId : undefined;
-    const currentRole = roles.find(role => role.roleId === startsAsRoleId);
+    const startsAsMenu = usePresetStartsAsMenu({ serverId, startsAs, readOnly: false, onChange: setStartsAs });
     const reservedEnvironmentVariableNames = React.useMemo(
         () => getAllAgentProviderOwnedEnvironmentKeys(
             daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null,
@@ -265,25 +262,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 onPreferredAgentChange={setPreferredAgentTargetKey}
                 onPreferredModelChange={setPreferredModelSelection}
             >
-                <DropdownMenu
-                    open={roleMenuOpen}
-                    onOpenChange={setRoleMenuOpen}
-                    variant="selectable"
-                    rowKind="item"
-                    showCategoryTitles={false}
-                    selectedId={startsAsRoleId ?? ''}
-                    itemTrigger={{
-                        title: t('newSession.wizardSection.startAs'),
-                        subtitle: currentRole?.name ?? (startsAs ? t(roleStatus === 'loading' ? 'common.loading' : 'common.unavailable') : t('common.default')),
-                        showSelectedDetail: false,
-                        showSelectedSubtitle: false,
-                    }}
-                    items={[
-                        { id: '', title: t('common.default') },
-                        ...roles.filter(role => role.unavailable !== 'role').map(role => ({ id: role.roleId, title: role.name, subtitle: role.purpose })),
-                    ]}
-                    onSelect={roleId => setStartsAs(roleId ? { kind: 'role', roleId } : null)}
-                />
+                <DropdownMenu {...startsAsMenu} />
                 <SlimProfilePlacementFields
                     machineId={props.machineId}
                     serverId={serverId}

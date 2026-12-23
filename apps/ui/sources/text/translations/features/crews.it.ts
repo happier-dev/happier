@@ -60,6 +60,7 @@ export const itCrews = {
     roleOwn: ({ name }: { name: string }) => `Quella di ${name}`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · segue il ruolo`,
     sameAsLead: 'Come il responsabile',
+    usedBy: 'Usato da',
     usedByRowOnly: 'Solo per questa riga',
     customAgentAdd: 'Agente personalizzato…',
     customAgentHint: 'Imposta modello, account, permessi e strumenti',

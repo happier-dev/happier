@@ -17892,6 +17892,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const it: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Non ancora avviati: ${names}`,
+        crew: "Squadra di agenti",
+        subagents: "Sottoagenti",
+        editedHere: "Modificato qui",
+        editedFrom: ({ name }) => `Modificato in ${name}`,
+        editedInParent: "Modificato nella sessione superiore",
+        fromNamed: ({ name }) => `Da ${name}`,
+        origins: {
+            project_personal: "Dalle tue impostazioni del progetto",
+            project: "Dal progetto",
+            member: "Dalle tue impostazioni come membro",
+            group: "Dal tuo gruppo",
+            team: "Dal tuo team",
+            home: "Dalla tua Home",
+            account: "Dal tuo account",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Invia' : `Invia ${count} ora`,
         sent: 'Inviata',
@@ -17951,7 +17969,8 @@ const it: typeof en = {
         checkIn: 'Attende la tua conferma',
         exchangeStopped: 'Scambio interrotto',
     },
-    title: 'Lavoro',
+    title: 'Agenti',
+    steps: 'Passaggi',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 sessione' : `${count} sessioni`),
         runs: ({ count }) => (count === 1 ? '1 esecuzione' : `${count} esecuzioni`),
@@ -17963,7 +17982,7 @@ const it: typeof en = {
         stopped: 'Interrotta',
     },
     view: {
-        a11y: 'Vista del lavoro',
+        a11y: 'Vista degli agenti',
         list: 'Elenco',
         map: 'Mappa',
         expandMap: 'Apri la mappa accanto alla sessione',
@@ -18866,6 +18885,12 @@ const shareSheetTranslations = { it: {
                 shared: 'Condiviso',
                 loadFailed: 'Impossibile caricare i workflow che usano questo profilo.',
                 notNow: 'Non ora',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Condividere anche ciò che usa questa squadra con ${audience}?`,
+                hint: 'Senza questi elementi, le righe che li usano non possono partire.',
+                shareAll: 'Condividi tutto',
+                loadFailed: 'Impossibile caricare ciò che usa questa squadra.',
             },
             errors: {
                 unavailable: 'La condivisione non è ancora disponibile qui.',

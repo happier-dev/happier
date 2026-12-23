@@ -1,7 +1,7 @@
 import type { TranslationKeyNoParams } from '@/text';
 
 /** Settings sections that own a nested layout; their screens resolve under `/settings/<navigator>`. */
-export type SettingsNestedNavigator = 'account/api-tokens' | 'connected-services' | 'providers' | 'agents' | 'teams' | 'mcp' | 'prompts' | 'prompts/docs' | 'prompts/templates' | 'skills' | 'machines' | 'embeds' | 'profiles' | 'roles' | 'remote-hosts' | 'home/[serverId]' | 'server';
+export type SettingsNestedNavigator = 'account/api-tokens' | 'connected-services' | 'providers' | 'agents' | 'teams' | 'mcp' | 'prompts' | 'prompts/docs' | 'prompts/templates' | 'skills' | 'machines' | 'embeds' | 'profiles' | 'roles' | 'crews' | 'remote-hosts' | 'home/[serverId]' | 'server';
 
 type SettingsRouteChromeDefinition = Readonly<{
     navigator?: SettingsNestedNavigator;
@@ -169,6 +169,10 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'new', navigator: 'profiles', titleKey: 'profiles.addProfile' },
     { name: 'default-environment', navigator: 'profiles', titleKey: 'profiles.noProfile' },
     { name: '[profileId]', navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: 'crews', titleKey: 'crews.title' },
+    { name: 'index', navigator: 'crews', titleKey: 'crews.title' },
+    { name: 'new', navigator: 'crews', titleKey: 'crews.newCrew' },
+    { name: '[crewId]', navigator: 'crews', titleKey: 'crews.title' },
     { name: 'roles', titleKey: 'roles.rail.label' },
     { name: 'index', navigator: 'roles', titleKey: 'roles.rail.label' },
     { name: 'new', navigator: 'roles', titleKey: 'roles.settings.newRole' },

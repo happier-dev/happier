@@ -2,7 +2,7 @@ import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registr
 import { t } from '@/text';
 import { STORE_KIND_ORDER, type StoreKind } from './storeKinds';
 
-const WAVE2_KIND_WORDS: Readonly<Record<Wave2CommunityArtifactKindV1, string>> = {
+const WAVE2_KIND_WORDS: Readonly<Record<Exclude<Wave2CommunityArtifactKindV1, 'crew'>, string>> = {
     botTemplate: 'Bot template',
     prompt: 'Prompt',
     promptBundle: 'Prompt bundle',
@@ -25,6 +25,7 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
         case 'designTemplate': return { title: t('capabilities.store.kinds.designTemplate.title'), description: t('capabilities.store.kinds.designTemplate.description'), search: t('capabilities.store.kinds.designTemplate.search') };
         case 'workflow': return { title: t('capabilities.store.kinds.workflow.title'), description: t('capabilities.store.kinds.workflow.description'), search: t('capabilities.store.kinds.workflow.search') };
         case 'asset': return { title: t('capabilities.store.kinds.asset.title'), description: t('capabilities.store.kinds.asset.description'), search: t('capabilities.store.kinds.asset.search') };
+        case 'crew': return { title: t('crews.title'), description: t('crews.homeDescription'), search: t('crews.searchPlaceholder') };
         case 'starter': return { title: t('capabilities.store.kinds.starter.title'), description: t('capabilities.store.kinds.starter.description'), search: t('capabilities.store.kinds.starter.search') };
         case 'browserExtension': return { title: t('capabilities.store.kinds.browserExtension.title'), description: t('capabilities.store.kinds.browserExtension.description'), search: t('capabilities.store.kinds.browserExtension.search') };
         case 'software': return { title: t('capabilities.store.kinds.software.title'), description: t('capabilities.store.softwarePage.description'), search: t('capabilities.store.softwarePage.search') };
@@ -38,7 +39,8 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
 
 /** The kind of an individual listing, such as “MCP server”. */
 export function storeKindWord(kind: StoreKind | Wave2CommunityArtifactKindV1): string {
-    if (kind in WAVE2_KIND_WORDS) return WAVE2_KIND_WORDS[kind as Wave2CommunityArtifactKindV1];
+    if (kind === 'crew') return t('crews.crew');
+    if (kind in WAVE2_KIND_WORDS) return WAVE2_KIND_WORDS[kind as Exclude<Wave2CommunityArtifactKindV1, 'crew'>];
     if (kind === 'designTemplate' || kind === 'workflow') return t(`capabilities.store.community.mine.kinds.${kind}`);
     if (kind === 'theme') return t('settingsAppearance.theme');
     if (kind === 'pet') return t('settingsPets.store.kicker');

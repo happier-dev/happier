@@ -15,7 +15,7 @@ export function useStartAsRowOption() {
       testID: `start-as-row:${startAsChoiceKey(row)}`,
       label: row.title,
       subtitle: row.unavailable ? row.unavailable.reason : row.summary,
-      ...(row.unavailable
+      ...(row.unavailable && !row.unavailable.pending
         ? {
             subtitleLeading: (
               <Icon

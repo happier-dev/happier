@@ -1,0 +1,292 @@
+import React from 'react';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
+    ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowV1Schema,
+    type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { Item } from '@/components/ui/lists/Item';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactListHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+
+import { CrewDetailScreen } from './CrewDetailScreen';
+import { preparePortableCrewDraft } from './preparePortableCrewDraft';
+import { useOpenCrewDraft } from './useOpenCrewDraft';
+
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
+afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
+
+const CREW: CrewArtifactV1 = {
+    name: 'Delivery',
+    lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: '' },
+    members: [
+        { rowId: 'build', as: 'session', roleId: 'builder', job: 'Build it' },
+        { rowId: 'parent', as: 'session', roleId: 'planner', job: 'Plan it' },
+        { rowId: 'child', as: 'subagent', parentRowId: 'parent', roleId: 'scout', job: 'Look around' },
+    ],
+};
+
+/** One Home whose crews and presets are stored by its own HTTP routes; only what the app writes ever appears there. */
+async function openCrew({ background = false, saved = [] }: { background?: boolean; saved?: readonly ProfileRowV1[] } = {}) {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+    const store = (id: string, crew: CrewArtifactV1) => artifacts.replaceStoredRow({
+        id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    store('delivery', CREW);
+    store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
+    const presets: ProfileRowV1[] = [...saved];
+    const state = { refusePresets: false };
+    const served = await serveActionHomes({
+        homes: [
+            { key: 'home', serverUrl: 'https://crew-setup.test', accountId: 'owner', currentAccount: true },
+            ...(background ? [{ key: 'focused', serverUrl: 'https://crew-focused.test', accountId: 'other-owner', currentAccount: true }] : []),
+        ],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+            const addressed = request.home === 'home';
+            const localPresets = addressed ? presets : [];
+            const transferControl = { status: 'absent' } as const;
+            if (request.path.endsWith('/profiles/reference-guard')) return Response.json({ status: 'ready', revision: 'absent' });
+            if (request.path.endsWith('/profiles/transfer')) return Response.json(transferControl);
+            if (request.path === '/v1/account/entity-rows/profiles') return Response.json({ status: 'listed', rows: localPresets,
+                nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 'absent', transferControl });
+            if (request.path === PROFILE_RECORD_READ_ROUTE_V1 && request.method === 'POST') {
+                const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(request.body);
+                const stored = localPresets.find(row => row.id === id);
+                const row = ProfileRowReadResponseV1Schema.parse(stored
+                    ? { status: 'present', content: stored.content, revision: stored.revision } : { status: 'absent' });
+                return Response.json(includeTransferControl ? ProfileRowReadWithTransferV1Schema.parse({ row, transferControl }) : row);
+            }
+            if (request.path === PROFILE_RECORDS_ROUTE_V1 && request.method === 'POST') {
+                const mutation = ProfileRowMutationV1Schema.parse(request.body);
+                if (!addressed || state.refusePresets) return Response.json({ status: 'conflict', revision: 4 });
+                presets.push({ id: mutation.id, revision: 1, content: mutation.content });
+                return Response.json({ status: 'updated', revision: 1, cursor: 1, referenceGuardRevision: 1 });
+            }
+            if (!addressed) {
+                if (request.method === 'GET' && request.path === '/v1/artifacts') return createArtifactListHttpResponse(request.url, []);
+                return undefined;
+            }
+            return artifacts.handle(`${request.path}${request.url.search}`, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const mount = () => renderScreen(<CrewDetailScreen serverId={served.homes.home!.id} crewId="delivery" />);
+    let screen = await mount();
+    const find = (id: string) => screen.findByTestId(id);
+    const press = async (id: string) => {
+        await vi.waitFor(() => expect(find(id)).toBeTruthy(), { timeout: 10_000 });
+        await screen.pressByTestIdAsync(id);
+    };
+    const stored = () => CrewArtifactV1Schema.parse(JSON.parse(artifacts.readPlainBody('delivery')!));
+    const row = (rowId: string) => [stored().lead, ...stored().members].find(candidate => candidate?.rowId === rowId);
+    const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
+    return {
+        presets, state, serverId: served.homes.home!.id, find, press, row, setupLabel, stored,
+        presetWrites: () => served.requests
+            .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
+            .map(({ home, accountId }) => ({ home, accountId })),
+        crewWrites: () => served.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts/delivery').length,
+        type: (id: string, text: string) => act(async () => screen.changeTextByTestId(id, text)),
+        openRow: async (rowId: string) => {
+            await press(`crew.row.${rowId}`);
+            await vi.waitFor(() => expect(setupLabel(rowId)).toBeTruthy());
+        },
+        async reopen() { await screen.unmount(); screen = await mount(); },
+    };
+}
+
+it('saves a Custom agent as a preset, uses it in the row, and offers it again from the stored catalog', async () => {
+    const f = await openCrew();
+    await f.openRow('build');
+    expect(f.setupLabel('build')).toMatch(/^Setup: Builder’s own/);
+
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.placement');
+    await f.press('crew.row.build.setup.custom.placement.menu:managed');
+    await f.press('crew.row.build.setup.custom.keep');
+    expect(f.find('crew.row.build.setup.custom.use')?.props.disabled).toBe(true);
+    await f.type('crew.row.build.setup.custom.name', 'Careful builder');
+
+    f.state.refusePresets = true;
+    await f.press('crew.row.build.setup.custom.use');
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.failure')).toBeTruthy());
+    expect(f.row('build')).not.toHaveProperty('setup');
+
+    f.state.refusePresets = false;
+    await f.press('crew.row.build.setup.custom.use');
+    await vi.waitFor(() => expect(f.row('build')?.setup).toEqual({ kind: 'preset', presetId: f.presets[0]?.id, presetName: 'Careful builder' }));
+    expect(f.presets).toHaveLength(1);
+    expect(f.presets[0]?.content).toMatchObject({ v: { definition: { profile: { name: 'Careful builder', placement: { kind: 'managed' } } } } });
+    expect(f.crewWrites()).toBe(1);
+
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup:own');
+    await vi.waitFor(() => expect(f.row('build')).not.toHaveProperty('setup'));
+
+    await f.reopen();
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press(`crew.row.build.setup:preset:${f.presets[0]!.id}`);
+    await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'preset', presetName: 'Careful builder' }));
+    await f.reopen();
+    await f.openRow('build');
+    expect(f.setupLabel('build')).toBe('Setup: Careful builder');
+});
+
+it('saves the Custom agent on the Crew Home while another Account is focused', async () => {
+    const f = await openCrew({ background: true });
+    await vi.waitFor(() => expect(storage.getState().settingsScope?.accountId).toBe('other-owner'));
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.keep');
+    await f.type('crew.row.build.setup.custom.name', 'Crew Home only');
+    await f.press('crew.row.build.setup.custom.use');
+
+    await vi.waitFor(() => expect(f.presetWrites()).toEqual([{ home: 'home', accountId: 'owner' }]));
+    expect(f.presets).toHaveLength(1);
+    await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({
+        kind: 'preset', presetId: f.presets[0]?.id, presetName: 'Crew Home only',
+    }));
+    expect(f.crewWrites()).toBe(1);
+    await f.reopen();
+    await f.openRow('build');
+    expect(f.setupLabel('build')).toBe('Setup: Crew Home only');
+});
+
+it('keeps a Custom agent in the row only, and Cancel writes nothing', async () => {
+    const f = await openCrew();
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.placement');
+    await f.press('crew.row.build.setup.custom.placement.menu:automatic');
+    await f.press('crew.row.build.setup.custom.cancel');
+    expect(f.crewWrites()).toBe(0);
+
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.placement');
+    await f.press('crew.row.build.setup.custom.placement.menu:automatic');
+    // A menu applies its choice one frame after it closes; the chip says when it has.
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('profiles.launchPlacement.automatic')));
+    await f.press('crew.row.build.setup.custom.use');
+    await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: 'automatic' } }), { timeout: 10_000 });
+    expect(f.crewWrites()).toBe(1);
+    expect(f.presets).toEqual([]);
+    await f.reopen();
+    await f.openRow('build');
+    expect(f.setupLabel('build')).toMatch(/^Setup: Custom agent/);
+});
+
+it('names the presets that start this crew, and opens one', async () => {
+    const saved = [['release-prep', 'delivery'], ['site-prep', 'website']].map(([id, crewId]) => ProfileRowV1Schema.parse({ id, revision: 1, content: { t: 'plain', v: {
+        v: 1, id, definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({ v: 3, id, name: id, createdAt: 0, updatedAt: 0,
+            startsAs: { kind: 'crew', crewId } }) }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+    } } }));
+    const f = await openCrew({ saved });
+    await f.press('crew.usedBy.release-prep');
+    expect(navigation.push).toHaveBeenCalledWith('/settings/profiles/release-prep');
+    expect(f.find('crew.usedBy.site-prep')).toBeFalsy();
+});
+
+it('offers a crew only where the row can lead it', async () => {
+    const f = await openCrew();
+    const website = (rowId: string) => `crew.row.${rowId}.setup:crew:website`;
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press(website('build'));
+    await vi.waitFor(() => expect(f.row('build')?.setup).toEqual({ kind: 'crew', crewId: 'website', crewName: 'Website' }));
+
+    for (const rowId of ['lead', 'parent', 'child']) {
+        await f.openRow(rowId);
+        await f.press(`crew.row.${rowId}.setup.trigger`);
+        await vi.waitFor(() => expect(f.find(`crew.row.${rowId}.setup:own`)).toBeTruthy());
+        expect(f.find(website(rowId)), rowId).toBeFalsy();
+        await f.press(`crew.row.${rowId}.setup.trigger`);
+    }
+});
+
+it('keeps the crew readable, says it is offline, and takes edits again when the Home is back', async () => {
+    const f = await openCrew();
+    await f.openRow('build');
+    await f.type('crew.name', 'Delivery team');
+    // The realtime store's own connectivity write, as the endpoint supervisor reports it.
+    const connect = (status: 'offline' | 'online') => act(async () => storage.getState().setEndpointConnectivity({
+        status, reason: null, attempt: 1, nextRetryAt: null, lastConnectedAt: 1_000, lastDisconnectedAt: 2_000, lastErrorMessage: null,
+    }));
+    onTestFinished(() => storage.getState().resetEndpointConnectivity());
+
+    await connect('offline');
+    await vi.waitFor(() => expect(f.find('crew.offline')).toBeTruthy());
+    expect(f.find('crew.row.build')).toBeTruthy();
+    expect(f.find('crew.name')).toBeFalsy();
+    expect(f.find('crew.row.build.setup.trigger')).toBeFalsy();
+    expect(f.find('crew.start')?.props.disabled).toBe(true);
+    expect(f.crewWrites()).toBe(0);
+
+    await connect('online');
+    await vi.waitFor(() => expect(f.find('crew.name')?.props.value).toBe('Delivery team'));
+    expect(f.find('crew.offline')).toBeFalsy();
+    expect(f.setupLabel('build')).toBeTruthy();
+});
+
+it('lets a row take the preset a copied crew brings, and names its engine before and after the copy is saved', async () => {
+    const f = await openCrew();
+    const recipient = readCurrentServerCredentialAccountScopeLifetime(f.serverId)!;
+    const targetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
+    const draft = preparePortableCrewDraft({ v: 1, roles: [], presets: [LaunchProfileV2Schema.parse({
+        v: 3, id: 'preset-1', name: 'Careful release', placement: 'automatic', createdAt: 0, updatedAt: 0,
+        preferredAgentTargetKey: targetKey,
+        preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'copied-engine' } },
+    })], crew: { name: 'Release',
+        lead: { rowId: 'row-1', as: 'session', label: 'Lead', job: 'Ship it',
+            setup: { kind: 'preset', presetId: 'preset-1', presetName: 'Careful release' } },
+        members: [{ rowId: 'row-2', as: 'session', label: 'Notes', job: 'Write them' }] } }, recipient.scope);
+    const presetId = draft.presets[0]!.id;
+    const open = await renderHook(() => useOpenCrewDraft());
+    expect(open.getCurrent()(draft, recipient.scope)).toBe(true);
+    const { crewDraftId } = navigation.push.mock.calls[0]![0].params;
+    let screen = await renderScreen(<CrewDetailScreen serverId={f.serverId} crewId={null} crewDraftId={crewDraftId} />);
+    const row = `crew.row.${draft.crew.members[0]!.rowId}`;
+    const press = async (id: string) => {
+        await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
+        await screen.pressByTestIdAsync(id);
+    };
+    const meta = () => String(screen.findAllByType(Item).find(item => item.props.testID === row)?.props.titleMeta ?? '');
+    const field = () => String(screen.findByTestId(`${row}.setup.trigger`)?.props.accessibilityLabel ?? '');
+
+    await press(row);
+    expect(meta()).toBe('');
+    await press(`${row}.setup.trigger`);
+    await press(`${row}.setup:preset:${presetId}`);
+    await vi.waitFor(() => expect(field()).toMatch(/^Setup: Careful release.*copied-engine/));
+    expect(meta()).toMatch(/copied-engine.*Careful release/);
+    expect(f.presets).toEqual([]);
+
+    await press('crew.create');
+    await vi.waitFor(() => expect(f.presets.map(preset => preset.id)).toEqual([presetId]));
+    await screen.unmount();
+
+    // Only the Home's own copy is left to read.
+    screen = await renderScreen(<CrewDetailScreen serverId={f.serverId} crewId={draft.crewId} />);
+    await vi.waitFor(() => expect(meta()).toMatch(/copied-engine.*Careful release/));
+    await press(row);
+    await vi.waitFor(() => expect(field()).toMatch(/^Setup: Careful release.*copied-engine/));
+});

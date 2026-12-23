@@ -1,9 +1,14 @@
-import { WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { StoreAdoptResultV1Schema, type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_ACTION_IDS_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { CrewStoreCopyV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, StoreAdoptResultV1Schema, materializeStoreItemCopyV1,
+  type RegistryItemPointerV1, type StoreAdoptKindV1 } from '@happier-dev/protocol/registries';
 
+import { preparePortableCrewDraft } from '@/components/settings/crews/preparePortableCrewDraft';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
+import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
@@ -41,7 +46,7 @@ export async function adoptStoreDesign(
 }
 
 export function adoptStoreWave2Artifact(
-  kind: Wave2CommunityArtifactKindV1,
+  kind: Exclude<StoreAdoptKindV1, 'asset'>,
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
 ): Promise<string> {
@@ -53,7 +58,7 @@ export function adoptStoreAssetPack(source: RegistryItemPointerV1, recipient: Se
 }
 
 async function adoptStoreItem(
-  kind: 'asset' | Wave2CommunityArtifactKindV1,
+  kind: StoreAdoptKindV1,
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
 ): Promise<string> {
@@ -61,6 +66,33 @@ async function adoptStoreItem(
     { surface: 'ui', authority: 'present_user' });
   requireActionSuccess(result, STORE_ADOPT_ACTION_ID_V1);
   return StoreAdoptResultV1Schema.parse(result.result).artifactId;
+}
+
+/** A Crew opens as a draft: this reads the pinned listing and prepares the person's copy without saving it. */
+export async function prepareStoreCrewDraft(
+  source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, indexScope: ServerAccountScope | null = null,
+) {
+  const id = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const result = await scopedHomeActionExecutor(recipient.scope)(id, { kind: 'crew', ...source },
+    { surface: 'ui', authority: 'present_user' });
+  requireActionSuccess(result, id);
+  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[id].parse(result.result);
+  const artifactId = randomUUID();
+  const prepared = materializeStoreItemCopyV1({ kind: 'crew', source }, item, artifactId, recipient.scope);
+  if (!prepared) throw new HappyError('The pinned Store item is unavailable.', false, { code: 'listing_unavailable' });
+  const copy = readPortableCrewV1(typeof prepared.body === 'string' ? JSON.parse(prepared.body) : null);
+  if (!copy) throw new Error('invalid_payload');
+  const draft = preparePortableCrewDraft(copy, recipient.scope, { artifactId, storeCopy: {
+    ...CrewStoreCopyV1Schema.parse(prepared.header.storeCopy), title: item.summary.title,
+    ...(item.summary.publisher ? { publisherName: item.summary.publisher.name } : {}),
+  } });
+  if (!indexScope) return draft;
+  const save: typeof draft.save = async crew => {
+    const result = await draft.save(crew);
+    if (result.ok) recordStoreUse(indexScope, source);
+    return result;
+  };
+  return { ...draft, save };
 }
 
 export function recordStoreUse(indexScope: ServerAccountScope | null, source: RegistryItemPointerV1): void {

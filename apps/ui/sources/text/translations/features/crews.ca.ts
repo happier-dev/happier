@@ -60,6 +60,7 @@ export const caCrews = {
     roleOwn: ({ name }: { name: string }) => `La pròpia de ${name}`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · segueix el rol`,
     sameAsLead: 'Igual que el responsable',
+    usedBy: 'Utilitzat per',
     usedByRowOnly: 'Només per a aquesta fila',
     customAgentAdd: 'Agent personalitzat…',
     customAgentHint: 'Defineix-ne el model, el compte, els permisos i les eines',

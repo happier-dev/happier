@@ -2,7 +2,8 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults, type ManagedDefaultDecision } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -20,6 +21,7 @@ type AuthoringInput = ReturnType<typeof SessionSpawnNewMachineActionInputV2Schem
 type PreparationPorts = Readonly<{
     createLoader(context: ActionExecutorContext): ManagedSessionDefaultsContextLoaderV1;
     readSettings(): Promise<Settings>;
+    readDefaultSubagentsCrewId?: () => Settings['defaultSubagentsCrewId'];
     readMultiProviderPoolSettings?: () => Pick<Settings, 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
     resolveDefaultAgentTarget?: (executionTarget: SessionSpawnNewInputV2['executionTarget'] | null, context: ActionExecutorContext) => Promise<AgentExecutionTargetV1 | null>;
     bindPreset?: (placement: Extract<NonNullable<SessionSpawnNewInputV2['sessionPlacement']>, { kind: 'preset' }>, context: ActionExecutorContext) => Promise<Readonly<{
@@ -38,19 +40,31 @@ function unavailable(reason: string): never {
 
 /** Settle authoring omissions before the existing native Machine/Agent admission. */
 export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
-    return async (rawInput, context, documents) => {
-        const input = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
+    return async (rawInput, context, requestedDocuments, openProjectStart) => {
+        const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
         const captured = context.sessionCreationDefaults;
-        const retained = readSessionSpawnConfigurationSource(input) === 'retained';
+        const retained = readSessionSpawnConfigurationSource(request) === 'retained';
         const settings = captured || retained ? null : await ports.readSettings();
         const loaded = captured ?? (retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
-            : await loadManagedSessionDefaultsContextV1({ ...input.projectContext, primaryTeamId: input.primaryTeamId,
-                sharedTeamIds: [...new Set(input.initialAccess?.grants.flatMap(({ subject }) =>
+            : await loadManagedSessionDefaultsContextV1({ ...request.projectContext, primaryTeamId: request.primaryTeamId,
+                sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
                     subject.kind === 'account' ? [] : [subject.teamId]))],
                 memberDefaults: settings ? projectAccountManagedSessionDefaults(settings) : undefined,
                 policyDefaults: getOrganizationPolicySessionDefaults(readOrganizationPolicy()),
             }, ports.createLoader(context)));
+        const projectStart = retained || (captured && context.externalActionExecutionAuthorization)
+            ? undefined : await openProjectStart?.(loaded.context);
+        const input = projectStart?.input ?? request;
+        const documents = projectStart?.documents ?? requestedDocuments;
         let defaultsContext = loaded.context;
+        const needsDefaultSubagents = !retained && !context.admittedSessionRolesV1?.crew;
+        const readDefaultSubagents = (decision: ManagedDefaultDecision<string>) =>
+            projectDefaultSubagentsListV1(decision,
+                () => settings ? settings.defaultSubagentsCrewId : ports.readDefaultSubagentsCrewId?.(), {
+                project: 'source' in loaded ? loaded.source?.name ?? input.projectContext?.projectRef?.projectKey
+                    : input.projectContext?.projectRef?.projectKey,
+                team: 'teamName' in loaded ? loaded.teamName : undefined,
+            });
         // A submitted Agent is the one its model and connected services were chosen for, so every
         // later defaults decision (here and on the receiving Machine) keys by it.
         const authoredChoices = {
@@ -104,7 +118,12 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         };
         // The receiving Machine admits the actual Agent, model and account from this definition.
         if (multiProviderPool) {
-            return { input: prepared, defaults };
+            const defaultSubagentsList = needsDefaultSubagents
+                ? readDefaultSubagents(resolveManagedSessionDefaults({ ...defaultsContext, agentTargetKey: '' }).subagentsCrewId)
+                : undefined;
+            const capabilitySelection = (documents?.crewId || input.crewRowId) && documents?.row?.capabilitySelection !== undefined
+                ? selected.readCapabilitySelectionWithoutParent() ?? undefined : prepared.capabilitySelection;
+            return { input: { ...prepared, capabilitySelection }, defaults, defaultSubagentsList };
         }
 
         const agentTarget = selected.agentTarget
@@ -131,6 +150,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(connectedServices ? { connectedServices } : {}),
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
-        return { input: projectSessionSpawnNewActionInputV2(exact), defaults };
+        const defaultSubagentsList = needsDefaultSubagents ? readDefaultSubagents(selection.managed.subagentsCrewId) : undefined;
+        return { input: projectSessionSpawnNewActionInputV2(exact), defaults, defaultSubagentsList };
     };
 }

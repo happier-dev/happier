@@ -210,20 +210,21 @@ describe('NewSessionWizard real AgentInput composition', () => {
         expect(setAgentType).not.toHaveBeenCalled();
     });
 
-    it('renders the real profile list inside its popover and omits redundant environment chips', async () => {
-        const { ProfilesList } = await import('@/components/profiles/ProfilesList');
-        const boundaryRef = { current: null };
-        const { input } = await renderWizard(buildProps(), boundaryRef);
-        expect(input.profilePopover?.renderContent).toBeTypeOf('function');
+    it('opens Start as from the preset chip, chooses a preset there and omits redundant environment chips', async () => {
+        const props = buildProps();
+        props.profiles.onPressProfile = vi.fn();
+        const { input } = await renderWizard(props);
         expect(input.onProfileClick).toBeUndefined();
         expect(input.envVarsCount).toBeUndefined();
         expect(input.envVarsPopover).toBeUndefined();
         expect(input.onEnvVarsClick).toBeUndefined();
         const renderContent = input.profilePopover?.renderContent;
-        if (typeof renderContent !== 'function') throw new Error('Expected the real Profile content renderer');
-        const content = renderContent({ maxHeight: 420, requestClose: () => {} });
-        const popover = await renderScreen(<runtime.Wrapper>{content}</runtime.Wrapper>);
-        expect(popover.findByType(ProfilesList).props.popoverBoundaryRef).toBe(boundaryRef);
+        if (typeof renderContent !== 'function') throw new Error('Expected the Start as content renderer');
+        const requestClose = vi.fn();
+        const popover = await renderScreen(<runtime.Wrapper>{renderContent({ maxHeight: 420, requestClose })}</runtime.Wrapper>);
+        await popover.pressByTestIdAsync(`start-as-row:preset:${profile.id}`);
+        expect(props.profiles.onPressProfile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: profile.id }));
+        expect(requestClose).toHaveBeenCalledOnce();
     });
 
     it('uses machine, path and resume popovers without legacy chip actions', async () => {
@@ -262,22 +263,14 @@ describe('NewSessionWizard real AgentInput composition', () => {
         expect(refresh).toHaveBeenCalledOnce();
     });
 
-    it.each(['inline', 'popover'] as const)('renders the canonical environment preview from the %s profile browser', async (presentation) => {
+    it('renders the canonical environment preview from the inline profile list', async () => {
         const { ProfilesList } = await import('@/components/profiles/ProfilesList');
         const { EnvironmentVariablesPreviewPanel } = await import('./EnvironmentVariablesPreviewPanel');
         const props = buildProps();
-        const { screen, input } = await renderWizard(props);
-        let browser = screen;
-        if (presentation === 'popover') {
-            const renderContent = input.profilePopover?.renderContent;
-            if (typeof renderContent !== 'function') throw new Error('Expected the real Profile content renderer');
-            browser = await renderScreen(<runtime.Wrapper>
-                {renderContent({ maxHeight: 420, requestClose: () => {} })}
-            </runtime.Wrapper>);
-        }
-        const list: React.ComponentProps<typeof ProfilesList> = browser.findByType<typeof ProfilesList>(ProfilesList).props;
+        const { screen } = await renderWizard(props);
+        const list: React.ComponentProps<typeof ProfilesList> = screen.findByType<typeof ProfilesList>(ProfilesList).props;
         await act(async () => { list.onViewEnvironmentVariables?.(profile); });
         expect(props.profiles.openProfileEnvVarsPreview).not.toHaveBeenCalled();
-        expect(browser.findByType(EnvironmentVariablesPreviewPanel).props.profileName).toBe('Work');
+        expect(screen.findByType(EnvironmentVariablesPreviewPanel).props.profileName).toBe('Work');
     });
 });

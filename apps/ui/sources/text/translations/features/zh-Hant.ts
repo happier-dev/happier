@@ -17788,6 +17788,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const zhHant: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `尚未啟動：${names}`,
+        crew: "智慧體小隊",
+        subagents: "子智慧體",
+        editedHere: "在此處編輯",
+        editedFrom: ({ name }) => `在 ${name} 中編輯`,
+        editedInParent: "在上層工作階段中編輯",
+        fromNamed: ({ name }) => `來自 ${name}`,
+        origins: {
+            project_personal: "來自你的專案設定",
+            project: "來自專案",
+            member: "來自你的成員設定",
+            group: "來自你的群組",
+            team: "來自你的團隊",
+            home: "來自你的 Home",
+            account: "來自你的帳戶",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? '傳送' : `立即傳送 ${count} 個`,
         sent: '已傳送',
@@ -17847,7 +17865,8 @@ const zhHant: typeof en = {
         checkIn: '等待你確認',
         exchangeStopped: '交流已停止',
     },
-    title: '工作',
+    title: '代理',
+    steps: '步驟',
     subtitle: {
         sessions: ({ count }) => `${count} 個工作階段`,
         runs: ({ count }) => `${count} 次執行`,
@@ -17859,7 +17878,7 @@ const zhHant: typeof en = {
         stopped: '已停止',
     },
     view: {
-        a11y: '工作檢視',
+        a11y: '代理檢視',
         list: '清單',
         map: '地圖',
         expandMap: '在工作階段旁開啟地圖',
@@ -18762,6 +18781,12 @@ const shareSheetTranslations = { 'zh-Hant': {
                 shared: '已分享',
                 loadFailed: '無法載入使用此設定檔的工作流程。',
                 notNow: '暫時不要',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `也要與 ${audience} 分享此小隊使用的內容嗎？`,
+                hint: '沒有這些內容，使用它們的列無法啟動。',
+                shareAll: '全部分享',
+                loadFailed: '無法載入此小隊使用的內容。',
             },
             errors: {
                 unavailable: '此處尚不支援共享。',

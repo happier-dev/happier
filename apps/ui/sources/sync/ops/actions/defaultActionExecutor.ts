@@ -126,6 +126,7 @@ import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExec
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
+import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveApprovalResultPublicationMachineIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -319,6 +320,7 @@ import { invokeSessionTerminalAction } from '@/components/sessions/terminal/sess
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { scmReviewComparisonOfSource, scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
+import { readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { applyWorkspaceFileViewerPreferenceMutationV1 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
 import { ScopeActionInputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
@@ -579,6 +581,7 @@ import {
   createDefaultRuntimeActionExecutor,
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createUiActionExecutionOriginContextPreparer } from './prepareActionExecutionOriginContext';
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
@@ -1448,12 +1451,16 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     const reviewStart = args.actionId === REVIEW_START_ACTION_ID_V1;
     const sessionRollback = args.actionId === SESSION_ROLLBACK_ACTION_ID_V1;
-    // A control of one existing Session: that Session, not the mounted one, names the Machine.
-    const sessionControl = !reviewStart && !sessionRollback && originalSpec.success && getActionSpec(originalSpec.data).executionPlacement === 'session'
-      && hasDeclaredActionDaemonIngress(getActionSpec(originalSpec.data), 'ui');
+    // The addressed Session names the Machine for an Action placed on that Session.
+    const actionSpec = originalSpec.success ? getActionSpec(originalSpec.data) : undefined;
+    const crewRun = readCrewRunRowSelectorV1(args.actionId, pluginInput) !== undefined;
+    const sessionControl = crewRun || !reviewStart && !sessionRollback && actionSpec !== undefined
+      && hasDeclaredActionDaemonIngress(actionSpec, 'ui')
+      && resolveActionExecutionPlacementForInput(actionSpec, pluginInput, args.context.actionCaller, args.context.surface ?? 'ui') === 'session';
     const mountedMachineId = sessionControl ? undefined : args.context.executionRunTargetMachineId
       ?? (!relationshipWrite && !presetArchive && args.context.surface !== 'plugin' ? args.context.defaultSessionMachineId : undefined);
-    const sessionId = sessionControl ? resolveSessionIdFromInput(pluginInput, args.context) ?? undefined
+    const sessionId = crewRun ? demand?.target.kind === 'session' ? demand.target.sessionId : undefined
+      : sessionControl ? resolveSessionIdFromInput(pluginInput, args.context) ?? undefined
       : (reviewStart || sessionRollback) && demand?.target.kind === 'session' ? demand.target.sessionId : undefined;
     const requiresSessionTarget = sessionControl || sessionRollback;
     if (requiresSessionTarget && !sessionId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -1465,8 +1472,13 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' };
     }
     if (sessionId && accountContext) {
-      requestedMachineId = (await readAccountSessionControlTarget(accountContext, sessionId, args.context.signal)).target?.machineId;
-      if (!requestedMachineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      try {
+        requestedMachineId = (await readAccountSessionControlTarget(accountContext, sessionId, args.context.signal)).target?.machineId;
+      } catch (error) {
+        if (!(error instanceof SessionSnapshotReadError)) throw error;
+        return { ok: false, errorCode: error.errorCode, error: error.errorCode, effectAttempted: false };
+      }
+      if (!requestedMachineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
     }
     const explicitMachineId = externalTarget?.kind === 'machine' ? externalTarget.machineId : undefined;
     if (requestedMachineId && (mountedMachineId && requestedMachineId !== mountedMachineId
@@ -3000,6 +3012,29 @@ function deferActionPort<T>(create: () => T): () => T {
         const session = (storage.getState() as any)?.sessions?.[sessionId] ?? null;
         return isSessionModeActionAvailable(session);
       },
+    readCrewRecipientChoices: accountContext ? async (crewId, context) => {
+      assertExpectedActionAccount(accountContext, context);
+      accountContext.assertCurrent();
+      const { crewRecipientChoicesV1 } = readAccountSettingsSnapshot();
+      return readCrewRecipientChoicesForIdV1(crewRecipientChoicesV1, crewId);
+    } : undefined,
+    readPersonSessionCrewStart: accountContext ? async (sessionId, context) => {
+      assertExpectedActionAccount(accountContext, context);
+      const opened = await readAccountSessionControlTarget(accountContext, sessionId, context.signal).catch(error => {
+        if (!(error instanceof SessionSnapshotReadError)) throw error;
+        if (error.httpStatus === 403 || error.httpStatus === 404) return undefined;
+        return { ok: false as const, errorCode: error.errorCode, error: error.errorCode, effectAttempted: false };
+      });
+      if (!opened || 'ok' in opened) return opened;
+      const { session, target } = opened;
+      if (!isSessionAccessOwner(session.access, session.accessLevel)) return undefined;
+      const roles = readSessionRolesV1(readSessionOwnerMetadataView(session));
+      if (!roles?.crew) return undefined;
+      const agentTarget = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })) ?? undefined;
+      return { roles, parent: { agentTarget, ...(target ? {
+        executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
+      } : {}) } };
+    } : undefined,
     readApprovalProfile: accountContext ? (id, context) => readBoundApprovalProfile(accountContext, id, context.signal) : undefined,
     readActionApprovalProfileId: async context => {
       const caller = context.actionCaller;
@@ -4119,6 +4154,7 @@ function deferActionPort<T>(create: () => T): () => T {
       createLoader: context => createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context),
       readSettings: async () => readAccountSettingsSnapshot(),
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
+      readDefaultSubagentsCrewId: () => readAccountSettingsSnapshot().defaultSubagentsCrewId,
       resolveDefaultAgentTarget: async executionTarget => {
         const inventory = await readAgentCatalogInventory({ machineId: executionTarget?.machineId, sessionCreateOnly: true }, 'account-preference');
         const selected = inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
@@ -6305,8 +6341,14 @@ function deferActionPort<T>(create: () => T): () => T {
         try {
           const authoring = SessionSpawnNewMachineActionInputV2Schema.parse(actionInput);
           const prepare = deps.prepareSessionSpawnNewInput;
-          const opened = prepare && isPresentUserHostInvocation(context) && (authoring.profileId || authoring.roleId)
-            ? await openPersonSessionStartV1(authoring, deps, context) : undefined;
+          let opened: Awaited<ReturnType<typeof openPersonSessionStartV1>> | undefined;
+          if (prepare && isPresentUserHostInvocation(context) && (authoring.profileId || authoring.roleId
+            || authoring.crewId || authoring.crewRowId || authoring.keepRunningAsBot)) {
+            opened = await openPersonSessionStartV1(authoring, {
+              profileActionExecute: deps.profileActionExecute, roleActionExecute: deps.roleActionExecute, artifactAction: deps.artifactAction,
+              readPersonSessionCrewStart: deps.readPersonSessionCrewStart, readCrewRecipientChoices: deps.readCrewRecipientChoices,
+            }, context);
+          }
           if (opened && !opened.ok) return opened;
           if (opened) context = opened.context;
           const documents = opened?.documents;

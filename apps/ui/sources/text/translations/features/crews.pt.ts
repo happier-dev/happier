@@ -60,6 +60,7 @@ export const ptCrews = {
     roleOwn: ({ name }: { name: string }) => `A própria de ${name}`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · segue a função`,
     sameAsLead: 'Igual à liderança',
+    usedBy: 'Usado por',
     usedByRowOnly: 'Só para esta linha',
     customAgentAdd: 'Agente personalizado…',
     customAgentHint: 'Defina o modelo, a conta, as permissões e as ferramentas',

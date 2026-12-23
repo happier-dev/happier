@@ -20,6 +20,8 @@ export { resolveHappierFactsRevealOffset } from './interaction/approvalFactsReve
 export { createHappierNodeOutlet, HappierNodeOutletView, type HappierNodeOutlet } from './layout/nodeOutlet.js';
 // Host-only: fixed-height host rows grow by the same factor as the collection row's own lines.
 export { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from './text/hostFontScale.js';
+// Host-only: core list rows draw their tree guides with the map's stroke, ink and corner.
+export { resolveHappierTreeConnector } from './collection/treeConnector.js';
 export * from './index.public.js';
 // Host-only: the one Store listing card the Publish preview and a creator's "Published in Store" draw.
 export { HappierStoreListingCard, type HappierStoreListingCardProps } from './capabilities/StoreListingCard.js';

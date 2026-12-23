@@ -17889,6 +17889,24 @@ const Domain_sessionWorkTranslations = (() => {
 const en = Shared_sessionWorkTranslations.en;
 
 const de: typeof en = {
+    crewSetup: {
+        pending: ({ names }: { names: string }) => `Noch nicht gestartet: ${names}`,
+        crew: "Crew",
+        subagents: "Subagenten",
+        editedHere: "Hier bearbeitet",
+        editedFrom: ({ name }) => `In ${name} bearbeitet`,
+        editedInParent: "In der übergeordneten Sitzung bearbeitet",
+        fromNamed: ({ name }) => `Aus ${name}`,
+        origins: {
+            project_personal: "Aus deinen Projekteinstellungen",
+            project: "Aus dem Projekt",
+            member: "Aus deinen Mitgliedseinstellungen",
+            group: "Aus deiner Gruppe",
+            team: "Aus deinem Team",
+            home: "Aus deinem Home",
+            account: "Aus deinem Konto",
+        },
+    },
     questions: {
         send: ({ count }) => count === 0 ? 'Senden' : `${count} jetzt senden`,
         sent: 'Gesendet',
@@ -17948,7 +17966,8 @@ const de: typeof en = {
         checkIn: 'Wartet auf deine Rückmeldung',
         exchangeStopped: 'Austausch gestoppt',
     },
-    title: 'Arbeit',
+    title: 'Agenten',
+    steps: 'Schritte',
     subtitle: {
         sessions: ({ count }) => (count === 1 ? '1 Sitzung' : `${count} Sitzungen`),
         runs: ({ count }) => (count === 1 ? '1 Lauf' : `${count} Läufe`),
@@ -17960,7 +17979,7 @@ const de: typeof en = {
         stopped: 'Gestoppt',
     },
     view: {
-        a11y: 'Arbeitsansicht',
+        a11y: 'Agentenansicht',
         list: 'Liste',
         map: 'Karte',
         expandMap: 'Karte neben der Sitzung öffnen',
@@ -18676,6 +18695,12 @@ const shareSheetTranslations = { de: {
                 shared: 'Geteilt',
                 loadFailed: 'Die Workflows, die dieses Profil verwenden, konnten nicht geladen werden.',
                 notNow: 'Nicht jetzt',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Auch das, was diese Crew verwendet, mit ${audience} teilen?`,
+                hint: 'Ohne sie können die Zeilen, die sie verwenden, nicht starten.',
+                shareAll: 'Alle teilen',
+                loadFailed: 'Was diese Crew verwendet, konnte nicht geladen werden.',
             },
             errors: {
                 unavailable: 'Teilen ist hier noch nicht verfügbar.',

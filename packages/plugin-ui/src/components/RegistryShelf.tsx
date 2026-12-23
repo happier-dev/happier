@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
 import {
-  HappierRegistryShelf, type RegistryShelfHost, type RegistryShelfProps,
+  HappierRegistryShelf, type RegistryShelfHost, type RegistryShelfProps as HostedRegistryShelfProps,
 } from '../presentation/capabilities/RegistryShelf.js';
 import {
   HappierRegistryShelfAddControl, type RegistryShelfAddControlProps,
@@ -19,7 +19,9 @@ import { SurfaceState } from './State.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
-export type { RegistryShelfProps, RegistryShelfProjection, RegistryShelfUnavailable } from '../presentation/capabilities/RegistryShelf.js';
+export type { RegistryShelfProjection, RegistryShelfUnavailable } from '../presentation/capabilities/RegistryShelf.js';
+/** A plugin's shelf: the section count is drawn only by the core host's section today, so it is not offered here. */
+export type RegistryShelfProps<Item> = Omit<HostedRegistryShelfProps<Item>, 'count'>;
 export type { RegistryShelfAddControlProps, RegistryShelfAddState } from '../presentation/capabilities/RegistryShelfAddControl.js';
 export type { RegistrySourceFailure, RegistrySourcesUnavailableProps } from '../presentation/capabilities/RegistrySourcesUnavailable.js';
 

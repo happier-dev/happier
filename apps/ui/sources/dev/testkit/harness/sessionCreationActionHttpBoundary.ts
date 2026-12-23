@@ -24,6 +24,8 @@ export async function createSessionCreationActionHttpBoundary(params: Readonly<{
     custodian?: HttpBoundaryInput['custodian'];
     /** The Machine rows a Project-file copy reads its source from. */
     readWorkspaceSyncSource?: HttpBoundaryInput['readWorkspaceSyncSource'];
+    /** The parent Session's own list, as the Machine reads it before it starts one of its rows. */
+    readPersonSessionCrewStart?: ActionExecutorDeps['readPersonSessionCrewStart'];
     prepareSessionSpawnNewInput: ActionExecutorDeps['prepareSessionSpawnNewInput'];
     sessionSpawnNew: ActionExecutorDeps['sessionSpawnNew'];
 }>) {
@@ -33,6 +35,7 @@ export async function createSessionCreationActionHttpBoundary(params: Readonly<{
     const { encryption } = await account.resolveAccountEncryption();
     const receiver = createActionExecutor(createActionExecutorBoundaryFixture({
         prepareSessionSpawnNewInput: params.prepareSessionSpawnNewInput,
+        ...(params.readPersonSessionCrewStart ? { readPersonSessionCrewStart: params.readPersonSessionCrewStart } : {}),
         actionAutomations: createUiActionAutomationPortV1(account),
         profileActionExecute: createUiProfileActionExecuteV1(account),
         sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(account),

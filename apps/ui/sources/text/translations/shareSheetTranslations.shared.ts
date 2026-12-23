@@ -143,6 +143,12 @@ export type ShareSheetTranslations = Readonly<{
             loadFailed: string;
             notNow: string;
         }>;
+        usedByCrew: Readonly<{
+            title: (params: Readonly<{ audience: string }>) => string;
+            hint: string;
+            shareAll: string;
+            loadFailed: string;
+        }>;
         errors: Readonly<{ unavailable: string; ownerOnly: string; noAccess: string; notFound: string; subjectUnavailable: string; failed: string }>;
     }>;
 }>;
@@ -297,6 +303,12 @@ export const shareSheetTranslationsEnglish = { en: {
                 shared: 'Shared',
                 loadFailed: 'Couldn’t load the Workflows that use this profile.',
                 notNow: 'Not now',
+            },
+            usedByCrew: {
+                title: ({ audience }) => `Also share what this crew uses with ${audience}?`,
+                hint: 'Without these, the rows that use them can’t start.',
+                shareAll: 'Share all',
+                loadFailed: 'Couldn’t load what this crew uses.',
             },
             errors: {
                 unavailable: 'Sharing isn’t available here yet.',

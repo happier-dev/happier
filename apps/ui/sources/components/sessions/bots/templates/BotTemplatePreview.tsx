@@ -144,7 +144,7 @@ export function BotTemplateExampleRows({ example, identity, pet }: Readonly<{
         </View>
     </ItemGroup>;
 }
-const NEED_KINDS = [
+export const SETUP_NEED_KINDS = [
     { kind: 'software', icon: 'terminal', label: 'botTemplates.kindSoftware' },
     { kind: 'connectedAccounts', icon: 'user-circle', label: 'botTemplates.kindAccount' },
     { kind: 'mcpServers', icon: 'plug', label: 'botTemplates.kindMcp' },
@@ -168,7 +168,7 @@ export function botTemplateNeedLine(need: Need) {
  * anything is created (MCP definitions stay visible, never folded).
  */
 export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }: BotTemplatePreviewProps) {
-    const needs = NEED_KINDS.flatMap(({ kind, icon, label }) => content.needs[kind].map((need: Need) => ({ kind, icon, label, need })));
+    const needs = SETUP_NEED_KINDS.flatMap(({ kind, icon, label }) => content.needs[kind].map((need: Need) => ({ kind, icon, label, need })));
     const channels = content.needs.channels ?? [];
     return <>
         <BotTemplateExampleRows example={content.workedExample} identity={content.identity} pet={content.pet} />

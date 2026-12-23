@@ -6,7 +6,7 @@ import type { ProfileOperationResult } from '@happier-dev/protocol/profiles/prof
 
 import { Modal } from '@/modal';
 import { DEFAULT_PROFILES, getBuiltInProfileNameKey } from '@/sync/domains/profiles/profileUtils';
-import { useAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
+import { useAiLaunchProfiles, useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { useApplyProfileSave, type ProfileActionExecutionOptions } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { promptUnsavedChangesAlert, type UnsavedChangesDecision } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -44,7 +44,9 @@ export function useSaveLaunchProfile(options?: ProfileActionExecutionOptions & R
     secretBindings?: Readonly<ProfileRecordV1['secretBindings']>,
     legacyCloneSource?: ProfileLegacyCloneSourceV1,
 ) => Promise<SavedLaunchProfile | null> {
-    const profiles = useAiLaunchProfiles();
+    const activeProfiles = useAiLaunchProfiles(options?.scope === undefined);
+    const homeProfiles = useHomeAiLaunchProfiles(options?.scope ?? null);
+    const profiles = options?.scope ? homeProfiles : activeProfiles;
     const applyProfileSave = useApplyProfileSave(options);
     const onRefusal = options?.onRefusal;
     return React.useCallback(async (profile, secretBindings, legacyCloneSource) => {

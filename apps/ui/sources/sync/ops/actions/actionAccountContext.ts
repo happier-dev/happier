@@ -73,6 +73,8 @@ import { recoverBrowserApprovalClaim, retainBrowserApprovalClaim, type BrowserAp
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { prepareScopedAutomationArmingGrant, type ScopedAutomationArmingGrantInput } from './actionAccountAutomationArming';
 
+import { prepareCrewArtifactUpdateV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+
 // Share only title projections from live, exact Account reads. The full read keeps
 // its own cancellation and codec. No title survives that read in this table.
 const pendingArtifactTitles = new Map<string, Promise<string | null | undefined>>();
@@ -120,6 +122,7 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
     authorityCeiling?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['authorityCeiling'];
     submitUpdate?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['submitUpdate'];
     approvalProfileRulesUnchanged?: true;
+    crewMutation?: true;
 }>;
 type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtifactOperations['read']>[1]> & ProjectSourceArtifactReadOptionsV1
     & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean }>;
@@ -1028,7 +1031,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             if (!created?.isDecrypted || created.bodyVersion === undefined) throw artifactContentUnavailable();
             return { artifactId: created.id, artifact: created, revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesUnchanged, submitUpdate, signal: operationSignal }: ArtifactUpdateOperation,
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesUnchanged, submitUpdate, crewMutation, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
@@ -1036,12 +1039,18 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const current = expectedRevision && held && held.isDecrypted !== false && held.body !== undefined
                     && held.headerVersion === expectedRevision.headerVersion && held.bodyVersion === expectedRevision.bodyVersion
                     ? held : await fetchArtifact(artifactId, { signal: operationSignal, fresh: true });
-                if (!current) return { ok: false as const, errorCode: 'not_found', error: 'Artifact not found' };
+                if (!current) return crewMutation
+                    ? { ok: false as const, errorCode: 'crew_not_found', error: 'crew_not_found' }
+                    : { ok: false as const, errorCode: 'not_found', error: 'Artifact not found' };
                 readableArtifactHeader(current);
+                const prepared = crewMutation ? prepareCrewArtifactUpdateV1({
+                    current: readableRawArtifactHeader(current), authored: header,
+                }) : { ok: true as const, header };
+                if (!prepared.ok) return prepared;
                 const publication: { artifact?: DecryptedArtifact; approvalProfileConnectionsNeedUpdate?: boolean } = {};
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
-                        header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesUnchanged, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, getArtifact: () => current,
+                        header: prepared.header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesUnchanged, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, getArtifact: () => current,
                         updateArtifact: (artifact, acknowledgement) => {
                             publication.artifact = artifact;
                             publication.approvalProfileConnectionsNeedUpdate = acknowledgement.approvalProfileConnectionsNeedUpdate;

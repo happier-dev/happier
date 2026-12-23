@@ -1,0 +1,146 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
+import { RegistryShelf } from '@/components/capabilities/add/RegistryShelf';
+import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { t } from '@/text';
+
+import { CrewCollectionRail, CrewSettingsHome } from './CrewSettingsHome';
+import { CrewDetailScreen } from './CrewDetailScreen';
+import { CrewRosterRow } from './CrewRosterRow';
+import { CrewCollectionContext, useCrewCatalog, useScopedCrewActions } from './useCrewCollection';
+
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
+
+afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
+
+const lead = { rowId: 'lead', as: 'session' as const, label: 'Lead', job: 'Run it' };
+
+/** The route's catalog owner, as CrewSettingsLayout mounts it around the home and the rail. */
+function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: string }>) {
+    const catalog = useCrewCatalog(useScopedCrewActions(serverId), serverId);
+    return <CrewCollectionContext.Provider value={catalog}>{children}</CrewCollectionContext.Provider>;
+}
+
+async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}) {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
+    rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
+        id, ownerAccountId: access === 'owner' ? 'account' : 'colleague', access, publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }), headerVersion: 1, bodyVersion: 1,
+        seq: index + 1, createdAt: index + 1, updatedAt: index + 1,
+    }));
+    for (const { id, access } of rows) if (access !== 'owner') store.seedAccountGrant(id, 'account', access);
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://crews-home.test', accountId: 'account', currentAccount: true }],
+        route: request => createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search, {
+            method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+        }) ?? undefined,
+    });
+    onTestFinished(served.dispose);
+    const serverId = served.homes.home!.id;
+    const screen = await renderScreen(<Crews serverId={serverId}><CrewSettingsHome /><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={onNew} /></Crews>);
+    return { screen, serverId, store, requests: served.requests };
+}
+
+type Screen = Awaited<ReturnType<typeof renderScreen>>;
+const shelf = (screen: Screen, group: string) => screen.findAllByType(RegistryShelf).find(node => node.props.testID === `settings.crews.group.${group}`);
+
+it('groups crews by whose they are and starts one as an ordinary New Session draft with the Crew chosen', async () => {
+    const { screen, serverId } = await openCrews([
+        { id: 'release', access: 'owner', crew: { name: 'Release crew', lead, members: [] } },
+        { id: 'docs', access: 'view', crew: { name: 'Docs crew', lead, members: [] } },
+        { id: 'leadless', access: 'owner', crew: { name: 'Unfinished crew', members: [] } },
+    ]);
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.group.yours')).not.toBeNull(), { timeout: 10_000 });
+    expect(shelf(screen, 'yours')?.props.items.map((item: { crewId: string }) => item.crewId).sort()).toEqual(['leadless', 'release']);
+    expect(shelf(screen, 'shared')?.props.items.map((item: { crewId: string }) => item.crewId)).toEqual(['docs']);
+    // A Crew without a lead cannot start, so it offers no Start.
+    expect(screen.findByTestId('settings.crews.leadless.start')).toBeNull();
+
+    await measureMountedCollections(screen);
+    // The app opens draft storage while it signs in.
+    await prepareSessionDraftPersistenceStorage();
+    await screen.pressByTestIdAsync('settings.crews.release.start');
+    await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })), { timeout: 10_000 });
+    const { draftId } = navigation.push.mock.calls.at(-1)![0].params;
+    expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'account' }, draftId }))
+        .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId: 'release' } });
+});
+
+it('says who is in each crew under its name, and in a starter before it is yours', async () => {
+    const member = (label: string) => ({ rowId: label.toLowerCase(), as: 'session' as const, label, job: '' });
+    const { screen } = await openCrews([
+        { id: 'release', access: 'owner', crew: { name: 'Release crew', lead, members: ['Builder', 'Writer', 'Scout', 'Reviewer'].map(member) } },
+    ]);
+    await vi.waitFor(() => expect(shelf(screen, 'yours')).toBeTruthy());
+    await measureMountedCollections(screen);
+    expect(screen.getTextContent()).toContain('Builder, Writer, Scout +1');
+    expect(screen.getTextContent()).toContain('Builder, Reviewer');
+});
+
+it('names the page when there are no crews, and Describe goes to Machine setup when nothing can run it', async () => {
+    const { screen } = await openCrews([]);
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.empty')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('crews.emptyTitle'));
+    await screen.pressByTestIdAsync('settings.crews.empty.describe');
+    expect(navigation.push).toHaveBeenCalledWith(MACHINES_ADD_ROUTE);
+});
+
+it('shows six of your crews, and the rest when you ask for them', async () => {
+    const { screen } = await openCrews(Array.from({ length: 8 }, (_, index) => ({
+        id: `crew-${index}`, access: 'owner' as const, crew: { name: `Crew ${index}`, lead, members: [] },
+    })));
+    const shown = () => shelf(screen, 'yours')?.props.items.length;
+    await vi.waitFor(() => expect(shown()).toBe(6));
+    await act(async () => { shelf(screen, 'yours')!.props.browseAll.onPress(); });
+    expect(shown()).toBe(8);
+    expect(shelf(screen, 'yours')?.props.browseAll).toBeUndefined();
+});
+
+it('opens a starter as an unsaved crew of your own, and writes its Roles and the crew only on Create', async () => {
+    const { screen, serverId, store, requests } = await openCrews([]);
+    const starter = 'settings.crews.starter.';
+    const makeOwn = () => screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith(starter) && node.props.testID.endsWith('/dev-crew.own'))[0];
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.starters')).not.toBeNull());
+    await measureMountedCollections(screen);
+    await vi.waitFor(() => expect(makeOwn()).toBeTruthy());
+    const writes = () => requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts').length;
+    const before = writes();
+    await screen.pressByTestIdAsync(makeOwn()!.props.testID);
+    const { pathname, params } = navigation.push.mock.calls.at(-1)![0];
+    expect(pathname).toBe('/settings/crews/new');
+    expect(params.serverId).toBe(serverId);
+    await screen.unmount();
+
+    const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
+    await vi.waitFor(() => expect(draft.findByTestId('crew.name')?.props.value).toBe('Dev crew'));
+    expect(writes()).toBe(before);
+    // Its Roles exist only in the draft, and the rows still carry their names instead of a missing-Role line.
+    const rows = draft.findAllByType(CrewRosterRow);
+    expect(rows.map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
+    expect(rows.map(row => row.props.roleProblem)).toEqual([null, null, null]);
+    act(() => { void draft.findByTestId('crew.create')!.props.onPress(); });
+    // Three Roles and the crew itself, all the person's own.
+    await vi.waitFor(() => expect(writes()).toBe(before + 4), { timeout: 20_000 });
+    expect(draft.findHostByTestId('crew.identity.failure')).toBeNull();
+    const crewId = await vi.waitFor(() => {
+        const target = navigation.replace.mock.calls.at(-1)?.[0];
+        const id = /settings\/crews\/([^/?]+)/.exec(typeof target === 'string' ? target : target?.pathname ?? '')?.[1];
+        expect(id).toBeTruthy();
+        return decodeURIComponent(id!);
+    });
+    expect(JSON.parse(store.readPlainBody(crewId)!)).toMatchObject({ name: 'Dev crew', members: [{ as: 'session' }, { as: 'session' }] });
+});

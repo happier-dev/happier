@@ -546,7 +546,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                             if (!artifact) return [];
                             if (!artifact.isDecrypted || !artifact.rawHeader)
                                 throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-                            return [projectArtifactHeaderV1({ ...artifact, artifactId: artifact.id, header: artifact.rawHeader })];
+                            return [projectArtifactHeaderV1({ ...artifact, artifactId: artifact.id, header: artifact.rawHeader }, { includeBodyVersion: true })];
                         }) };
                     }
                     const page = await listArtifactHeadersV1({ options: artifactActionListSelectionV1({ ...args, signal }),
@@ -558,6 +558,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         ...(args.sharedFolderId === undefined ? {} : { sharedFolder: { id: args.sharedFolderId, coverage: page.coverage } }) };
                 }
                 case 'artifact.update': {
+                    const crewMutation = 'crewMutation' in invocation ? invocation.crewMutation : undefined;
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     let body: Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]['body'];
                     let staged: ReturnType<HostedWebArtifactBinary['consume']> | undefined;
@@ -572,6 +573,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     }
                     const result = await account.updateArtifactDocument({
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
+                        ...(crewMutation ? { crewMutation } : {}),
                         authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(context),
                     }, admittedUpdateTarget);
                     if (result.ok) staged?.committed(result.revision);

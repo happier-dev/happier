@@ -13,8 +13,8 @@ export function portableSetupOmissionLabel(field: PortableStartOmissionV1): stri
         case 'secrets': return t('settings.secrets');
         case 'tools': return t('capabilities.session.sheet.title');
         case 'automations': return t('workflows.triggers.section.title');
-        case 'crew': return t('actionFamilies.crews');
-        case 'role': return t('actionFamilies.roles');
-        case 'preset': return t('actionFamilies.launch_profiles');
+        case 'crew': return t('crews.crew');
+        case 'role': return t('crews.role');
+        case 'preset': return t('crews.sessionPresets');
     }
 }

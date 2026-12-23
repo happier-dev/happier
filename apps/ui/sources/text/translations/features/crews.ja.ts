@@ -60,6 +60,7 @@ export const jaCrews = {
     roleOwn: ({ name }: { name: string }) => `${name}の設定`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · ロールに従う`,
     sameAsLead: 'リードと同じ',
+    usedBy: '使用元',
     usedByRowOnly: 'この行だけで使用',
     customAgentAdd: 'カスタムエージェント…',
     customAgentHint: 'モデル、アカウント、権限、ツールを設定',

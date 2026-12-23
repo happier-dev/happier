@@ -28,7 +28,7 @@ import { storeBuiltInPets, storePetSummary, type StorePetItem } from './storePet
 import type { StoreListingReference } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
     StoreAgentKindListing, StoreArtifactKindListing, StoreBrowserExtensionKindListing, StoreContributedKindListing,
-    StoreContributionListing, StoreMcpKindListing, StorePetKindListing, StorePluginKindListing, StoreSkillKindListing,
+    StoreContributionListing, StoreCrewKindListing, StoreMcpKindListing, StorePetKindListing, StorePluginKindListing, StoreSkillKindListing,
     StoreSoftwareKindListing, StoreStarterKindListing, StoreThemeKindListing, type RegistryListingProps, type StoreKindListingProps,
 } from '../StoreListingController';
 import {
@@ -206,7 +206,7 @@ function registryListing(Listing: React.ComponentType<RegistryListingProps>): St
 
 type StoreKindBinding = Readonly<{
     summary: (item: never) => StoreItemSummary<unknown>;
-    useList: (input: StoreListInput, demand: StoreDemand) => unknown;
+    useList: ((input: StoreListInput, demand: StoreDemand) => unknown) | undefined;
     openListing: StoreOpenListing;
     primaryAction: StorePrimaryAction;
     useInstalled: ((...args: never[]) => unknown) | undefined;
@@ -232,6 +232,9 @@ export const storeKinds = {
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
     asset: { summary: registrySummary, useList: useAssetList, useInstalled: useInstalledAssets,
         openListing: registryListing(StoreArtifactKindListing), primaryAction: openStoreListingPrimaryAction },
+    // Crew browse lives in the Crews collection. Store reference links still use this listing binding.
+    crew: { summary: registrySummary, useList: undefined, useInstalled: undefined,
+        openListing: registryListing(StoreCrewKindListing), primaryAction: openStoreListingPrimaryAction },
     starter: { summary: registrySummary, useList: useStarterList, useInstalled: undefined,
         openListing: registryListing(StoreStarterKindListing), primaryAction: openStoreStarterPrimaryAction },
     browserExtension: { summary: registrySummary, useList: useBrowserExtensionList, useInstalled: useInstalledBrowserExtensions,
@@ -264,3 +267,7 @@ export function getStoreKindBinding(reference: StoreListingReference): StoreKind
 export type StoreKind = keyof typeof storeKinds;
 /** Adapter declaration order is the shared browse/search order. */
 export const STORE_KIND_ORDER: readonly StoreKind[] = Object.keys(storeKinds) as StoreKind[];
+/** The kinds the Store itself lists. Crews are browsed from their own collection, so they have no Store list. */
+export type StoreBrowseKind = { [Kind in StoreKind]: (typeof storeKinds)[Kind]['useList'] extends undefined ? never : Kind }[StoreKind];
+export const STORE_BROWSE_KIND_ORDER: readonly StoreBrowseKind[] =
+    STORE_KIND_ORDER.filter((kind): kind is StoreBrowseKind => storeKinds[kind].useList !== undefined);

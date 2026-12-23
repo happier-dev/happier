@@ -60,6 +60,7 @@ export const esCrews = {
     roleOwn: ({ name }: { name: string }) => `La propia de ${name}`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · sigue el rol`,
     sameAsLead: 'Igual que el responsable',
+    usedBy: 'Usado por',
     usedByRowOnly: 'Solo para esta fila',
     customAgentAdd: 'Agente personalizado…',
     customAgentHint: 'Define su modelo, cuenta, permisos y herramientas',

@@ -109,7 +109,8 @@ describe('settings catalog rail shape', () => {
 
     it('groups the agent pages apart from the tools and models agents use (lab F2 rhythm)', () => {
         const groupOf = (id: string) => (catalog[0]?.children ?? []).find((group) => group.children?.some((child) => child.id === id))?.id;
-        for (const id of ['agents', 'subAgent', 'profiles', 'roles', 'voice']) expect(groupOf(id)).toBe('groupAiAndAgents');
+        for (const id of ['agents', 'subAgent', 'voice']) expect(groupOf(id)).toBe('groupAiAndAgents');
+        for (const id of ['profiles', 'roles', 'crews']) expect(groupOf(id)).toBe('groupSessionSetup');
         for (const id of ['providers', 'connectedServices', 'mcp', 'plugins', 'prompts', 'search', 'memory']) expect(groupOf(id)).toBe('groupToolsAndModels');
     });
 

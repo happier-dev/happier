@@ -15,7 +15,7 @@ import {
     CollectionNavigationRow,
 } from '@/components/ui/lists/collection/CollectionList';
 import { kindCopy } from '@/components/store/catalog/storeKindCopy';
-import { STORE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER } from '@/components/store/catalog/storeKinds';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { useStoreUpdatesCount } from '@/components/store/updates/storeUpdatesSummary';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
@@ -34,7 +34,7 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['replace']>[0];
 
-const STORE_KINDS = STORE_KIND_ORDER;
+const STORE_KINDS = STORE_BROWSE_KIND_ORDER;
 type ComposedKind = typeof STORE_KINDS[number];
 type StoreColumnView = 'discover' | 'installed' | 'updates' | 'mine' | ComposedKind;
 

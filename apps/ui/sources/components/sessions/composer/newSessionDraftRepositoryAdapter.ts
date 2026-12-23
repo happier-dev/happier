@@ -215,6 +215,11 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             : {}),
         entryIntent: localState?.entryIntent ?? 'session',
         selectedProfileId: authoring.profileId ?? null,
+        ...(authoring.startAs?.kind === 'role' ? { authoredAgentChoice: authoring.startAs } : {}),
+        ...(authoring.startAs?.kind === 'crew' ? {
+            authoredAgentChoice: { kind: 'crew' as const, crewId: authoring.startAs.crewId },
+            ...(authoring.startAs.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
+        } : {}),
         ...(authoring.approvalProfileId === undefined ? {} : { approvalProfileId: authoring.approvalProfileId }),
         ...(authoring.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: authoring.multiProviderPoolId }),
         selectedSecretId: localState?.selectedSecretId ?? null,

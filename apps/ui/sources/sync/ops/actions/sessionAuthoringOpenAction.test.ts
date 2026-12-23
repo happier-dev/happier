@@ -100,6 +100,33 @@ describe('source Session authoring Action', () => {
         expect(navigate).not.toHaveBeenCalled();
     });
 
+    it('opens the ordinary authoring draft with only the addressed Crew selected', async () => {
+        const result = await createFrontDoorActionExecute()('session.authoring.open', { seed: { crewId: 'release' } },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                serverId: scope.serverId, expectedAccountId: scope.accountId });
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error(result.errorCode);
+        const opened = SessionAuthoringOpenResultV1Schema.parse(result.result);
+        if (opened.kind !== 'opened') throw new Error(`Crew selection did not open a draft: ${opened.kind}`);
+        const draft = readNewSessionDraftFromRepository({ scope, draftId: opened.draftId });
+        expect(draft).toMatchObject({
+            authoredAgentChoice: { kind: 'crew', crewId: 'release' },
+            selectedProfileId: null,
+        });
+        expect(draft).not.toHaveProperty('keepRunningAsBot');
+        expect(navigation.push).toHaveBeenLastCalledWith({
+            pathname: '/new', params: expect.objectContaining({ draftId: opened.draftId, draftServerId: scope.serverId }),
+        });
+
+        const { writeNewSessionAuthoringDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        if (!draft) throw new Error('Missing admitted Crew draft');
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId: opened.draftId, draft: { ...draft, keepRunningAsBot: true } });
+        expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).toMatchObject({
+            authoredAgentChoice: { kind: 'crew', crewId: 'release' }, keepRunningAsBot: true,
+        });
+    });
+
     it('uses ordinary page navigation when no embedded presentation is provided', async () => {
         const { openSessionAuthoringSeed } = await import('./openSessionAuthoringSeed');
 

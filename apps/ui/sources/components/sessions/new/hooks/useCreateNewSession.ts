@@ -1850,8 +1850,9 @@ export function useCreateNewSession(params: Readonly<{
             }
 
             const profilesActive = current.useProfiles;
+            const startKind = current.authoringDraft?.authoredAgentChoice?.kind;
             const inheritsStartDefaults = Boolean(profilesActive && current.selectedProfileId
-                || current.authoringDraft?.authoredAgentChoice?.kind === 'role');
+                || startKind === 'role' || startKind === 'crew');
             // This history stores local Machine IDs, so its Account Settings
             // scope must be the Home where those IDs were selected.
             // A private folder is never a recent folder: only a chosen one is remembered.
@@ -2091,6 +2092,7 @@ export function useCreateNewSession(params: Readonly<{
                 transcriptStorage: current.transcriptStorage ?? null,
                 profileId: profilesActive ? (current.selectedProfileId ?? '') : null,
                 authoredAgentChoice: current.authoringDraft?.authoredAgentChoice,
+                keepRunningAsBot: current.authoringDraft?.keepRunningAsBot,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,
                 multiProviderPoolId: current.authoringDraft?.multiProviderPoolId,
                 environmentVariables: environmentVariables ?? null,

@@ -35,6 +35,7 @@ type SessionAuthoringDraftBase = Readonly<Omit<
 
 export type SessionAuthoringDraft = Readonly<SessionAuthoringDraftBase & {
     authoredAgentChoice?: AuthoredAgentChoiceV1;
+    keepRunningAsBot?: true;
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
     memoryEnabled?: boolean;

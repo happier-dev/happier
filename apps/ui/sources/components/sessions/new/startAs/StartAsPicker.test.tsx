@@ -32,6 +32,7 @@ function row(
 
 const code = row('preset', 'code', 'Code', { tag: 'Default' });
 const work = row('preset', 'work', 'Work');
+const releasePreset = row('preset', 'release', 'Release preset');
 const reviewer = row('role', 'reviewer', 'Reviewer', {
   summary: 'Reviews a change for bugs',
 });
@@ -48,7 +49,7 @@ function sections(crews: StartAsSection['source']): StartAsSection[] {
       id: 'presets',
       title: 'Presets',
       description: 'How a session starts',
-      source: { status: 'ready', rows: [code, work] },
+      source: { status: 'ready', rows: [code, work, releasePreset] },
     },
     {
       id: 'roles',
@@ -116,6 +117,7 @@ describe('StartAsPicker', () => {
       'start-as-row:preset:code',
       'start-as-row:crew:release',
       'start-as-row:preset:work',
+      'start-as-row:preset:release',
       'start-as-row:role:reviewer',
       'start-as-row:crew:design-qa',
     ]);
@@ -123,6 +125,13 @@ describe('StartAsPicker', () => {
     await pressRow(screen, 'start-as-row:role:reviewer');
     expect(p.onChoose).toHaveBeenCalledWith(reviewer);
     expect(p.onRequestClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([releaseCrew, releasePreset])('chooses the $kind when a Crew and a Preset share an id', async (choice) => {
+    const p = props();
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    await pressRow(screen, `start-as-row:${choice.kind}:${choice.id}`);
+    expect(p.onChoose).toHaveBeenCalledExactlyOnceWith(choice);
   });
 
   it('never chooses a row that says why it is unavailable', async () => {
@@ -230,5 +239,48 @@ describe('StartAsPicker', () => {
     expect(p.onChoose).not.toHaveBeenCalled();
     await pressRow(screen, 'start-as-details.use');
     expect(p.onChoose).toHaveBeenCalledWith(releaseCrew);
+  });
+
+  it('leads with the Project’s own rows and lists each of them once, even a recent one', async () => {
+    const screen = await renderScreen(
+      <StartAsPicker
+        {...props({
+          sections: [
+            {
+              id: 'project',
+              title: 'acme/web',
+              leads: true,
+              source: {
+                status: 'ready',
+                rows: [{ ...work, tag: 'Project default' }, { ...releaseCrew, tag: 'Project crew' }],
+              },
+            },
+            ...sections({ status: 'ready', rows: [releaseCrew, designQa] }),
+          ],
+        })}
+      />,
+    );
+    expect(sectionRowIds(screen)).toEqual([
+      'start-as-row:preset:work',
+      'start-as-row:crew:release',
+      'start-as-row:preset:code',
+      'start-as-row:preset:release',
+      'start-as-row:role:reviewer',
+      'start-as-row:crew:design-qa',
+    ]);
+    expect(screen.getTextContent()).toContain('Project default');
+  });
+
+  it('stays open for a choice that brings its own option, and closes when it is chosen again', async () => {
+    const openRow = { ...releaseCrew, keepsOpen: true };
+    const p = props({ sections: sections({ status: 'ready', rows: [openRow] }) });
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    await pressRow(screen, 'start-as-row:crew:release');
+    expect(p.onChoose).toHaveBeenCalledWith(openRow);
+    expect(p.onRequestClose).not.toHaveBeenCalled();
+
+    await screen.update(<StartAsPicker {...p} selected={{ kind: 'crew', id: 'release' }} />);
+    await pressRow(screen, 'start-as-row:crew:release');
+    expect(p.onRequestClose).toHaveBeenCalledTimes(1);
   });
 });

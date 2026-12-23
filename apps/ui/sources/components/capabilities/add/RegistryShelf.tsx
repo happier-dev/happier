@@ -15,6 +15,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { registrySourceFailureLine, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 
@@ -58,7 +59,9 @@ export function resolveRegistryShelfUnavailable(
 }
 
 const shelfHost: RegistryShelfHost = {
-  Section: ({ children, ...input }) => <ItemGroup {...input}>{children}</ItemGroup>,
+  Section: ({ children, count, ...input }) => (
+    <ItemGroup {...input} titleAccessory={count === undefined ? undefined : <ManagedSectionCount count={count} />}>{children}</ItemGroup>
+  ),
   BrowseAll: SectionActionButton,
   // Core presentation can import this shelf while these modules are linking.
   get Row() { return Item; },

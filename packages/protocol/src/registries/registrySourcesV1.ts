@@ -16,7 +16,7 @@ export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
 const LEGACY_CATALOG_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'browserExtension', 'theme', 'pet'] as const;
 export const WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 = [
   'botTemplate', 'prompt', 'promptBundle', 'role', 'launchProfile',
-  'board', 'widget', 'approvalProfile', 'projectSetup',
+  'board', 'widget', 'approvalProfile', 'projectSetup', 'crew',
 ] as const;
 export type Wave2CommunityArtifactKindV1 = (typeof WAVE2_COMMUNITY_ARTIFACT_KINDS_V1)[number];
 const WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1: ReadonlySet<string> = new Set(WAVE2_COMMUNITY_ARTIFACT_KINDS_V1);

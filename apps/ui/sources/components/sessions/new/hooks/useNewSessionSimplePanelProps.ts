@@ -39,6 +39,10 @@ function buildContentPopoverStaticSignature(config: AgentInputContentPopoverConf
         edgeIndicators: config.edgeIndicators ?? null,
         initialVisibility: config.initialVisibility ?? null,
         header: config.header ?? null,
+        // What the chip itself shows of the choice.
+        selectionIcon: config.selectionIcon ?? null,
+        selectionUnavailable: config.selectionUnavailable ?? null,
+        selectionAccessibilityLabel: config.selectionAccessibilityLabel ?? null,
     });
 }
 
@@ -68,6 +72,9 @@ function useStableContentPopoverConfig(
             config?.maxWidthCap,
             config?.scrollEnabled,
             config?.header,
+            config?.selectionIcon,
+            config?.selectionUnavailable,
+            config?.selectionAccessibilityLabel,
         ],
     );
     const onRequestCloseRef = useLatestRef(config?.onRequestClose);

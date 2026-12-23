@@ -60,6 +60,7 @@ export const zhHantCrews = {
     roleOwn: ({ name }: { name: string }) => `${name} 自帶`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · 跟隨角色`,
     sameAsLead: '與領隊相同',
+    usedBy: '使用者',
     usedByRowOnly: '僅用於此列',
     customAgentAdd: '自訂代理程式…',
     customAgentHint: '設定模型、帳號、權限和工具',

@@ -75,6 +75,7 @@ export const enCrews = {
     roleOwn: ({ name }: { name: string }) => `${name}’s own`,
     followsRole: ({ engine }: { engine: string }) => `${engine} · follows the role`,
     sameAsLead: 'Same as the lead',
+    usedBy: 'Used by',
     usedByRowOnly: 'Used by this row only',
     customAgentAdd: 'Custom agent…',
     customAgentHint: 'Set its model, account, permissions and tools',
