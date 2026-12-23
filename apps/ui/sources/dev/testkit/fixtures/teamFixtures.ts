@@ -436,8 +436,9 @@ export function teamCredentialPoolProfileFixture(input: Readonly<{
     id: string;
     accounts?: readonly Readonly<{ accountId: string; name: string; enabled?: boolean }>[];
     borrowed?: readonly Readonly<{ memberKey: string; teamId: string; resourceId: string }>[];
+    service?: Readonly<{ pluginId: string; localId: string }>;
 }>) {
-    const service = { pluginId: 'happier.connected-account.test', localId: 'subscription' };
+    const service = input.service ?? { pluginId: 'happier.connected-account.test', localId: 'subscription' };
     const accounts = input.accounts ?? [
         { accountId: 'pool-account-work', name: 'Studio work' },
         { accountId: 'pool-account-spare', name: 'Spare seat', enabled: false },

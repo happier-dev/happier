@@ -42,7 +42,8 @@ export function ShareLevelControl<TRow extends ShareGrantRowModel>(props: Readon
     const presentation = useGrantPresentation(props.useHost);
     const { host } = presentation;
     const levels: ShareGrantRowAdapter['levels'] = props.adapter.levels;
-    const label = levels[row.level.value]?.label ?? presentation.accessLevel;
+    const unchosen = row.level.kind === 'editable' && row.level.unchosen === true;
+    const label = (unchosen ? undefined : levels[row.level.value]?.label) ?? presentation.accessLevel;
     return <HappierShareLevelControl host={host} label={label} testID={props.testID}
         // A quiet mark at the row's trailing-glyph step, in the one icon family, beside the level it locks.
         // In a sheet the viewer manages, a level they cannot change here is marked too, so it reads as a held
@@ -68,11 +69,13 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
     const { editable } = context;
     const removalLabels = adapter.removalLabels?.(row);
     const id = (kind: string) => `${context.idPrefix}${adapter.namespace}-${kind}:${row.principal.key}`;
+    const choice = row.level.kind === 'editable' ? row.level : undefined;
     const levels = editable && row.level.kind === 'editable' ? orderShareAccessLevels<TRow['level']['value']>(row.level.options).flatMap(level => {
         const presentation = adapter.levels[level];
         return presentation ? [{ id: level, label: presentation.label, ...(presentation.help ? { help: presentation.help } : {}),
             testID: `${id('level')}:${level}`,
-            selected: row.level.value === level, accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.label}`,
+            selected: !choice?.unchosen && row.level.value === level, disabled: choice?.blocked?.includes(level) === true,
+            accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.label}`,
             onPress: () => actions.setAccessLevel(row.grant, level) }] : [];
     }) : undefined;
     let removal: HappierShareGrantRemoval | undefined;

@@ -210,6 +210,67 @@ describe('Credential Share sheet', () => {
         await act(async () => Modal.hideAll());
         sharedService = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
         expect(await useHelp()).toContain('teams.credentials.edit.brokeredNativeLoginUse');
+        await act(async () => Modal.hideAll());
+        // Muse asks for its own login, but CLIProxyAPI uses the same account through the machine that holds it.
+        sharedService = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+        expect(await useHelp()).toBe('shareSheet.credentials.help.use');
+    });
+
+    describe('a sign-in members can only use as their own login', () => {
+        const DEVIN = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
+        const devinSource = { ...POOL_SOURCE, target: { ...POOL_SOURCE.target, service: DEVIN } };
+        const openDevin = async (viewer: Parameters<typeof answerTeam>[1]['viewer'], candidate: Partial<TeamCredentialSourceCandidateV1>) => {
+            const serverId = await addHome();
+            harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: HOME_A.accountId, service: DEVIN }) });
+            answerTeam(serverId, { viewer, candidate: { source: devinSource, ...candidate } });
+            sharedService = DEVIN;
+            const sheet = await openSheet(serverId);
+            await sheet.addTeam();
+            return sheet;
+        };
+
+        it('chooses nothing for the person: use can’t be picked, and only a confirmed value is shared', async () => {
+            const { screen, sheet, row } = await openDevin(MANAGER, { directExportSupport: 'supported' });
+            await vi.waitFor(() => expect(row()?.level.kind).toBe('editable'));
+            const segment = (level: string) => screen.findAllByTestId(`credential-share:credential-share-level:team:team-1:${level}`)[0];
+            await vi.waitFor(() => expect(segment('view')).toBeDefined());
+            expect(segment('view')!.props).toMatchObject({ disabled: true, accessibilityState: { checked: false } });
+            expect(segment('edit')!.props).toMatchObject({ accessibilityState: { checked: false } });
+            // No machine holds a use that doesn't exist, so none is asked for.
+            expect(screen.findAllByType(TeamCredentialBrokerPlacementSection)).toHaveLength(0);
+
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'view'));
+            confirm.mockImplementationOnce(async () => false);
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+            expect(segment('edit')!.props).toMatchObject({ accessibilityState: { checked: false } });
+
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', value: 'edit' }));
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
+                source: devinSource, deliveryPolicy: { preferredAllowedModes: ['direct'] },
+                allMembersAllowedRoutes: ['direct'], brokerPlacement: null,
+            });
+            expect(segment('view')!.props.disabled).toBe(true);
+        });
+
+        it('shares nothing when the value can’t be given either, and says why', async () => {
+            const { row } = await openDevin(MANAGER, { directExportSupport: 'unsupported' });
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked',
+                reason: { message: expect.stringContaining('teams.credentials.edit.brokeredNativeLoginUse') } }));
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        });
+
+        it('writes nothing for a member who only offers it, until they choose', async () => {
+            const { sheet, row } = await openDevin({ offerOwnCredential: true, manageCredentials: false }, { directExportSupport: 'supported' });
+            await vi.waitFor(() => expect(row()?.level.kind).toBe('editable'));
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked', reason: { message: 'shareSheet.credentials.reasons.adminChooses' } }));
+            expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({ deliveryPolicy: { preferredAllowedModes: ['direct'] }, allMembersAllowedRoutes: null });
+        });
     });
 
     it('asks once before giving the value, writes nothing on Cancel, and lowers back to use without asking', async () => {

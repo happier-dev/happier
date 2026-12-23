@@ -1,6 +1,7 @@
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { credentialBrokeredSourceUseMessage } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { isBundledAccountServiceOwnLoginOnly } from '@/sync/domains/connectedServices/bundledAccountNativeLoginConstraints';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -45,15 +46,20 @@ const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
  * also copy the value, and removing access doesn't erase copies. Only a source whose owner supports direct
  * export offers that; elsewhere the row is locked with that owner's reason.
  */
+function sharedAccountService(source: TeamCredentialSourceHint) {
+  return source.kind === 'connected_account' ? source.account.service
+    : source.kind === 'connected_pool' ? source.service : undefined;
+}
+
 function createCredentialShareAdapter(
   source: TeamCredentialSourceHint,
   /** Every account a Pool shares, by name. */
   accounts: string | null,
+  /** Using it through the holding machine gives members nothing, so that level says why. */
+  ownLoginOnly: boolean,
   details: React.RefObject<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>,
 ): ShareSheetAdapter {
-  // Some Agents only work with their own login: using it through the holding machine gives their members nothing.
-  const ownLogin = credentialBrokeredSourceUseMessage(source.kind === 'connected_account' ? source.account.service
-    : source.kind === 'connected_pool' ? source.service : undefined);
+  const ownLogin = credentialBrokeredSourceUseMessage(sharedAccountService(source));
   const description = ownLogin ?? t('shareSheet.credentials.description');
   return {
     namespace: 'credential-share',
@@ -65,7 +71,7 @@ function createCredentialShareAdapter(
     // Credentials go to Teams only (the directory below lists no people), so the field says so.
     searchPlaceholder: t('shareSheet.credentials.searchPlaceholder'),
     levels: {
-      view: { label: t('shareSheet.credentials.levels.canUse'), help: ownLogin ?? t('shareSheet.credentials.help.use') },
+      view: { label: t('shareSheet.credentials.levels.canUse'), help: (ownLoginOnly ? ownLogin : undefined) ?? t('shareSheet.credentials.help.use') },
       edit: { label: t('shareSheet.credentials.levels.giveValue'), help: t('shareSheet.credentials.help.value') },
     },
     showsLevelLock: (row) => row.level.kind === 'locked',
@@ -114,7 +120,9 @@ function CredentialShareModal(
     router.push(teamCredentialDetailPath({ serverId: scope.serverId, teamId }, resourceId) as never);
   }, [onClose, router, scope.serverId]);
   const pool = useTeamCredentialPoolAccounts(scope.serverId, React.useMemo(() => teamCredentialSourceLocatorForHint(source), [source]));
-  const controller = useCredentialTeamShareController({ scope, source, openResource, pool });
+  const service = sharedAccountService(source);
+  const ownLoginOnly = service !== undefined && isBundledAccountServiceOwnLoginOnly(service);
+  const controller = useCredentialTeamShareController({ scope, source, openResource, pool, ownLoginOnly });
   const details = React.useRef<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>(null);
   details.current = (row) => {
     const teamId = teamIdOf(row.grant);
@@ -155,7 +163,7 @@ function CredentialShareModal(
     // Accounts somebody shared with this person stay in the Pool but aren't theirs to share.
     borrowed > 0 ? `${t('teams.credentials.create.poolAccounts', { count: borrowed })}: ${t('teams.credentials.share.accountBorrowed')}` : null,
   ].filter(Boolean).join('\n');
-  const adapter = React.useMemo(() => createCredentialShareAdapter(source, accountNames, details), [accountNames, source]);
+  const adapter = React.useMemo(() => createCredentialShareAdapter(source, accountNames, ownLoginOnly, details), [accountNames, ownLoginOnly, source]);
   const sectionsRef = React.useRef(sections);
   sectionsRef.current = sections;
   const actions = React.useMemo<ShareSheetActions>(() => {

@@ -33,7 +33,11 @@ export type SharePrincipalPresentation = Readonly<{
     accessibilityLabel: string;
 }>;
 export type ShareLevelControlModel<TLevel extends ShareAccessLevel = ShareAccessLevel> =
-    | Readonly<{ kind: 'editable'; value: TLevel; options: readonly TLevel[] }>
+    /**
+     * `unchosen`: nothing is given until the person picks a level, so `value` is not shown as chosen.
+     * `blocked`: offered levels that can't be picked here; each level's `help` says why.
+     */
+    | Readonly<{ kind: 'editable'; value: TLevel; options: readonly TLevel[]; unchosen?: true; blocked?: readonly TLevel[] }>
     | Readonly<{ kind: 'locked'; value: TLevel; reason: ShareUiReason }>;
 export type ShareRemovalModel =
     | Readonly<{ kind: 'allowed' }>

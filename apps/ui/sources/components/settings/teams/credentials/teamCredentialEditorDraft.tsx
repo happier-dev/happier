@@ -394,7 +394,9 @@ export async function confirmTeamCredentialDisclosure(draft: TeamCredentialResou
         ].join('\n\n') : t('teams.credentials.audience.directBody'),
         {
             confirmText: nativeAllowed ? t('teams.credentials.nativeDisclosure.confirm') : t('teams.credentials.audience.directConfirm'),
-            cancelText: nativeAllowed ? t('common.cancel') : t('teams.credentials.audience.keepBrokered'),
+            // Saying no keeps the brokered use only where the draft has one.
+            cancelText: !nativeAllowed && draft.deliveryPolicy.preferredAllowedModes.includes('brokered')
+                ? t('teams.credentials.audience.keepBrokered') : t('common.cancel'),
             destructive: true,
         },
     );
