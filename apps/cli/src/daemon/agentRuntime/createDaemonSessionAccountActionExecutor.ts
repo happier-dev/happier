@@ -791,7 +791,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           }
           return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
             witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
-            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) }, authority, undefined, target.machineId,
+            ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
+          options.signal ? { ...authority, signal: options.signal } : authority, undefined, target.machineId,
           options.pluginInvocation);
         },
       } : {}),

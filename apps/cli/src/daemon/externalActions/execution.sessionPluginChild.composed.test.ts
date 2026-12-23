@@ -7,15 +7,17 @@ import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { DaemonPluginTargetedSourceDeclarationV1Schema, DaemonPluginUiTargetedContributionsReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonPluginUiTargetedContributionsReadRequestSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -25,6 +27,7 @@ import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/insta
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { readDaemonSourceDeclarations } from '@/rpc/handlers/daemonSourceDeclarations';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -58,8 +61,13 @@ const machineContributes = definePlugin({ id: machinePluginId, version: '1.0.0',
 contributesTo: { [accountPluginId]: { records: { machine: recordProtocol.contribute({ operations: {
   record: recordProtocol.operations.record.bind('record') } }) } } } }).manifest.contributes;
 
-/** An Agent's Session starts an Account plugin Action that uses a second, plugin-only Action on one Machine. */
-async function sessionPluginChild(options: Readonly<{ requester?: string; approvalProfileId?: string; machineId?: string }> = {}) {
+/**
+ * An Agent's Session starts an Account plugin Action that uses a second, plugin-only Action on one Machine.
+ * With `chain`, that Account Action is itself used by a Machine Action of the same plugin, which the Agent
+ * starts directly ('machine') or through another Account Action ('account').
+ */
+async function sessionPluginChild(options: Readonly<{ requester?: string; approvalProfileId?: string; machineId?: string;
+  chain?: 'machine' | 'account'; cancelsChild?: boolean }> = {}) {
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -69,6 +77,15 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   const effects: string[] = [];
   Reflect.set(globalThis, '__sessionPluginChildEffects', effects);
   const machineId = options.machineId ?? 'machine';
+  const callingPluginId = options.chain ? machinePluginId : accountPluginId;
+  // Read-only parents need no Ask of their own under any profile, so an Ask can only be the child's.
+  const startAction = { id: 'start', title: 'Start from an Agent', scopes: ['global'], surfaces: options.chain ? ['plugin'] : ['agent'],
+    dangerLevel: 'safe', readOnly: true, placementBindings: [],
+    execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } }, inputSchema: objectSchema };
+  const firstAction = { ...startAction, id: 'first', title: 'Start first', surfaces: ['agent'] };
+  const machineActions = [...machineContributes.actions ?? [], ...(options.chain ? [{ id: 'chain', title: 'Start on the Machine',
+    scopes: ['global'], surfaces: ['agent', 'plugin', 'cli'], dangerLevel: 'safe', readOnly: true, placementBindings: [],
+    execution: { target: 'daemon' }, inputSchema: objectSchema }, startAction, firstAction] : [])];
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
   encryption: null, credentialProvenance: 'stored_session' as const };
@@ -77,18 +94,28 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     manifest: createPluginManifestV2Fixture({ id: machinePluginId, contributes: {
       agents: [{ id: 'agent', title: 'Project launch Agent', runtime: { kind: 'custom' }, primary: 'sessions',
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
-      actions: machineContributes.actions, targetedPluginContributions: machineContributes.targetedPluginContributions,
+      actions: machineActions, targetedPluginContributions: machineContributes.targetedPluginContributions,
     } }),
     files: {
       'agent.mjs': `export function factory() { return { sessions: { open() { throw new Error('No Agent open'); } } }; }`,
       'daemon.mjs': `import { factory } from './agent.mjs';
         export function activate(api) {
           api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
-          api.actions.register('record', async () => { globalThis.__sessionPluginChildEffects.push('record'); return { recorded: true }; });
+          api.actions.register('record', async (_input, context) => {
+            globalThis.__sessionPluginChildEffects.push('record');
+            if (${options.cancelsChild === true}) {
+              globalThis.__sessionPluginChildCancel.abort();
+              globalThis.__sessionPluginChildEffects.push(context.signal.aborted ? 'stopped' : 'still running');
+            }
+            return { recorded: true };
+          });
+          ${options.chain ? `api.actions.register('chain', async (_input, context) =>
+            context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'start' }, {}));` : ''}
         }`,
     },
   }, undefined, {
-    pluginRuntimeOptions: { resolveCurrentMachineId: () => 'machine', resolveCurrentMachineExecutionOriginContext: origin },
+    pluginRuntimeOptions: { resolveCurrentMachineId: () => 'machine', resolveCurrentMachineExecutionOriginContext: origin,
+      externalActionHomeBinding: { serverId: homeId, serverIdentityId: homeId } },
     ordinaryAccountSession: true, credentials, externalActionAccountId: 'requester', accountActionCredentials: credentials,
     requesterCredentials: credentials, homeServerIdentityId: homeId, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
     accountSettings: { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1 }) },
@@ -102,17 +129,19 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   const app = fastify();
   onTestFinished(() => app.close());
   const directory = await mkdtemp(join(tmpdir(), 'session-plugin-child-'));
-  // A read-only parent needs no Ask of its own under any profile, so an Ask can only be the child's.
-  const manifest = createPluginManifestV2Fixture({ id: accountPluginId, entrypoints: {}, contributes: { actions: [{ id: 'start',
-    title: 'Start from an Agent', scopes: ['global'], surfaces: ['agent'], dangerLevel: 'safe', readOnly: true, placementBindings: [],
-    execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
-    inputSchema: objectSchema }] } });
+  const manifest = createPluginManifestV2Fixture({ id: callingPluginId, entrypoints: {},
+    contributes: { actions: options.chain ? machineActions : [startAction] } });
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@example/session-parent', type: 'module',
     exports: { './happier-plugin-ui/account-runtime': './index.mjs' } }), 'utf8');
   await writeFile(join(directory, 'index.mjs'), `export const manifest = ${JSON.stringify(manifest)};
     export function activateAccount(api) {
-      api.actions.register('start', async (_input, context) =>
-        context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'record' }, {}${options.machineId ? `, { machineId: '${options.machineId}' }` : ''}));
+      api.actions.register('start', async (_input, context) => {
+        const cancel = globalThis.__sessionPluginChildCancel = new AbortController();
+        return await context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'record' }, {},
+          { signal: cancel.signal${options.machineId ? `, machineId: '${options.machineId}'` : ''} });
+      });
+      ${options.chain ? `api.actions.register('first', async (_input, context) =>
+        context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'chain' }, {}));` : ''}
     }
     export function activate() {}`, 'utf8');
   await registerAuthoredAccountActionRelease(app, 'requester', { primary: { manifest, projectRoot: directory, entryPath: join(directory, 'index.mjs') } });
@@ -190,14 +219,14 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
         accountId: 'requester', custodianAccountId: machineId === 'machine' ? 'requester' : 'other-person', serverIdentityId: homeId,
         authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain', machineId: request.machineId, installationId,
         admittedMachineRole: 'manage', actionId: decodeURIComponent(minted[1]!), requestId: request.envelope.requestId,
-        target: request.envelope.target, contributedActionId: `${machinePluginId}/actions/record`,
+        target: request.envelope.target, contributedActionId: formatQualifiedPluginActionId(ActionInvokeInputSchema.parse(request.envelope.input).action),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         sessionActionOrigin: request.sessionActionOrigin, sessionActionSource: request.sessionActionSource,
         ...(invocation?.kind === 'clientPluginAction' ? { sessionPluginChild: invocation.clientActionBinding } : {}),
       } }) };
     }
     if (path !== '/v1/actions/action.invoke') return await homeWrite(...args);
-    // Home's relay hands the unchanged signed child to the installed daemon it names.
+    // Home's relay hands the unchanged signed child to the installed daemon it names, and a closed request ends it there.
     const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
     relayed.push(body);
     if (body.machineId !== 'machine') return { status: 200, data: { v: 1, actionId: 'action.invoke', requestId: body.envelope.requestId,
@@ -206,7 +235,8 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     if (!body.executionAuthorization || !sessionActionOrigin) throw new Error('The relayed child names no Session');
     const received = await executeExternalAction({ ...owner, actionId: 'action.invoke', envelope: body.envelope,
       executionAuthorization: body.executionAuthorization, currentMachineId: 'machine', currentAccountId: 'requester',
-      currentInstallationId: installationId, verifyExecutionAuthorization: async () => true, signal: h.signal,
+      currentInstallationId: installationId, verifyExecutionAuthorization: async () => true,
+      signal: AbortSignal.any([h.signal, ...(args[2]?.signal instanceof AbortSignal ? [args[2].signal] : [])]),
       principal: { accountId: 'requester', authority: 'account_automation', authentication: { kind: 'terminal', tokenEpoch: 0 }, sessionActionOrigin } });
     if (received.kind !== 'response') throw new Error(`The receiving daemon refused the request: ${JSON.stringify(received)}`);
     return { status: 200, data: received.response };
@@ -215,16 +245,9 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
     if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
       direct.push(request.method);
-      throw new Error(`Unexpected Machine RPC: ${request.method}`);
+      return { ok: true, result: { recorded: true } };
     }
-    const source = h.plugin.registry.contributes.pluginDeclarations?.find(row => row.pluginId === machinePluginId);
-    if (!source) throw new Error('Missing Machine plugin declaration');
-    return DaemonPluginUiTargetedContributionsReadResponseSchema.parse({ status: 'sourceDeclarations', pluginId: accountPluginId,
-      sourceDeclarations: [DaemonPluginTargetedSourceDeclarationV1Schema.parse({ manifest: { id: machinePluginId, contributes: {
-        actions: source.manifest.contributes.actions, pluginContributionPoints: [],
-        targetedPluginContributions: source.manifest.contributes.targetedPluginContributions, ui: { renderers: [] } } },
-      occurrenceId: h.plugin.registry.readPluginOccurrenceId?.(machinePluginId),
-      sourceCustody: h.plugin.registry.readPluginSourceCustody?.(machinePluginId) })] });
+    return readDaemonSourceDeclarations(h.plugin.registry, DaemonPluginUiTargetedContributionsReadRequestSchema.parse(request.request));
   });
   await runWithServerHttpBaseUrl(homeUrl, () => ensureCliActionPolicySettings(credentials, homeUrl));
   const invoke = (action: Readonly<{ pluginId: string; localId: string }>) => h.dispatch({
@@ -236,13 +259,30 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
       actionRequestAttributionV1: { requestRef: 'input', requester: { serverId: homeId, accountId: options.requester ?? 'requester' },
         persona: { serverId: homeId, sessionId: h.sessionId }, origin: null } },
   });
+  // The same signed request without a Session behind it, as the person's own command line sends it.
+  const startWithoutSession = async () => {
+    const requestId = 'request-without-session';
+    const envelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: 'machine' },
+      input: { action: { pluginId: callingPluginId, localId: 'chain' }, input: {} } };
+    const principal = { accountId: 'requester', authority: 'account_automation' as const,
+      authentication: { kind: 'terminal' as const, tokenEpoch: 0 } };
+    return await executeExternalAction({ ...owner, actionId: 'action.invoke', envelope, currentMachineId: 'machine',
+      currentAccountId: 'requester', currentInstallationId: installationId, verifyExecutionAuthorization: async () => true,
+      signal: h.signal, principal, executionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-root',
+        binding: { accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: homeId,
+          authentication: principal.authentication, accountEncryptionMode: 'plain', machineId: 'machine', installationId,
+          admittedMachineRole: 'manage', actionId: 'action.invoke', requestId, target: envelope.target,
+          contributedActionId: formatQualifiedPluginActionId(envelope.input.action),
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }) });
+  };
   const readAsk = () => {
     const ask = [...asks.values()][0];
     if (!ask) return null;
     const body = JSON.parse((decodePlainArtifactStoredContent(String(ask.body)) as { body: string }).body) as Record<string, unknown>;
     return (body.request ?? body) as Record<string, unknown>;
   };
-  return { invoke, start: () => invoke({ pluginId: accountPluginId, localId: 'start' }), effects, relayed, direct, readAsk, sessionId: h.sessionId };
+  return { invoke, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
+    localId: options.chain === 'machine' ? 'chain' : options.chain ? 'first' : 'start' }), effects, relayed, direct, readAsk, sessionId: h.sessionId };
 }
 
 it('runs a plugin-only Action on the person’s own Machine as the child of their Session', async () => {
@@ -270,6 +310,22 @@ it.each([
   expect(child.relayed).toHaveLength(1);
   expect(child.relayed[0]).toMatchObject({ machineId: 'machine', executionAuthorization: { binding: {
     sessionActionOrigin: { caller: { sessionId: child.sessionId }, callerPermissionMode: 'default', actionRequestAttributionV1: { requester: { accountId: requester } } } } } });
+}, 120_000);
+
+it.each(['requester', 'guest'])('lends no sign-in to a Machine Action the Agent starts for %s when it uses an Account Action', async requester => {
+  const child = await sessionPluginChild({ chain: 'machine', requester });
+  const result = await child.start();
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: { ok: false,
+    errorCode: 'plugin_action_execution_placement_unavailable' } } });
+  expect(child.direct).toEqual([]);
+  expect(child.relayed).toEqual([]);
+  expect(child.effects).toEqual([]);
+}, 120_000);
+
+it('stops the child on the own Machine when the calling plugin cancels it', async () => {
+  const child = await sessionPluginChild({ cancelsChild: true });
+  await child.start();
+  expect(child.effects).toEqual(['record', 'stopped']);
 }, 120_000);
 
 it('sends the child to another person’s Machine through Home with its plugin caller and sender', async () => {
