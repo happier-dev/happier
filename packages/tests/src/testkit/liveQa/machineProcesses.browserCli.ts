@@ -25,6 +25,7 @@ import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } f
 import { startTestDaemon } from '../daemon/daemon';
 import { fetchMachineIdentities } from '../machineIdentity';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const { values } = parseArgs({ options: {
     'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
@@ -128,7 +129,7 @@ async function replay() {
         const recovery = visible('restore-manual-secret-input');
         await manual.or(recovery).first().waitFor();
         if (await manual.isVisible()) await manual.click();
-        await recovery.fill(recoveryKey);
+        await fillSecretField(recovery, recoveryKey, 'the recovery key');
         const signedProfile = page.waitForResponse(response => {
             const url = new URL(response.url());
             return url.origin === home && url.pathname === '/v1/account/profile' && response.status() === 200;

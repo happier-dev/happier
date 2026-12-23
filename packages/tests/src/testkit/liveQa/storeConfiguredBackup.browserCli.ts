@@ -47,6 +47,7 @@ import { startTestDaemon } from '../daemon/daemon';
 import type { MachineIdentityRow } from '../machineIdentity';
 import { readLoggedCommandProcessOutcome } from '../process/spawnProcess';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 function configuration() {
     const { values } = parseArgs({ options: {
@@ -231,7 +232,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         const recoveryInput = visible('restore-manual-secret-input');
         await manual.or(recoveryInput).first().waitFor();
         if (await manual.isVisible()) await manual.click();
-        await recoveryInput.fill(recovery);
+        await fillSecretField(recoveryInput, recovery, 'the recovery key');
         const signedProfile = page.waitForResponse(response => reads(response, '/v1/account/profile', 200));
         void signedProfile.catch(() => {});
         step = 'submit recovery and receive the signed Profile in the Browser';
@@ -467,7 +468,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 if (await manual.isVisible()) await manual.click();
                 const visitorSigned = visitorPage.waitForResponse(response => reads(response, '/v1/account/profile', 200));
                 void visitorSigned.catch(() => {});
-                await input.fill(visitorRecovery);
+                await fillSecretField(input, visitorRecovery, 'the recovery key');
                 await visitorVisible('restore-manual-submit').click();
                 await visitorSigned;
                 await openVisitor('/settings/account');

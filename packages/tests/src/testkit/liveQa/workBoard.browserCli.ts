@@ -22,6 +22,7 @@ import { WorkBoardActionOutputSchemasV1 } from '@happier-dev/protocol/boards/act
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
 import { seedCliAuthForTestAccount } from '../cliAuth';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 function configuration() {
     const { values } = parseArgs({ options: {
@@ -92,7 +93,7 @@ async function replay(config: ReturnType<typeof configuration>) {
             return url.origin === config.home && url.pathname === '/v1/account/profile' && response.status() === 200;
         }, { timeout: 90_000 });
         void signedIn.catch(() => {});
-        await recovery.fill(formatRecoveryKey(auth.accountSigningSeed));
+        await fillSecretField(recovery, formatRecoveryKey(auth.accountSigningSeed), 'the recovery key');
         await visible('restore-manual-submit').click();
         await signedIn;
 

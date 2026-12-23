@@ -38,6 +38,7 @@ import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } f
 import { startTestDaemon } from '../daemon/daemon';
 import { readLoggedCommandProcessOutcome } from '../process/spawnProcess';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const inventoryPath = '/v1/deployments/environments';
 const pageSize = 5;
@@ -144,7 +145,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         const recoveryInput = visible('restore-manual-secret-input');
         await manual.or(recoveryInput).first().waitFor();
         if (await manual.isVisible()) await manual.click();
-        await recoveryInput.fill(recovery);
+        await fillSecretField(recoveryInput, recovery, 'the recovery key');
         const signedProfile = page.waitForResponse(response => reads(response, '/v1/account/profile', 200));
         void signedProfile.catch(() => {});
         step = 'submit recovery and receive the signed Profile in the Browser';

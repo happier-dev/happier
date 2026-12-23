@@ -23,6 +23,7 @@ import { buildTestAccountCliAuthCredentials } from '../cliAuth';
 import { createMachineInstallationIdentityFixture, fetchMachineIdentities, registerMachineIdentity } from '../machineIdentity';
 import { encryptDataKeyBase64 } from '../rpcCrypto';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const { values } = parseArgs({ options: {
     'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
@@ -192,7 +193,7 @@ async function replay() {
             return url.origin === home && url.pathname === profilePath && response.request().method() === 'GET' && response.status() === 200;
         }, { timeout: 90_000 });
         void signedProfile.catch(() => {});
-        await secret.fill(recovery);
+        await fillSecretField(secret, recovery, 'the recovery key');
         await visible('restore-manual-submit').click();
         await signedProfile;
         step = 'match the recovered Account in native Settings';

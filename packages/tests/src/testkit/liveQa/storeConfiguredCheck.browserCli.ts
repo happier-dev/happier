@@ -32,6 +32,7 @@ import { createTestAccountRecoveryAuth, createTestAuth } from '../auth';
 import { startTestDaemon } from '../daemon/daemon';
 import { fetchMachineIdentities } from '../machineIdentity';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const profilePath = '/v1/account/profile';
 
@@ -146,7 +147,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         const recoveryInput = visible('restore-manual-secret-input');
         await manual.or(recoveryInput).first().waitFor();
         if (await manual.isVisible()) await manual.click();
-        await recoveryInput.fill(recovery);
+        await fillSecretField(recoveryInput, recovery, 'the recovery key');
         const profile = page.waitForResponse(response => {
             const url = new URL(response.url());
             return url.origin === config.home && url.pathname === profilePath

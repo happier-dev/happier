@@ -31,6 +31,7 @@ import type { BrowserContext } from '@playwright/test';
 import type { TestSigningAuth } from '../auth';
 
 import { reportVercelD2ReplayOutcome } from './vercelD2ReplayOutcome.ts';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 function configuration() {
     const { values } = parseArgs({ options: {
@@ -266,7 +267,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         }, { timeout: 120_000 });
         void checked.catch(() => undefined);
         stage = 'save scoped Vercel token for Home deploy';
-        await page.getByTestId('project-deployments.platform.homeToken.form').locator('input').fill(token);
+        await fillSecretField(page.getByTestId('project-deployments.platform.homeToken.form').locator('input'), token, 'the Vercel token');
         await page.getByTestId('project-deployments.platform.homeToken.information').waitFor();
         await page.getByTestId('project-deployments.platform.homeToken.save').click();
         // The editor resolves the token's sole Team and project without rendering choice rows.

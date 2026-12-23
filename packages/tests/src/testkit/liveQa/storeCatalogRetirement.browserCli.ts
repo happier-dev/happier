@@ -17,6 +17,7 @@ import type { Browser, CDPSession, Page } from '@playwright/test';
 import type { AccountErasureResponseV1 } from '@happier-dev/protocol/auth/accountErasure';
 
 import type { TestSigningAuth } from '../auth';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const profilePath = '/v1/account/profile';
 
@@ -142,7 +143,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 && response.request().method() === 'GET' && response.status() === 200;
         }, { timeout: 90_000 });
         void signedProfile.catch(() => {});
-        await input.fill(recovery);
+        await fillSecretField(input, recovery, 'the recovery key');
         step = 'submit recovery and receive the signed Profile in the Browser';
         await visible('restore-manual-submit').click();
         await signedProfile;

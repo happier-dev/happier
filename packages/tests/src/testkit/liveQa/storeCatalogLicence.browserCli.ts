@@ -25,6 +25,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registr
 
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
 import { runCliJson } from '../uiE2e/cliJson';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const selection = {
     type: 'registryItem',
@@ -129,7 +130,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 && response.request().method() === 'GET' && response.status() === 200;
         }, { timeout: 90_000 });
         void signedProfile.catch(() => {});
-        await input.fill(recovery);
+        await fillSecretField(input, recovery, 'the recovery key');
         step = 'submit recovery and receive the signed Profile in the Browser';
         await visible('restore-manual-submit').click();
         await signedProfile;

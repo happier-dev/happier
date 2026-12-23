@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util';
 import type { Browser, CDPSession } from '@playwright/test';
 
 import type { TestSigningAuth } from '../auth';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const profilePath = '/v1/account/profile';
 const updatesPath = '/v1/updates';
@@ -197,7 +198,7 @@ async function replay({ app, home, homeId, appSha, reconnect }: ReturnType<typeo
         const recovery = visible('restore-manual-wizard').locator('input').filter({ visible: true }).first();
         await recovery.waitFor();
         if (reconnect) console.log(JSON.stringify({ transition: 'browser-restore-form-visible', homeId }));
-        await recovery.fill(recoveryKey);
+        await fillSecretField(recovery, recoveryKey, 'the recovery key');
         const signedProfile = page.waitForResponse(response => {
             const url = new URL(response.url());
             return url.origin === home && url.pathname === profilePath

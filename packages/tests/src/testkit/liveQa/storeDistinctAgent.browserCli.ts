@@ -26,6 +26,7 @@ import { createTestAccountRecoveryAuth, createTestAuth } from '../auth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { fetchMachineIdentities } from '../machineIdentity.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
+import { fillSecretField } from '../uiE2e/fillSecretField.ts';
 
 const { values } = parseArgs({ options: {
     'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
@@ -310,7 +311,7 @@ async function replay() {
         const recoveryInput = visible('restore-manual-secret-input');
         await manual.or(recoveryInput).first().waitFor();
         if (await manual.isVisible()) await manual.click();
-        await recoveryInput.fill(visitor.recoveryKey);
+        await fillSecretField(recoveryInput, visitor.recoveryKey, 'the recovery key');
         const signedProfile = reads(200, profilePath);
         void signedProfile.catch(() => {});
         await visible('restore-manual-submit').click();

@@ -19,6 +19,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/rpc/socketTransport';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
+import { fillSecretField } from '../uiE2e/fillSecretField.ts';
 
 const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' } });
 const service = { pluginId: 'happier.deploy.neon', localId: 'neon' };
@@ -144,7 +145,7 @@ async function replay(resources, managed) {
             assert.equal((await (await profile).json()).id, accountId);
             await id('saved-secret-add').or(id('saved-secret:pick-add')).last().click();
             await id('saved-secret-create-name').fill(secretName);
-            await id('saved-secret-create-value').fill(managed.readOnlyPassword);
+            await fillSecretField(id('saved-secret-create-value'), managed.readOnlyPassword, 'the saved read login');
             await id('saved-secret-create-submit').click();
             const approval = id('saved-secret-create-approval.open');
             const saved = visible(page.getByText(secretName, { exact: true }));

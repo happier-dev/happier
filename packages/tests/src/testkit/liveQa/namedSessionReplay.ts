@@ -15,6 +15,7 @@ import { visibleNewSessionComposer } from '../uiE2e/createSessionFromNewSessionC
 import { selectNewSessionAgent } from '../uiE2e/selectNewSessionAgent';
 import { canonicalizeServerUrlForUiWeb } from '../uiE2e/uiWebStorageContract';
 import { captureNamedSessionComposerState, openNamedSessionComposer } from './openNamedSessionComposer';
+import { fillSecretField } from '../uiE2e/fillSecretField';
 
 const runtimeRoles = ['server', 'daemon'] as const;
 const root = repoRootDir();
@@ -390,7 +391,7 @@ export async function runNamedSessionReplay(options: NamedSessionReplayOptions):
         sessionPage.on('response', onResponse);
         try {
             phase = 'browser-key-sign-in';
-            await restoreInput.fill(Buffer.from(auth.accountSigningSeed).toString('base64url'));
+            await fillSecretField(restoreInput, Buffer.from(auth.accountSigningSeed).toString('base64url'), 'the recovery key');
             const [browserProfile] = await Promise.all([
                 sessionPage.waitForResponse(response => isProfile(response) && response.ok(), { timeout: 60_000 }),
                 restoreSubmit.click(),

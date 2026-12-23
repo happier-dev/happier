@@ -15,6 +15,7 @@ import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { decodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { isOneTimeConnectionTarget } from '../../../../plugins/database-workbench/src/targetIdentity.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { fillSecretField } from '../uiE2e/fillSecretField.ts';
 
 const run = promisify(execFile);
 const tableName = 'dbw_p1p2_once';
@@ -84,7 +85,7 @@ async function replay(resources) {
                     .evaluateAll(nodes => nodes.map(node => node.getAttribute('data-testid'))) }));
                 throw error;
             }
-            await page.getByLabel('Connection string', { exact: true }).fill(databaseUrl);
+            await fillSecretField(page.getByLabel('Connection string', { exact: true }), databaseUrl, 'the connection string');
             await button('Connect once').click();
             const table = () => page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('dbw_p1p2_once', { exact: true });
             const data = id('database-data');

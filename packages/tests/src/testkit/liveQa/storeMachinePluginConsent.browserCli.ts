@@ -17,6 +17,7 @@ import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } f
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { fetchMachineIdentities } from '../machineIdentity.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
+import { fillSecretField } from '../uiE2e/fillSecretField.ts';
 
 const sourceId = 'builtin:claude-plugins';
 const itemId = 'figma';
@@ -131,7 +132,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         const recoveryInput = visible('restore-manual-secret-input');
         await manual.or(recoveryInput).first().waitFor();
         if (await manual.isVisible()) await manual.click();
-        await recoveryInput.fill(recovery);
+        await fillSecretField(recoveryInput, recovery, 'the recovery key');
         const signedProfile = page.waitForResponse(response => reads(response, '/v1/account/profile', 'GET') && response.status() === 200);
         void signedProfile.catch(() => {});
         await visible('restore-manual-submit').click();
