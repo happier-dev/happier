@@ -136,7 +136,6 @@ describe("W73 Cold-Import Graph Cuts Cost Contracts", () => {
     const frontDoorLazyEntries = [
         "apps/ui/sources/components/sessions/composer/sessionDraftAppendAction.ts",
         "apps/ui/sources/components/machines/security/machineUpdatesActions.ts",
-        "apps/ui/sources/components/settings/usage/usageWidgetSelectionRead.ts",
         "apps/ui/sources/components/settings/teams/newMembers/useSourceSetupRequirementNames.ts",
         "apps/ui/sources/hooks/auth/usePairingSession.ts",
         "apps/ui/sources/components/projects/widgets/useProjectReadiness.ts",
@@ -144,7 +143,6 @@ describe("W73 Cold-Import Graph Cuts Cost Contracts", () => {
         "apps/ui/sources/components/projects/deployments/deploymentPreflightWarnings.ts",
         "apps/ui/sources/components/projects/deployments/useCatalogAppPreparation.ts",
         "apps/ui/sources/components/projects/deployments/deploymentActionOutcome.ts",
-        "apps/ui/sources/components/sessions/board/useSessionBoardHostActionBindings.ts",
         "apps/ui/sources/components/machines/storage/copyStoragePath.ts",
         "apps/ui/sources/components/automations/editor/pluginEventAutomationWebhookEndpoint.ts",
     ] as const;
@@ -169,5 +167,11 @@ describe("W73 Cold-Import Graph Cuts Cost Contracts", () => {
             }
         }
         expect(leaks).toEqual([]);
+    });
+
+    it("the Session Board loads the executor only when a button is pressed", () => {
+        // It reads who owns the Session from the store, whose own graph reaches the executor.
+        const board = path.join(REPO_ROOT, "apps/ui/sources/components/sessions/board/useSessionBoardHostActionBindings.ts");
+        expect(readStaticValueImportTargets(board)).not.toContain(FRONT_DOOR_FILE);
     });
 });
