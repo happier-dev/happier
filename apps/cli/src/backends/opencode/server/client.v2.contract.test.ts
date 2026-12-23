@@ -47,6 +47,18 @@ async function makeReleasedV2Client(env: NodeJS.ProcessEnv = {}) {
 describe('OpenCodeServerRuntimeClient released V2 contract', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('projects V2 running sessions into the shared busy status', async () => {
+    stubReleasedV2Server((call) => call.path === '/api/session/active'
+      ? Response.json({ data: { ses_running: { type: 'running' } } })
+      : undefined);
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.sessionStatusList()).resolves.toEqual({ ses_running: { type: 'busy' } });
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('retains V1 frontend-local selection without writing unsupported native model routes', async () => {
     const writes: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {

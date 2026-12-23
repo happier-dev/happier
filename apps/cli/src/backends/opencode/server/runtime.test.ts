@@ -14162,6 +14162,36 @@ describe('OpenCode V2 steer delivery', () => {
     }
   });
 
+  it('discovers a background child request even when its parent completes during the inventory read', async () => {
+    const permissionHandler = createFakePermissionHandler();
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ permissionHandler });
+    let finishInventory: ((requests: unknown[]) => void) | undefined;
+    try {
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'parent-task', type: 'tool', sessionID: 'ses_1', messageID: 'parent-tool-message', callID: 'parent-task-call', tool: 'task',
+        state: { status: 'completed', input: { description: 'Child' }, metadata: { sessionId: 'ses_child', background: true } },
+      } } } });
+      client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+        finishInventory = resolve;
+      }));
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(() => finishInventory !== undefined).toBe(true);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
+      await expect(promptPromise).resolves.toBeUndefined();
+      finishInventory?.([
+        { id: 'perm-retired-parent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'] },
+        { id: 'perm-child', sessionID: 'ses_child', permission: 'bash', patterns: ['ls'] },
+      ]);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: 'perm-child', reply: 'once' }],
+      ]);
+    } finally {
+      finishInventory?.([]);
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
   it('ignores a permission discovered by an inventory read across cancellation', async () => {
     const client = createFakeClient();
     const permissionHandler = createFakePermissionHandler();

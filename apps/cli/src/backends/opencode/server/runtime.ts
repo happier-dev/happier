@@ -460,7 +460,7 @@ export function createOpenCodeServerRuntime(params: {
   const hasUnconfirmedProviderRequests = (): boolean =>
     providerRequestInventories.some((requests) => [...requests.values()].some((request) => request.state === 'reply_unconfirmed'));
   let providerRequestRetry: ReturnType<typeof setTimeout> | undefined;
-  let providerRequestDiscovery: Readonly<{ sessionId: string }> | null = null;
+  let providerRequestDiscovery: { sessionId: string; includeForeground: boolean } | null = null;
   const clearProviderRequestRetry = (): void => {
     clearTimeout(providerRequestRetry);
     providerRequestRetry = undefined;
@@ -471,7 +471,12 @@ export function createOpenCodeServerRuntime(params: {
         if (request.sessionId === remoteSessionId) requests.delete(id);
       }
     }
-    if (providerRequestDiscovery?.sessionId === remoteSessionId) providerRequestDiscovery = null;
+    if (providerRequestDiscovery?.sessionId === remoteSessionId) {
+      providerRequestDiscovery.includeForeground = false;
+    }
+    if (providerRequestDiscovery && !providerRequestDiscovery.includeForeground && sidechainIdByRemoteSessionId.size === 0) {
+      providerRequestDiscovery = null;
+    }
     if (!providerRequestDiscovery && !hasUnconfirmedProviderRequests()) clearProviderRequestRetry();
   };
   let userMessageIdLastTimestampMs = 0;
@@ -3673,7 +3678,9 @@ export function createOpenCodeServerRuntime(params: {
       if (discovery && providerRequestDiscovery === discovery) {
         for (const raw of inventory) {
           const request = parse(raw);
-          if (request && !requests.has(request.id)) handle(request);
+          if (!request || requests.has(request.id)) continue;
+          if (!discovery.includeForeground && request.sessionID === discovery.sessionId) continue;
+          handle(request);
         }
       }
       syncPendingSteering();
@@ -3690,7 +3697,7 @@ export function createOpenCodeServerRuntime(params: {
   scheduleAuthoritativeRequestInventoryRefresh = (discover = false) => {
     clearProviderRequestRetry();
     authoritativeRequestInventoryRefreshRequested = true;
-    if (discover && sessionId) providerRequestDiscovery = { sessionId };
+    if (discover && sessionId) providerRequestDiscovery = { sessionId, includeForeground: true };
     if (authoritativeRequestInventoryRefreshInFlight) return;
     authoritativeRequestInventoryRefreshInFlight = true;
     void (async () => {

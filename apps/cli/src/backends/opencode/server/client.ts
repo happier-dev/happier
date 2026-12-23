@@ -1251,7 +1251,12 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       });
       const data = api.kind === 'v2' ? readWrappedOpenCodeV2Data(raw) : raw;
       if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
-      return data as Record<string, { type?: string }>;
+      const statuses = data as Record<string, { type?: string }>;
+      if (api.kind === 'v1') return statuses;
+      return Object.fromEntries(Object.entries(statuses).map(([id, status]) => [
+        id,
+        status?.type === 'running' ? { ...status, type: 'busy' } : status,
+      ]));
     },
     globalConfigGet: async () => {
       const api = await ensureApiGeneration();
