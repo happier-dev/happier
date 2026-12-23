@@ -46,6 +46,8 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     first: MachineServiceFirstLogRead; read: () => Promise<void>;
     accountLifetime: ServerAccountScopeLifetime | null; reference: LogsReference | null;
     sourceKey: string; active: boolean; fileName: string;
+    /** The Environment's controller, which answers a platform log whose reference names no Machine. */
+    controllerMachineId?: string;
     /** False when the source supplies a finite page without Follow. */
     followable?: boolean;
     firstReadLifetime?: ServerAccountScopeLifetime | null;
@@ -59,6 +61,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
     const initialBuildPage = input.firstReadLifetime === accountLifetime && accountLifetime?.isCurrent()
         && firstState.kind === 'read' && firstState.value.kind === 'page' ? firstState.value : undefined;
     const followed = useMachineServiceLogsResource({ accountLifetime, reference, initialBuildPage,
+        targetMachineId: input.controllerMachineId,
         active: input.active && (resourceFirst || followable), follow: follow && followable });
     const baseline = React.useRef<Readonly<{
         lifetime: NonNullable<typeof accountLifetime>; index: LogIndexV1; truncated: boolean; secretMasking: boolean;

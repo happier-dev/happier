@@ -111,6 +111,8 @@ export type DeploymentReceiptFactsV1 = Readonly<{
      * that keeps its own releases. Machine wording ("Ran on", "Kept for rollback", "cleaned up") is for Machines only.
      */
     placement: 'machine' | 'platform';
+    /** The Machine that ran the deploy and can follow a platform's build log, which names no Machine itself. */
+    controllerMachineId?: string;
     actor: ActionActorV1 | null;
     failure: DeploymentReceiptFailureV1 | null;
     /** Historical restoration evidence, including whether health was verified. */
@@ -269,6 +271,7 @@ export function projectDeploymentReceiptFactsV1(receipt: DeploymentReceiptDetail
         ...(retainedHistory ? selectDeploymentReceiptRetainedHistoryV1({ ...retainedHistory, placement })
             : { previousVersion: undefined, retainedPreviousCount: null, retainedRollbackTarget: null }),
         placement,
+        ...(deployment.acceptedExecution ? { controllerMachineId: deployment.acceptedExecution.controller.machineId } : {}),
         failure: content.failure ?? null,
         restoration: projectRestoration(content),
         ...projectDeploymentReceiptSourceFactsV1(content), rollbackTarget: content.ownServer?.rollbackTarget,

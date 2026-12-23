@@ -22,7 +22,7 @@ type Input<T> = Readonly<{ accountLifetime: ServerAccountScopeLifetime | null; r
     retainSettledFinite?: boolean;
     /** A view that renders the previous page during refresh need not observe refresh-only changes. */
     retainPresentationDuringRefresh?: boolean;
-    /** Capture's transport target is outside its finite Action input. */
+    /** The answering Machine when the Action input names none: a capture, or a deployment platform's log. */
     targetMachineId?: string;
     /** Change when an existing live admission needs to be reacquired. */
     admissionKey?: string;
@@ -94,7 +94,7 @@ export function createMachineServiceResourceEntry(input: MachineBinding) {
     const reference = canonicalizeMachineResourceReference(lifetime, input.reference) ?? input.reference;
     const key = resourceKey(reference, input.targetMachineId, input.admissionKey);
     const capture = reference.hostRead === 'telemetry.capture';
-    const machineId = capture ? input.targetMachineId ?? null : reference.input.machineId;
+    const machineId = (capture ? undefined : reference.input.machineId) ?? input.targetMachineId ?? null;
     const serverId = capture ? lifetime.scope.serverId : reference.input.serverId;
     let selected: Readonly<{ store: PluginUiResourceStore; entry: PluginUiResourceEntry }> | undefined;
     const readEntry = () => {

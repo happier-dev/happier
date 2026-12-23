@@ -48,6 +48,8 @@ type LogsInput = Readonly<{
     reference: LogsReference | null;
     active: boolean;
     follow: boolean;
+    /** Answers a deployment platform's log, whose input names no Machine. */
+    targetMachineId?: string;
     initialBuildPage?: Page;
 }>;
 function useLogsResource(input: LogsInput) {

@@ -21,6 +21,8 @@ const readFirst = async () => {};
 /** Platform runtime acquisition uses the canonical Resource; Forge owns its native log presentation. */
 export function DeploymentRuntimeLogs(props: Readonly<{
   serverId: string;
+  /** The Environment's controller reads the platform's log; the log reference itself names no Machine. */
+  controllerMachineId: string | undefined;
   reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'deployments.logs' }>;
   active: boolean;
   followable?: boolean;
@@ -36,9 +38,9 @@ export function DeploymentRuntimeLogs(props: Readonly<{
     return Boolean(node && typeof document !== 'undefined' && document.activeElement && node.contains(document.activeElement));
   }, []);
   const isInputFocused = React.useCallback(() => inputFocused.current, []);
-  const sourceKey = JSON.stringify([lifetime?.scope.accountId ?? null, props.reference]);
+  const sourceKey = JSON.stringify([lifetime?.scope.accountId ?? null, props.controllerMachineId ?? null, props.reference]);
   const logs = useNativeLogViewer({ first: FIRST, read: readFirst, accountLifetime: lifetime,
-    reference: props.reference, sourceKey, active: props.active, followable: props.followable, fileName: 'runtime.log', view,
+    reference: props.reference, controllerMachineId: props.controllerMachineId, sourceKey, active: props.active, followable: props.followable, fileName: 'runtime.log', view,
     surfaceId: `deployment-runtime-log:${sourceKey}`, containsFocus, isInputFocused });
   const { viewer, projection } = logs;
   const shared = viewer?.findRegistration ?? null;

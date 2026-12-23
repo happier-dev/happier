@@ -39,6 +39,8 @@ export function useDeploymentStepLog(
       serverId: string;
       lifetime: ServerAccountScopeLifetime | null;
       reference: DeploymentLogReference | null;
+      /** Follows a platform's build log, whose reference names no Machine. */
+      controllerMachineId?: string;
       readLogs: DeploymentReadLogs | null;
       /** The step is still running: its log can grow, so Follow can attach. */
       followable: boolean;

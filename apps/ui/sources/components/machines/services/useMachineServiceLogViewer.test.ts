@@ -168,9 +168,10 @@ describe('native log viewer authority withdrawal', () => {
     });
 
     it('renders runtime rows from native pages through the shared viewer and releases hidden demand without a separate Action read', async () => {
-        const reference = { hostRead: 'deployments.logs', input: { serverId, machineId: 'machine',
-            installationId: 'installation', environmentId: 'environment', deploymentId: 'deployment',
+        // A platform receipt's log reference names no Machine: the Environment's controller reads it.
+        const reference = { hostRead: 'deployments.logs', input: { serverId, environmentId: 'environment', deploymentId: 'deployment',
             targetLinkId: 'target', kind: 'runtime' }, sourceRevision: 'deployment' } as const;
+        const controllerMachineId = 'machine';
         const actionId = 'deployments.logs.read';
         const actionPath = `/v1/actions/${actionId}`;
         const { machine: row } = await createExternalActionAccountHttpBoundary({
@@ -227,10 +228,10 @@ describe('native log viewer authority withdrawal', () => {
         });
         const { DeploymentRuntimeLogs } = await import('@/components/projects/deployments/DeploymentRuntimeLogs');
         const { NativeLogLines } = await import('./MachineServiceLogs');
-        const screen = await renderScreen(React.createElement(DeploymentRuntimeLogs, { serverId, reference, active: false }));
+        const screen = await renderScreen(React.createElement(DeploymentRuntimeLogs, { serverId, controllerMachineId, reference, active: false }));
         const loadedLines = (): ReadonlyArray<ForgeCiLogLineV1> => screen.findByType(NativeLogLines).props.lines;
         expect([reads, opens]).toEqual([0, 0]);
-        await screen.update(React.createElement(DeploymentRuntimeLogs, { serverId, reference, active: true }));
+        await screen.update(React.createElement(DeploymentRuntimeLogs, { serverId, controllerMachineId, reference, active: true }));
         await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
         const initialReads = reads;
         const frame = (rowId: string, message: string): ManagedServiceNativeLogResultV1 => ({ kind: 'page', page: {
@@ -283,7 +284,7 @@ describe('native log viewer authority withdrawal', () => {
         expect(screen.getTextContent()).toContain('first');
         expect(screen.getTextContent()).toContain('second');
         const beforeHideCloses = closes;
-        await screen.update(React.createElement(DeploymentRuntimeLogs, { serverId, reference, active: false }));
+        await screen.update(React.createElement(DeploymentRuntimeLogs, { serverId, controllerMachineId, reference, active: false }));
         await vi.waitFor(() => expect(closes).toBe(beforeHideCloses + 1));
         const hiddenCounts = [reads, opens];
         await flushHookEffects();

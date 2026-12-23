@@ -43,6 +43,7 @@ export function EnvironmentLogsCompanion(
     platformLogFollow?: false;
     /** The platform's own name, for what the receipt says built a platform release. */
     platformTitle?: string | null;
+    controllerMachineId: string | undefined;
     platformRuntime?: Extract<PluginUiHostReadReferenceV1, { hostRead: 'deployments.logs' }>;
   }>,
 ) {
@@ -98,7 +99,7 @@ export function EnvironmentLogsCompanion(
     >
       {!props.open ? null : shown === 'runtime' && props.platformRuntime ? (
         <ItemList testID="environment-logs.runtime">
-          <DeploymentRuntimeLogs serverId={props.serverId} reference={props.platformRuntime} followable={props.platformLogFollow !== false}
+          <DeploymentRuntimeLogs serverId={props.serverId} controllerMachineId={props.controllerMachineId} reference={props.platformRuntime} followable={props.platformLogFollow !== false}
             active={props.demand.mounted && props.demand.visible && props.demand.focused} />
         </ItemList>
       ) : shown === 'runtime' && props.machineId && serviceName ? (

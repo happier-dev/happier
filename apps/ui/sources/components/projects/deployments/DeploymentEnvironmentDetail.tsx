@@ -2070,6 +2070,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               deploymentId={buildDeploymentId}
               demand={props.demand}
               readLogs={props.readLogs ?? null}
+              controllerMachineId={controllerMachineId ?? undefined}
               platformRuntime={platformRuntime}
               platformLogFollow={platform?.logFollow}
               platformTitle={platform?.title ?? null}
