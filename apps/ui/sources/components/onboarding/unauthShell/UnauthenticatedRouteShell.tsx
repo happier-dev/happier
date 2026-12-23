@@ -2,8 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { UnauthenticatedSplitShell } from './UnauthenticatedSplitShell';
+import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { resolveAppShellChromeHost } from '@/components/appShell/resolveAppShellChromeHost';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 
+import { SignedOutWindowControls } from './SignedOutWindowControls';
+import { UnauthenticatedSplitShell } from './UnauthenticatedSplitShell';
 
 /**
  * The shell of every signed-out route that is one step rather than the welcome wizard itself: Team
@@ -19,21 +23,32 @@ export function UnauthenticatedRouteShell(props: Readonly<{
     onBack?: () => void;
     children: React.ReactNode;
 }>) {
+    // Signed in, the App's own shell draws the window buttons.
+    const chromeHost = resolveAppShellChromeHost({
+        isAuthenticated: useOptionalAuth()?.isAuthenticated === true,
+        isDesktopHost: isDesktopHost(), isTablet: true, isTerminalConnectRoute: false,
+    });
     return (
-        <UnauthenticatedSplitShell
-            testID={props.testID}
-            stepId={props.stepId}
-            isWelcomeStep={false}
-            showMobileWordmark
-            onBack={props.onBack}
-        >
-            {/* Natural height: a state's own centering has nothing to centre in, so it sits at the top. */}
-            <View style={styles.top}>{props.children}</View>
-        </UnauthenticatedSplitShell>
+        <View style={styles.frame}>
+            <UnauthenticatedSplitShell
+                testID={props.testID}
+                stepId={props.stepId}
+                isWelcomeStep={false}
+                showMobileWordmark
+                onBack={props.onBack}
+            >
+                {/* Natural height: a state's own centering has nothing to centre in, so it sits at the top. */}
+                <View style={styles.top}>{props.children}</View>
+            </UnauthenticatedSplitShell>
+            {chromeHost === 'unauth-shell' ? <SignedOutWindowControls /> : null}
+        </View>
     );
 }
 
 const styles = StyleSheet.create(() => ({
+    frame: {
+        flex: 1,
+    },
     top: {
         width: '100%',
     },

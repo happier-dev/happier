@@ -28,9 +28,7 @@ import { OnboardingWizardSurfacePresentation } from '@/components/onboarding/sur
 import { useOnboardingWizardController } from '@/components/onboarding/surfaces/useOnboardingWizardController';
 import type { WelcomeAuthenticationActionContext } from '@/components/onboarding/surfaces/useOnboardingWizardController';
 import { UnauthenticatedSplitShell } from '@/components/onboarding/unauthShell';
-import { DesktopShellWindowControlsHost } from '@/components/navigation/shell/desktopChrome/DesktopShellWindowControlsHost';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { useResolvedDesktopWindowControls } from '@/components/navigation/shell/desktopChrome/useResolvedDesktopWindowControls';
+import { SignedOutWindowControls } from '@/components/onboarding/unauthShell/SignedOutWindowControls';
 import { UpdatesEntry } from '@/components/updates/UpdatesPopoverButton';
 import { resolveAppShellChromeHost } from '@/components/appShell/resolveAppShellChromeHost';
 import { resolveWizardAuthReturnToRoute, WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
@@ -109,10 +107,6 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         isDesktopHost: isDesktopShell,
         isTablet: false,
         isTerminalConnectRoute: false,
-    });
-    const chromeSafeArea = useChromeSafeAreaInsets();
-    const resolvedDesktopWindowControls = useResolvedDesktopWindowControls({
-        variant: 'expanded',
     });
 
     React.useEffect(() => {
@@ -282,20 +276,9 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         }
     }, [homeStepRequested, props.initialStepId, suppliedHomeAddress]);
 
-    // Window controls stay in the window's top-left corner, over the shell and never in its centred column; the
-    // Updates entry is the workflow pane's bottom-right footer control (end of the welcome help row, same corner on
+    // The Updates entry is the workflow pane's bottom-right footer control (end of the welcome help row, same corner on
     // later steps).
-    const shellChrome = shellChromeHost === 'unauth-shell' ? (
-        <View
-            testID="desktop-unauth-shell-chrome"
-            pointerEvents="box-none"
-            style={{ position: 'absolute', top: chromeSafeArea.top + 12, left: chromeSafeArea.left + 16, zIndex: 10 }}
-        >
-            <DesktopShellWindowControlsHost>
-                {resolvedDesktopWindowControls}
-            </DesktopShellWindowControlsHost>
-        </View>
-    ) : null;
+    const shellChrome = shellChromeHost === 'unauth-shell' ? <SignedOutWindowControls /> : null;
     const workflowFooterAccessory = shellChromeHost === 'unauth-shell'
         ? <UpdatesEntry variant="footer" testID="preauth-updates-entry" />
         : null;
