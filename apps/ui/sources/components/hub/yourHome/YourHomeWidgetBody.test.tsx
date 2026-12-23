@@ -7,6 +7,7 @@ import { act, createMachineFixture, createSessionFixture, renderScreen, standard
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import type { HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 
@@ -107,6 +108,30 @@ it('keeps an unanswered roster distinct from an empty Home and shows its offline
       expect(screen.findByTestId('your-home.outage')).toBeNull();
     });
   } finally { await screen.unmount(); }
+});
+
+it('says in its small card once that no Machine is online, and leaves its title whole', async () => {
+  const model = {
+    ...buildYourHomeModel([{ id: 'studio', name: 'Studio Mac', online: false, lastSeenAt: 1, isThisComputer: false, sessions: [] }]),
+    machineAvailability: { kind: 'unreachable' as const, outage: { sentence: 'Studio Mac is offline.' } as HomeMachineOutage },
+  };
+  function Card({ size, width }: Readonly<{ size: 'small' | 'wide'; width: number }>) {
+    const [meta, setMeta] = React.useState<React.ReactNode>(null);
+    return (
+      <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)!, geometry: { width, height: 240 } }}>
+        <WidgetFrameBodyMetaContext.Provider value={setMeta}>
+          <YourHomeWidgetView model={model} homeName={null} testID="your-home" />
+        </WidgetFrameBodyMetaContext.Provider>
+        {meta}
+      </WidgetPresentationProvider>
+    );
+  }
+  const small = await renderScreen(<Card size="small" width={320} />);
+  expect(small.findByTestId('your-home.outage')).toBeNull();
+  await small.unmount();
+  const wide = await renderScreen(<Card size="wide" width={700} />);
+  expect(wide.findByTestId('your-home.outage')).toBeTruthy();
+  await wide.unmount();
 });
 
 it('keeps the Your Home map and readable Machine legend on the shared reach owner without probing', async () => {

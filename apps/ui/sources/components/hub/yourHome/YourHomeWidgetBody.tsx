@@ -87,9 +87,9 @@ export function YourHomeWidgetView(props: Readonly<{
   useWidgetFrameBodyCaption(fullWidth ? homeName : '');
   const geometry = presentation?.geometry;
   const size = geometry ? resolveYourHomeLayout(presentation?.size, geometry.width) : null;
-  // The Small card leads with its summary, which says the header's fact itself.
+  // The Small card leads with its summary, which says the header's fact and "0 of 2 online" itself.
   const fact = size === 'small' ? null : resolveYourHomeHeaderFact(model);
-  const outage = model.machineAvailability?.kind === 'unreachable' ? model.machineAvailability.outage.sentence : null;
+  const outage = size !== 'small' && model.machineAvailability?.kind === 'unreachable' ? model.machineAvailability.outage.sentence : null;
   const factKind = fact?.kind;
   const factCount = fact?.count;
   const meta = React.useMemo(() => {

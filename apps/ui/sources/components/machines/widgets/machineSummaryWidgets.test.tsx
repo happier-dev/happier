@@ -1315,9 +1315,9 @@ describe('Machines widget presentation', () => {
     expect(screen.findByTestId('fleet.way.computer')).not.toBeNull();
     vi.mocked(router.push).mockClear();
     await screen.pressByTestIdAsync('fleet.way.create');
-    expect(router.push).toHaveBeenLastCalledWith('/settings/machines/add?path=create');
+    expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/add?path=create&serverId=${serverId}`);
     await screen.pressByTestIdAsync('fleet.way.ssh');
-    expect(router.push).toHaveBeenLastCalledWith('/settings/machines/add?path=ssh');
+    expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/add?path=ssh&serverId=${serverId}`);
     // Nothing on an empty fleet asks a machine.
     expect(boundary.rpc).not.toHaveBeenCalled();
     await screen.unmount();
