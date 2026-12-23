@@ -55,6 +55,7 @@ import type { DaemonPluginSettingsSnapshot, FeatureDecision, DaemonHostedWebFram
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readPluginSettingSecretCustody } from '@happier-dev/protocol/plugins/contributions/settings';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectStructuredMessageActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
@@ -3236,7 +3237,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 page,
             });
         } catch (error) {
-            const code = isPluginError(error) ? error.code : 'composer_reference_unavailable';
+            const code = readPluginActionError(error)?.code ?? 'composer_reference_unavailable';
             const reason = code === 'plugin_generation_stale'
                 ? 'stale_occurrence'
                 : code === 'composer_reference_not_current'

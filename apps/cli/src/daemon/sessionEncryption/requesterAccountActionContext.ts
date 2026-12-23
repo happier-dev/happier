@@ -138,6 +138,29 @@ export function resolveReceivedSessionRequester(context?: Pick<RpcHandlerContext
   return isOther ? readRequesterAccountCarrierContext(authorization) ?? 'unavailable' : null;
 }
 
+/**
+ * Whose Account Secrets a plugin invocation reads: another person's own admitted custody, or
+ * none when their request brought no custody. Empty for the installed Account.
+ * A signed authorization names the requester; an unsigned Machine call names them in its
+ * received admission.
+ */
+export function resolvePluginInvocationSecretCustody(context?: Pick<RpcActionExecutorContext,
+  'machineAdmission' | 'requesterSessionBootstrap' | 'callerInputAuthorization' | 'externalActionExecutionAuthorization'>,
+  authorization = readPluginInvocationRequester(context).authorization,
+): Readonly<{ requesterAccount?: SavedSecretOperationContextV1; requesterSavedSecretCustodyWithheld?: true }> {
+  const signedAccount = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
+  if (signedAccount) return { requesterAccount: signedAccount };
+  const requester = resolveReceivedSessionRequester({
+    requesterSessionBootstrap: context?.requesterSessionBootstrap,
+    machineAdmission: context?.machineAdmission,
+    externalActionExecutionAuthorization: authorization,
+  });
+  if (requester === null) return {};
+  return requester !== 'unavailable' && 'savedSecretOperationContext' in requester
+    ? { requesterAccount: requester.savedSecretOperationContext }
+    : { requesterSavedSecretCustodyWithheld: true };
+}
+
 /** Enumerable only for host-local object spread; HTTP header enumeration omits Symbols. */
 export const requesterAccountEncryptionMode = Symbol('admittedRequesterAccountEncryptionMode');
 export type RequesterAccountAuthorizationHeaders = Readonly<Record<string, string>> & Readonly<{

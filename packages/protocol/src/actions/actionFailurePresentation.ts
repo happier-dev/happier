@@ -78,6 +78,9 @@ export function projectActionFailureForAgentV1(
   const presentation = readActionFailurePresentationV1(failure.errorCode, failure.details);
   if (!presentation) {
     if (failure.error !== failure.errorCode) return failure;
+    if (failure.errorCode === 'requester_account_material_unavailable' && readRecord(failure.failureCause).phase === 'requester.settings') {
+      return { ...failure, error: "Your Account settings aren't available on this computer. Try running it on your own computer." };
+    }
     const teamCreationRefusal = readTeamCreationPolicyRefusalV1(failure.errorCode, failure.details);
     if (!teamCreationRefusal) return failure;
     return { ...failure, error: teamCreationRefusal.reason === 'managed_only'

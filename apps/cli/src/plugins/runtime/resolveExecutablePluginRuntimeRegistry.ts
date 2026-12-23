@@ -52,7 +52,7 @@ import type { SharedManagedProviderGatewayBinding } from './invocation/services/
 import type { ManagedServicesInvocationOwner } from './invocation/services/managedServicesAdapter';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readPluginInvocationRequester, readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -4636,6 +4636,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             ...(sourceCustody ? { sourceCustody } : {}),
                             ...(approvalContext ? { approvalContext } : {}),
                             ...(requesterAccount ? { requesterAccount } : {}),
+                            ...(callerSeed?.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
                             ...(initiatingActionCaller ? { initiatingActionCaller } : {}),
                             ...(callerSeed?.admittedRequesterAccountId === undefined ? {} : { admittedRequesterAccountId: callerSeed.admittedRequesterAccountId }),
                             ...(callerSeed?.externalActionContext ? { externalActionContext: callerSeed.externalActionContext } : {}),
@@ -5730,7 +5731,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const currentSession = input.sessionId ? resolveCurrentSessionUiBinding(input.sessionId) : null;
             const sourceCustody = readCurrentPluginSourceCustody(input.reference.pluginId);
             const admittedRequesterAccountId = readAdmittedActionRequesterAccountId(input.approvalContext);
-            const requesterAccount = input.approvalContext?.requesterSessionBootstrap?.savedSecretOperationContext;
             const seed = Object.freeze({
                 plugin: Object.freeze({ id: input.reference.pluginId, version: pluginVersion }),
                 contribution: Object.freeze({
@@ -5743,7 +5743,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 surface: 'cli' as const,
                 ...(input.approvalContext ? { approvalContext: input.approvalContext } : {}),
                 ...(admittedRequesterAccountId ? { admittedRequesterAccountId } : {}),
-                ...(requesterAccount ? { requesterAccount } : {}),
+                ...resolvePluginInvocationSecretCustody(input.approvalContext),
                 ...(input.sessionId ? { session: Object.freeze({ id: input.sessionId }) } : {}),
                 signal: lifetime.signal,
                 redactionLifetimeSignal: lifetime.redactionLifetimeSignal,

@@ -7403,7 +7403,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         machineSuspended: '那台機器已暫停。請等它運作後再試。',
         machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} 已暫停。請等它運作後再試。`,
         requesterCredentialDisclosureRequired: "尚不支援設定同步到他人的機器，或將服務移到他人的機器。未傳送任何內容。",
-        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `這需要你的帳戶金鑰，而${machine}對你是受限的，所以 Happier 沒有傳送它。沒有執行任何內容。請在你自己的電腦上執行，或改為在${machine}上啟動一個 Session。`,
+        requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你的帳戶設定在 ${machine} 上無法使用。請試著在自己的電腦上執行。`,
         requesterReadmissionRequired: "請從您的裝置重新請求核准，以更新帳戶憑證。",
         requesterSettingsChanged: "傳送過程中你的設定已變更，因此沒有執行任何內容。請重新傳送，以使用你目前的核准規則。",
         heartbeatPluginWebhooksDisabled: "此 Home 已關閉外掛 Webhook。Home 擁有者可以在 Home 設定的「功能」中開啟它們。",

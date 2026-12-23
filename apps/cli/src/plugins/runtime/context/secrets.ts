@@ -13,7 +13,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { SecretsService, SharedSecretAudience, SharedSecretSaveInput, SharedSecretSaveResult } from '@happier-dev/plugin-sdk/secrets';
 
 import type { PluginStorePaths } from '@/plugins/store/paths';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createRequesterSettingsUnavailableError, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
@@ -680,7 +680,7 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
 
     async function readAccountCustody(signal?: AbortSignal): Promise<PluginSecretCustody | null> {
         if (params.requesterSavedSecretCustodyWithheld) {
-            throw stableSecretError('client_required', 'Saved Secret requester custody is unavailable');
+            throw createRequesterSettingsUnavailableError('saved_secret');
         }
         if (accountCustody) await params.requesterAccount?.prepareSettings?.(signal ?? params.signal);
         assertCurrent(signal);

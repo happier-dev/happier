@@ -8380,7 +8380,7 @@ export const zhHans: TranslationStructure = {
     machineSuspended: '那台机器已暂停。请等它运行后再试。',
     machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} 已暂停。请等它运行后再试。`,
     requesterCredentialDisclosureRequired: "尚不支持设置同步到他人的机器，或将服务移到他人的机器。未发送任何内容。",
-    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `这需要你的账户密钥，而${machine}对你是受限的，所以 Happier 没有发送它。没有运行任何内容。请在你自己的电脑上运行，或改为在${machine}上启动一个 Session。`,
+    requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你的账户设置在 ${machine} 上不可用。请尝试在自己的电脑上运行。`,
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
     requesterSettingsChanged: "发送过程中你的设置发生了变化，因此没有运行任何内容。请重新发送，以使用你当前的批准规则。",
     heartbeatPluginWebhooksDisabled: "此 Home 已关闭插件 Webhook。Home 所有者可以在 Home 设置的「功能」中开启它们。",

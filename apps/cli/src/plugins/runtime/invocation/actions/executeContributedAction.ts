@@ -64,7 +64,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import { checkManagedProviderOperationCustody, isAdmittedManagedProviderCustodyCurrent, type AdmittedManagedProviderOperationExecutionRequest,
@@ -1215,13 +1215,9 @@ export async function executeContributedAction(params: Readonly<{
     const nativeCredentials = params.admittedManagedProviderOperation?.managedNativeCredentials;
     const requestId = params.context.operationRequestId ?? params.approvalContext?.actionRequestId ?? undefined;
     const requesterAuthorization = params.approvalContext?.externalActionExecutionAuthorization
+      ?? params.approvalContext?.callerInputAuthorization
       ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
       ?? params.context.operationRpcContext?.callerInputAuthorization;
-    const requesterAccount = readRequesterAccountActionContext(requesterAuthorization)?.savedSecretOperationContext;
-    // Another person's signed request spends only their own admitted Saved Secret custody.
-    // Without it, its Account Secret reads refuse rather than fall back to the installed Account.
-    const requesterSavedSecretCustodyWithheld = !requesterAccount
-      && resolveReceivedSessionRequester({ externalActionExecutionAuthorization: requesterAuthorization }) !== null;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1243,8 +1239,7 @@ export async function executeContributedAction(params: Readonly<{
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
             installationId: params.approvalReplayInstallationId } }
         : {}),
-      ...(requesterAccount ? { requesterAccount } : {}),
-      ...(requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
+      ...resolvePluginInvocationSecretCustody(params.approvalContext, requesterAuthorization),
       ...(params.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope } : {}),
       ...(params.approvalContext?.invocationServices?.machineConnectorSecrets
         ? { machineConnectorSecrets: params.approvalContext.invocationServices.machineConnectorSecrets }
