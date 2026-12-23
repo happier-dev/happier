@@ -47,6 +47,7 @@ describe('Herdr client workspace placement', () => {
 
   it.skipIf(process.platform !== 'win32')('connects to the real named pipe from an unqualified Herdr endpoint', async () => {
     await withHerdrApi(async api => {
+      api.responses.set('pane.read', () => ({ read: { text: 'ok' } }));
       // Herdr reports the namespaced name; Node's listener needs the qualified pipe address.
       const marker = api.socketPath.slice('\\\\.\\pipe\\'.length);
       const client = createHerdrClient({
@@ -54,7 +55,7 @@ describe('Herdr client workspace placement', () => {
         actionTimeoutMs: 1_000, startupTimeoutMs: 1_000,
       });
       await expect(client.readPane('managed')).resolves.toBe('ok');
-    }, { response: method => method === 'pane.read' ? { read: { text: 'ok' } } : undefined });
+    });
   });
 
   it.skipIf(process.platform === 'win32')('serves and cleans up a socket fixture when TMPDIR exceeds the Unix socket path budget', async () => {
