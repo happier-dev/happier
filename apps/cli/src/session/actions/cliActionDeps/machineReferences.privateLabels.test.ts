@@ -8,8 +8,12 @@ import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1'
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { MachinePoolListOutputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { readMachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 
 import type { StoredCredentials } from '@/persistence';
+import { createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 import { openCliMachineReferencePoolList } from './machineReferences';
 
 const credentials = { token: 'interactive', encryption: null } satisfies StoredCredentials;
@@ -107,6 +111,51 @@ describe('CLI managed Machine reference Pool labels', () => {
     } finally {
       dataKey.fill(0);
       accountKey.fill(0);
+    }
+  });
+
+  it('shows a Team Pool name sealed before the member replaced their recovery key twice', async () => {
+    const homeId = 'srv_team_pool_recovery';
+    const accountId = 'team-pool-member';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...account.originalCurrentness, homeId, accountId });
+    if (!recipient) throw new Error('Expected the signed predecessor recipient');
+    const dataKey = tweetnacl.randomBytes(32);
+    const envelope = await sealAccountRecipientDataKey({
+      recipient: { kind: 'other', recipient }, purpose: 'private-label', dataKey, randomBytes: tweetnacl.randomBytes,
+    });
+    const label = sealPrivateLabelV1({
+      mode: 'e2ee',
+      binding: { entity: 'machine_pool', field: 'name', id: pool.pool.id },
+      value: 'Shared builders',
+      dataKey,
+      recipients: [{ accountId, envelope: {
+        encryptedDataKey: envelope.encryptedDataKey,
+        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+      } }],
+      randomBytes: tweetnacl.randomBytes,
+    });
+    dataKey.fill(0);
+    const raw = MachinePoolListOutputV1Schema.parse({ pools: [{
+      ...pool,
+      pool: {
+        ...pool.pool,
+        audience: { kind: 'team', teamId: 'team-1' },
+        name: { kind: 'available', label: { content: label.content, recipientEnvelope: label.recipients[0]!.envelope } },
+      },
+    }] });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const credentials = { token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot,
+      recoveryLocator: account.locator } } as const satisfies StoredCredentials;
+    const home = await startReplacedRecoveryHome({ homeId, accountId, account });
+    try {
+      await expect(withCliReadRecoveryHistory({
+        credentials, serverBaseUrl: home.origin, admittedCurrentness: account.currentness,
+      }, history => openCliMachineReferencePoolList({
+        raw, credentials, accountContentEncryptionMode: 'e2ee', history,
+      }))).resolves.toMatchObject({ pools: [{ pool: { name: 'Shared builders' } }] });
+    } finally {
+      await home.close();
     }
   });
 

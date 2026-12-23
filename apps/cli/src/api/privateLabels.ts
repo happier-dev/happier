@@ -225,7 +225,7 @@ export async function openCliPrivateLabelForAccount(input: OpenCliPrivateLabelIn
 }>): Promise<string | null> {
   const { label } = input;
   const envelope = label?.recipientEnvelope?.encryptedDataKey;
-  const history = input.readPolicy.kind === 'account-owned' && input.readPolicy.contentEncryptionMode === 'e2ee' && !input.accountKey
+  const history = !input.accountKey && (input.readPolicy.kind === 'team-resource' || input.readPolicy.contentEncryptionMode === 'e2ee')
     ? input.history : undefined;
   if (label?.content.t === 'encrypted' && envelope
     && (history || readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG)) {
