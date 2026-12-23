@@ -1092,6 +1092,8 @@ describe('ActionExecutor prepared invocation', () => {
       approvalsUpdate,
       approvalsResolveBlockingDecision,
       approvalsWaitForDecision,
+      // This process holds the waiter, so it decides in place as a host that holds one does.
+      admitOpenApprovalDecision: () => resolveWaiter ? { kind: 'local' } : null,
       sessionList,
       readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['session.list']: { approvalRequiredSurfaces: [context.surface ?? 'ui'] } } }),
     });

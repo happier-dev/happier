@@ -492,6 +492,8 @@ describe('createActionExecutor (review comments)', () => {
         return { ok: true };
       },
       approvalsResolveBlockingDecision: async args => coordinator.resolveBlockingDecision(args),
+      // This process holds the waiter, so it decides in place as a host that holds one does.
+      admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
       approvalsWaitForDecision: async args => {
         const pending = coordinator.waitForDecision(args);
         signalWaiting?.();
