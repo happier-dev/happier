@@ -582,8 +582,14 @@ function createProfileScopeResolver(byIdentifier: ReadonlyMap<string, ProfileIde
     };
 }
 
+/**
+ * The scope each identifier of a forgotten Home named. Whatever is kept under one of them is withdrawn after the
+ * profile is gone, so its identifiers go on naming that one Home; a saved profile always wins.
+ */
+const forgottenIdentifierScopes = new Map<string, string>();
+
 function resolveScopeIdFromIdentifiers(byIdentifier: ReadonlyMap<string, ProfileIdentifier>, id: string): string {
-    return byIdentifier.get(id)?.scopeId ?? id;
+    return byIdentifier.get(id)?.scopeId ?? forgottenIdentifierScopes.get(id) ?? id;
 }
 
 function readProfileIdentifierProjection(servers: Record<string, ServerProfile>) {
@@ -2693,7 +2699,7 @@ export function areServerProfileIdentifiersEquivalent(
     let state: ReturnType<typeof readPersistedState> | undefined;
     return areProfileIdentifiersEquivalent(leftRaw, rightRaw, id => {
         state ??= readPersistedState();
-        return readProfileIdentifierProjection(state.servers).get(id)?.scopeId ?? null;
+        return readProfileIdentifierProjection(state.servers).get(id)?.scopeId ?? forgottenIdentifierScopes.get(id) ?? null;
     });
 }
 
@@ -3118,7 +3124,7 @@ export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot)
     };
 }
 
-export function removeServerProfile(idRaw: string): Promise<void> {
+export function removeServerProfile(idRaw: string, authority?: HomeMutationAuthority): Promise<void> {
     const id = normalizeServerId(idRaw);
     if (!id) throw new Error('server id is required');
 
@@ -3171,12 +3177,14 @@ export function removeServerProfile(idRaw: string): Promise<void> {
             servers: rest,
             homeViewState: nextHomeViewState,
         });
+        const forgottenScopeId = resolveServerProfileScopeId(removed);
+        for (const removedId of removedIds) forgottenIdentifierScopes.set(removedId, forgottenScopeId);
         for (const removedId of removedIds) retireIrohHomeTransportDiagnostics(removedId);
         retireHomeMachineStorageViews(removedIds);
         if (nextHomeViewState !== state.homeViewState) emitHomeViewStateChanged();
         emitServerProfilesChanged();
         emitActiveServerChanged(previousSnapshot);
-    });
+    }, authority);
 }
 
 export function setServerProfileShareableUrl(

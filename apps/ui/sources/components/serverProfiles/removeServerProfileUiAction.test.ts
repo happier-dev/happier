@@ -95,6 +95,63 @@ describe('removeServerProfileUiAction', () => {
         localStorageHandle.restore();
     });
 
+    it('withdraws the profile before announcing the sign-in, so no reader asks a forgotten Home again', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorageHandle = installLocalStorageMock();
+        const requested: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            requested.push(String(input));
+            return Response.json({ features: {}, capabilities: {} });
+        }));
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const serverIdentityId = 'srv_forgotten_home_identity';
+        const serverUrl = 'https://forgotten.example.test';
+        const home = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, homeServerIdentityId: serverIdentityId },
+            source: 'manual',
+        });
+        expect(home.id).not.toBe(serverIdentityId);
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const { TokenStorage, subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, { token: 'token-a', secret: 'secret-a' });
+        const features = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const prime = () => features.primeServerFeaturesSnapshot({
+            serverId: home.id, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({}) },
+        });
+        prime();
+        expect(features.getCachedServerFeaturesSnapshot({ serverId: home.id })).not.toBeNull();
+
+        const announced: { profilePublished: boolean; sameHome: boolean }[] = [];
+        const reads: Promise<unknown>[] = [];
+        const stopMutations = subscribeHomeCredentialMutations((event) => {
+            announced.push({
+                profilePublished: profiles.getServerProfileById(home.id) !== null,
+                // Everything kept for the Home under its local id still belongs to the Home being withdrawn.
+                sameHome: profiles.areServerProfileIdentifiersEquivalent(event.serverId, home.id),
+            });
+        });
+        // A mounted reader reads again whenever its cached answer is withdrawn.
+        const stopReader = features.subscribeServerFeaturesSnapshot((invalidated) => {
+            if (invalidated) reads.push(features.getServerFeaturesSnapshot({ serverId: home.id }).catch(() => null));
+        });
+        try {
+            const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+            requested.length = 0;
+            await removeServerProfileUiAction({ profileId: home.id, serverUrl });
+            await Promise.all(reads);
+
+            expect(announced).toEqual([{ profilePublished: false, sameHome: true }]);
+            expect(requested.filter((url) => url.startsWith(serverUrl) && url.includes('/v1/features'))).toEqual([]);
+            expect(features.getCachedServerFeaturesSnapshot({ serverId: home.id })?.status).not.toBe('ready');
+        } finally {
+            stopMutations();
+            stopReader();
+            vi.unstubAllGlobals();
+            localStorageHandle.restore();
+        }
+    });
+
     it('removes only the target profile and credential before best-effort push cleanup settles', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const localStorageHandle = installLocalStorageMock();

@@ -100,13 +100,18 @@ async function forgetServerProfile(
         const removed =
             await TokenStorage.removeCredentialsForServerUrl(
                 serverUrl,
-                { serverId: profileScopeId },
+                {
+                    serverId: profileScopeId,
+                    commitProfileRemoval: async (authority) => {
+                        if (!await TokenStorage.clearHomeDeliberateSignOut({ serverUrl, serverId: profileScopeId })) {
+                            throw new Error('Failed to clear the retired Home sign-out intent');
+                        }
+                        if (getServerProfileById(profileId)) await removeServerProfile(profileId, authority);
+                    },
+                },
             );
         if (!removed) {
             throw new Error('Failed to remove server credentials');
-        }
-        if (!await TokenStorage.clearHomeDeliberateSignOut({ serverUrl, serverId: profileScopeId })) {
-            throw new Error('Failed to clear the retired Home sign-out intent');
         }
     }
 

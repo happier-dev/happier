@@ -106,6 +106,11 @@ type ServerCredentialRemovalOptions = ServerCredentialLookupOptions & Readonly<{
     confirmedErasureAccountId?: string;
     deliberateSignOut?: true;
     onDeliberateSignOutPersistenceFailure?: () => void;
+    /**
+     * Forgets the Home itself, once its sign-in is gone and before that is announced: a reader told that the
+     * sign-in was withdrawn must find no Home left to ask again.
+     */
+    commitProfileRemoval?: (authority: HomeMutationAuthority) => Promise<void>;
 }>;
 
 function nativeErasureKey(credentialKey: string): string {
@@ -685,8 +690,8 @@ function emitHomeCredentialMutation(
     options: HomeCredentialWriteOptions,
     credentials?: AuthCredentials,
     previousCredentials?: AuthCredentials | null,
+    target = resolveHomeCredentialMutationTarget(serverUrl, options),
 ): HomeCredentialMutationEvent | null {
-    const target = resolveHomeCredentialMutationTarget(serverUrl, options);
     if (!target) return null;
     const event = { kind, ...target } as HomeCredentialMutationEvent;
     // Keep the existing observable event shape stable for subscribers that
@@ -3514,9 +3519,13 @@ export async function removeHomeCredentialsUnderMutationAuthority(
         if (options.deliberateSignOut && !await persistHomeDeliberateSignOut({ serverUrl, serverId: options.serverId })) {
             options.onDeliberateSignOutPersistenceFailure?.();
         }
-        const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options);
-        retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
-        if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
+        try {
+            await options.commitProfileRemoval?.(owned);
+        } finally {
+            const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options, undefined, undefined, target);
+            retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
+            if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
+        }
         return true;
     });
 }
