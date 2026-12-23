@@ -31,7 +31,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Codex, background Run: asks only once': 'A5: the lasting answer reaches Codex as a refusal',
   'Claude, background Run: adds a message': 'A11: the message waits although Claude can take it now',
   'Codex, background Run: adds a message': 'A11: the message waits although Codex can take it now',
-  'Claude, background Run: says so and goes on when the plan has ended': 'B3: the person reads "Provider reported an error"',
   'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
   'Pi, background Run: adds a message': 'A11: the message waits although Pi can take it now',
   'OpenCode, background Run: asks only once': 'A5: the lasting answer reaches OpenCode as a refusal',

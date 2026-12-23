@@ -517,13 +517,15 @@ function readProviderFailureEvidence(
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
     const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
     // Claude's specific organization refusal carries the generic HTTP permission type.
-    const refusal = isClaudeOAuthOrganizationRefusal(record) ? null : readStructuredProviderRefusal(message, usageLimit, usesConfiguredProvider);
+    const subscriptionRefused = isClaudeOAuthOrganizationRefusal(record);
+    const refusal = subscriptionRefused ? null : readStructuredProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readAssistantText(message));
     const code = normalizeProviderErrorCode(providerErrorCode ?? 'provider_error');
     const status = record.api_error_status ?? record.apiErrorStatus;
-    const failureCause = code === 'claude_authentication_failed'
-        ? projectProviderSessionFailureCause(undefined, 'turn', {
+    const failureCause: ClaudeProviderFailureEvidence['failureCause'] = subscriptionRefused
+        ? { phase: 'turn', failureReason: 'plan', ...(status === 403 ? { httpStatus: status } : {}) }
+        : code === 'claude_authentication_failed' ? projectProviderSessionFailureCause(undefined, 'turn', {
             code: providerErrorCode,
             ...(status === 401 || status === 403 ? { httpStatus: status } : {}),
         })

@@ -49,6 +49,9 @@ export function presentSessionRuntimeIssueSourcePreview(
   inputRejected?: true,
 ): string {
   if (source === 'agent_session_error' || source === 'agent_status_error') {
+    if (failureCause?.failureReason === 'plan') {
+      return 'Check whether your provider plan has ended or a payment is overdue.';
+    }
     if (failureCause?.httpStatus === 429 && failureCause.failureReason === 'rate_limit') {
       return 'Too many requests. Try again shortly.';
     }
