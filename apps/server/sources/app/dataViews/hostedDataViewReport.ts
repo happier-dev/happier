@@ -1,7 +1,7 @@
-import { DatabaseStatementResultV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import type { AnalyticsViewSeriesMappingV1 } from '@happier-dev/database-protocol/v1';
+import { DatabaseStatementResultV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, TelemetryAnalyticsVisitMetricsV1Schema } from '@happier-dev/plugin-sdk/database';
+import { isAnalyticsViewVisitMeasureV1, type AnalyticsViewSeriesMappingV1 } from '@happier-dev/database-protocol/v1';
 import { projectDatabaseViewChartRows, projectNativeAnalyticsBreakdownChart,
-    projectNativeAnalyticsBucketChart } from '@happier-dev/plugins-analytics-views/view-series';
+    projectNativeAnalyticsBucketChart, projectNativeAnalyticsVisitChart } from '@happier-dev/plugins-analytics-views/view-series';
 import { freezePluginDeclarativeDataNodeV1, type PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { HostedDataViewReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { z } from 'zod';
@@ -33,6 +33,14 @@ function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown,
         const { from, to } = hostedAnalyticsDigestRange(scheduledFor, request.data);
         return displayChart('Conversion from start', 'line', projectNativeAnalyticsBucketChart(result.data.conversionBuckets ?? [],
             bucket => bucket.conversionFromStart, from, to, request.data.bucketMs).rows);
+    }
+    if (operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {
+        const request = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.safeParse(input);
+        const result = TelemetryAnalyticsVisitMetricsV1Schema.safeParse(projection);
+        if (!request.success || !result.success) return null;
+        const { from, to } = hostedAnalyticsDigestRange(scheduledFor, request.data);
+        return displayChart(measure === 'visits' ? 'Visits' : 'Bounce rate', 'line',
+            projectNativeAnalyticsVisitChart(result.data, measure, from, to, request.data.bucketMs).rows);
     }
     if (measure !== 'events' && measure !== 'uniqueActors') return null;
     const label = measure === 'events' ? 'Events' : 'Unique actors';

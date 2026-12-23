@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { DatabaseStatementResultV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics } from '@happier-dev/plugin-sdk/database';
+import { DatabaseStatementResultV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics, TelemetryAnalyticsVisitMetricsV1Schema } from '@happier-dev/plugin-sdk/database';
 import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 
@@ -16,6 +16,7 @@ export const PrivateBrokerDataViewResultSchema = z.strictObject({
         z.strictObject({ kind: z.literal('analytics_view'), projection: z.union([
             asProtocolZod(analytics.trend.result), asProtocolZod(analytics.breakdown.result),
             asProtocolZod(analytics.retention.result), asProtocolZod(analytics.funnelRead.hostedResult),
+            asProtocolZod(TelemetryAnalyticsVisitMetricsV1Schema),
         ]), ...boundedRows }),
     ]),
 });

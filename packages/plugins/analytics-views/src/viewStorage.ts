@@ -1,5 +1,6 @@
 import {
     bindSavedDatabaseQueryParametersV1, resolveAnalyticsViewHostedSourceV1, resolveHostedDatabaseViewDeliveryProjectionV1,
+    resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type DatabaseConnectionSavedSecretReadResultV1Schema,
     type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
@@ -135,9 +136,8 @@ export async function consentToHostedAnalyticsView(
     const publication = source.kind === 'database_query'
         ? { source: await readHostedDatabaseQuerySource(context, source.savedQuery, current.parameters ?? [],
             queryReadAction, connectionReadAction, projection, brokerPublication?.credential), consent }
-        : { source: (source.definition.operation === 'funnel' || deliveryIntent === 'digest'
-            || (deliveryIntent === 'alert' && source.definition.operation === 'trend')) && !databaseView
-            ? { ...source, definition: { ...source.definition, measure: current.presentation.measure } } : source,
+        : { source: databaseView ? source : { ...source,
+            definition: { ...source.definition, ...resolveHostedProductAnalyticsViewDeliveryProjectionV1(current, deliveryIntent) } },
             consent: { cloudMayReadSource: true,
                 ...(consent.deliveryBinding === undefined ? {} : { deliveryBinding: consent.deliveryBinding }) } };
 

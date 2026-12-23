@@ -46,6 +46,10 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { decryptString } from '@/modules/encrypt';
 import { runHostedAnalyticsViewEffect } from './hostedAnalyticsViewEffect';
+import { freezeHostedDataViewReport } from './hostedDataViewReport';
+import { HostedAnalyticsViewSourceSchema } from './hostedAnalyticsViewDefinition';
+import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
+import { PrivateBrokerDataViewResultSchema } from './privateBrokerDataViewResult';
 import { runPrivateHostedDataView } from './runPrivateHostedDataView';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsPartitionReads';
@@ -120,6 +124,8 @@ describe('hosted analytics Data View source', () => {
         const definitions = [
             { operation: 'trend', input: { ...input, bucketMs: dayMs }, measure: 'events' },
             { operation: 'trend', input: { ...input, bucketMs: dayMs } },
+            { operation: 'overview', input: { ...input, bucketMs: dayMs, includeVisitMetrics: true, limit: 1 }, measure: 'visits' },
+            { operation: 'overview', input: { ...input, bucketMs: dayMs, includeVisitMetrics: true, limit: 1 }, measure: 'bounceRate' },
             { operation: 'breakdown', input: { ...input, dimension: { kind: 'path' }, limit: 3 } },
             { operation: 'retention', input: { ...input, dayOffsets: [0, 1] } },
             { operation: 'funnel', input: { ...input, bucketMs: dayMs, steps: [{ event: 'start' }, { event: 'finish' }] },
@@ -130,7 +136,7 @@ describe('hosted analytics Data View source', () => {
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
             const sql = String(url.searchParams.get('query') ?? init.body).trim();
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
-            const since = Number(url.searchParams.get('param_since'));
+            const since = Number(url.searchParams.get('param_windowStart') ?? url.searchParams.get('param_since'));
             const until = Number(url.searchParams.get('param_until'));
             providerReads.push({ since, until, partition: url.searchParams.get('param_partition') });
             const events = until === firstDue ? 3 : until === secondDue ? 8 : 1;
@@ -139,6 +145,7 @@ describe('hosted analytics Data View source', () => {
                 { bucket: 0, isTotal: 1, events, actors: 0 }, { bucket: since, isTotal: 0, events, actors: 0 },
             ]);
             if (sql.includes('GROUP BY key')) return jsonRows([{ key: `/page-${events}`, events, actors: 0 }]);
+            if (sql.includes('AS bounces')) return jsonRows([{ at: since, visits: events, bounces: 1 }]);
             if (sql.includes('WITH actor_days AS')) return jsonRows([
                 { cohortDay: since / dayMs, dayOffset: 0, actors: events, dau: events, wau: events, mau: events },
             ]);
@@ -162,6 +169,7 @@ describe('hosted analytics Data View source', () => {
                     headers: { authorization: `Bearer ${submissionToken}` }, payload });
                 const projections = {
                     trend: (from: number, events: number) => ({ totalEvents: events, buckets: [{ at: from, events }] }),
+                    overview: (from: number, visits: number) => ({ visits, bounces: 1, buckets: [{ at: from, visits, bounces: 1 }] }),
                     breakdown: (_from: number, events: number) => ({ rows: [{ key: `/page-${events}`, events }] }),
                     retention: (from: number, actors: number) => ({ cohorts: [{ at: from, actors }], stickiness: { dau: actors } }),
                     funnel: (from: number, events: number) => ({ conversionBuckets: [{ at: from, conversionFromStart: events / 10 }] }),
@@ -212,6 +220,20 @@ describe('hosted analytics Data View source', () => {
                             ]);
                             expect.soft(run.json()).toMatchObject({ ok: true, result: { kind: 'analytics_view',
                                 projection: projections[definition.operation](bounds.since, rolling ? events : 1) } });
+                            if (definition.operation === 'overview') {
+                                const result = PrivateBrokerDataViewResultSchema.parse(run.json()).result;
+                                expect(result.kind).toBe('analytics_view');
+                                if (result.kind !== 'analytics_view') throw new Error('Expected the signed analytics result');
+                                const view = { id: scope.dataViewId, accountId: owner.id, revision: scope.dataViewRevision, outputBytesLimit: 65536 };
+                                const sealed = sealHostedDataViewRunProjection({ accountId: owner.id, viewId: view.id },
+                                    { sourceKind: result.kind, projection: result.projection });
+                                const frozen = freezeHostedDataViewReport(view, scheduledFor, sealed,
+                                    { kind: 'analytics', definition: HostedAnalyticsViewSourceSchema.parse(definition) });
+                                expect(frozen?.snapshot.preview.document.root).toMatchObject({
+                                    kind: 'chart', data: { kind: 'value', value: [{ x: new Date(bounds.since).toISOString(),
+                                        y: definition.measure === 'visits' ? events : 1 / events }] },
+                                });
+                            }
                         } finally {
                             timeout.mockRestore();
                             clock.mockRestore();

@@ -51,6 +51,7 @@ async function createConsentFixture(options: {
     loginUnavailable?: boolean;
     engine?: string;
     analyticsSource?: Extract<DataViewRefV1, { kind: 'product-analytics' }>;
+    analyticsMeasure?: 'visits' | 'bounceRate';
     series?: { periodColumn: string; measureColumn: string; granularity: 'day' };
     chart?: boolean;
 } = {}) {
@@ -58,7 +59,7 @@ async function createConsentFixture(options: {
         ? (options.series ? JSON.stringify({
             ...JSON.parse(originalBody), presentation: { kind: options.chart ? 'chart' : 'table', series: options.series },
         }) : originalBody)
-        : JSON.stringify({ v: 1, source: options.analyticsSource, presentation: { kind: 'chart', measure: 'events' } });
+        : JSON.stringify({ v: 1, source: options.analyticsSource, presentation: { kind: 'chart', measure: options.analyticsMeasure ?? 'events' } });
     let revision = { headerVersion: 1, bodyVersion: 1 };
     const effectOrder: string[] = [];
     const publishRequests: HostedDataViewPublishInputV1[] = [];
@@ -216,6 +217,31 @@ describe('hosted consent through the declared analytics view Action', () => {
                 deliveryIntent, consent: { ...sourceConsent, deliveryBinding } });
             expect(preparedPublication(await fixture.consent(input))).toEqual(first);
             expect(fixture.effectOrder).toEqual(['write']);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it.each([
+        { analyticsMeasure: 'visits', deliveryIntent: 'alert' },
+        { analyticsMeasure: 'bounceRate', deliveryIntent: 'digest' },
+    ] as const)('pins $analyticsMeasure in its hosted $deliveryIntent consent', async ({ analyticsMeasure, deliveryIntent }) => {
+        const analyticsSource = { kind: 'product-analytics', query: { operation: 'overview',
+            input: { ...nativeSource.query.input, since: 7_200_000, until: 14_400_000, includeVisitMetrics: true, limit: 1 } } } as const;
+        const fixture = await createConsentFixture({ analyticsSource, analyticsMeasure });
+        const deliveryBinding = { connectionId: 'selected-connection', connectionRevision: 3,
+            destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-login', credentialRevision: 2 };
+        const reviewedConsent = { ...sourceConsent, deliveryBinding };
+        try {
+            const result = fixture.consent({ deliveryIntent, consent: reviewedConsent });
+            await expect(result).resolves.toHaveProperty('publication');
+            const publication = preparedPublication(await result);
+            expect(publication).toMatchObject({ viewArtifactId: artifactId, viewRevision: 2, deliveryIntent,
+                consent: reviewedConsent });
+            expect(JSON.parse(publication.sourceJson)).toEqual({
+                kind: 'analytics_view', definition: { ...analyticsSource.query, measure: analyticsMeasure },
+            });
+            expect(fixture.publishRequests).toEqual([]);
         } finally {
             await fixture.dispose();
         }

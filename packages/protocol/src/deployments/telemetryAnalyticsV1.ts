@@ -118,9 +118,15 @@ const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: null
 const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
 const visitCounts = { visits: integer, bounces: integer };
+export function readTelemetryVisitBounceRateV1(counts?: Readonly<{ visits: number; bounces: number }>): number | null {
+    return counts?.visits ? counts.bounces / counts.visits : null;
+}
+
 const visitMetrics = z.strictObject({
     ...visitCounts, buckets: z.array(z.strictObject({ at: integer, ...visitCounts })),
 });
+export const TELEMETRY_ANALYTICS_VISIT_MEASURES_V1 = ['visits', 'bounceRate'] as const;
+export const TelemetryAnalyticsVisitMetricsV1Schema = projectZodProtocolSchema(visitMetrics);
 export const HostedAnalyticsOverviewResultV1Schema = projectZodProtocolSchema(z.strictObject({
     trend: trendResult,
     previous: trendResult,

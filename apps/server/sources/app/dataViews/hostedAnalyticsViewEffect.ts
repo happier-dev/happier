@@ -1,8 +1,9 @@
 import type { z } from 'zod/mini';
+import { isAnalyticsViewVisitMeasureV1 } from '@happier-dev/database-protocol/v1';
 import type { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { areComparableMetricPeriods, deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
-import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries } from '@happier-dev/plugins-analytics-views/view-series';
+import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries, projectNativeAnalyticsVisitSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { hostedAnalyticsDigestRange } from './hostedAnalyticsViewDefinition';
 import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
@@ -21,10 +22,14 @@ type HostedAnalyticsViewEffectInput = HostedDataViewDeadlines & Readonly<{
 }>;
 
 type Reads = ReturnType<typeof createHostedAnalyticsPartitionReads>;
-type ReadResult<Operation extends HostedAnalyticsViewSource['operation'], Projection = Awaited<ReturnType<Reads[Operation]>>> =
+type ReadResult<Operation extends HostedAnalyticsViewSource['operation'], Projection> =
     Readonly<{ operation: Operation; projection: Projection; rowCount: number }>;
-type AnalyticsReadResult = ReadResult<'trend'> | ReadResult<'breakdown'> | ReadResult<'retention'>
-    | ReadResult<'funnel', Awaited<ReturnType<Reads['funnel']>> & { definition: null }>;
+type PartitionResult<Operation extends keyof Reads> = Awaited<ReturnType<Reads[Operation]>>;
+type AnalyticsReadResult = ReadResult<'trend', PartitionResult<'trend'>>
+    | ReadResult<'breakdown', PartitionResult<'breakdown'>>
+    | ReadResult<'retention', PartitionResult<'retention'>>
+    | ReadResult<'overview', PartitionResult<'visits'>>
+    | ReadResult<'funnel', PartitionResult<'funnel'> & { definition: null }>;
 type AnalyticsProjection = AnalyticsReadResult['projection'];
 
 async function readProjection(
@@ -35,6 +40,11 @@ async function readProjection(
 ): Promise<HostedDataViewEffectRefusal | AnalyticsReadResult> {
     const window = range ? { since: range.from, until: range.to } : {};
     switch (source.operation) {
+        case 'overview': {
+            // The standing View admits only the current visit buckets from the Product overview.
+            const projection = await reads.visits({ ...source.input, ...window, partition });
+            return { operation: source.operation, projection, rowCount: projection.buckets.length };
+        }
         case 'trend': {
             const projection = await reads.trend({ ...source.input, ...window, partition });
             return { operation: source.operation, projection, rowCount: projection.buckets.length };
@@ -63,6 +73,10 @@ function selectComparablePeriods(read: AnalyticsReadResult, comparable: (from: n
         const buckets = read.projection.buckets.filter(({ at }) => comparable(at));
         return { ...read, projection: { ...read.projection, buckets }, rowCount: buckets.length };
     }
+    if (read.operation === 'overview') {
+        const buckets = read.projection.buckets.filter(({ at }) => comparable(at));
+        return { ...read, projection: { ...read.projection, buckets }, rowCount: buckets.length };
+    }
     if (read.operation === 'funnel' && read.projection.conversionBuckets) {
         const conversionBuckets = read.projection.conversionBuckets.filter(({ at }) => comparable(at));
         return { ...read, projection: { ...read.projection, conversionBuckets }, rowCount: conversionBuckets.length };
@@ -80,7 +94,7 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     const measure = 'measure' in source ? source.measure : undefined;
     if (input.alertSeries && !measure) return refuse(409, 'period_measure_mapping_required');
     let range = input.digestScheduledFor === undefined ? undefined : hostedAnalyticsDigestRange(input.digestScheduledFor, source.input);
-    if ((input.alertSeries || range) && (source.operation === 'trend' || source.operation === 'funnel') && source.measure) {
+    if ((input.alertSeries || range) && (source.operation === 'trend' || source.operation === 'funnel' || source.operation === 'overview') && source.measure) {
         const { bucketMs } = source.input;
         if (bucketMs === undefined) return refuse(409, 'data_view_source_unavailable');
         if (input.alertSeries) range = deriveLiveMetricSeriesRange(input.alertSeries.scheduledFor, bucketMs, input.alertSeries.seasonality);
@@ -114,23 +128,28 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
         from, projectionInput.range.to - projectionInput.bucketMs, alertSeries.seasonality);
     const selected = selectComparablePeriods(read, comparable);
     const { projection, rowCount } = selected;
-    // Empty event periods are filled with zero below, so they count too.
-    let completeEventPeriods = 0;
-    if (projectionInput && measure === 'events') {
+    // Empty counted periods are filled with zero below, so they count too.
+    let completeCountPeriods = 0;
+    if (projectionInput && (measure === 'events' || measure === 'visits')) {
         const { range: { from, to }, bucketMs } = projectionInput;
-        for (let at = Math.ceil(from / bucketMs) * bucketMs; at + bucketMs <= to && completeEventPeriods <= view.rowLimit; at += bucketMs) {
-            if (comparable(at)) completeEventPeriods += 1;
+        for (let at = Math.ceil(from / bucketMs) * bucketMs; at + bucketMs <= to && completeCountPeriods <= view.rowLimit; at += bucketMs) {
+            if (comparable(at)) completeCountPeriods += 1;
         }
     }
-    if (Math.max(rowCount, completeEventPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
+    if (Math.max(rowCount, completeCountPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
     if (hostedDataViewProjectionBytes({ sourceKind: 'analytics_view', projection }) > view.outputBytesLimit) {
         return refuse(413, 'data_view_output_limit_exceeded');
     }
-    const series = alertSeries && projectionInput && selected.operation === 'funnel'
-        ? projectNativeAnalyticsConversionSeries({ ...projectionInput, result: selected.projection })
-        : alertSeries && projectionInput && selected.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')
-            ? projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: selected.projection })
-            : undefined;
+    let series;
+    if (alertSeries && projectionInput) {
+        if (selected.operation === 'funnel') {
+            series = projectNativeAnalyticsConversionSeries({ ...projectionInput, result: selected.projection });
+        } else if (selected.operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {
+            series = projectNativeAnalyticsVisitSeries({ ...projectionInput, measure, result: selected.projection });
+        } else if (selected.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')) {
+            series = projectNativeAnalyticsTrendSeries({ ...projectionInput, measure, result: selected.projection });
+        }
+    }
     const metricSeries = series && !('unavailable' in series)
         ? { ...series, periods: series.periods.filter(({ period }) => comparable(period.from)) } : series;
     return { status: 200, body: { ok: true, projection, rowCount, ...(metricSeries ? { metricSeries } : {}) } };

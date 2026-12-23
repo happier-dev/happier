@@ -1,5 +1,5 @@
 import { DatabaseConnectionRefV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
-    DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+    DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_ANALYTICS_VISIT_MEASURES_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -28,6 +28,7 @@ const ProductAnalyticsViewRefV1Schema = defineProtocolObject({
     collectorMachineId: id.optional(),
     query: defineProtocolUnion([
         defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
+        defineProtocolObject({ operation: defineProtocolLiteral('overview'), input: analytics.overview.input }, closed),
         defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
         defineProtocolObject({ operation: defineProtocolLiteral('funnel'), input: analytics.funnelRead.hostedInput }, closed),
     ]),
@@ -81,9 +82,19 @@ const DatabaseChartPresentationV1Schema = defineProtocolObject({
 export const AnalyticsViewParametersV1Schema = defineProtocolArray(DatabaseValueV1Schema);
 const AnalyticsViewTitleV1Schema = defineProtocolString({ minLength: 1 });
 
+const [visits, bounceRate] = TELEMETRY_ANALYTICS_VISIT_MEASURES_V1;
+export type AnalyticsViewVisitMeasureV1 = typeof TELEMETRY_ANALYTICS_VISIT_MEASURES_V1[number];
+
+export function isAnalyticsViewVisitMeasureV1(measure: unknown): measure is AnalyticsViewVisitMeasureV1 {
+    return measure === visits || measure === bounceRate;
+}
+
 const ProductAnalyticsPresentationV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('chart'),
-    measure: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('uniqueActors'), defineProtocolLiteral('conversionFromStart')]),
+    measure: defineProtocolUnion([
+        defineProtocolLiteral('events'), defineProtocolLiteral('uniqueActors'), defineProtocolLiteral(visits),
+        defineProtocolLiteral(bounceRate), defineProtocolLiteral('conversionFromStart'),
+    ]),
 }, closed);
 
 function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
@@ -109,11 +120,22 @@ type ViewDefinition = Pick<AnalyticsViewDefinitionInputV1, 'source' | 'presentat
 function resolveViewDefinition({ source, presentation, parameters }: ViewDefinition) {
     if (source.kind === 'database-query' && !('measure' in presentation)) return { source, presentation, parameters };
     if (source.kind === 'product-analytics' && 'measure' in presentation && parameters === undefined) {
-        if (source.query.operation === 'funnel'
-            ? source.collectorMachineId === undefined && source.query.input.bucketMs !== undefined
-                && presentation.measure === 'conversionFromStart'
-            : presentation.measure !== 'conversionFromStart') {
-            return { source, presentation };
+        const { collectorMachineId, query } = source;
+        const { operation, input } = query;
+        const { measure } = presentation;
+        switch (operation) {
+            case 'overview':
+                if (input.includeVisitMetrics && isAnalyticsViewVisitMeasureV1(measure)) return { source, presentation };
+                break;
+            case 'funnel':
+                if (measure === 'conversionFromStart' && (collectorMachineId
+                    ? input.funnelId !== undefined && input.comparisonBucketMs !== undefined
+                    : input.steps !== undefined && input.bucketMs !== undefined)) return { source, presentation };
+                break;
+            case 'trend':
+            case 'breakdown':
+                if (measure === 'events' || measure === 'uniqueActors') return { source, presentation };
+                break;
         }
     }
     throw new PluginError({ code: 'analytics_view_invalid' });
@@ -144,6 +166,17 @@ export function resolveHostedDatabaseViewDeliveryProjectionV1(
     const { presentation } = view;
     if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true as const };
     return intent !== undefined && presentation.series ? { series: presentation.series } : {};
+}
+
+/** Pin the exact displayed measure when publishing a Product Analytics deliverable. */
+export function resolveHostedProductAnalyticsViewDeliveryProjectionV1(
+    view: Extract<SavedAnalyticsViewV1, { source: { kind: 'product-analytics' } }>,
+    intent: 'alert' | 'digest' | undefined,
+) {
+    const { operation } = view.source.query;
+    return operation === 'funnel' || intent === 'digest'
+        || (intent === 'alert' && (operation === 'trend' || operation === 'overview'))
+        ? { measure: view.presentation.measure } : {};
 }
 
 const ViewArtifactBodyV1Schema = analyticsViewSchema({

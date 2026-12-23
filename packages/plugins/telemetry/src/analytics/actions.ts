@@ -66,7 +66,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
     }
 
     function observedRead<I extends Address, O>(
-        id: typeof database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1 | typeof database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+        id: typeof database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1
+            | typeof database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1
+            | typeof database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1
+            | typeof database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
         schema: AnalyticsActionSchemas<I, O>, fields: typeof inputFields,
         run: (input: I, selected: Awaited<ReturnType<typeof selection>>, context: PluginInvocationContext) => Promise<O>,
     ): PluginActionDefinition {
@@ -114,7 +117,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
             read(database.TELEMETRY_EVENTS_PROPERTIES_LIST_ACTION_ID_V1, schemas.properties, [...windowFields, ...pageFields, event],
                 (input, { store, partition }) => store.listCatalog({ ...input, partition, kind: 'properties' })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)]:
-            read(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, schemas.overview, [...windowFields, bucketWidth, pageFields[0], filters,
+            observedRead(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, schemas.overview, [...windowFields, bucketWidth, pageFields[0], filters,
                 { path: 'includeVisitMetrics', title: 'Include visits and bounces', widget: 'boolean' }],
                 ({ serverId: _serverId, environmentId: _environmentId, ...window }, { store, partition }, { signal }) =>
                     readAnalyticsOverview(store, { ...window, partition, signal })),
@@ -147,7 +150,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     return localCaptureBackground.analyticsStore(context).deleteActor(partition, input.actorId);
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)]:
-            read(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId,
+            observedRead(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId,
                 { path: 'comparisonBucketMs', title: 'Comparison bucket width (ms)', widget: 'integer' }],
                 async (input, { store, partition, product }, { signal }) => {
                     if (!product) throw new PluginError({ code: 'deployment_target_role_unavailable' });

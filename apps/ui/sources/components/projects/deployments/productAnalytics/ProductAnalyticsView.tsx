@@ -162,7 +162,10 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const [actionBusy, setActionBusy] = React.useState(false);
   const actionBusyRef = React.useRef(false);
   const { readImpact, onFiltersChange, filters, onOpenRelease, onExportEvents, onDeleteActor, onCreateView } = props;
-  const viewMetric = impactState.kind === 'closed' && (metric === 'pageviews' || (metric === 'visitors' && props.data?.actorsAvailable))
+  const viewMetric = impactState.kind === 'closed'
+    && props.data?.kpis.some((kpi) => kpi.id === metric)
+    && (metric !== 'visitors' || props.data.actorsAvailable)
+    && (metric !== 'conversionRate' || (props.data.funnel && props.data.activeFunnelId))
     ? metric : null;
 
   const hasMoreActions = Boolean(onExportEvents || onDeleteActor || (onCreateView && viewMetric));
@@ -193,7 +196,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       setMoreOpen(false);
       if (actionBusyRef.current) return;
       if (id === 'create-view' && viewMetric) {
-        await createView({ kind: 'trend', metric: viewMetric });
+        await createView({ kind: 'metric', metric: viewMetric });
         return;
       }
       if (id === 'export' && onExportEvents) {

@@ -1,5 +1,5 @@
-import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
-import type { DatabaseCellV1, DatabaseStatementResultV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import type { AnalyticsViewVisitMeasureV1, SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { readTelemetryVisitBounceRateV1, type DatabaseCellV1, type DatabaseStatementResultV1, type TELEMETRY_ANALYTICS_SCHEMAS_V1, type TelemetryAnalyticsVisitMetricsV1Schema } from '@happier-dev/plugin-sdk/database';
 
 import type { ProtocolSchemaOutput, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
@@ -208,6 +208,17 @@ export function projectNativeAnalyticsBucketChart<T extends { at: number }>(
     return { style: 'line' as const, rows, hasMore: false };
 }
 
+type VisitResult = ProtocolSchemaOutput<typeof TelemetryAnalyticsVisitMetricsV1Schema>;
+type VisitBucket = VisitResult['buckets'][number];
+
+function readVisitBucketValue(bucket: VisitBucket, measure: AnalyticsViewVisitMeasureV1): number | null {
+    return measure === 'visits' ? bucket.visits : readTelemetryVisitBounceRateV1(bucket);
+}
+
+export function projectNativeAnalyticsVisitChart(result: VisitResult, measure: AnalyticsViewVisitMeasureV1, since: number, until: number, bucketMs: number) {
+    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure), since, until, bucketMs);
+}
+
 type NativeBreakdownResult = ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result>;
 
 export function projectNativeAnalyticsBreakdownChart(result: NativeBreakdownResult, measure: 'events' | 'uniqueActors') {
@@ -263,6 +274,13 @@ export function projectNativeAnalyticsTrendSeries({
     return projectNativeAnalyticsSeries(window, result.buckets, bucket => bucket[measure], measure === 'events');
 }
 
+export function projectNativeAnalyticsVisitSeries({
+    measure, result, ...window
+}: NativeSeriesWindow & Readonly<{ measure: AnalyticsViewVisitMeasureV1; result: VisitResult | undefined }>): AnalyticsViewSeriesResult {
+    if (!result) return { unavailable: 'series_unavailable', provenance: { queryRef: window.viewRef } };
+    return projectNativeAnalyticsSeries(window, result.buckets, bucket => readVisitBucketValue(bucket, measure), measure === 'visits');
+}
+
 export function projectNativeAnalyticsConversionSeries({
     result, ...window
 }: NativeSeriesWindow & Readonly<{
@@ -289,9 +307,9 @@ function projectNativeAnalyticsSeries<T extends { at: number }>(
     const completeEnd = Math.floor(end / bucketMs) * bucketMs;
     const periods: MetricPoint[] = [];
     let next = start;
-    const appendEmptyEventBuckets = (until: number) => {
+    const appendEmptyCountBuckets = (until: number) => {
         if (!fillEmpty) return;
-        // A successful native trend omits empty event buckets, but a suppressed actor count is unknown.
+        // Successful count reads omit empty buckets. Suppressed actor counts and rates without a denominator stay unknown.
         for (; next < until; next += bucketMs) {
             periods.push({ period: { from: next, to: next + bucketMs }, value: 0 });
         }
@@ -300,11 +318,11 @@ function projectNativeAnalyticsSeries<T extends { at: number }>(
         const from = bucket.at;
         if (from < start || from >= completeEnd) continue;
         if (from % bucketMs !== 0 || from < next) return { unavailable: 'period_start_unaligned', provenance };
-        appendEmptyEventBuckets(from);
+        appendEmptyCountBuckets(from);
         const value = readValue(bucket);
         next = from + bucketMs;
         if (value !== null) periods.push({ period: { from, to: next }, value });
     }
-    appendEmptyEventBuckets(completeEnd);
+    appendEmptyCountBuckets(completeEnd);
     return completeSeries({ periods, provenance, start, end, completeEnd, duration: bucketMs, range });
 }

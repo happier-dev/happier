@@ -15,6 +15,7 @@ import type {
   ProductFunnelEdit,
   ProductFunnelOption,
   ProductKpi,
+  ProductMetricId,
   ProductLiveNow,
   ProductPropertySelection,
   ProductReadiness,
@@ -25,6 +26,7 @@ import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import { productAnalyticsBreakdownLimit } from '@happier-dev/plugins-telemetry/capture-views';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { readTelemetryVisitBounceRateV1 } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -199,7 +201,7 @@ const BREAKDOWN_DIMENSION = {
 
 export type ProductViewBreakdown = Exclude<ProductBreakdownSegment, 'events' | 'properties'>;
 export type ProductViewChoice =
-  | { kind: 'trend'; metric: 'visitors' | 'pageviews' }
+  | { kind: 'metric'; metric: ProductMetricId }
   | { kind: 'breakdown'; segment: ProductViewBreakdown };
 
 export function isProductViewBreakdown(segment: ProductBreakdownSegment): segment is ProductViewBreakdown {
@@ -210,8 +212,50 @@ function breakdownInput(input: ProductSelection, dimension: Dimension): Telemetr
   return { ...analyticsSelection(input), dimension, limit: ROWS + 1 };
 }
 
-export function productViewBreakdownInput(input: ProductSelection, segment: ProductViewBreakdown) {
-  return breakdownInput(input, BREAKDOWN_DIMENSION[segment]);
+function productOverviewInput(selection: ProductSelection) {
+  return { ...productTrendInput(selection, 'visitors'), limit: ROWS + 1, includeVisitMetrics: true as const };
+}
+
+export function productViewQuery(input: Readonly<{
+  selection: ProductSelection;
+  choice: ProductViewChoice;
+  address: NonNullable<TelemetryCaptureReads['analyticsViewSource']>['address'];
+  collectorMachineId: string;
+  funnel: ProductFunnelOption | undefined;
+}>) {
+  const { selection, choice, address } = input;
+  if (choice.kind === 'breakdown') {
+    return {
+      query: { operation: 'breakdown', input: { ...breakdownInput(selection, BREAKDOWN_DIMENSION[choice.segment]), ...address } },
+      measure: 'uniqueActors',
+    } as const;
+  }
+  switch (choice.metric) {
+    case 'visitors':
+    case 'pageviews':
+      return {
+        query: { operation: 'trend', input: { ...productTrendInput(selection, choice.metric), ...address } },
+        measure: choice.metric === 'visitors' ? 'uniqueActors' : 'events',
+      } as const;
+    case 'visits':
+    case 'bounceRate':
+      return {
+        query: { operation: 'overview', input: { ...productOverviewInput(selection), ...address } },
+        measure: choice.metric,
+      } as const;
+    case 'conversionRate': {
+      const { funnel, collectorMachineId } = input;
+      if (!funnel) return null;
+      const bucketMs = productBucketMs(selection.windowMs);
+      return {
+        query: { operation: 'funnel', input: {
+          ...analyticsSelection(selection), ...address,
+          ...(collectorMachineId ? { funnelId: funnel.id, comparisonBucketMs: bucketMs } : { steps: [...funnel.steps], bucketMs }),
+        } },
+        measure: 'conversionFromStart',
+      } as const;
+    }
+  }
 }
 
 const EVENT_NAMES_LIMIT = Math.min(50, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1);
@@ -340,9 +384,6 @@ export async function readProductBreakdown(
   return listOf(result, visitors, segment === 'events', offset);
 }
 
-const bounceRate = (counts: { visits: number; bounces: number } | undefined) =>
-  counts?.visits ? counts.bounces / counts.visits : null;
-
 /** One Product overview read on the admitted placement. */
 export async function readProductAnalytics(
   reads: TelemetryCaptureReads,
@@ -356,7 +397,7 @@ export async function readProductAnalytics(
   visitors: number | null;
   initialBreakdowns: InitialBreakdowns;
 }>> {
-  const query = { ...productTrendInput(input, 'visitors'), limit: ROWS + 1, includeVisitMetrics: true as const };
+  const query = productOverviewInput(input);
   const overview = await reads.productOverview(query, input.signal);
   const { trend, previous, pageviews, visitMetrics, breakdowns: { device, service } } = overview;
   const visitors = trend.uniqueActors;
@@ -381,9 +422,9 @@ export async function readProductAnalytics(
     },
     ...(visitMetrics ? [{
       id: 'bounceRate' as const,
-      value: bounceRate(visitMetrics.current),
-      previous: bounceRate(visitMetrics.previous),
-      spark: visitMetrics.current.buckets.map(bounceRate),
+      value: readTelemetryVisitBounceRateV1(visitMetrics.current),
+      previous: readTelemetryVisitBounceRateV1(visitMetrics.previous),
+      spark: visitMetrics.current.buckets.map(readTelemetryVisitBounceRateV1),
     }] : []),
   ];
   const pageviewAt = new Map(
@@ -404,14 +445,14 @@ export async function readProductAnalytics(
       visitors: visitorsAt.get(at) ?? null,
       visits: visitMetrics ? visitsAt.get(at)?.visits ?? 0 : null,
       pageviews: pageviewAt.get(at) ?? 0,
-      bounceRate: bounceRate(visitsAt.get(at)),
+      bounceRate: readTelemetryVisitBounceRateV1(visitsAt.get(at)),
       conversionRate: null,
     },
     previous: {
       visitors: previousAt.get(at) ?? null,
       visits: visitMetrics ? previousVisitsAt.get(at)?.visits ?? 0 : null,
       pageviews: overview.previousPageviews ? previousPageviewAt.get(at) ?? 0 : null,
-      bounceRate: bounceRate(previousVisitsAt.get(at)),
+      bounceRate: readTelemetryVisitBounceRateV1(previousVisitsAt.get(at)),
       conversionRate: null,
     },
   }));

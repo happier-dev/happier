@@ -941,7 +941,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Product analytics tied to every deploy, on your own Home',
-    lede: 'Track pageviews, sources, trends, breakdowns, and named funnels beside your errors and traces, open the live release marker to compare equal windows before and after it, and let an agent investigate when a metric moves. Create a Data View from a Product trend or breakdown to reuse it on a Board.',
+    lede: 'Track pageviews, sources, trends, breakdowns, and named funnels beside your errors and traces, open the live release marker to compare equal windows before and after it, and let an agent investigate when a metric moves. Create a Data View from a Product trend or breakdown, including visits, bounce rate, or a named funnel’s conversion, and reuse it on a Board.',
     stage: HERO_HTML,
     mount: mountHero,
     cap: 'The Product tab of an Environment: a week of visitors with every deploy on the chart. Pick a number to chart it.',

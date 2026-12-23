@@ -20,6 +20,7 @@ type Store = ReturnType<typeof createClickHouseAnalyticsStore>;
 export function createHostedAnalyticsPartitionReads(store: Store, signal?: AbortSignal) {
     return {
         trend: (input: Parameters<Store['queryTrend']>[0]) => store.queryTrend({ ...input, signal }),
+        visits: (input: Parameters<Store['queryVisits']>[0]) => store.queryVisits({ ...input, signal }),
         breakdown: (input: Parameters<Store['queryBreakdown']>[0]) => store.queryBreakdown({ ...input, signal }),
         retention: (input: Parameters<Store['queryRetention']>[0]) => store.queryRetention({ ...input, signal }),
         funnel: (input: Omit<Parameters<typeof readAnalyticsFunnel>[1], 'signal'>) =>

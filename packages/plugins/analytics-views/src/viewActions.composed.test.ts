@@ -4,8 +4,11 @@ import {
     type AnalyticsViewDefinitionInputV1, type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1, parsePluginHostActionInvocation, type ActionsService } from '@happier-dev/plugin-sdk/actions';
-import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { databaseActionLocalIdV1, parsePluginHostActionInvocation, parseQualifiedPluginActionId, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import {
+    DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_ANALYTICS_SCHEMAS_V1,
+    TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+} from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createWorkBoardArtifactBoundary } from '../../../protocol/src/boards/workBoardArtifactV1.testkit.js';
 import { createWorkBoardArtifactPortV1 } from '../../../protocol/src/boards/workBoardArtifactV1.js';
@@ -98,6 +101,98 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
+    it.each([
+        { measure: 'visits', collectorMachineId: 'collector' },
+        { measure: 'visits' },
+        { measure: 'bounceRate', collectorMachineId: 'collector' },
+        { measure: 'bounceRate' },
+        { measure: 'conversionFromStart', collectorMachineId: 'collector' },
+        { measure: 'conversionFromStart' },
+    ] as const)('saves and reopens $measure using its admitted source on $collectorMachineId', async test => {
+        const { measure } = test;
+        const machineId = 'collectorMachineId' in test ? test.collectorMachineId : undefined;
+        const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
+        const bucketMs = 60_000;
+        const since = Date.UTC(2026, 11, 5);
+        const range = { from: since + bucketMs, to: since + 3 * bucketMs };
+        const selection = { serverId: 'home', environmentId: 'prod', since, until: since + 2 * bucketMs };
+        const query = measure === 'conversionFromStart'
+            ? { operation: 'funnel', input: machineId ? { ...selection, funnelId: 'checkout', comparisonBucketMs: bucketMs }
+                : { ...selection, steps: [{ event: 'checkout_started' }, { event: 'purchase' }], bucketMs } } as const
+            : { operation: 'overview', input: { ...selection, bucketMs, limit: 1, includeVisitMetrics: true } } as const;
+        const definition = { title: measure === 'conversionFromStart' ? 'Checkout' : measure,
+            source: { kind: 'product-analytics', query, ...(machineId ? { collectorMachineId: machineId } : {}) },
+            presentation: { kind: 'chart', measure },
+        } as const;
+        const selectedAction = measure === 'conversionFromStart' ? TELEMETRY_FUNNEL_READ_ACTION_ID_V1 : TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1;
+        const expectedSource = { ...query.input, since: range.from, until: range.to };
+        const parsedSchema = measure === 'conversionFromStart'
+            ? (machineId ? TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.input : TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.hostedInput)
+            : TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input;
+        const previous = { visits: 9, bounces: 8, buckets: [{ at: since, visits: 9, bounces: 8 }] };
+        const unrelatedTrend = { totalEvents: 100, uniqueActors: 12, buckets: [{ at: range.from, events: 100, uniqueActors: 12 }] };
+        const emptyBreakdown = { rows: [], hasMore: false };
+        const output = measure === 'conversionFromStart'
+            ? TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.parse({
+                definition: null, steps: [], conversionBuckets: [{ at: range.from, conversionFromStart: 0.6 }],
+            })
+            : TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.result.parse({
+                trend: unrelatedTrend, previous: unrelatedTrend, pageviews: unrelatedTrend,
+                visitMetrics: { previous, current: { visits: 4, bounces: 1, buckets: [
+                    { at: range.from, visits: 4, bounces: 1 }, { at: range.from + bucketMs, visits: 0, bounces: 0 },
+                ] } },
+                breakdowns: { device: emptyBreakdown, service: emptyBreakdown, path: null, referrer: null, event: null, browser: null },
+            });
+        let saved: { header: Record<string, unknown>; body: string } | undefined;
+        const unused = (): never => { throw new Error('Unexercised Actions service boundary'); };
+        const execute = (accountId: string) => async (action: string | PluginContributionRef, input: unknown, options?: { machineId?: string }): Promise<unknown> => {
+            if (action === 'artifact.create') {
+                saved = input as typeof saved;
+                return { artifactId, revision };
+            }
+            if (action === 'artifact.get') {
+                return { artifact: { ...saved, artifactId, revision, ownerAccountId: surface.accountId,
+                    access: 'view', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+            }
+            expect(options?.machineId).toBe(machineId);
+            if (machineId) {
+                expect(action).toEqual(parseQualifiedPluginActionId(selectedAction));
+                expect(parsedSchema.parse(input)).toEqual(expectedSource);
+            } else {
+                expect(action).toBe(DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1);
+                expect(input).toEqual({ operation: query.operation, input: expectedSource });
+                parsedSchema.parse(expectedSource);
+            }
+            if (accountId === 'refused-reader') throw new PluginError({ code: 'deployment_access_denied' });
+            return machineId ? output : { ok: true, result: output };
+        };
+        function invocation(accountId: string) {
+            return { requesterAccount: { accountId },
+                ...(accountId === surface.accountId ? {} : { surface: 'agent' as const, agentCaller: true, sessionId: 'another-account-session' }),
+                services: { actions: {
+                    execute: execute(accountId) as ActionsService['execute'], observe: unused,
+                    executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
+                    executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+                } } };
+        }
+        const values = measure === 'visits' ? [4, 0] : measure === 'bounceRate' ? [0.25] : [0.6];
+        const rows = values.map((value, index) => ({ key: new Date(range.from + index * bucketMs).toISOString(), value, partial: false }));
+        const periods = values.map((value, index) => ({ period: { from: range.from + index * bucketMs, to: range.from + (index + 1) * bucketMs }, value }));
+        try {
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, definition, invocation(surface.accountId))).resolves.toMatchObject({ artifactId });
+            expect(JSON.parse(saved!.body)).toMatchObject({ source: definition.source, presentation: definition.presentation });
+            const reader = invocation('view-reader');
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId, range }, reader)).resolves.toMatchObject({ measure, chart: { rows } });
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, { viewRef: { artifactId, revision }, range }, reader))
+                .resolves.toMatchObject({ periods, provenance: { queryRef: { artifactId, revision } },
+                    ...(measure === 'visits' ? {} : { missingPeriods: [{ from: range.from + bucketMs, to: range.to }] }) });
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId, range }, invocation('refused-reader')))
+                .rejects.toMatchObject({ code: 'deployment_access_denied' });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
     it('previews and opens hosted checkout conversion with the requested period in the chart and its detail context', async () => {
         const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
         const resource = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);

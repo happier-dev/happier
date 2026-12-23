@@ -95,6 +95,8 @@ type ProductChart = Extract<Awaited<ReturnType<typeof readProductAnalyticsChart>
 const productMeasureLabels = {
     events: 'Events',
     uniqueActors: 'Unique visitors',
+    visits: 'Visits',
+    bounceRate: 'Bounce rate',
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 

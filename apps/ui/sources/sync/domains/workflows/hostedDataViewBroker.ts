@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
-    resolveHostedDatabaseViewDeliveryProjectionV1,
+    resolveHostedDatabaseViewDeliveryProjectionV1, resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type SavedAnalyticsViewV1,
     type SavedDatabaseQueryReadResultV1 } from '@happier-dev/database-protocol/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -84,20 +84,19 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
     }> = {}): BrokerSource {
     const { target, binding } = enrollment;
     if (view.access !== 'owner' || view.ownerAccountId !== binding.accountId) brokerRefusal('data_view_access_denied');
-    if (view.source.kind === 'product-analytics') {
+    if (!isDatabaseQueryAnalyticsViewV1(view)) {
         const { query, collectorMachineId } = view.source;
         if (target.kind !== 'analytics_view' || receipt || savedQuery || collectorMachineId
             || !areServerProfileIdentifiersEquivalent(query.input.serverId, binding.homeId) || query.input.environmentId !== target.environmentId) {
             brokerRefusal('broker_scope_mismatch');
         }
-        const measure = (query.operation === 'funnel' || (query.operation === 'trend' && series !== undefined))
-            && 'measure' in view.presentation ? { measure: view.presentation.measure } : {};
+        const measure = query.operation === 'breakdown' ? {} : resolveHostedProductAnalyticsViewDeliveryProjectionV1(view, series?.kind);
         const parsed = PrivateBrokerAnalyticsViewDefinitionV1Schema.safeParse({ ...query,
             input: { ...query.input, serverId: binding.homeId }, ...measure });
         if (!parsed.success) brokerRefusal('data_view_rearm_required');
         return { kind: 'analytics_view', definition: parsed.data };
     }
-    if (!isDatabaseQueryAnalyticsViewV1(view) || target.kind !== 'database_query' || !exactMatch(view.source.savedQuery, target.savedQuery)) {
+    if (target.kind !== 'database_query' || !exactMatch(view.source.savedQuery, target.savedQuery)) {
         brokerRefusal('broker_scope_mismatch');
     }
     const projection = resolveHostedDatabaseViewDeliveryProjectionV1(view, series?.kind);

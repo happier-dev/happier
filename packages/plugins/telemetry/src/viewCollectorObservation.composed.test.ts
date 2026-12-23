@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { encodeAnalyticsViewArtifact, type AnalyticsViewDefinitionInputV1 } from '@happier-dev/database-protocol/v1';
 import type { JsonValue, PluginContributionRef, PluginServices } from '@happier-dev/plugin-sdk';
-import { type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { parseQualifiedPluginActionId, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 
@@ -21,6 +22,7 @@ const custodianAccountId = 'collector-custodian';
 const bucketMs = 60_000;
 const address = { serverId, environmentId };
 const period = { since: 0, until: bucketMs };
+const checkoutSteps = [{ event: 'cart' }, { event: 'paid' }];
 
 const queries = [
     { operation: 'trend', input: { ...address, ...period, bucketMs } },
@@ -61,7 +63,11 @@ async function collectorViewFixture(query: (typeof queries)[number]) {
             if (accountId !== requesterAccountId || input.serverId !== serverId || input.environmentId !== environmentId) {
                 throw new PluginError({ code: 'source_access_denied' });
             }
-            return { environment: { ...input, revision: 1 }, collectorMachineId: machineId, capabilities: { events: true } };
+            return { environment: { ...input, revision: 1 }, collectorMachineId: machineId, capabilities: { events: true },
+                async readProductAnalytics() {
+                    return { eventsEnabled: true, funnel: { revision: 1, steps: checkoutSteps,
+                        funnels: [{ id: 'checkout', name: 'Checkout', steps: checkoutSteps }] } };
+                } };
         } } as PluginServices['deploymentDatabases'];
         const unavailable = () => { throw new Error('Unexpected Action service boundary'); };
         const nativeInvocation = (signal?: AbortSignal) => ({
@@ -189,6 +195,47 @@ it.each(queries)('refreshes a mounted Collector $operation View only after commi
         await store.ingest(partition, [{ id: 'after-close', at: 3, name: 'visit', device: 'mobile' }]);
         expect(onChanged).toHaveBeenCalledTimes(1);
         expect(refusedRefresh).not.toHaveBeenCalled();
+    } finally {
+        await dispose();
+    }
+});
+
+it.each([
+    { actionId: TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, input: { bucketMs, limit: 6, includeVisitMetrics: true },
+        previous: { visitMetrics: { current: { visits: 1, bounces: 1 } } },
+        next: { visitMetrics: { current: { visits: 2, bounces: 2 } } } },
+    { actionId: TELEMETRY_FUNNEL_READ_ACTION_ID_V1, input: { comparisonBucketMs: bucketMs, funnelId: 'checkout' },
+        previous: { activeFunnelId: 'checkout', steps: [{ actors: 1 }, { actors: 0 }] },
+        next: { activeFunnelId: 'checkout', steps: [{ actors: 1 }, { actors: 1 }] } },
+] as const)('publishes the admitted Product measure $actionId after a scoped commit', async ({ actionId, input, previous, next }) => {
+    const { store, partition, bindRequester, dispose } = await collectorViewFixture(queries[0]);
+    const ref = parseQualifiedPluginActionId(actionId)!;
+    const selection = { ...address, since: bucketMs, until: 2 * bucketMs, ...input };
+    const reader = bindRequester(requesterAccountId, machineId, 'daemon').services.actions;
+    const onChanged = Object.assign(vi.fn(), { retire: vi.fn() });
+    const onDenied = Object.assign(vi.fn(), { retire: vi.fn() });
+    try {
+        await store.ingest(partition, [
+            { id: 'page-1', at: bucketMs + 1, name: '$pageview', actorId: 'actor-1', path: '/checkout' },
+            { id: 'cart', at: bucketMs + 2, name: 'cart', actorId: 'actor-1' },
+        ]);
+        await expect(reader.execute(ref, selection)).resolves.toMatchObject(previous);
+        const watching = await reader.observe(ref, selection, onChanged);
+        try {
+            await store.ingest('environment:neighbor', [{ id: 'neighbor-page', at: bucketMs + 3, name: '$pageview', actorId: 'neighbor' }]);
+            expect(onChanged).not.toHaveBeenCalled();
+            await store.ingest(partition, [
+                { id: 'page-2', at: bucketMs + 4, name: '$pageview', actorId: 'actor-2', path: '/checkout' },
+                { id: 'paid', at: bucketMs + 5, name: 'paid', actorId: 'actor-1' },
+            ]);
+            expect(onChanged).toHaveBeenCalledTimes(1);
+            await expect(reader.execute(ref, selection)).resolves.toMatchObject(next);
+            const refused = bindRequester('other-account', machineId, 'daemon').services.actions;
+            await expect(refused.observe(ref, selection, onDenied)).rejects.toMatchObject({ code: 'source_access_denied' });
+            expect(onDenied).not.toHaveBeenCalled();
+        } finally {
+            await watching.dispose();
+        }
     } finally {
         await dispose();
     }

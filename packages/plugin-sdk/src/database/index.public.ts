@@ -347,5 +347,6 @@ export {
 } from './identities.js';
 export type { DatabaseActionIdV1 } from './identities.js';
 
-export { ANALYTICS_INGEST_LIMITS_V1, AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunnelsV1, type AnalyticsEventV1, type AnalyticsFilterV1,
+export { ANALYTICS_INGEST_LIMITS_V1, AnalyticsIngestBatchV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunnelsV1, readTelemetryVisitBounceRateV1, type AnalyticsEventV1, type AnalyticsFilterV1,
+    TELEMETRY_ANALYTICS_VISIT_MEASURES_V1, TelemetryAnalyticsVisitMetricsV1Schema,
     type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1, type AnalyticsFunnelDefinitionV1 } from './telemetryAnalytics.js';

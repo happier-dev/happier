@@ -1614,61 +1614,201 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
-  it.each(['pageviews', 'top pages'] as const)('creates a Data View from the displayed Home %s without a collector', async (source) => {
+  it.each(['pageviews', 'top pages', 'visits', 'bounceRate', 'conversionRate'] as const)(
+    'creates a Data View from the displayed Home %s without a collector', async (source) => {
     const trend = { totalEvents: 1, uniqueActors: 1, buckets: [{ at: DAY_START, events: 1, uniqueActors: 1 }] };
     const breakdown = { rows: [], hasMore: false };
+    const signup = { id: 'signup', name: 'Signup', steps: [{ event: 'signup_started' }, { event: 'signup_finished' }] };
+    const checkout = { id: 'checkout', name: 'Checkout', steps: [
+      { event: 'cart' }, { event: 'paid', propertyFilter: { key: 'amount', value: 42 } },
+    ] };
+    const visits = { visits: 2, bounces: 1, buckets: [{ at: DAY_START, visits: 2, bounces: 1 }] };
+    const scope = { serverId: 'server-profile', accountId: 'account' };
+    const readHosted: import('../telemetryCaptureReads').HostedAnalyticsQuery = async ({ operation, input }) => {
+      if (operation === 'funnel') {
+        const { steps = [] } = database.TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.hostedInput.parse(input);
+        return { definition: null, steps: steps.map(({ event }, index) => ({
+          index, event, actors: 2 - index, conversionFromStart: index ? 0.5 : 1,
+          dropoffFromPrevious: index ? 0.5 : 0, medianSecondsFromPrevious: null,
+        })), conversionBuckets: [{ at: DAY_START, conversionFromStart: 0.5 }] };
+      }
+      if (operation === 'overview') return { trend, previous: trend, pageviews: trend,
+        visitMetrics: { current: visits, previous: visits }, breakdowns: {
+        device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
+      } };
+      if (operation === 'retention') return {
+        cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
+      };
+      throw new Error(`Unexpected hosted analytics operation: ${operation}`);
+    };
     const reads = createHostedAnalyticsReads({
-      scope: { serverId: 'server-profile', accountId: 'account' },
-      serverIdentityId: 'hosted-home', environmentId: 'env', telemetryFunnel: null,
+      scope, serverIdentityId: 'hosted-home', environmentId: 'env',
+      telemetryFunnel: { revision: 1, steps: signup.steps, funnels: [signup, checkout] },
     }, {
-      queryHostedAnalytics: async ({ operation }) => {
-        if (operation === 'overview') return { trend, previous: trend, pageviews: trend, breakdowns: {
-          device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
-        } };
-        if (operation === 'retention') return {
-          cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
-        };
-        throw new Error(`Unexpected hosted analytics operation: ${operation}`);
-      },
+      queryHostedAnalytics: readHosted,
       readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
     });
     const frontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
     const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/plugin-sdk/resources');
-    const invoke = vi.fn(async () => ({ artifactId: 'data-view', revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+    const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+    const { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+    const { HostedAnalyticsQueryInputV1Schema } = await import('@happier-dev/protocol/deployments/hostedAnalyticsQueryV1');
+    const { createPluginTestkit, createTestResourceInvocationContext } = await import('@happier-dev/plugin-sdk/testing');
+    const { createWorkBoardArtifactBoundary } = await import('../../../../../../../packages/protocol/src/boards/workBoardArtifactV1.testkit');
+    const { createWorkBoardArtifactPortV1 } = await import('@happier-dev/protocol/boards/workBoardArtifactV1');
+    const { createWorkBoardV1 } = await import('@happier-dev/protocol/boards/workBoardV1');
+    const { WidgetInstanceActionInputSchemasV1 } = await import('@happier-dev/protocol/widgets/actionsV1');
+    const { createWorkBoardWidgetActionPortV1 } = await import('@happier-dev/protocol/widgets/workBoardWidgetActionPortV1');
+    const { PluginUiRendererV2Schema } = await import('@happier-dev/protocol/plugins/contributions/ui/v2');
+    const { resolveConfiguredWidgetInputs } = await import('@happier-dev/protocol/widgets/widgetInputAdmissionV1');
+    const { plugin } = await import('@happier-dev/plugins-analytics-views/manifest');
+    type Actions = import('@happier-dev/plugin-sdk/actions').ActionsService;
+    const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    const boardId = 'analytics-board';
+    const viewerId = 'permitted-viewer';
+    const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: boardId, name: 'Analytics' })]);
+    const board = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(scope.accountId) });
+    const widgets = createWorkBoardWidgetActionPortV1(board);
+    const signal = new AbortController().signal;
+    const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+    let artifact: ReturnType<typeof ArtifactActionOutputSchemasV1['artifact.get']['parse']>['artifact'] = null;
+    const artifactReads: string[] = [];
+    const invocation = (accountId: string) => {
+      const execute = async (action: string, input: unknown): Promise<unknown> => {
+        if (action === 'artifact.create') {
+          const saved = ArtifactActionInputSchemasV1['artifact.create'].parse(input);
+          if (!('body' in saved)) throw new Error('Expected the serialized View Artifact body');
+          artifact = ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
+            artifactId, revision, ownerAccountId: accountId, header: saved.header, body: saved.body,
+            access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+          } }).artifact;
+          return { artifactId, revision };
+        }
+        if (action === 'artifact.get') {
+          const request = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
+          artifactReads.push(request.artifactId);
+          const savedArtifact = artifact;
+          if (!savedArtifact || request.artifactId !== artifactId) return { artifact: null };
+          if (accountId === savedArtifact.ownerAccountId) return { artifact: savedArtifact };
+          return { artifact: accountId === viewerId ? { ...savedArtifact, access: 'view' } : null };
+        }
+        if (action === 'widgets.item.add') {
+          const { surface, instance } = WidgetInstanceActionInputSchemasV1['widgets.item.add'].parse(input);
+          const placed = await widgets.apply(surface, { kind: 'add', instance }, { surface: 'ui' }, signal);
+          if (!placed.ok) throw new Error(placed.errorCode);
+          return placed.result;
+        }
+        if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) return unavailable();
+        const query = HostedAnalyticsQueryInputV1Schema.parse(input);
+        return { ok: true, result: await readHosted({ ...query, scope }) };
+      };
+      return { requesterAccount: { accountId }, services: { actions: {
+        execute: execute as Actions['execute'], observe: unavailable,
+        executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+        executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+      } satisfies Actions } };
+    };
+    const invoke = vi.fn(async (action: string, input: unknown) => {
+      expect(action).toBe(ACTION_INVOKE_ACTION_ID_V1);
+      const addressed = ActionInvokeInputSchema.parse(input);
+      expect(addressed.action.pluginId).toBe(ANALYTICS_VIEWS_PLUGIN_ID);
+      if (addressed.input === undefined) throw new Error('Missing saved View Action input');
+      return kit.invokeAction(addressed.action.localId, addressed.input, invocation(scope.accountId));
+    });
     const factory = vi.spyOn(frontDoor, 'createFrontDoorUiActionExecutor').mockReturnValue(invoke);
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     const screen = await renderScreen(productTab(reads, null, false));
     const root = 'project-deployments.telemetry.product';
     try {
       await vi.waitFor(() => expect(screen.findByTestId(`${root}.trend`)).not.toBeNull());
-      if (source === 'pageviews') {
-        await screen.pressByTestIdAsync(`${root}.kpi.pageviews`);
-        await screen.pressByTestIdAsync(`${root}.more`);
-        await screen.pressByTestIdAsync(`${root}.more.createView`);
-      } else {
+      if (source === 'top pages') {
         await vi.waitFor(() => expect(screen.findByTestId(`${root}.pages.createView`)).not.toBeNull());
         await screen.pressByTestIdAsync(`${root}.pages.createView`);
+      } else {
+        if (source === 'conversionRate') {
+          await vi.waitFor(() => expect(screen.findByTestId(`${root}.funnel.funnels:checkout`)).not.toBeNull());
+          await screen.pressByTestIdAsync(`${root}.funnel.funnels:checkout`);
+          await vi.waitFor(() => expect(textIn(screen.findByTestId(`${root}.funnel.step.1.title`))).toContain('paid'));
+        }
+        await screen.pressByTestIdAsync(`${root}.kpi.${source}`);
+        await screen.pressByTestIdAsync(`${root}.more`);
+        expect(screen.findByTestId(`${root}.more.createView`), `Save action for the displayed ${source} measure`).not.toBeNull();
+        await screen.pressByTestIdAsync(`${root}.more.createView`);
       }
       const period = {
         serverId: 'hosted-home', environmentId: 'env',
         since: PRODUCT_ANALYTICS_NOW - 86_400_000, until: PRODUCT_ANALYTICS_NOW,
       };
+      const bucketMs = 3_600_000;
+      const expected = {
+        pageviews: { measure: 'events', query: { operation: 'trend', input: { ...period, bucketMs, event: '$pageview' } } },
+        'top pages': { measure: 'uniqueActors', query: {
+          operation: 'breakdown', input: { ...period, dimension: { kind: 'path' }, limit: expect.any(Number) },
+        } },
+        visits: { measure: 'visits', query: { operation: 'overview', input: { ...period, bucketMs, includeVisitMetrics: true, limit: expect.any(Number) } } },
+        bounceRate: { measure: 'bounceRate', query: { operation: 'overview', input: { ...period, bucketMs, includeVisitMetrics: true, limit: expect.any(Number) } } },
+        conversionRate: { measure: 'conversionFromStart', query: { operation: 'funnel', input: { ...period, bucketMs, steps: checkout.steps } } },
+      }[source];
       expect(invoke).toHaveBeenCalledExactlyOnceWith(ACTION_INVOKE_ACTION_ID_V1, {
         action: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.create },
         input: {
           title: expect.any(String),
-          presentation: { kind: 'chart', measure: source === 'pageviews' ? 'events' : 'uniqueActors' },
-          source: { kind: 'product-analytics', query: source === 'pageviews'
-            ? { operation: 'trend', input: { ...period, bucketMs: 3_600_000, event: '$pageview' } }
-            : { operation: 'breakdown', input: { ...period, dimension: { kind: 'path' }, limit: expect.any(Number) } } },
+          presentation: { kind: 'chart', measure: expected.measure },
+          source: { kind: 'product-analytics', query: expected.query },
         },
       });
       expect(factory.mock.calls[0]?.[1]).toEqual({ serverId: 'server-profile', expectedAccountId: 'account' });
+      const value = source === 'visits' ? 2 : source === 'bounceRate' || source === 'conversionRate' ? 0.5 : null;
+      if (value !== null) {
+        const saved = ArtifactActionOutputSchemasV1['artifact.create'].parse(await invoke.mock.results[0]?.value);
+        await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
+          artifactId: saved.artifactId, serverId: scope.serverId, accountId: scope.accountId, boardId, instanceId: 'product-kpi',
+        }, invocation(scope.accountId));
+
+        const instance = (await board.readBoard(boardId))?.widgets?.[0]?.instance;
+        if (instance?.definition.kind !== 'installed') throw new Error('Save did not place the registered widget');
+        const { surface } = instance.definition;
+        const ui = plugin.manifest.contributes?.ui;
+        const widget = ui?.views?.find(view => view.id === surface.localId);
+        if (widget?.container !== 'widget' || !widget.inputs) throw new Error('Missing saved View widget inputs');
+        const renderer = PluginUiRendererV2Schema.parse(ui?.renderers?.find(contribution => contribution.id === widget.renderer));
+        if (renderer.kind !== 'declarative' || renderer.documentSource?.kind !== 'resource') {
+          throw new Error('Missing saved View document source');
+        }
+        const resource = kit.registration('resources', renderer.documentSource.resourceId);
+        if (!resource) throw new Error('Missing saved View document resource');
+        const binding = resolveConfiguredWidgetInputs({
+          instance, descriptor: { inputs: widget.inputs, inputSchema: widget.inputSchema }, providedContext: {}, viewerValues: {},
+        });
+        if (binding.status !== 'ready') throw new Error('The saved View reference did not bind after reopening');
+
+        const rows = [{ key: new Date(DAY_START).toISOString(), value, partial: false }];
+        artifactReads.length = 0;
+        const viewer = invocation(viewerId);
+        const document = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
+          context: { kind: 'surface', mountInstanceKey: 'cold-board-widget', launchInput: binding.input },
+          readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, viewer) }),
+        }))));
+        expect(document).toMatchObject({ root: { children: expect.arrayContaining([expect.objectContaining({
+          kind: 'chart', data: { kind: 'value', value: { rows } },
+        })]) } });
+        expect(artifactReads).toEqual([saved.artifactId]);
+        expect(boardBoundary.updates).toEqual([boardId]);
+
+        await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, binding.input, viewer))
+          .resolves.toMatchObject({ measure: expected.measure, chart: { rows } });
+        await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, binding.input, invocation('foreign-account')))
+          .rejects.toMatchObject({ code: 'analytics_view_not_found' });
+      }
     } finally {
       await screen.unmount();
       factory.mockRestore();
       now.mockRestore();
+      await kit.dispose();
     }
   });
 

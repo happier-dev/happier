@@ -12,7 +12,7 @@ import {
 import {
     DeploymentDigestV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema,
 } from '../deployments/deploymentIdentifiersV1.js';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics } from '../deployments/telemetryAnalyticsV1.js';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics, TELEMETRY_ANALYTICS_VISIT_MEASURES_V1 } from '../deployments/telemetryAnalyticsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 const engine = z.enum(['postgresql', 'mysql']);
@@ -43,6 +43,11 @@ export const PrivateBrokerAnalyticsViewDefinitionV1Schema = lazyZodSchema(() => 
     z.strictObject({
         operation: z.literal('trend'), input: asProtocolZod(analytics.trend.input),
         measure: z.optional(z.enum(['events', 'uniqueActors'])),
+    }),
+    z.strictObject({
+        operation: z.literal('overview'),
+        input: asProtocolZod(analytics.overview.input).check(z.refine(input => input.includeVisitMetrics === true)),
+        measure: z.optional(z.enum(TELEMETRY_ANALYTICS_VISIT_MEASURES_V1)),
     }),
     z.strictObject({ operation: z.literal('breakdown'), input: asProtocolZod(analytics.breakdown.input) }),
     z.strictObject({ operation: z.literal('retention'), input: asProtocolZod(analytics.retention.input) }),

@@ -40,8 +40,7 @@ import {
   deleteProductFunnel,
   exportProductEvents,
   projectProductLive,
-  productTrendInput,
-  productViewBreakdownInput,
+  productViewQuery,
   type ProductViewChoice,
   readProductAnalytics,
   readProductBreakdown,
@@ -396,21 +395,23 @@ export function ProductAnalyticsTab(
   );
   const authoringSource = reads.analyticsViewSource;
   const currentSelection = read?.query;
+  const selectedFunnelDefinition = funnel?.funnels.find((item) => item.id === funnel.activeFunnelId);
   const onCreateView = React.useCallback(async (choice: ProductViewChoice) => {
     if (!currentSelection || !authoringSource || lifetime?.isCurrent() === false) return;
     const { scope, address } = authoringSource;
+    const collectorMachineId = reads.targetMachineId;
+    const view = productViewQuery({ selection: currentSelection, choice, address, collectorMachineId, funnel: selectedFunnelDefinition });
+    if (!view) return;
     const execute = createFrontDoorUiActionExecutor(undefined, { serverId: scope.serverId, expectedAccountId: scope.accountId });
     const definition = {
-      title: choice.kind === 'trend' ? t(`deploymentTelemetry.product.metrics.${choice.metric}`)
+      title: choice.kind === 'metric' ? t(`deploymentTelemetry.product.metrics.${choice.metric}`)
         : t(`deploymentTelemetry.product.cards.segments.${choice.segment}`),
       source: {
         kind: 'product-analytics',
-        ...(reads.targetMachineId ? { collectorMachineId: reads.targetMachineId } : {}),
-        query: choice.kind === 'trend'
-          ? { operation: 'trend', input: { ...productTrendInput(currentSelection, choice.metric), ...address } }
-          : { operation: 'breakdown', input: { ...productViewBreakdownInput(currentSelection, choice.segment), ...address } },
+        ...(collectorMachineId ? { collectorMachineId } : {}),
+        query: view.query,
       },
-      presentation: { kind: 'chart', measure: choice.kind === 'trend' && choice.metric === 'pageviews' ? 'events' : 'uniqueActors' },
+      presentation: { kind: 'chart', measure: view.measure },
     } satisfies AnalyticsViewDefinitionInputV1;
     try {
       ArtifactActionOutputSchemasV1['artifact.create'].parse(await execute(ACTION_INVOKE_ACTION_ID_V1, {
@@ -422,7 +423,7 @@ export function ProductAnalyticsTab(
       if (readActionApprovalRequestCreatedError(error)) return 'approval' as const;
       throw error;
     }
-  }, [authoringSource, currentSelection, lifetime, reads.targetMachineId]);
+  }, [authoringSource, currentSelection, lifetime, reads.targetMachineId, selectedFunnelDefinition]);
   const overviewInterrupted = overview?.kind === 'ready' && overview.observationInterrupted;
   const funnelInterrupted = selectedFunnel?.kind === 'ready' && selectedFunnel.observationInterrupted;
   const conversion = funnel?.kpi ?? EMPTY_CONVERSION;
