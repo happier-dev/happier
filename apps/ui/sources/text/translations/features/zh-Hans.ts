@@ -7801,6 +7801,11 @@ const zhHans: typeof en = {
             title: "公开个人资料",
             description: "允许发布个人资料，并选择是否分享使用情况。",
         },
+        group: '帐号',
+        signInsChangeFeed: {
+            title: '实时登录列表',
+            description: '登录发生变化时立即更新“设备”页面。',
+        },
     },
     deployments: {
         title: "部署",
@@ -7844,6 +7849,10 @@ const zhHans: typeof en = {
     workflows: {
         title: '工作流',
         description: '多步骤的代理流水线。',
+        hostedEscrow: {
+            title: '电脑离线时的工作流',
+            description: '某人的电脑离线时，在此 Home 上保留其加密的工作流。',
+        },
     },
     pets: {
         sync: {
@@ -7973,6 +7982,14 @@ const zhHans: typeof en = {
             title: '用量限制恢复',
             description: '代理达到用量限制时，等待后继续或重试。',
         },
+        codeMode: {
+            title: '代码模式',
+            description: '代理通过简短脚本调用工具，仅在需要时加载工具。',
+        },
+        reactions: {
+            title: '回应',
+            description: '对会话中的消息作出回应。',
+        },
     },
     machines: {
         title: '机器',
@@ -8034,6 +8051,14 @@ const zhHans: typeof en = {
                 description: '直接连接机器，而不经由这个 Home。',
             },
         },
+        restrictedChoice: {
+            title: '受限机器',
+            description: '提供“受限”作为机器的访问级别。',
+        },
+        accessClassRead: {
+            title: '机器访问级别',
+            description: '在应用中显示每台机器的访问级别。',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8090,6 +8115,14 @@ const zhHans: typeof en = {
             title: '公开预览',
             description: '通过公开地址共享服务预览。',
         },
+        temporaryPreview: {
+            title: '临时预览',
+            description: '在限定时间内共享服务预览。',
+            quickTunnel: {
+                title: '临时隧道地址',
+                description: '此 Home 没有公开预览地址时，为每个临时预览提供单独的隧道地址。',
+            },
+        },
     },
     browser: {
         title: '浏览器',
@@ -8143,6 +8176,10 @@ const zhHans: typeof en = {
                 title: '原生插件界面',
                 description: '运行用 React Native 构建的受信任插件界面。',
             },
+        },
+        githubChannelsApp: {
+            title: 'GitHub 频道',
+            description: '通过团队注册的 GitHub 应用连接 GitHub 频道。',
         },
     },
     devices: {
@@ -8557,6 +8594,30 @@ const zhHans: typeof en = {
             title: '好友匹配提供商',
             description: '用于匹配好友的登录提供商。',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: '套餐定义',
+            description: '此 Home 的付费套餐、限额和优惠，采用 JSON 格式。留空则没有付费套餐。',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: '套餐调整',
+            description: '在套餐页面保存的限额和宽限期。',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: '每人置顶会话数',
+            description: '每人最多可置顶的会话数。留空则使用标准限额。',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: '每个团队的人数',
+            description: '每个团队的最多人数，包括所有者。留空则不设限额。',
+        },
+    },
+    communityIndex: {
+        title: '社区索引',
+        description: '在公开的社区索引中查找、发布和管理共享作品。',
+    },
+    supporter: {
+        title: '支持者',
+        description: '显示支持者方案、头像光环和致谢。',
     },
 };
 
@@ -14498,6 +14559,8 @@ const personalHomeBootstrapBlockedTranslations = { 'zh-Hans': {
         blocked: {
             runtime_unhealthy: '本地 Home 需要处理后才能启动。',
             home_auth_invalid: '你的 Home 认证需要处理。',
+            home_stopped: '你的个人 Home 没有运行。启动后即可继续使用。',
+            personal_home_artifact_update_required: '此版本的 Happier 无法创建个人 Home。请更新 Happier 后重试。',
             personal_home_erased: '你的个人 Home 已被删除。请重试以创建新的个人 Home。',
         },
         blockedBody: { personal_home_erased: '你的 Home 数据已被删除。这里没有可恢复的内容；请创建新的个人 Home 或使用其他 Home。' },

@@ -7861,6 +7861,11 @@ const ja: typeof en = {
             title: "公開プロフィール",
             description: "プロフィールを公開し、使用状況を共有するかどうかを選べます。",
         },
+        group: 'アカウント',
+        signInsChangeFeed: {
+            title: 'サインイン一覧の即時更新',
+            description: 'サインインが変わるとすぐにデバイスページを更新します。',
+        },
     },
     deployments: {
         title: "デプロイ",
@@ -7904,6 +7909,10 @@ const ja: typeof en = {
     workflows: {
         title: 'ワークフロー',
         description: '複数ステップのエージェントパイプライン。',
+        hostedEscrow: {
+            title: 'オフライン中のコンピューター向けワークフロー',
+            description: 'コンピューターがオフラインの間、本人の暗号化されたワークフローをこの Home に保管します。',
+        },
     },
     pets: {
         sync: {
@@ -8033,6 +8042,14 @@ const ja: typeof en = {
             title: '使用量上限からの復帰',
             description: 'エージェントが使用量上限に達したら、待って再開するか再試行します。',
         },
+        codeMode: {
+            title: 'コードモード',
+            description: 'エージェントが短いスクリプトからツールを呼び出し、必要なときだけ読み込みます。',
+        },
+        reactions: {
+            title: 'リアクション',
+            description: 'セッション内のメッセージにリアクションします。',
+        },
     },
     machines: {
         title: 'マシン',
@@ -8094,6 +8111,14 @@ const ja: typeof en = {
                 description: 'この Home を経由せず、マシンに直接接続します。',
             },
         },
+        restrictedChoice: {
+            title: '制限付きマシン',
+            description: 'マシンのアクセスレベルとして「制限付き」を選べるようにします。',
+        },
+        accessClassRead: {
+            title: 'マシンのアクセスレベル',
+            description: '各マシンのアクセスレベルをアプリに表示します。',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8150,6 +8175,14 @@ const ja: typeof en = {
             title: '公開プレビュー',
             description: 'サービスのプレビューを公開アドレスで共有します。',
         },
+        temporaryPreview: {
+            title: '一時プレビュー',
+            description: 'サービスのプレビューを期間限定で共有します。',
+            quickTunnel: {
+                title: '一時トンネルアドレス',
+                description: 'この Home に公開プレビュー用アドレスがない場合、一時プレビューごとに専用のトンネルアドレスを使います。',
+            },
+        },
     },
     browser: {
         title: 'ブラウザー',
@@ -8203,6 +8236,10 @@ const ja: typeof en = {
                 title: 'ネイティブプラグインの画面',
                 description: 'React Native で作られた信頼済みプラグインの画面を実行します。',
             },
+        },
+        githubChannelsApp: {
+            title: 'GitHub チャンネル',
+            description: 'チームが登録した GitHub アプリで GitHub チャンネルを接続します。',
         },
     },
     devices: {
@@ -8617,6 +8654,30 @@ const ja: typeof en = {
             title: '友達照合のプロバイダー',
             description: '友達の照合に使うサインインプロバイダー。',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'プランの定義',
+            description: 'この Home の有料プラン、上限、特典の JSON。空欄の場合、有料プランはありません。',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'プランの調整',
+            description: 'プランページで保存された上限と猶予期間。',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: '1人あたりのピン留めセッション数',
+            description: '1人がピン留めできるセッションの最大数。空欄の場合は標準の上限です。',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'チームの人数',
+            description: '所有者を含む1チームの最大人数。空欄の場合、上限はありません。',
+        },
+    },
+    communityIndex: {
+        title: 'コミュニティインデックス',
+        description: '公開コミュニティインデックスで共有された作品を見つけ、公開し、管理します。',
+    },
+    supporter: {
+        title: 'サポーター',
+        description: 'サポーター向けの案内、アバターのリング、クレジットを表示します。',
     },
 };
 
@@ -14558,6 +14619,8 @@ const personalHomeBootstrapBlockedTranslations = { ja: {
         blocked: {
             runtime_unhealthy: 'ローカル Home を起動するには対応が必要です。',
             home_auth_invalid: 'Home の認証に対応が必要です。',
+            home_stopped: 'パーソナル Home が動作していません。もう一度使うには開始してください。',
+            personal_home_artifact_update_required: 'このバージョンの Happier ではパーソナル Home を作成できません。Happier を更新してから、もう一度お試しください。',
             personal_home_erased: 'パーソナル Home は削除されました。もう一度試して新しく作成してください。',
         },
         blockedBody: { personal_home_erased: 'Home のデータは削除されました。ここに復元できるものはありません。新しいパーソナル Home を作成するか、別の Home を使ってください。' },

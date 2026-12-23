@@ -11,6 +11,8 @@ import { useHomeLoadingMoment } from '@/components/atmosphere/moments/homeLoadin
 import { PersonalHomeSetupBackdrop, PersonalHomeSetupSurface } from '../setup/PersonalHomeSetupSurface';
 import { derivePersonalHomeSetupProgress } from '../setup/personalHomeSetupProgress';
 import { PersonalHomeRecoveryStrip } from './PersonalHomeRecoveryStrip';
+import { resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
+import { presentPersonalHomeStartSheet } from '@/components/settings/server/localControl/presentPersonalHomeStartSheet';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { useFirstRunPersonalHome } from './personalHomeBootstrapRequest';
@@ -285,6 +287,10 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
         && controller.error == null
         && controller.isOperating;
     const showPostShellRecovery = showPostShell && controller.error != null;
+    const stoppedProfile = facts?.relayRuntime?.status === 'stopped' ? completedProfile : null;
+    const startHome = React.useMemo(() => stoppedProfile
+        ? () => { presentPersonalHomeStartSheet({ homeLabel: resolveHomeNameOrHost(stoppedProfile), onRunning: controller.retry }); }
+        : undefined, [controller.retry, stoppedProfile]);
     return (
         <PersonalHomeBootReadinessContext.Provider value={!enabled ? BOOT_BYPASSED : controller.snapshot.homeReady ? BOOT_READY : BOOT_STARTING}>
             <PersonalHomeBootstrapPresentationContext.Provider value={presentationValue}>
@@ -303,6 +309,7 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
                             detail={controller.snapshot.detail}
                             onOpenDetails={props.onOpenDetails}
                             onRetry={controller.retry}
+                            onStartHome={startHome}
                         />
                     ) : null}
                 </View>

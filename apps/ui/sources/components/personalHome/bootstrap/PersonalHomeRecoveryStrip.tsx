@@ -32,23 +32,29 @@ export const PersonalHomeRecoveryStrip = React.memo(function PersonalHomeRecover
     detail?: NormalizedSetupDetail;
     onOpenDetails?: () => void;
     onRetry?: () => void;
+    /** Set while this computer's Home is stopped: the strip says so and starts it. */
+    onStartHome?: () => void;
 }>) {
     const [detailsOpen, setDetailsOpen] = React.useState(false);
     // A failure that is a fact about this computer's daemon (another account, another Home…) reads
     // as the same localized sentence and action every surface uses; Details stays diagnostic only.
-    const computerPresentation = !props.pending && props.kind === 'computer' && props.detail?.thisComputer
+    const homeStopped = !props.pending && props.onStartHome != null;
+    const computerPresentation = !props.pending && !homeStopped && props.kind === 'computer' && props.detail?.thisComputer
         ? presentThisComputerConnection(props.detail.thisComputer)
         : null;
     const message = props.pending
         ? props.kind === 'computer'
             ? t('personalHome.bootstrap.preparingComputerStatus')
             : t('personalHome.bootstrap.ensuringHomeStatus')
+        : homeStopped
+            ? t('personalHome.bootstrap.blocked.home_stopped')
         : computerPresentation
             ? computerPresentation.description
             : props.kind === 'computer'
                 ? t('personalHome.bootstrap.computerRecoveryBody')
                 : t('personalHome.bootstrap.profileRecoveryBody');
-    const retryLabel = computerPresentation?.actionLabel ?? t('common.retry');
+    const retryLabel = homeStopped ? t('personalHome.settings.startAction') : computerPresentation?.actionLabel ?? t('common.retry');
+    const onAction = props.onStartHome ?? props.onRetry;
     const hasDetails = props.onOpenDetails != null || props.activeTask != null || props.detail != null;
     const openDetails = React.useCallback(() => {
         if (props.onOpenDetails) {
@@ -68,9 +74,9 @@ export const PersonalHomeRecoveryStrip = React.memo(function PersonalHomeRecover
                 size="line"
                 kind={props.pending ? 'loading' : 'error'}
                 title={message}
-                {...(!props.pending && props.onRetry ? { action: {
+                {...(!props.pending && onAction ? { action: {
                     label: retryLabel,
-                    onPress: props.onRetry,
+                    onPress: onAction,
                     testID: 'personal-home-recovery-retry',
                 } } : {})}
                 {...(!props.pending && hasDetails ? { secondaryAction: {

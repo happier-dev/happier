@@ -7937,6 +7937,11 @@ const fr: typeof en = {
             title: "Profils publics",
             description: "Permet de publier son profil et de choisir de partager son utilisation.",
         },
+        group: 'Compte',
+        signInsChangeFeed: {
+            title: 'Liste des connexions en direct',
+            description: 'Met à jour la page Appareils dès qu’une connexion change.',
+        },
     },
     deployments: {
         title: "Déploiements",
@@ -7980,6 +7985,10 @@ const fr: typeof en = {
     workflows: {
         title: 'Workflows',
         description: 'Des pipelines d’agents en plusieurs étapes.',
+        hostedEscrow: {
+            title: 'Workflows pour ordinateurs hors ligne',
+            description: 'Garde les workflows chiffrés d’une personne sur ce Home tant que ses ordinateurs sont hors ligne.',
+        },
     },
     pets: {
         sync: {
@@ -8109,6 +8118,14 @@ const fr: typeof en = {
             title: 'Reprise après limite d’usage',
             description: 'Attendre et reprendre, ou réessayer, quand un agent atteint une limite d’usage.',
         },
+        codeMode: {
+            title: 'Mode Code',
+            description: 'Les agents appellent les outils depuis de courts scripts et ne les chargent qu’en cas de besoin.',
+        },
+        reactions: {
+            title: 'Réactions',
+            description: 'Réagis aux messages d’une session.',
+        },
     },
     machines: {
         title: 'Machines',
@@ -8170,6 +8187,14 @@ const fr: typeof en = {
                 description: 'Joint une machine directement plutôt que via ce Home.',
             },
         },
+        restrictedChoice: {
+            title: 'Machines restreintes',
+            description: 'Propose « Restreint » comme niveau d’accès pour les machines.',
+        },
+        accessClassRead: {
+            title: 'Niveaux d’accès des machines',
+            description: 'Affiche le niveau d’accès de chaque machine dans l’app.',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8226,6 +8251,14 @@ const fr: typeof en = {
             title: 'Aperçus publics',
             description: 'Partage l’aperçu d’un service à une adresse publique.',
         },
+        temporaryPreview: {
+            title: 'Aperçus temporaires',
+            description: 'Partage l’aperçu d’un service pour une durée limitée.',
+            quickTunnel: {
+                title: 'Adresses de tunnel temporaires',
+                description: 'Donne à chaque aperçu temporaire sa propre adresse de tunnel quand ce Home n’a pas d’adresse publique d’aperçu.',
+            },
+        },
     },
     browser: {
         title: 'Navigateur',
@@ -8279,6 +8312,10 @@ const fr: typeof en = {
                 title: 'Écrans natifs des plugins',
                 description: 'Exécute des écrans de plugins de confiance conçus avec React Native.',
             },
+        },
+        githubChannelsApp: {
+            title: 'Canaux GitHub',
+            description: 'Connecte les canaux GitHub via une app GitHub enregistrée par une équipe.',
         },
     },
     devices: {
@@ -8693,6 +8730,30 @@ const fr: typeof en = {
             title: 'Fournisseur de correspondance des amis',
             description: 'Le fournisseur de connexion utilisé pour faire correspondre les amis.',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'Définition des offres',
+            description: 'Les offres payantes, limites et promotions de ce Home, en JSON. Si vide, aucune offre payante.',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'Ajustements des offres',
+            description: 'Limites et délais de grâce enregistrés depuis la page des offres.',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: 'Sessions épinglées par personne',
+            description: 'Nombre maximal de sessions qu’une personne peut épingler. Si vide, la limite standard s’applique.',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'Personnes par équipe',
+            description: 'Nombre maximal de personnes dans une équipe, propriétaire compris. Si vide, aucune limite.',
+        },
+    },
+    communityIndex: {
+        title: 'Index de la communauté',
+        description: 'Trouve, publie et modère le travail partagé dans l’index public de la communauté.',
+    },
+    supporter: {
+        title: 'Soutien',
+        description: 'Affiche l’offre de soutien, l’anneau d’avatar et les remerciements.',
     },
 };
 
@@ -14636,6 +14697,8 @@ const personalHomeBootstrapBlockedTranslations = { fr: {
         blocked: {
             runtime_unhealthy: 'Ton Home local nécessite ton attention avant de pouvoir démarrer.',
             home_auth_invalid: 'L’authentification de ton Home nécessite ton attention.',
+            home_stopped: 'Ton Home personnel ne tourne pas. Démarre-le pour l’utiliser à nouveau.',
+            personal_home_artifact_update_required: 'Cette version de Happier ne peut pas créer de Home personnel. Mets Happier à jour, puis réessaie.',
             personal_home_erased: 'Ton Home personnel a été supprimé. Réessaie pour en créer un nouveau.',
         },
         blockedBody: { personal_home_erased: 'Les données de ton Home ont été supprimées. Il n’y a plus rien à récupérer ici ; crée un nouveau Home personnel ou utilise un autre Home.' },

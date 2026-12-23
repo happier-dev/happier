@@ -12,6 +12,11 @@ export const en = {
             title: "Public profiles",
             description: "Let people publish their profile and choose whether to share usage.",
         },
+        group: 'Account',
+        signInsChangeFeed: {
+            title: 'Live sign-in list',
+            description: 'Update the Devices page as soon as a sign-in changes.',
+        },
     },
     deployments: {
         title: "Deployments",
@@ -55,6 +60,10 @@ export const en = {
     workflows: {
         title: 'Workflows',
         description: 'Multi-step agent pipelines.',
+        hostedEscrow: {
+            title: 'Workflows for offline computers',
+            description: 'Keep a person’s encrypted Workflows on this Home while their computers are offline.',
+        },
     },
     pets: {
         sync: {
@@ -184,6 +193,14 @@ export const en = {
             title: 'Usage-limit recovery',
             description: 'Wait and resume, or retry, when an agent hits a usage limit.',
         },
+        codeMode: {
+            title: 'Code Mode',
+            description: 'Agents call tools from short scripts and load tools only when they need them.',
+        },
+        reactions: {
+            title: 'Reactions',
+            description: 'React to messages in a session.',
+        },
     },
     machines: {
         title: 'Machines',
@@ -245,6 +262,14 @@ export const en = {
                 description: 'Reach a machine directly instead of through this Home.',
             },
         },
+        restrictedChoice: {
+            title: 'Restricted machines',
+            description: 'Offer Restricted as an access level for machines.',
+        },
+        accessClassRead: {
+            title: 'Machine access levels',
+            description: 'Show each machine’s access level in the app.',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -301,6 +326,14 @@ export const en = {
             title: 'Public previews',
             description: 'Share a service preview at a public address.',
         },
+        temporaryPreview: {
+            title: 'Temporary previews',
+            description: 'Share a service preview for a limited time.',
+            quickTunnel: {
+                title: 'Temporary tunnel addresses',
+                description: 'Give each temporary preview its own tunnel address when this Home has no public preview address.',
+            },
+        },
     },
     browser: {
         title: 'Browser',
@@ -354,6 +387,10 @@ export const en = {
                 title: 'Native plugin screens',
                 description: 'Run trusted plugin screens built with React Native.',
             },
+        },
+        githubChannelsApp: {
+            title: 'GitHub Channels',
+            description: 'Connect GitHub Channels through a GitHub App that a Team registers.',
         },
     },
     devices: {
@@ -768,6 +805,30 @@ export const en = {
             title: 'Friend matching provider',
             description: 'The sign-in provider used to match friends.',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'Plan definitions',
+            description: 'The paid plans, limits and offers of this Home, as JSON. Empty means no paid plans.',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'Plan adjustments',
+            description: 'Plan limits and grace periods saved from the Plans page.',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: 'Pinned sessions per person',
+            description: 'Most sessions one person may pin. Empty keeps the standard limit.',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'People per Team',
+            description: 'Most people one Team may have, including its owner. Empty sets no limit.',
+        },
+    },
+    communityIndex: {
+        title: 'Community Index',
+        description: 'Find, publish and moderate shared work in the public Community Index.',
+    },
+    supporter: {
+        title: 'Supporter',
+        description: 'Show the supporter offer, avatar ring and credits.',
     },
 };
 

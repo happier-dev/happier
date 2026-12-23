@@ -111,11 +111,11 @@ describe('text/i18n language state', () => {
         await i18n.preloadTranslationsForSettings('es');
         i18n.setPreferredLanguageFromSettings('es');
 
-        expect(i18n.t('setupOnboarding.webDesktopOnlySetupCommandSubtitle')).toBe(
-            es.setupOnboarding.webDesktopOnlySetupCommandSubtitle,
+        expect(i18n.t('setupOnboarding.preAuthBody')).toBe(
+            es.setupOnboarding.preAuthBody,
         );
-        expect(es.setupOnboarding.webDesktopOnlySetupCommandSubtitle).not.toBe(
-            en.setupOnboarding.webDesktopOnlySetupCommandSubtitle,
+        expect(es.setupOnboarding.preAuthBody).not.toBe(
+            en.setupOnboarding.preAuthBody,
         );
         expect(i18n.t('setupOnboarding.preAuthTitle')).toBe(es.setupOnboarding.preAuthTitle);
         expect(es.setupOnboarding.preAuthTitle).not.toBe(en.setupOnboarding.preAuthTitle);

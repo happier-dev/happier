@@ -7821,6 +7821,11 @@ const zhHant: typeof en = {
             title: "公開個人資料",
             description: "允許發佈個人資料，並選擇是否分享使用情況。",
         },
+        group: '帳號',
+        signInsChangeFeed: {
+            title: '即時登入清單',
+            description: '登入變更時立即更新「裝置」頁面。',
+        },
     },
     deployments: {
         title: "部署",
@@ -7864,6 +7869,10 @@ const zhHant: typeof en = {
     workflows: {
         title: '工作流程',
         description: '多步驟的代理管線。',
+        hostedEscrow: {
+            title: '電腦離線時的工作流程',
+            description: '某人的電腦離線時，在此 Home 上保留其加密的工作流程。',
+        },
     },
     pets: {
         sync: {
@@ -7993,6 +8002,14 @@ const zhHant: typeof en = {
             title: '用量上限復原',
             description: '代理達到用量上限時，等待後繼續或重試。',
         },
+        codeMode: {
+            title: '程式碼模式',
+            description: '代理透過簡短指令碼呼叫工具，僅在需要時載入工具。',
+        },
+        reactions: {
+            title: '回應',
+            description: '對工作階段中的訊息作出回應。',
+        },
     },
     machines: {
         title: '機器',
@@ -8054,6 +8071,14 @@ const zhHant: typeof en = {
                 description: '直接連線到機器，而不經由這個 Home。',
             },
         },
+        restrictedChoice: {
+            title: '受限機器',
+            description: '提供「受限」作為機器的存取層級。',
+        },
+        accessClassRead: {
+            title: '機器存取層級',
+            description: '在應用程式中顯示每台機器的存取層級。',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8110,6 +8135,14 @@ const zhHant: typeof en = {
             title: '公開預覽',
             description: '透過公開位址分享服務預覽。',
         },
+        temporaryPreview: {
+            title: '暫時預覽',
+            description: '在限定時間內分享服務預覽。',
+            quickTunnel: {
+                title: '暫時通道位址',
+                description: '此 Home 沒有公開預覽位址時，為每個暫時預覽提供專屬的通道位址。',
+            },
+        },
     },
     browser: {
         title: '瀏覽器',
@@ -8163,6 +8196,10 @@ const zhHant: typeof en = {
                 title: '原生外掛畫面',
                 description: '執行以 React Native 打造的受信任外掛畫面。',
             },
+        },
+        githubChannelsApp: {
+            title: 'GitHub 頻道',
+            description: '透過團隊註冊的 GitHub 應用程式連接 GitHub 頻道。',
         },
     },
     devices: {
@@ -8577,6 +8614,30 @@ const zhHant: typeof en = {
             title: '好友比對供應商',
             description: '用於比對好友的登入供應商。',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: '方案定義',
+            description: '此 Home 的付費方案、限額和優惠，採用 JSON 格式。留空則沒有付費方案。',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: '方案調整',
+            description: '在方案頁面儲存的限額和寬限期。',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: '每人釘選工作階段數',
+            description: '每人最多可釘選的工作階段數。留空則使用標準限額。',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: '每個團隊的人數',
+            description: '每個團隊的最多人數，包括擁有者。留空則不設限額。',
+        },
+    },
+    communityIndex: {
+        title: '社群索引',
+        description: '在公開的社群索引中尋找、發布和管理共享作品。',
+    },
+    supporter: {
+        title: '支持者',
+        description: '顯示支持者方案、頭像光環和致謝。',
     },
 };
 
@@ -14518,6 +14579,8 @@ const personalHomeBootstrapBlockedTranslations = { 'zh-Hant': {
         blocked: {
             runtime_unhealthy: '本地 Home 需要處理後才能啟動。',
             home_auth_invalid: '你的 Home 驗證需要處理。',
+            home_stopped: '你的個人 Home 沒有執行。啟動後即可繼續使用。',
+            personal_home_artifact_update_required: '此版本的 Happier 無法建立個人 Home。請更新 Happier 後再試一次。',
             personal_home_erased: '你的個人 Home 已被刪除。請重試以建立新的個人 Home。',
         },
         blockedBody: { personal_home_erased: '你的 Home 資料已被刪除。這裡沒有可復原的內容；請建立新的個人 Home 或使用其他 Home。' },

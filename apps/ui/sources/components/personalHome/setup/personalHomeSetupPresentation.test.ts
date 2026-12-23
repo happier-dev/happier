@@ -29,6 +29,15 @@ function blocked(
 }
 
 describe('presentPersonalHomeSetup', () => {
+  it('says that a newer Happier is needed when this version cannot create a Personal Home', () => {
+    const presentation = presentPersonalHomeSetup(blocked('retry', 'personal_home_artifact_update_required'));
+    expect(presentation).toMatchObject({
+      kind: 'failure',
+      status: tLoose('personalHome.bootstrap.blocked.personal_home_artifact_update_required'),
+    });
+    expect(presentation.status).toContain('Update Happier');
+  });
+
   it('keeps the setup title only while setup is working, and says each other state in its own heading', () => {
     const workingTitle = t('personalHome.bootstrap.title');
     expect(

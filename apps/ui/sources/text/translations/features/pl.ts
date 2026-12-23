@@ -7928,6 +7928,11 @@ const pl: typeof en = {
             title: "Profile publiczne",
             description: "Pozwala publikować profil i wybierać, czy udostępniać dane użycia.",
         },
+        group: 'Konto',
+        signInsChangeFeed: {
+            title: 'Bieżąca lista logowań',
+            description: 'Aktualizuj stronę Urządzenia, gdy tylko zmieni się logowanie.',
+        },
     },
     deployments: {
         title: "Wdrożenia",
@@ -7971,6 +7976,10 @@ const pl: typeof en = {
     workflows: {
         title: 'Przepływy pracy',
         description: 'Wieloetapowe potoki agentów.',
+        hostedEscrow: {
+            title: 'Przepływy pracy dla komputerów offline',
+            description: 'Przechowuj zaszyfrowane przepływy pracy osoby w tym Home, gdy jej komputery są offline.',
+        },
     },
     pets: {
         sync: {
@@ -8100,6 +8109,14 @@ const pl: typeof en = {
             title: 'Wznawianie po limicie użycia',
             description: 'Czekaj i wznów albo ponów, gdy agent osiągnie limit użycia.',
         },
+        codeMode: {
+            title: 'Tryb kodu',
+            description: 'Agenci wywołują narzędzia z krótkich skryptów i wczytują je tylko w razie potrzeby.',
+        },
+        reactions: {
+            title: 'Reakcje',
+            description: 'Reaguj na wiadomości w sesji.',
+        },
     },
     machines: {
         title: 'Maszyny',
@@ -8161,6 +8178,14 @@ const pl: typeof en = {
                 description: 'Łączy się z maszyną bezpośrednio zamiast przez ten Home.',
             },
         },
+        restrictedChoice: {
+            title: 'Maszyny z ograniczeniami',
+            description: 'Oferuj „Ograniczony” jako poziom dostępu do maszyn.',
+        },
+        accessClassRead: {
+            title: 'Poziomy dostępu maszyn',
+            description: 'Pokazuj w aplikacji poziom dostępu każdej maszyny.',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8217,6 +8242,14 @@ const pl: typeof en = {
             title: 'Publiczne podglądy',
             description: 'Udostępnij podgląd usługi pod publicznym adresem.',
         },
+        temporaryPreview: {
+            title: 'Tymczasowe podglądy',
+            description: 'Udostępnij podgląd usługi na ograniczony czas.',
+            quickTunnel: {
+                title: 'Tymczasowe adresy tuneli',
+                description: 'Nadaj każdemu tymczasowemu podglądowi własny adres tunelu, gdy to Home nie ma publicznego adresu podglądów.',
+            },
+        },
     },
     browser: {
         title: 'Przeglądarka',
@@ -8270,6 +8303,10 @@ const pl: typeof en = {
                 title: 'Natywne ekrany wtyczek',
                 description: 'Uruchamia zaufane ekrany wtyczek zbudowane w React Native.',
             },
+        },
+        githubChannelsApp: {
+            title: 'Kanały GitHub',
+            description: 'Połącz kanały GitHub przez aplikację GitHub zarejestrowaną przez zespół.',
         },
     },
     devices: {
@@ -8684,6 +8721,30 @@ const pl: typeof en = {
             title: 'Dostawca dopasowywania znajomych',
             description: 'Dostawca logowania używany do dopasowywania znajomych.',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'Definicje planów',
+            description: 'Płatne plany, limity i oferty tego Home w formacie JSON. Puste pole oznacza brak płatnych planów.',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'Zmiany w planach',
+            description: 'Limity i okresy karencji zapisane na stronie planów.',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: 'Przypięte sesje na osobę',
+            description: 'Najwięcej sesji, które może przypiąć jedna osoba. Puste pole zachowuje standardowy limit.',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'Osoby w zespole',
+            description: 'Najwięcej osób w jednym zespole, łącznie z właścicielem. Puste pole oznacza brak limitu.',
+        },
+    },
+    communityIndex: {
+        title: 'Indeks społeczności',
+        description: 'Znajduj, publikuj i moderuj udostępnione prace w publicznym indeksie społeczności.',
+    },
+    supporter: {
+        title: 'Wspierający',
+        description: 'Pokazuj ofertę wsparcia, pierścień awatara i podziękowania.',
     },
 };
 
@@ -14638,6 +14699,8 @@ const personalHomeBootstrapBlockedTranslations = { pl: {
         blocked: {
             runtime_unhealthy: 'Twój lokalny Home wymaga uwagi, zanim będzie mógł się uruchomić.',
             home_auth_invalid: 'Uwierzytelnianie Twojego Home wymaga uwagi.',
+            home_stopped: 'Twój osobisty Home nie działa. Uruchom go, aby znów z niego korzystać.',
+            personal_home_artifact_update_required: 'Ta wersja Happier nie może utworzyć osobistego Home. Zaktualizuj Happier i spróbuj ponownie.',
             personal_home_erased: 'Twój osobisty Home został usunięty. Spróbuj ponownie, aby utworzyć nowy.',
         },
         blockedBody: { personal_home_erased: 'Dane Twojego Home zostały usunięte. Nie ma tu nic do odzyskania — utwórz nowy osobisty Home albo użyj innego Home.' },

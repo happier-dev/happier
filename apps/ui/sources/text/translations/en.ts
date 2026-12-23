@@ -4406,11 +4406,10 @@ const enSettings = {
   remoteHostsTitle: 'Remote hosts',
   remoteHostsDesktopOnlyTitle: 'Remote hosts need the desktop app',
   remoteHostsDesktopOnlySubtitle:
-    'Open Happier on your machine to save SSH hosts, then set them up as machines, use folders on them, or run relays.',
+    'Open Happier on your machine to save SSH hosts, then set them up as machines, use folders on them, or install a Home there.',
   remoteHostsManagementDisabledTitle: 'Remote host management is disabled',
   remoteHostsManagementDisabledSubtitle:
     'This build does not allow managing remote hosts.',
-  remoteHostsEmptyTitle: 'No remote hosts',
   remoteHostsEmptySubtitle:
     'Add a remote host to reuse SSH credentials in setup.',
   remoteHostsAddHost: 'Add remote host',
@@ -4436,28 +4435,17 @@ const enSettings = {
   remoteHostsDaemonServiceStartTitle: 'Start background service',
   remoteHostsDaemonServiceStopTitle: 'Stop background service',
   remoteHostsDaemonServiceRestartTitle: 'Restart background service',
-  remoteHostsRelayRuntimeStatusTitle: 'Relay runtime status',
+  remoteHostsRelayRuntimeStatusTitle: 'Home status',
   remoteHostsRelayRuntimeInstallOrUpdateTitle:
-    'Install or update relay runtime',
-  remoteHostsRelayRuntimeStartTitle: 'Start relay runtime',
-  remoteHostsRelayRuntimeStopTitle: 'Stop relay runtime',
-  remoteHostsRelayRuntimeRestartTitle: 'Restart relay runtime',
+    'Install or update Home',
+  remoteHostsRelayRuntimeStartTitle: 'Start Home',
+  remoteHostsRelayRuntimeStopTitle: 'Stop Home',
+  remoteHostsRelayRuntimeRestartTitle: 'Restart Home',
   remoteHostsPortLine: ({ port }: { port: number }) => `Port: ${port}`,
   remoteHostsActiveTaskTitle: 'System task',
   remoteHostsPasswordRequiredTitle: 'SSH password required',
   remoteHostsConnectionSucceeded: 'Connection succeeded.',
   remoteHostsConnectionFailed: 'Connection failed.',
-  remoteHostsConfigureAccessTitle: 'Configure access',
-  remoteHostsConfigureAccessSubtitle:
-    'Choose how this host should be reachable from Happier.',
-  remoteHostsOpenDetailsTitle: 'Open details',
-  remoteHostsRelayAccessGroupTitle: 'Relay access',
-  remoteHostsRelayAccessActiveTitle: ({ host }: { host: string }) =>
-    `Relay access for ${host}`,
-  remoteHostsRelayAccessActiveSubtitle:
-    'This host is configured for relay access.',
-  remoteHostsUseAsRelayHostTitle: 'Use as relay host',
-  remoteHostsUseAsRelayHostSubtitle: 'Configure this host as the relay target.',
   remoteHostsSshTunnelGroupTitle: 'SSH tunnel',
   remoteHostsSshTunnelActiveTitle: ({ host }: { host: string }) =>
     `SSH tunnel for ${host}`,
@@ -4466,7 +4454,6 @@ const enSettings = {
   remoteHostsSshTunnelStopTitle: 'Stop SSH tunnel',
   remoteHostsTrustedHostKeysTitle: 'Trusted host keys',
   remoteHostsTrustedHostKeysClearTitle: 'Clear trusted host keys',
-  remoteHostsTrustedHostKeyRemoveTitle: 'Remove trusted host key',
   remoteHostsReplaceHostKeyAction: 'Replace key',
   remoteHostsRememberHostKeyTitle: 'Remember this SSH host key?',
   remoteHostsRememberHostKeyAction: 'Remember key',
@@ -4474,13 +4461,8 @@ const enSettings = {
   remoteHostsPrivateKeyPassphraseTitle: 'Private key passphrase',
   remoteHostsKeyboardInteractivePromptLabel: 'SSH prompt',
   remoteHostsKeyboardInteractiveTitle: 'SSH authentication',
-  remoteHostsMissingServerUrl: 'The active Home URL is missing.',
   remoteHostsSetupAsMachineTitle: 'Set up as machine',
   remoteHostsSetupAsMachineFailed: 'Remote machine setup failed.',
-  remoteHostsRelayAccessIdentityFileRequired:
-    'Relay access requires a saved identity file for this host.',
-  remoteHostsNativeSshTunnelRequiresEngine:
-    'Native SSH tunneling is not available in this build.',
   remoteHostsConnectFromThisDeviceTitle: 'Connect from this device',
   remoteHostsConnectFromThisDeviceSubtitle:
     'Open a tunnel from this device to the remote host.',
@@ -4510,7 +4492,7 @@ const enSettings = {
       refreshing: 'Refreshing access endpoints',
     },
     kind: {
-      'relay-access-provider': 'Relay access provider',
+      'relay-access-provider': 'Home access',
       'ssh-tunnel-desktop': 'Desktop SSH tunnel',
       'ssh-tunnel-native': 'Native SSH tunnel',
       'server-profile-url': 'Home profile URL',
@@ -4550,20 +4532,6 @@ const enSettings = {
       'requires-host-key-trust': 'Host key trust required',
     },
     remediation: {
-      tailscale: {
-        install: 'Install Tailscale',
-        login: 'Sign in to Tailscale',
-        serve: {
-          enable: 'Enable Tailscale Serve',
-          approve: 'Approve Tailscale Serve',
-        },
-        funnel: {
-          approve: 'Approve Tailscale Funnel',
-        },
-      },
-      cloudflare: {
-        configure: 'Configure Cloudflare',
-      },
       serverProfile: {
         configureShareableUrl: 'Configure shareable URL',
       },
@@ -4591,15 +4559,8 @@ const enSettings = {
   addMachine: 'Add a machine',
   machineSetupCurrentMachineTitle: 'Set up this machine',
   machineSetupCurrentMachineSubtitle: 'Set up Happier directly on this device',
-  machineSetupAdoptExistingTitle: 'Adopt existing installation',
-  machineSetupAdoptExistingSubtitle:
-    'Use an existing daemon/service setup on this machine',
-  machineSetupAdoptExistingProgressTitle: 'Checking existing installation',
-  machineSetupAdoptExistingNotReady:
-    'No ready installation found. Start setup on this machine instead.',
   machineSetupSshMachineTitle: 'Remote machine over SSH',
   machineSetupSshMachineSubtitle: 'Connect a dev box, VM, or server with SSH',
-  machineEnrollStagesTitle: 'What happens',
   machineEnrollStageConnect: 'Connect and validate access',
   machineEnrollStageInstall: 'Install Happier and pair the machine',
   machineEnrollStageFinish: 'Finish setup in the built-in terminal',
@@ -4612,10 +4573,7 @@ const enSettings = {
   machineEnrollStepStartService: 'Starting background service',
   machineEnrollStepRestartService: 'Restarting background service',
   machineEnrollStepVerifyService: 'Verifying background service',
-  machineSetupComingSoon: 'Machine setup is coming soon.',
   machineSetupTaskWaitingForInput: 'Waiting for input',
-  machineEnrollRemoteSshTargetLabel: 'SSH target',
-  machineEnrollRemoteSshTargetPlaceholder: 'user@host',
   machineEnrollRemoteSshUsernameLabel: 'Sign in as',
   machineEnrollRemoteSshUsernamePlaceholder: 'ubuntu',
   machineEnrollRemoteSshHostLabel: 'Address',
@@ -4630,88 +4588,51 @@ const enSettings = {
   machineEnrollRemoteSshPrivateKeyMaterialLabel: 'Paste private key',
   machineEnrollRemoteSshPasswordLabel: 'SSH password',
   machineSetupRemoteRelayRuntimeLabel:
-    'Also install Relay runtime on the remote machine',
-  machineSetupRemoteRelayRuntimeTitle: 'Remote Relay runtime',
-  machineSetupRemoteRelayRuntimeReadyTitle: 'Ready on the remote machine',
+    'Also install a Home on the remote machine',
+  machineSetupRemoteRelayRuntimeTitle: 'Home on the remote machine',
   machineSetupRemoteRelayRuntimeReadySubtitle:
-    'Relay runtime was installed during SSH setup. Use the remote Relay URL for the next networking steps on that machine.',
-  machineSetupRemoteRelayRuntimeUrlTitle: 'Remote Relay URL',
-  machineSetupRemoteRelayKeepCurrentTitle: 'Keep current Relay',
-  machineSetupRemoteRelayKeepCurrentSubtitle:
-    'Save this Relay URL without switching.',
-  machineSetupRemoteRelaySwitchTitle: 'Switch to this Relay',
-  machineSetupRemoteRelaySwitchSubtitle:
-    'Switch now and continue setup against the new Relay.',
-  machineSetupRemoteRelaySwitchConfirmTitle: 'Switch Relay?',
-  machineSetupRemoteRelaySwitchConfirmBody: ({
-    relayUrl,
-  }: {
-    relayUrl: string;
-  }) => `Switch Happier to ${relayUrl} and continue setup?`,
+    'Your Home is installed on the remote machine. Use its address to connect your devices.',
   machineSetupRemotePromptReplaceServicesAction: 'Replace services',
   machineSetupRemotePromptApproveAction: 'Approve pairing',
   localRelayRuntime: {
-    title: 'Local Relay runtime',
+    title: 'Home on this machine',
     statusTitle: 'Status',
-    statusChecking: 'Checking local Relay runtime',
+    statusChecking: 'Checking the Home on this machine',
     statusNotInstalled: 'Not installed on this machine yet',
     statusStopped: 'Installed, but not currently running',
     statusRunningHealthy: 'Running and responding normally',
     statusRunningNeedsAttention: 'Running, but health checks need attention',
     versionTitle: 'Installed version',
-    relayUrlTitle: 'Local Relay URL',
-    installOrUpdateAction: 'Install or update Relay runtime',
-    startAction: 'Start Relay runtime',
-    stopAction: 'Stop Relay runtime',
-    refreshAction: 'Refresh Relay status',
+    relayUrlTitle: 'Home address on this machine',
+    installOrUpdateAction: 'Install or update Home',
+    startAction: 'Start Home',
+    stopAction: 'Stop Home',
+    refreshAction: 'Refresh Home status',
     footer:
-      'Manage the self-hosted Relay running on this machine before you connect other devices.',
-    progressTitle: 'Updating local Relay runtime',
-    progressStepInspect: 'Inspect local Relay runtime',
-    progressStepHealth: 'Check Relay health',
-    progressStepInstall: 'Install Relay runtime',
-    progressStepStart: 'Start Relay runtime',
-    progressStepStop: 'Stop Relay runtime',
+      'Manage the Home running on this machine before you connect other devices.',
+    progressTitle: 'Updating the Home on this machine',
+    progressStepInspect: 'Look for a Home on this machine',
+    progressStepHealth: 'Check that the Home responds',
+    progressStepInstall: 'Install Home',
+    progressStepStart: 'Start Home',
+    progressStepStop: 'Stop Home',
   },
   localTailscale: {
-    title: 'Private access with Tailscale',
-    statusTitle: 'Status',
-    statusUnavailable: 'Start the local Relay runtime first',
-    statusIdle: 'Not enabled yet',
     statusWorking: 'Configuring secure private access',
-    statusReady: 'Ready to use from other tailnet devices',
-    statusInstallRequired: 'Install Tailscale to continue',
-    statusLoginRequired: 'Sign in to Tailscale to continue',
-    statusNeedsApproval: 'Waiting for Tailscale approval',
-    shareableUrlTitle: 'Shareable private URL',
-    approvalTitle: 'Approval required',
-    approvalSubtitle:
-      'Finish the Tailscale approval flow, then come back here.',
-    installTitle: 'Install required',
-    installSubtitle: 'Install Tailscale, then come back here.',
-    loginTitle: 'Sign-in required',
-    loginSubtitle: 'Complete the Tailscale sign-in flow, then come back here.',
-    enableAction: 'Enable private access with Tailscale',
-    refreshAction: 'Re-check private access',
-    openApprovalAction: 'Open Tailscale approval',
     openInstallAction: 'Open Tailscale download',
-    openLoginAction: 'Open Tailscale sign-in',
-    footer:
-      'This keeps access tailnet-private. Your phone or other machine must also join the same tailnet.',
-    progressTitle: 'Configuring Tailscale secure access',
     progressStepDetect: 'Check Tailscale availability',
     progressStepInstall: 'Install Tailscale',
     progressStepLogin: 'Sign in to Tailscale',
-    progressStepServeEnable: 'Enable private Relay access',
+    progressStepServeEnable: 'Enable private access to your Home',
     progressStepVerifyUrl: 'Verify the shareable URL',
   },
   relayAccess: {
     tailscaleOperatorAuthorizationRefused: "Tailscale refused operator access. Rerun this step with sudo. On Linux, set the account’s display name to its login name with sudo usermod --comment <user> <user>, or configure the operator with sudo tailscale set --operator=<user>.",
-    title: 'Relay access',
-    footer: 'Choose how your phone reaches this Relay.',
+    title: 'Home access',
+    footer: 'Choose how your phone reaches this Home.',
     statusTitle: 'Status',
     statusNotConfigured: 'Not configured yet',
-    statusWorking: 'Checking relay access',
+    statusWorking: 'Checking Home access',
     statusEnabled: 'Enabled',
     statusDisabled: 'Disabled',
     statusNeedsAuth: 'Sign-in required',
@@ -4720,18 +4641,18 @@ const enSettings = {
     shareableUrlTitle: 'Shareable URL',
     methodTitle: 'Access method',
     saveAction: 'Save access method',
-    disableAction: 'Disable relay access',
+    disableAction: 'Disable Home access',
     refreshAction: 'Refresh access status',
     progressStepInspect: 'Inspect current configuration',
     progressStepCheck: 'Check access status',
     progressStepPersist: 'Save access configuration',
     progressStepApply: 'Apply access configuration',
     progressStepVerify: 'Verify access URL',
-    progressStepDisable: 'Disable relay access',
+    progressStepDisable: 'Disable Home access',
     providers: {
       localOnly: {
         title: 'Local only',
-        subtitle: 'Only this machine can reach the Relay.',
+        subtitle: 'Only this machine can reach the Home.',
       },
       lan: {
         title: 'LAN / custom URL',
@@ -4751,16 +4672,11 @@ const enSettings = {
       },
     },
     fields: {
-      urlLabel: 'Relay URL',
+      urlLabel: 'Home address',
       hostnameLabel: 'Hostname',
       tokenLabel: 'Token',
     },
-    missingUrl: 'Enter a Relay URL to continue.',
     missingHostname: 'Enter a hostname to continue.',
-    missingToken: 'Enter a token to continue.',
-    webHandoffTitle: 'Run this on your machine',
-    webHandoffSubtitle:
-      'Use the CLI to configure relay access, then come back here and refresh.',
   },
   systemTaskStepPrepare: 'Prepare task',
   systemTaskStepInstallRuntime: 'Install runtime',
@@ -5026,7 +4942,7 @@ const enSystemStatus = {
     online: 'Online',
     offline: 'Offline',
     fetchDoctorSnapshot: {
-      loading: 'Fetching daemon relay/account…',
+      loading: 'Fetching daemon Home/account…',
       invalid: 'Could not read doctor snapshot from machine',
     },
     daemonAttribution: ({
@@ -12228,8 +12144,6 @@ const enServer = {
   serverReturnedError: 'Home returned an error',
   failedToConnectToServer: 'Failed to connect to Home',
   currentlyUsingCustomServer: 'Currently using a custom Home',
-  advancedFeatureFooter:
-    "This is an advanced feature. Only change the relay if you know what you're doing. You will need to log out and log in again after changing relays.",
   useThisServer: 'Use this Home',
   autoConfigHint:
     'If you’re self-hosting: configure your Home first, then sign in (or create an account), then connect your terminal.',
@@ -19834,7 +19748,7 @@ const enReleaseNotes = {
       privacy: {
         title: 'Open-source. Private by design.',
         wideTitle: 'Open-source.\nEnd-to-end encrypted.',
-        body: 'Choose an end-to-end encrypted account when you want the relay to store only encrypted session data. Happier is an open-source app and self-hostable.',
+        body: 'Choose an end-to-end encrypted account when you want your Home to store only encrypted session data. Happier is an open-source app and self-hostable.',
         alt: 'Abstract placeholder image for privacy and self-hosting.',
       },
       worktrees: {
@@ -19981,7 +19895,7 @@ const enReleaseNotes = {
       },
       privacy: {
         wideTitle: 'Open source.\nPrivate by design.',
-        body: 'Choose end-to-end encryption so the relay stores only encrypted session data, or self-host the relay on infrastructure you control. The source is open for inspection and contribution.',
+        body: 'Choose end-to-end encryption so your Home stores only encrypted session data, or run your own Home on infrastructure you control. The source is open for inspection and contribution.',
       },
       automations: {
         wideTitle: 'Your agents,\non a schedule.',
@@ -20417,19 +20331,9 @@ const enWelcome = {
   welcomeReturningStartFreshSubtitle: 'Generate a new key on this device.',
 
   // Welcome step footer links
-  welcomeFooterRelay: 'Self-hosting?',
   welcomeRunYourOwnHome: "Run your own Home",
   welcomeTrustLine: "End-to-end encrypted · Open source · Self-hostable",
   welcomeTrustLinePlain: "Open source · Self-hostable",
-  welcomeFooterRelayAction: 'Use your own Relay',
-  // Shown in place of welcomeFooterRelay when the active server is a
-  // custom (non-Happier-Cloud) relay. The action below the label is the
-  // relay's host (optionally with :port) followed by a small pencil
-  // icon so the user can tap to edit. Long hostnames are truncated with
-  // a tail-ellipsis to avoid colliding with the right-side Docs group.
-  welcomeFooterRelayActiveLabel: 'Your relay:',
-  welcomeFooterRelayEditAccessibility: 'Change relay',
-  welcomeFooterDocs: 'Need help?',
   welcomeFooterDocsAction: 'Docs',
   welcomeFooterGithub: "GitHub",
   welcomeFooterDiscord: "Discord",
@@ -20437,7 +20341,6 @@ const enWelcome = {
   welcomeFooterDiscordLabel: 'Discord community',
 
   // Mobile brand hero CTA
-  brandHeroGetStarted: 'Get started',
 };
 
 const enSessionGettingStarted = {
@@ -20672,13 +20575,9 @@ const enJourney = {
 };
 
 const enSetupOnboarding = {
-  screenTitle: 'Set up this machine',
   welcomeTitle: 'Welcome to Happier',
   welcomeBody:
     'Run Claude Code, Codex, Gemini, OpenCode (and more) on your machine and continue seamlessly from your phone, browser, or desktop app.',
-  welcomeBody2: 'Open-source. End-to-end encrypted.',
-  welcomeBody3: 'Built by developers, for developers.',
-  providersShowcaseLabel: 'Supports all your favorite AI coding agents:',
   letsStart: "Let's start",
   progressQuietLabel: ({
     current,
@@ -20687,8 +20586,6 @@ const enSetupOnboarding = {
     current: number;
     total: number;
   }) => `Step ${current} of ${total}`,
-  scanQrCode: 'Pair your device',
-  recommendedBadge: 'Recommended',
   relayCloudTitle: 'Happier Cloud',
   relayCloudSubtitle: 'Find and connect your linked Homes',
   relayOnThisComputerTitle: 'On this machine',
@@ -20699,23 +20596,15 @@ const enSetupOnboarding = {
   relayOnRemoteComputerTitle: 'Create a Personal Home on a remote machine',
   relayOnRemoteComputerSubtitle: 'Use SSH to create it on a machine you trust',
   remoteRelayHostInstallTitle: 'Create a Personal Home on the remote machine',
-  relayAccessWizardTitle: 'How should your phone reach this relay?',
-  relayAccessUrlTitle: 'Relay URL',
-  relayAccessUrlSubtitle: 'Enter a URL your phone can reach.',
+  relayAccessWizardTitle: 'How should your phone reach this Home?',
   relayAccessUrlBody:
     'This can be a LAN address, a custom domain, or a tunnel URL — as long as your phone can open it.',
-  relayAccessCloudflareTitle: 'Cloudflare Tunnel',
-  relayAccessCloudflareSubtitle:
-    'Expose your relay via a Cloudflare Named Tunnel.',
   relayAccessCloudflareBody:
-    'Create or select a Named Tunnel, then we’ll configure it to forward traffic to your local relay.',
-  changeRelay: 'Change Home',
+    'Create or select a Named Tunnel, then we’ll configure it to forward traffic to the Home on this machine.',
   relayCustomUrlTitle: 'Existing Home',
   relayCustomUrlSubtitle: 'Use a Home address you already have',
   hostHereTitle: 'Create a Personal Home here',
   hostHereSubtitle: 'It runs on this computer and keeps your account, sessions and settings here. Your other devices reach it the way you choose next.',
-  connectComputerTitle: 'Connect this computer to your Home',
-  connectComputerSubtitle: 'The recommended path: it connects this computer and installs the background service, so your agents keep running when this window closes.',
   authRestoreTitle: 'Restore or add this device',
   authRestoreSubtitle: "Sign in with a device you already use, or with your recovery key.",
   addHomeTitle: 'Add another Home',
@@ -20728,95 +20617,21 @@ const enSetupOnboarding = {
   webRelayHostHandoffTitle: 'Create a Personal Home on your machine',
   webRelayHostHandoffBody:
     "A browser can’t host your Home. Run one command on the machine that will host it, or use the desktop app for a guided setup.",
-  webDesktopOnlyTitle: 'Desktop app required',
-  webDesktopOnlyBody:
-    'Open the desktop app to set up this machine. The web app can show status, but it can’t install or configure the background service.',
   webDesktopOnlyPrimary: 'I have a Home address',
-  webDesktopConnectComputer: 'Connect this computer',
-  webDesktopOnlyDesktopAppTitle: 'Continue this setup in the desktop app',
-  webDesktopOnlyDesktopAppSubtitle:
-    'Download and open Happier to set up this machine with a guided flow.',
   webDesktopOnlyDesktopAppButton: 'Download the desktop app',
-  webDesktopOnlyCliTitle: 'Install the CLI on this machine',
-  webDesktopOnlyCliSubtitle:
-    'Run this once in a terminal (Node is not required).',
-  handoffPlatformPosixLabel: 'macOS/Linux',
   handoffPlatformMacosLabel: 'macOS', handoffPlatformMacosLinuxLabel: 'macOS / Linux',
   handoffPlatformLinuxLabel: 'Linux',
   handoffPlatformWindowsLabel: 'Windows',
-  webDesktopOnlySetupCommandTitle: 'Set up this machine using the CLI',
-  webDesktopOnlySetupCommandSubtitle:
-    'Run this interactive command to connect the machine to the selected Home and install the background service.',
-  webDesktopOnlySetupRemotePrereqsSubtitle:
-    'Run this interactive command to connect to the selected Home before setting up a remote machine over SSH.',
-  webDesktopOnlyDescriptorFileRequiredSubtitle:
-    'Happier cannot confirm that this Iroh-only Home is available through the selected sign-in service. Copy its nonsecret descriptor, save it as happier-home.json in the terminal folder, then run the command below.',
-  webDesktopHandoffDesktopAppOption: 'Using the desktop app (Recommended)',
-  webDesktopHandoffDesktopAppSubtitle:
-    'Download and open Happier to create a Personal Home with guided setup.',
-  webDesktopHandoffCliOption: 'Using the terminal (CLI)',
-  webDesktopHandoffCliSubtitle:
-    'Run one command on the machine that will host your Personal Home.',
-  webDesktopOnlyRelayInstallTitle: 'Create a Personal Home using the CLI',
-  webDesktopOnlyRelayInstallSubtitle:
-    'Run this interactively on the machine you trust to host your Home.',
-  webDesktopOnlyRelayStatusTitle: 'Connect to your Home',
-  webDesktopOnlyRelayStatusSubtitle:
-    'Use the pairing guidance printed after creation to connect this device.',
-  webRelayHostInvalidUrl:
-    'Enter a valid http:// or https:// Home address before continuing.',
-  webDesktopOnlyOptionalNextTitle: 'Optional: secure access and providers',
-  webDesktopOnlyOptionalNextBody:
-    'After installing Happier, open Settings → Secure access (Tailscale) to connect your phone, and Settings → Providers to install your preferred tools.',
   preAuthTitle: 'Where should your Home live?',
   preAuthBody:
     'Your Home keeps your account, sessions and settings. You can add more later.',
-  preAuthContinueHint:
-    'When you continue, Happier will connect to the selected Home and then return here to finish setup.',
   currentRelayTitle: 'Selected Home',
-  selectedRelayFooterLabel: 'Selected Home',
-  selectedRelayFooterLine: ({ relay }: { relay: string }) =>
-    `Active Home: ${relay}`,
-  currentRelayDescription: ({ relayUrl }: { relayUrl: string }) =>
-    `Active Home: ${relayUrl}`,
-  accountWillLiveOnRelay: ({ relayUrl }: { relayUrl: string }) =>
-    `Your account will live on ${relayUrl}.`,
-  savedRelaysTitle: 'Saved Homes',
-  removeRelayConfirmTitle: 'Remove Home?',
-  removeRelayConfirmBody:
-    'This removes it from your saved Homes on this device.',
   homeAddressStep: {
     title: 'Your Home’s address',
     pairingHelp: 'A pairing link works too.',
   },
-  customRelayUrlLabel: 'Home address',
-  relayNameLabel: 'Home name',
-  addAndUseRelay: 'Add Home',
-  changeRelayAction: 'Use a different Home address',
-  continueToAuth: 'Continue with selected Home',
-  continueWithLocalRelayAction: 'Continue with this local Home',
-  postAuthTitle: 'Finish setting up this machine',
-  postAuthBody:
-    'You are signed in. Continue with the local setup flow to make this machine ready for the selected Home.',
-  setupThisComputerTitle: 'Set up this machine',
-  setupThisComputerSkipLabel: "I'll do this later",
-  setupThisComputerConnectHonesty:
-    'Setup is not complete until this machine connects to the selected Home.',
-  controlPanelTitle: 'Readiness summary',
   activeRelaySummaryTitle: 'Active Home',
   selectedRelaySummaryTitle: 'Selected Home',
-  thisComputerSummaryTitle: 'This machine',
-  nextActionSummaryTitle: 'Next action',
-  thisComputerReady: 'Ready for this Home',
-  nextActionReady: 'Create your first session or add another machine below.',
-  doneConnectedMachineSummary: ({ machine }: { machine: string }) =>
-    `Connected machine: ${machine}`,
-  doneMachineFallback: 'Connected machine',
-  doneStartFirstSession: 'Start your first session',
-  doneFirstSessionLine:
-    'Type happier instead of claude or codex. Your sessions sync everywhere, instantly.',
-  doneExistingSessionsLine: ({ count }: { count: number }) =>
-    `You already have ${count} existing ${plural({ count, singular: 'session', plural: 'sessions' })}.`,
   machineArrival: {
     oneCommand: 'One command.',
     detectedAfterSignIn:
@@ -20825,13 +20640,7 @@ const enSetupOnboarding = {
       'Run this on the machine you want to use. Happier is watching for the daemon over your signed-in connection.',
     watching: 'Watching for your machine...',
     connected: 'Connected',
-    unknownMachine: 'Detected machine',
     notSeeingMachine: 'Not seeing your machine?',
-  },
-  providerReadiness: {
-    ready: ({ provider }: { provider: string }) => `${provider} ready`,
-    missing: ({ provider }: { provider: string }) => `${provider} missing`,
-    unknown: ({ provider }: { provider: string }) => `${provider} checking`,
   },
   thisComputerStages: {
     installToolsTitle: 'Install Happier tools',
@@ -20893,14 +20702,11 @@ const enSetupOnboarding = {
   resumeIntentBody:
     'Sign in to continue setting up this machine for the selected Home.',
   openSetupAction: 'Set up this machine',
-  openSetupWizardAction: 'Open setup wizard',
   openSetupWizardSubtitle:
     'Use the guided setup flow to set up Happier on your machine.',
-  setupNewMachineAction: 'Set up a new machine',
   setupNewRelayAction: 'Create a Personal Home',
   remoteHosts: {
     hostPickerTitle: 'Remote host',
-    hostPickerSubtitle: 'Reuse a saved SSH profile or add a new one.',
     newHostOption: 'New host…',
     saveHostTitle: 'Save this host',
     saveHostSubtitle: 'Save this SSH profile to your account.',
@@ -20908,7 +20714,6 @@ const enSetupOnboarding = {
     savePasswordSubtitle: 'Store the SSH password encrypted at rest.',
     savePrivateKeyTitle: 'Save private key',
     savePrivateKeySubtitle: 'Store the SSH private key encrypted at rest.',
-    privateKeyLabel: 'Private key',
   },
   remoteSshChecklist: {
     remoteCliUpdateRequired: 'Update Happier CLI on the remote machine to connect it to this Home, then retry setup.',
@@ -21145,7 +20950,7 @@ const enMachine = {
     actionable: number;
   }) =>
     `${total} findings • ${warning} warnings • ${error} errors • ${actionable} actionable`,
-  localRelays: 'Local Relays',
+  localRelays: 'Local Homes',
   runtimeSummary: ({
     cliVersion,
     daemonVersion,
@@ -26502,6 +26307,8 @@ const enPersonalHome = {
     blocked: {
       runtime_unhealthy: 'Your local Home needs attention before it can start.',
       home_auth_invalid: 'Home authentication needs attention.',
+      home_stopped: 'Your Personal Home isn’t running. Start it to use it again.',
+      personal_home_artifact_update_required: 'This version of Happier can’t create a Personal Home. Update Happier, then try again.',
       personal_home_erased:
         'Your Personal Home was erased. Try again to create a new one.',
     },

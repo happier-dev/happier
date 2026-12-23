@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { PersonalHomeBootstrapContent, PersonalHomeBootstrapGate, usePersonalHomeBootstrapActive } from './bootstrap/PersonalHomeBootstrapGate';
 import { shouldKeepDesktopPersonalHomeShell } from './bootstrap/personalHomeIndexRoutePolicy';
@@ -269,6 +270,49 @@ describe('PersonalHomeBootstrapGate', () => {
         const recoveryStrip = screen.findAllHostsByTestId('personal-home-recovery-strip')[0];
         expect(recoveryStrip?.props.accessibilityLiveRegion).toBe('polite');
         expect(recoveryStrip?.props.accessibilityRole).not.toBe('alert');
+    });
+
+    it('says the Home is stopped, and offers to start it, instead of calling it ready', async () => {
+        const profile = {
+            id: 'p1', name: 'Personal Home', serverUrl: 'http://127.0.0.1:3005', serverIdentityId: 'srv_home_b',
+            createdAt: 1, updatedAt: 1, lastUsedAt: 1,
+        } as NonNullable<PersonalHomeFacts['completedPersonalHomeProfile']>;
+        const running: PersonalHomeFacts = {
+            ...facts,
+            relayRuntime: {
+                relayUrl: 'http://127.0.0.1:3005', installed: true, healthy: true, serviceActive: true, status: 'healthy',
+                purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:3005' }, anonymousSignupEnabled: false,
+            },
+            localHomeReachability: 'reachable',
+            localHomeIdentity: 'srv_home_b',
+            localHomeAuth: 'present',
+            anonymousSignup: 'disabled',
+            completedPersonalHomeProfile: profile,
+            candidateLocalProfile: profile,
+            daemon: null,
+        };
+        const stopped: PersonalHomeFacts = {
+            ...running,
+            relayRuntime: { ...running.relayRuntime!, healthy: false, serviceActive: false, status: 'stopped' },
+            localHomeReachability: 'unreachable',
+        };
+        const readFacts = vi.fn<() => Promise<PersonalHomeFacts>>().mockResolvedValueOnce(running).mockResolvedValue(stopped);
+        const screen = await renderScreen(
+            <PersonalHomeBootstrapGate
+                isDesktopHost
+                isDesktopMainWindow
+                readFacts={readFacts}
+                operations={{ 'prepare-computer': async () => { throw new Error('Background service did not reach a ready state.'); } }}
+            >
+                <View testID="normal-shell" />
+            </PersonalHomeBootstrapGate>,
+        );
+        await flushHookEffects({ cycles: 6, turns: 3 });
+
+        const text = screen.getTextContent();
+        expect(text).toContain(t('personalHome.bootstrap.blocked.home_stopped'));
+        expect(text).not.toContain(t('personalHome.bootstrap.computerRecoveryBody'));
+        expect(text).toContain(t('personalHome.settings.startAction'));
     });
 
     it('shows a truthful recovery strip for post-shell profile completion and retries through the controller operation', async () => {

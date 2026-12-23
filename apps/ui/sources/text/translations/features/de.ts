@@ -7913,6 +7913,11 @@ const de: typeof en = {
             title: "Öffentliche Profile",
             description: "Profile veröffentlichen und selbst entscheiden, ob Nutzungsdaten geteilt werden.",
         },
+        group: 'Konto',
+        signInsChangeFeed: {
+            title: 'Aktuelle Anmeldeliste',
+            description: 'Die Geräteseite aktualisieren, sobald sich eine Anmeldung ändert.',
+        },
     },
     deployments: {
         title: "Bereitstellungen",
@@ -7956,6 +7961,10 @@ const de: typeof en = {
     workflows: {
         title: 'Workflows',
         description: 'Mehrstufige Agenten-Pipelines.',
+        hostedEscrow: {
+            title: 'Workflows für ausgeschaltete Rechner',
+            description: 'Verschlüsselte Workflows einer Person auf diesem Home aufbewahren, solange ihre Rechner offline sind.',
+        },
     },
     pets: {
         sync: {
@@ -8085,6 +8094,14 @@ const de: typeof en = {
             title: 'Wiederaufnahme nach Nutzungslimit',
             description: 'Warten und fortsetzen oder erneut versuchen, wenn ein Agent ein Nutzungslimit erreicht.',
         },
+        codeMode: {
+            title: 'Code-Modus',
+            description: 'Agenten rufen Werkzeuge aus kurzen Skripten auf und laden sie erst bei Bedarf.',
+        },
+        reactions: {
+            title: 'Reaktionen',
+            description: 'Auf Nachrichten in einer Session reagieren.',
+        },
     },
     machines: {
         title: 'Rechner',
@@ -8146,6 +8163,14 @@ const de: typeof en = {
                 description: 'Erreicht ein Rechner direkt statt über dieses Home.',
             },
         },
+        restrictedChoice: {
+            title: 'Eingeschränkte Rechner',
+            description: '„Eingeschränkt“ als Zugriffsstufe für Rechner anbieten.',
+        },
+        accessClassRead: {
+            title: 'Zugriffsstufen von Rechnern',
+            description: 'Die Zugriffsstufe jedes Rechners in der App anzeigen.',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8202,6 +8227,14 @@ const de: typeof en = {
             title: 'Öffentliche Vorschauen',
             description: 'Teile eine Dienstvorschau unter einer öffentlichen Adresse.',
         },
+        temporaryPreview: {
+            title: 'Temporäre Vorschauen',
+            description: 'Eine Dienstvorschau für begrenzte Zeit teilen.',
+            quickTunnel: {
+                title: 'Temporäre Tunneladressen',
+                description: 'Jeder temporären Vorschau eine eigene Tunneladresse geben, wenn dieses Home keine öffentliche Vorschauadresse hat.',
+            },
+        },
     },
     browser: {
         title: 'Browser',
@@ -8255,6 +8288,10 @@ const de: typeof en = {
                 title: 'Native Plugin-Ansichten',
                 description: 'Führt vertrauenswürdige Plugin-Ansichten aus, die mit React Native gebaut sind.',
             },
+        },
+        githubChannelsApp: {
+            title: 'GitHub-Kanäle',
+            description: 'GitHub-Kanäle über eine GitHub-App verbinden, die ein Team registriert.',
         },
     },
     devices: {
@@ -8669,6 +8706,30 @@ const de: typeof en = {
             title: 'Anbieter für Freundesabgleich',
             description: 'Der Anmeldeanbieter, mit dem Freunde abgeglichen werden.',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'Tarifdefinitionen',
+            description: 'Die bezahlten Tarife, Limits und Angebote dieses Homes als JSON. Leer bedeutet keine bezahlten Tarife.',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'Tarifanpassungen',
+            description: 'Tariflimits und Kulanzfristen, die auf der Tarifseite gespeichert wurden.',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: 'Angeheftete Sessions pro Person',
+            description: 'So viele Sessions darf eine Person höchstens anheften. Leer gilt das Standardlimit.',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'Personen pro Team',
+            description: 'So viele Personen darf ein Team höchstens haben, Eigentümer eingeschlossen. Leer gibt es kein Limit.',
+        },
+    },
+    communityIndex: {
+        title: 'Community-Index',
+        description: 'Geteilte Arbeit im öffentlichen Community-Index finden, veröffentlichen und moderieren.',
+    },
+    supporter: {
+        title: 'Unterstützer',
+        description: 'Das Unterstützerangebot, den Avatarring und die Danksagungen anzeigen.',
     },
 };
 
@@ -14612,6 +14673,8 @@ const personalHomeBootstrapBlockedTranslations = { de: {
         blocked: {
             runtime_unhealthy: 'Dein lokales Home braucht Aufmerksamkeit, bevor es starten kann.',
             home_auth_invalid: 'Die Anmeldung für dein Home braucht Aufmerksamkeit.',
+            home_stopped: 'Dein persönliches Home läuft nicht. Starte es, um es wieder zu nutzen.',
+            personal_home_artifact_update_required: 'Diese Happier-Version kann kein persönliches Home erstellen. Aktualisiere Happier und versuche es dann noch einmal.',
             personal_home_erased: 'Dein persönliches Home wurde gelöscht. Versuche es erneut, um ein neues zu erstellen.',
         },
         blockedBody: { personal_home_erased: 'Die Daten deines Homes wurden gelöscht. Hier gibt es nichts wiederherzustellen – erstelle ein neues persönliches Home oder nutze ein anderes Home.' },

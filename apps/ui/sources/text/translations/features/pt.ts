@@ -7898,6 +7898,11 @@ const pt: typeof en = {
             title: "Perfis públicos",
             description: "Permite publicar o perfil e escolher se partilha a utilização.",
         },
+        group: 'Conta',
+        signInsChangeFeed: {
+            title: 'Lista de sessões iniciadas em direto',
+            description: 'Atualiza a página Dispositivos assim que um início de sessão muda.',
+        },
     },
     deployments: {
         title: "Implementações",
@@ -7941,6 +7946,10 @@ const pt: typeof en = {
     workflows: {
         title: 'Fluxos de trabalho',
         description: 'Pipelines de agentes com vários passos.',
+        hostedEscrow: {
+            title: 'Fluxos de trabalho para computadores offline',
+            description: 'Guarda neste Home os fluxos de trabalho cifrados de uma pessoa enquanto os computadores dela estão offline.',
+        },
     },
     pets: {
         sync: {
@@ -8070,6 +8079,14 @@ const pt: typeof en = {
             title: 'Retoma após limite de utilização',
             description: 'Esperar e retomar, ou tentar novamente, quando um agente atinge um limite de utilização.',
         },
+        codeMode: {
+            title: 'Modo Código',
+            description: 'Os agentes usam ferramentas a partir de scripts curtos e só as carregam quando precisam.',
+        },
+        reactions: {
+            title: 'Reações',
+            description: 'Reaja às mensagens de uma sessão.',
+        },
     },
     machines: {
         title: 'Máquinas',
@@ -8131,6 +8148,14 @@ const pt: typeof en = {
                 description: 'Chega a uma máquina diretamente em vez de através deste Home.',
             },
         },
+        restrictedChoice: {
+            title: 'Máquinas restritas',
+            description: 'Oferece «Restrito» como nível de acesso para máquinas.',
+        },
+        accessClassRead: {
+            title: 'Níveis de acesso das máquinas',
+            description: 'Mostra na app o nível de acesso de cada máquina.',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8187,6 +8212,14 @@ const pt: typeof en = {
             title: 'Pré-visualizações públicas',
             description: 'Partilhe a pré-visualização de um serviço num endereço público.',
         },
+        temporaryPreview: {
+            title: 'Pré-visualizações temporárias',
+            description: 'Partilhe a pré-visualização de um serviço por tempo limitado.',
+            quickTunnel: {
+                title: 'Endereços de túnel temporários',
+                description: 'Dá a cada pré-visualização temporária um endereço de túnel próprio quando este Home não tem um endereço público para pré-visualizações.',
+            },
+        },
     },
     browser: {
         title: 'Navegador',
@@ -8240,6 +8273,10 @@ const pt: typeof en = {
                 title: 'Ecrãs nativos de plugins',
                 description: 'Executa ecrãs de plugins de confiança criados com React Native.',
             },
+        },
+        githubChannelsApp: {
+            title: 'Canais do GitHub',
+            description: 'Ligue os canais do GitHub através de uma app do GitHub registada por uma equipa.',
         },
     },
     devices: {
@@ -8654,6 +8691,30 @@ const pt: typeof en = {
             title: 'Fornecedor para identificar amigos',
             description: 'O fornecedor de início de sessão usado para identificar amigos.',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'Definição dos planos',
+            description: 'Os planos pagos, limites e ofertas deste Home, em JSON. Se ficar em branco, não há planos pagos.',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'Ajustes dos planos',
+            description: 'Limites e períodos de tolerância guardados na página de planos.',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: 'Sessões afixadas por pessoa',
+            description: 'Máximo de sessões que uma pessoa pode afixar. Se ficar em branco, aplica-se o limite padrão.',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'Pessoas por equipa',
+            description: 'Máximo de pessoas numa equipa, incluindo o proprietário. Se ficar em branco, não há limite.',
+        },
+    },
+    communityIndex: {
+        title: 'Índice da comunidade',
+        description: 'Encontre, publique e modere trabalho partilhado no índice público da comunidade.',
+    },
+    supporter: {
+        title: 'Apoiador',
+        description: 'Mostra a oferta de apoio, o anel do avatar e os agradecimentos.',
     },
 };
 
@@ -14597,6 +14658,8 @@ const personalHomeBootstrapBlockedTranslations = { pt: {
         blocked: {
             runtime_unhealthy: 'Seu Home local precisa de atenção antes de poder iniciar.',
             home_auth_invalid: 'A autenticação do seu Home precisa de atenção.',
+            home_stopped: 'Seu Home pessoal não está em execução. Inicie-o para voltar a usá-lo.',
+            personal_home_artifact_update_required: 'Esta versão do Happier não consegue criar um Home pessoal. Atualize o Happier e tente novamente.',
             personal_home_erased: 'Seu Home pessoal foi apagado. Tente novamente para criar um novo.',
         },
         blockedBody: { personal_home_erased: 'Os dados do seu Home foram excluídos. Não há nada para recuperar aqui — crie um novo Home pessoal ou use outro Home.' },

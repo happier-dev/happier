@@ -7904,6 +7904,11 @@ const ca: typeof en = {
             title: "Perfils públics",
             description: "Permet publicar el perfil i triar si es comparteix l’ús.",
         },
+        group: 'Compte',
+        signInsChangeFeed: {
+            title: 'Llista d’inicis de sessió al dia',
+            description: 'Actualitza la pàgina Dispositius tan bon punt canvia un inici de sessió.',
+        },
     },
     deployments: {
         title: "Desplegaments",
@@ -7947,6 +7952,10 @@ const ca: typeof en = {
     workflows: {
         title: 'Fluxos de treball',
         description: 'Pipelines d’agents de diversos passos.',
+        hostedEscrow: {
+            title: 'Workflows per a ordinadors fora de línia',
+            description: 'Desa en aquest Home els workflows xifrats d’una persona mentre els seus ordinadors són fora de línia.',
+        },
     },
     pets: {
         sync: {
@@ -8076,6 +8085,14 @@ const ca: typeof en = {
             title: 'Represa després d’un límit d’ús',
             description: 'Esperar i reprendre, o tornar-ho a provar, quan un agent arriba a un límit d’ús.',
         },
+        codeMode: {
+            title: 'Mode Codi',
+            description: 'Els agents fan servir eines des de scripts curts i només les carreguen quan les necessiten.',
+        },
+        reactions: {
+            title: 'Reaccions',
+            description: 'Reacciona als missatges d’una sessió.',
+        },
     },
     machines: {
         title: 'Màquines',
@@ -8137,6 +8154,14 @@ const ca: typeof en = {
                 description: 'Arriba a una màquina directament en lloc de fer-ho a través d’aquest Home.',
             },
         },
+        restrictedChoice: {
+            title: 'Màquines restringides',
+            description: 'Ofereix «Restringit» com a nivell d’accés per a les màquines.',
+        },
+        accessClassRead: {
+            title: 'Nivells d’accés de les màquines',
+            description: 'Mostra a l’app el nivell d’accés de cada màquina.',
+        },
     },
     happierCloud: {
         group: 'Happier Cloud',
@@ -8193,6 +8218,14 @@ const ca: typeof en = {
             title: 'Previsualitzacions públiques',
             description: 'Comparteix la previsualització d’un servei en una adreça pública.',
         },
+        temporaryPreview: {
+            title: 'Previsualitzacions temporals',
+            description: 'Comparteix la previsualització d’un servei durant un temps limitat.',
+            quickTunnel: {
+                title: 'Adreces de túnel temporals',
+                description: 'Dona a cada previsualització temporal la seva adreça de túnel quan aquest Home no té una adreça pública per a previsualitzacions.',
+            },
+        },
     },
     browser: {
         title: 'Navegador',
@@ -8246,6 +8279,10 @@ const ca: typeof en = {
                 title: 'Pantalles natives de plugins',
                 description: 'Executa pantalles de plugins de confiança creades amb React Native.',
             },
+        },
+        githubChannelsApp: {
+            title: 'Canals de GitHub',
+            description: 'Connecta els canals de GitHub mitjançant una app de GitHub registrada per un equip.',
         },
     },
     devices: {
@@ -8660,6 +8697,30 @@ const ca: typeof en = {
             title: 'Proveïdor per identificar amics',
             description: 'El proveïdor d’inici de sessió que s’utilitza per identificar amics.',
         },
+        HAPPIER_PLANS__CONFIG: {
+            title: 'Definició dels plans',
+            description: 'Els plans de pagament, límits i ofertes d’aquest Home, en JSON. Si es deixa en blanc, no hi ha plans de pagament.',
+        },
+        HAPPIER_PLANS__OVERRIDES: {
+            title: 'Ajustos dels plans',
+            description: 'Límits i períodes de gràcia desats des de la pàgina de plans.',
+        },
+        HAPPIER_SESSION_PINS__MAX: {
+            title: 'Sessions fixades per persona',
+            description: 'Màxim de sessions que pot fixar una persona. Si es deixa en blanc, s’aplica el límit estàndard.',
+        },
+        HAPPIER_TEAMS__MAX_MEMBERS: {
+            title: 'Persones per equip',
+            description: 'Màxim de persones en un equip, propietari inclòs. Si es deixa en blanc, no hi ha límit.',
+        },
+    },
+    communityIndex: {
+        title: 'Índex de la comunitat',
+        description: 'Troba, publica i modera feina compartida a l’índex públic de la comunitat.',
+    },
+    supporter: {
+        title: 'Col·laborador',
+        description: 'Mostra l’oferta de suport, l’anell de l’avatar i els agraïments.',
     },
 };
 
@@ -14603,6 +14664,8 @@ const personalHomeBootstrapBlockedTranslations = { ca: {
         blocked: {
             runtime_unhealthy: 'El teu Home local necessita atenció abans de poder iniciar-se.',
             home_auth_invalid: 'L’autenticació del teu Home necessita atenció.',
+            home_stopped: 'El teu Home personal no està en marxa. Inicia’l per tornar-lo a fer servir.',
+            personal_home_artifact_update_required: 'Aquesta versió de Happier no pot crear un Home personal. Actualitza Happier i torna-ho a provar.',
             personal_home_erased: 'El teu Home personal s’ha esborrat. Torna-ho a provar per crear-ne un de nou.',
         },
         blockedBody: { personal_home_erased: 'Les dades del teu Home s’han suprimit. Aquí no queda res per recuperar: crea un Home personal nou o utilitza un altre Home.' },
