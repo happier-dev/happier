@@ -113,6 +113,16 @@ describe('useNewSessionCapabilities', () => {
         expect(SpawnCapabilitiesPreviewOutputV1Schema.safeParse(hook.getCurrent().preview).success).toBe(true);
         expect(transport.mock.calls.some(([input]) => isPreviewRequest(input))).toBe(false);
     });
+    it('offers a setup that can start anywhere what the Account carries, and asks no Machine', async () => {
+        await seedPortableCatalogs();
+        const { useSessionAuthoringCapabilitiesChip } = await import('@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField');
+        const hook = await renderHook(() => useSessionAuthoringCapabilitiesChip({ agentId: 'codex', portableOnly: true,
+            context: { serverId, machineId: null, machineName: null, directory: '' }, value: undefined, onChange: () => {} }));
+        await act(async () => { hook.getCurrent().onIntent?.(); });
+        // Until a list is read the chip only says "Capabilities"; its count means the Account's own list was offered.
+        await vi.waitFor(() => expect(hook.getCurrent().collapsedContentPopover?.label).toMatch(/[1-9]\d* skills? · 1 MCP/));
+        expect(transport.mock.calls.some(([input]) => isPreviewRequest(input))).toBe(false);
+    });
     it('offers only capabilities common to the draft policy contexts on their owning Machines', async () => {
         const policyContexts = [
             { machineId: 'first', directory: '/repo', agentId: 'muse', targetServerId: serverId },

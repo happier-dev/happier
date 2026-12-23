@@ -35,6 +35,8 @@ const AUTOMATIC_SELECTION: SessionCapabilitySelectionV1 = SessionCapabilitySelec
 export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
     agentId: string;
     context: SessionAuthoringCapabilitiesContext;
+    /** The setup can start on any Machine, so it offers only what the Account carries everywhere. */
+    portableOnly?: boolean;
 }> & (
     | Readonly<{ value: SessionCapabilitySelectionV1 | null | undefined; onChange: (value: SessionCapabilitySelectionV1) => void; itemEditing?: never }>
     | Readonly<{ value?: never; onChange?: never; itemEditing: Readonly<{
@@ -71,6 +73,7 @@ export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
             machineId: props.context.machineId,
             directory: props.context.directory,
             agentId: props.agentId,
+            portableOnly: props.portableOnly,
             targetServerId: props.context.serverId,
             policyContexts: itemEditing?.policyContexts,
             selection,
@@ -86,6 +89,8 @@ export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
 export function SessionAuthoringCapabilitiesField(props: Readonly<{
     agentId: string;
     context: SessionAuthoringCapabilitiesContext;
+    /** The setup can start on any Machine, so it offers only what the Account carries everywhere. */
+    portableOnly?: boolean;
     value: SessionCapabilitySelectionV1 | null | undefined;
     onChange: (value: SessionCapabilitySelectionV1) => void;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
