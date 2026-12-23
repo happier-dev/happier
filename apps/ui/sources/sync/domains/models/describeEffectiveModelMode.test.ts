@@ -46,9 +46,9 @@ describe('describeEffectiveModelMode', () => {
         expect(out.notes.some((note) => /next message/i.test(note))).toBe(false);
     });
 
-    it('treats Codex MCP model overrides as spawn-only when ACP metadata is absent', () => {
+    it('applies a Codex model override on the next prompt when session metadata is absent', () => {
         const out = describeEffectiveModelMode({ agentType: 'codex', selectedModelId: 'gpt-5-codex-high', metadata: null });
-        expect(out.applyScope).toBe('spawn_only');
+        expect(out.applyScope).toBe('next_prompt');
     });
 
     it('treats Codex session-control model overrides as live when generic metadata is present', () => {
