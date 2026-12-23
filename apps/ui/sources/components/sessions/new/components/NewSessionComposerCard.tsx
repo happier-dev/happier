@@ -70,9 +70,12 @@ export function NewSessionComposerCard(input: Readonly<{
         ? { ...input.panelProps, statusTrailingActions: undefined }
         : input.panelProps, [input.panelProps, renderComposerHeader]);
     const joiningMachine = React.useContext(HomeJoiningMachine);
-    const joiningMachineLabel = !props.selectedMachineId && joiningMachine && (!props.targetServerId
-        || resolveServerProfileScopeIdForIdentifier(props.targetServerId) === joiningMachine.scope.scope.serverId)
+    const joiningMachineLabel = joiningMachine && (!props.selectedMachineId || props.selectedMachineId === joiningMachine.machineId)
+        && (!props.targetServerId
+            || resolveServerProfileScopeIdForIdentifier(props.targetServerId) === joiningMachine.scope.scope.serverId)
         ? t('terminal.machineJoining') : null;
+    // Its row exists before it first comes online; until then it is joining, not nameless and offline.
+    const selectedMachineJoining = joiningMachineLabel !== null && Boolean(props.selectedMachineId);
     const embedded = input.layout === 'embedded';
     const atmosphereBoundary = useAtmosphereBandBoundary();
     useAtmosphereSendSignal(!embedded && props.isCreating);
@@ -159,12 +162,12 @@ export function NewSessionComposerCard(input: Readonly<{
     // One cause, one line: when the outcome line under the composer says the Machine is offline or absent (and what happens to
     // the draft), the status line above says nothing more about the Machine. A chosen workflow shows no outcome line,
     // so its composer keeps the status.
-    const isolation = workflowSelected ? undefined : props.sessionIsolation;
+    const isolation = workflowSelected || selectedMachineJoining ? undefined : props.sessionIsolation;
     const outcome = isolation ? describeSessionIsolationOutcome({
         ...isolation, outcome: isolation.proposedOutcome, approval: props.launchApproval,
     }) : null;
     const outcomeSaysMachineStatus = outcome?.speaks && (outcome.kind === 'absent' || outcome.kind === 'offline' || outcome.kind === 'refused');
-    const sessionConnectionStatus = outcomeSaysMachineStatus && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
+    const sessionConnectionStatus = (outcomeSaysMachineStatus || selectedMachineJoining) && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
     const sideChat = embeddedHost?.kind === 'sideChat';
     const isolationOutcome = isolation && outcome ? (
         <SessionIsolationOutcomeLine serverId={isolation.serverId} outcome={outcome}
@@ -343,7 +346,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
                         showStatusPermissionMode={false}
-                        machineName={props.machineName ?? joiningMachineLabel ?? props.machineName}
+                        machineName={selectedMachineJoining ? joiningMachineLabel : props.machineName ?? joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}
                         onMachineClick={undefined}
                         currentPath={props.selectedPath}

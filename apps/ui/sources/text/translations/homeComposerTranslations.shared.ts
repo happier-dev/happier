@@ -15,7 +15,7 @@ export type HomeComposerTranslation = Readonly<{
 
 export const starterPrompts = {
     starter: {
-        explain: 'Explain how Happier is organized',
+        explain: 'Explain how this project is organized',
         fixTest: 'Find a failing test and fix it',
         automation: 'Create a workflow that runs every morning',
     },

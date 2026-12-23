@@ -299,6 +299,29 @@ describe('New workflow entry', () => {
         expect(screen.findByTestId('agent-input-machine-chip')?.props.accessibilityLabel).toBe('agentInput.runOn');
     });
 
+    it('says the just-connected Machine is joining, not offline, until it first comes online', async () => {
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope) throw new Error('Expected the mounted Home Account');
+        const pending = { machineId: 'approved-b', scope };
+        const controls = {
+            ...panelProps(),
+            selectedMachineId: 'approved-b',
+            machineName: 'Unnamed machine',
+            machinePopover: { renderContent: null },
+            targetServerId: serverId,
+            connectionStatus: { text: 'Machine is offline', color: 'red', dotColor: 'red', isPulsing: false, recovery: 'machine' as const },
+        };
+        const render = (arrival: typeof pending | null) => <HomeJoiningMachinePlacement pending={arrival} showControls={() => {}}>
+            <NewSessionComposerCard panelProps={controls} layout="embedded" />
+        </HomeJoiningMachinePlacement>;
+        const screen = await renderScreen(render(pending));
+        expect(screen.findByTestId('agent-input-machine-chip')?.props.accessibilityLabel).toBe('terminal.machineJoining');
+        expect(screen.getTextContent()).not.toContain('Machine is offline');
+        await screen.update(render(null));
+        expect(screen.getTextContent()).toContain('Machine is offline');
+        await screen.unmount();
+    });
+
     it('keeps the selected Machine labelled while the admitted Machine joins', async () => {
         const scope = captureActiveServerAccountScopeLifetime();
         if (!scope) throw new Error('Expected the mounted Home Account');
