@@ -9,6 +9,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionContextUsageSnapshotV1 } from '@happier-dev/protocol/usage/contextUsage';
 
 const CONTEXT_WARNING_WINDOW_RATIO = 0.95;
@@ -148,9 +149,10 @@ function resolveAssumedContextWindowTokens(params: Readonly<{
     }
 
     if (sessionModelsState && sessionModelsState.agentId === params.agentId) {
-        const matchingModel = Array.isArray(sessionModelsState.availableModels)
-            ? sessionModelsState.availableModels.find((model) => normalizeModelId(model.id) === selectedModelId)
-            : null;
+        const currentModel = findCurrentSessionModel(sessionModelsState);
+        const matchingModel = currentModel && normalizeModelId(currentModel.id) === selectedModelId
+            ? currentModel
+            : sessionModelsState.availableModels?.find((model) => normalizeModelId(model.id) === selectedModelId);
         const contextWindowTokens = normalizeContextWindowTokens(matchingModel?.contextWindowTokens)
             ?? resolveBehaviorContextWindowTokensForModel(params.agentId, params.metadata, matchingModel, params.accountScope);
         if (contextWindowTokens !== null) {

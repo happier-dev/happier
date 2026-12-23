@@ -55,6 +55,16 @@ const StoredModelOptionSchema = lazyZodSchema(() => z.object({
 
 const StoredConfigOptionSchema = StoredModelOptionSchema;
 
+const StoredSessionModelSchema = lazyZodSchema(() => z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.optional(z.string()),
+    contextWindowTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
+    searchRank: AgentModelSearchRankSchema,
+    extendedContextModelId: z.optional(z.string()),
+    modelOptions: z.optional(z.array(StoredModelOptionSchema)),
+}));
+
 // This retained carrier also custodians native descriptor/facet/override bags.
 // Project its closed typed leaves, not the entire passthrough metadata tree.
 const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
@@ -155,15 +165,8 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
         agentId: z.string(),
         updatedAt: z.number(),
         currentModelId: z.string(),
-        availableModels: z.array(z.object({
-            id: z.string(),
-            name: z.string(),
-            description: z.optional(z.string()),
-            contextWindowTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
-            searchRank: AgentModelSearchRankSchema,
-            extendedContextModelId: z.optional(z.string()),
-            modelOptions: z.optional(z.array(StoredModelOptionSchema)),
-        })),
+        currentModel: z.optional(StoredSessionModelSchema),
+        availableModels: z.array(StoredSessionModelSchema),
     })),
     sessionModelsV1: z.optional(z.object({
         v: z.literal(1),
@@ -171,15 +174,8 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
         updatedAt: z.number(),
         currentModelId: z.string(),
         activeSelectionV1: z.optional(createStoredReadSchema(SessionActiveModelSelectionSchema)),
-        availableModels: z.array(z.object({
-            id: z.string(),
-            name: z.string(),
-            description: z.optional(z.string()),
-            contextWindowTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
-            searchRank: AgentModelSearchRankSchema,
-            extendedContextModelId: z.optional(z.string()),
-            modelOptions: z.optional(z.array(StoredModelOptionSchema)),
-        })),
+        currentModel: z.optional(StoredSessionModelSchema),
+        availableModels: z.array(StoredSessionModelSchema),
     })),
     /**
      * ACP session configuration options (if supported by the provider's ACP agent).

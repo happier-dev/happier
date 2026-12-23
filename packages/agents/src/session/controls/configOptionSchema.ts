@@ -87,10 +87,11 @@ export function parseSessionModesState(raw: unknown): SessionModesState | null {
 export function parseSessionModelsState(raw: unknown) {
     const catalog = parseSessionModelCatalogV1(raw);
     if (!catalog) return null;
-    const { availableModels, activeSelectionV1: _activeSelection, ...state } = catalog;
-    return { ...state, availableModels: availableModels.map(({
-        contextWindowTokens: _contextWindow, searchRank: _rank, modelOptions, ...model
-    }) => ({ ...model, modelOptions: (modelOptions ?? []).map(option => ({ ...option, options: option.options ?? [] })) })) };
+    const { currentModel, availableModels, activeSelectionV1: _activeSelection, ...state } = catalog;
+    const projectModel = ({ contextWindowTokens: _contextWindow, searchRank: _rank, modelOptions, ...model }: typeof availableModels[number]) =>
+        ({ ...model, modelOptions: (modelOptions ?? []).map(option => ({ ...option, options: option.options ?? [] })) });
+    return { ...state, availableModels: availableModels.map(projectModel),
+        ...(currentModel ? { currentModel: projectModel(currentModel) } : {}) };
 }
 
 export function parseSessionConfigOptionsState(raw: unknown): SessionConfigOptionsState | null {

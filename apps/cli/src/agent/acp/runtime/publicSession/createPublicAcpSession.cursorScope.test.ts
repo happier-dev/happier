@@ -59,6 +59,7 @@ it('publishes Cursor native generated media from each admitted Session home', as
     };
     const session = createMutableApiSessionClientFixture({ sessionId });
     const context = {
+      session: { id: sessionId, services: {} },
       workState: createNativeAgentSessionWorkStateService({ session, pluginId: 'happier.cursor',
         contributionId: 'cursor', agentId: 'cursor', occurrenceId: sessionId, declarations: [], isCurrent: () => true }),
       protocols: { acp: { open: (request: AgentSessionOpenRequest, options: Parameters<typeof createPublicAcpSession>[1]) =>

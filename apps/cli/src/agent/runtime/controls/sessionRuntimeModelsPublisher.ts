@@ -1,5 +1,6 @@
 import type { Metadata } from '@/api/types';
 import type {
+  AgentSessionModel,
   AgentSessionModelsSnapshot,
   AgentSessionModelsSource,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -79,6 +80,19 @@ function mergeOptions(
   return output.length > 0 ? output : undefined;
 }
 
+function projectRuntimeModel(model: AgentSessionModel): SessionModel {
+  const modelOptions = mergeOptions(model.modelOptions, undefined, model.suppressedModelOptionIds);
+  return {
+    id: model.id,
+    name: model.name,
+    ...(model.description === undefined ? {} : { description: model.description }),
+    ...(model.searchRank === undefined ? {} : { searchRank: model.searchRank }),
+    ...(model.contextWindowTokens === undefined ? {} : { contextWindowTokens: model.contextWindowTokens }),
+    ...(model.extendedContextModelId === undefined ? {} : { extendedContextModelId: model.extendedContextModelId }),
+    ...(modelOptions ? { modelOptions } : {}),
+  };
+}
+
 function mergeState(params: Readonly<{
   agentId: string;
   base: SessionModelsState | null;
@@ -87,14 +101,14 @@ function mergeState(params: Readonly<{
   authoritativeCurrentModelId?: string | null;
   observedAt: number;
 }>): SessionModelsState | null {
-  if (params.runtime.models === null) return mergeBaseState(params.previous, params.base);
+  if (params.runtime.models === null && !params.runtime.currentModel) return mergeBaseState(params.previous, params.base);
   const availableModels: SessionModel[] = [];
   const indexById = new Map<string, number>();
   const suppressedOptionIdsByModelId = new Map<string, readonly string[]>();
   const preserveBaseCatalog = params.runtime.observedAt === 0
     && isProviderSourceModelCatalogConfidenceUsable(params.runtime.catalogConfidence);
   const currentFactsOnly = preserveBaseCatalog && (params.base?.updatedAt ?? 0) > 0;
-  for (const runtimeModel of params.runtime.models) {
+  for (const runtimeModel of params.runtime.models ?? []) {
     if (currentFactsOnly && runtimeModel.id !== params.runtime.currentModelId) continue;
     const model: NonNullable<AgentSessionModelsSnapshot['models']>[number] = currentFactsOnly ? {
       id: runtimeModel.id,
@@ -107,22 +121,7 @@ function mergeState(params: Readonly<{
     if (model.suppressedModelOptionIds?.length) {
       suppressedOptionIdsByModelId.set(model.id, model.suppressedModelOptionIds);
     }
-    const modelOptions = mergeOptions(
-      model.modelOptions,
-      undefined,
-      model.suppressedModelOptionIds,
-    );
-    availableModels.push({
-      id: model.id,
-      name: model.name,
-      ...(model.description === undefined ? {} : { description: model.description }),
-      ...(model.searchRank === undefined ? {} : { searchRank: model.searchRank }),
-      ...(model.contextWindowTokens === undefined ? {} : { contextWindowTokens: model.contextWindowTokens }),
-      ...(model.extendedContextModelId === undefined
-        ? {}
-        : { extendedContextModelId: model.extendedContextModelId }),
-      ...(modelOptions ? { modelOptions } : {}),
-    });
+    availableModels.push(projectRuntimeModel(model));
   }
   for (const model of preserveBaseCatalog ? params.base?.availableModels ?? [] : []) {
     const existingIndex = indexById.get(model.id);
@@ -160,7 +159,7 @@ function mergeState(params: Readonly<{
       ...(modelOptions ? { modelOptions } : {}),
     };
   }
-  if (availableModels.length === 0 && preserveBaseCatalog) return params.base;
+  if (availableModels.length === 0 && preserveBaseCatalog && !params.runtime.currentModel) return params.base;
   const candidates = [
     params.authoritativeCurrentModelId ?? undefined,
     params.runtime.currentModelId ?? undefined,
@@ -176,6 +175,7 @@ function mergeState(params: Readonly<{
     updatedAt: params.runtime.observedAt === 0 ? (preserveBaseCatalog ? params.base?.updatedAt ?? 0 : 0) : params.observedAt,
     currentModelId,
     availableModels,
+    ...(params.runtime.currentModel?.id === currentModelId ? { currentModel: projectRuntimeModel(params.runtime.currentModel) } : {}),
     ...(params.previous?.activeSelectionV1
       ? { activeSelectionV1: params.previous.activeSelectionV1 }
       : {}),
@@ -207,21 +207,18 @@ function applyRuntimeReasoningEffort(
   const modelIndex = state.availableModels.findIndex(model => model.id === effort.modelId);
   // Private catalog telemetry has no membership claim. The matching native
   // observation can still update the descriptor the binding already admitted.
-  const model = state.availableModels[modelIndex] ?? (
-    runtime.catalogConfidence === 'account_unverified'
-      ? projectBoundModelDescriptor(binding.model)
-      : undefined
-  );
-  const options = model?.modelOptions;
+  const boundDescriptor = runtime.catalogConfidence === 'account_unverified' ? projectBoundModelDescriptor(binding.model) : undefined;
+  const model = state.currentModel ?? state.availableModels[modelIndex] ?? boundDescriptor;
+  const options = mergeOptions(model?.modelOptions, boundDescriptor?.modelOptions, runtime.currentModel?.suppressedModelOptionIds);
   const optionIndex = options?.findIndex(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID) ?? -1;
   const option = options?.[optionIndex];
-  if (!model || !options || !option || (modelIndex !== -1 && option.currentValue === effort.value)) return state;
+  if (!model || !options || !option) return state;
   const observedModel = { ...model, modelOptions: options.with(optionIndex, { ...option, currentValue: effort.value }) };
   return {
     ...state,
-    availableModels: modelIndex === -1
-      ? [...state.availableModels, observedModel]
-      : state.availableModels.with(modelIndex, observedModel),
+    ...(state.currentModel || modelIndex === -1
+      ? { currentModel: observedModel }
+      : { availableModels: state.availableModels.with(modelIndex, observedModel) }),
   };
 }
 

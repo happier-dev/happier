@@ -1,4 +1,5 @@
 import type { ModelMode } from '../permissions/permissionTypes';
+import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveModelDisplayName, type ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import { CLOUD_MODEL_CATALOG_NOT_PUBLISHED, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import { getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
@@ -197,7 +198,7 @@ export function readObservedSessionModelOption(
 ): ModelOption | null {
     const state = readSessionModelsState(metadata);
     if (!isSessionModelCatalogForAgent(state, agentType) || state.currentModelId !== modelId) return null;
-    const model = state.availableModels?.find(candidate => candidate.id === modelId);
+    const model = findCurrentSessionModel(state);
     return model ? projectModelOption(model) : null;
 }
 
@@ -396,6 +397,11 @@ function resolveModelOptionsForSession(
     });
     if (options.length === 0) return options;
     const selectedModelId = context?.selectedModelId || readSelectedModelOverrideId(agentType, metadata);
+    const state = readSessionModelsState(metadata);
+    if (isSessionModelCatalogForAgent(state, agentType)
+        && state.currentModelId === selectedModelId && state.currentModel?.id === selectedModelId) {
+        return options;
+    }
     return appendRequestedModelOption(options, selectedModelId);
 }
 

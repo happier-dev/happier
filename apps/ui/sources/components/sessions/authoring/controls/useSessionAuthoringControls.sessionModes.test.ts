@@ -1,3 +1,4 @@
+import { MetadataSchema } from '@happier-dev/session-core/state';
 import { describe, expect, it } from 'vitest';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -55,19 +56,18 @@ describe('useSessionAuthoringControls session modes', () => {
             canChangeConfigOption: true,
             sessionActive: true,
             modelMode: modelId,
-            metadata: {
+            metadata: MetadataSchema.parse({
                 path: '/tmp', host: 'test-host', flavor: 'pi',
-                sessionModelsV1: { v: 1, agentId: 'pi', updatedAt: 0, currentModelId: modelId, availableModels: [{
+                sessionModelsV1: { v: 1, agentId: 'pi', updatedAt: 0, currentModelId: modelId, availableModels: [], currentModel: {
                     id: modelId, name: 'Current model', modelOptions: [{
                         id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
                         options: [{ value: 'high', name: 'High' }, { value: 'low', name: 'Low' }],
                     }],
-                }] },
+                } },
                 sessionConfigOptionOverridesV1: { v: 1, updatedAt: 2, overrides: {
                     reasoning_effort: { value: 'low', updatedAt: 2 },
                 } },
-            },
-            modelOptionsOverride: [{ value: 'default', label: 'Default', description: '' }],
+            }),
         })));
         expect(hook.getCurrent().selectedEffortLabel).toBe('High');
         expect(hook.getCurrent().selectedModelLabel).toBe('Current model');

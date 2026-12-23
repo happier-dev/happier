@@ -500,6 +500,8 @@ export type AgentSessionModelsSnapshot = Readonly<{
   observedAt?: number;
   models: readonly AgentSessionModel[] | null;
   currentModelId?: string | null;
+  /** Descriptor for the observed current model, independent of offered membership. */
+  currentModel?: AgentSessionModel;
   /** Applied effort from the running Agent. Null marks a bound model whose effort is still unknown. */
   currentReasoningEffort?: Readonly<{ modelId: string; providerConnectionId: string; value: string | null }>;
   /** A committed native Session selection can supersede an earlier unbound local apply. */
@@ -513,6 +515,7 @@ export function projectAgentSessionModelsSnapshot(snapshot: AgentSessionModelsSn
     ...(snapshot.catalogConfidence === undefined ? {} : { catalogConfidence: snapshot.catalogConfidence }),
     ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
     ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
+    ...(snapshot.currentModel === undefined ? {} : { currentModel: snapshot.currentModel }),
     ...(snapshot.currentModelEvidence === undefined ? {} : { currentModelEvidence: snapshot.currentModelEvidence }),
     ...(snapshot.currentReasoningEffort === undefined ? {} : { currentReasoningEffort: snapshot.currentReasoningEffort }),
   });

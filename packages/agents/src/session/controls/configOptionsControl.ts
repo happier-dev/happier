@@ -1,4 +1,5 @@
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
+import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import { readAcpConfigOptionIntentFromMetadata } from '../state/metadataReaders.js';
@@ -513,7 +514,8 @@ type SessionModelConfigScope = Readonly<{
 function readSessionModelReasoningEffort(agentId: string, scope: SessionModelConfigScope): SessionConfigOptionValueId | null {
     const state = parseSessionModelsState(readSessionModelsMetadata(scope.activeMetadata));
     if (!state || !areSameAgentRoutingIdentity(state.agentId, agentId) || state.currentModelId !== scope.modelId) return null;
-    const model = findModelOptionForEffectiveModelId(state.availableModels, state.currentModelId, option => option.id);
+    const model = findCurrentSessionModel(state)
+        ?? findModelOptionForEffectiveModelId(state.availableModels, state.currentModelId, option => option.id);
     const effort = model?.modelOptions.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
     return typeof effort?.currentValue === 'string' ? effort.currentValue : null;
 }

@@ -134,8 +134,10 @@ export function createNativeAgentSessionPublications<
     }
     const observed = snapshot.currentModelEvidence === 'provider_observed'
       || snapshot.currentModelEvidence === 'provider_selection_committed';
-    const current = observed ? snapshot.models?.find(model => model.id === snapshot.currentModelId) : undefined;
-    return projectAgentSessionModelsSnapshot({ ...snapshot, observedAt: 0, models: current ? [current] : [] });
+    const currentModel = observed ? (snapshot.currentModel?.id === snapshot.currentModelId
+      ? snapshot.currentModel
+      : snapshot.models?.find(model => model.id === snapshot.currentModelId)) : undefined;
+    return projectAgentSessionModelsSnapshot({ ...snapshot, observedAt: 0, models: [], currentModel });
   });
   const modePublication = createCatalogPublication<AgentSessionModesSnapshot>(Object.freeze({ modes: null }), (snapshot) => Object.freeze({
     modes: snapshot.modes,

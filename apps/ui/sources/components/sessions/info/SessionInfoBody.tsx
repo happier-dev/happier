@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -1045,7 +1046,7 @@ function SessionInfoContent({
   // The model the Session runs now, named by its own catalog; an unknown model is left out, never guessed.
   const sessionModels = readSessionModelsState(metadata);
   const currentModelName =
-    sessionModels?.availableModels.find((model) => model.id === sessionModels.currentModelId)?.name ?? null;
+    findCurrentSessionModel(sessionModels)?.name ?? null;
   // The route's title is the Session's name, renamed in place through the same Action as the menu.
   const [titleDraft, setTitleDraft] = React.useState<string | null>(null);
   const commitTitle = React.useCallback(() => {

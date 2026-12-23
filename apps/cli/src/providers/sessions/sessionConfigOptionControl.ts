@@ -15,7 +15,7 @@ import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/se
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, PersistedBackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { findCurrentSessionModel, readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAuthoredSessionModelSelection, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -62,6 +62,7 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
   const ref = selection?.ref;
   const sessionModels = readSessionModelCatalogV1(metadata);
   const observed = sessionModels && areSameAgentRoutingIdentity(sessionModels.agentId, agentId) ? sessionModels : null;
+  const currentModel = findCurrentSessionModel(observed);
   const active = observed?.activeSelectionV1;
   const binding = readSessionProviderBindingMetadataV1(metadata);
   let model: ModelDescriptor | null | undefined;
@@ -96,7 +97,9 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     // Transition publishes the exact bound descriptor into the same catalog.
     // A bound row with the same name cannot describe the native route.
     const nativeModels = observed?.availableModels.filter(candidate => binding?.model?.id !== candidate.id) ?? [];
-    model = findModelOptionForEffectiveModelId(nativeModels, modelId, candidate => candidate.id);
+    model = currentModel?.id === modelId && binding?.model?.id !== modelId
+      ? currentModel
+      : findModelOptionForEffectiveModelId(nativeModels, modelId, candidate => candidate.id);
     if (!model && selectedModelId && target && typeof metadata.path === 'string') {
       const catalog = await probeAgentModelsBestEffort({
         agentId, backendTarget: convertBackendTargetRefV2ToV1(target),

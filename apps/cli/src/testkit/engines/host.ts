@@ -1,4 +1,5 @@
 import { accountSettingsParse, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { vi } from 'vitest';
 
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -230,7 +231,7 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
     shownChoice() {
       const metadata = session.getMetadataSnapshot() as Metadata;
       const model = metadata.sessionModelsV1?.currentModelId ?? null;
-      const configOptions = metadata.sessionModelsV1?.availableModels.find(({ id }) => id === model)?.modelOptions ?? null;
+      const configOptions = findCurrentSessionModel(metadata.sessionModelsV1)?.modelOptions ?? null;
       const control = computeSessionConfigOptionControlsFromOverride({ agentId: agent.id, configOptions, modelScope: { modelId: model ?? '', activeMetadata: metadata },
         overrides: resolveSessionConfigOptionOverridesFromMetadata({ metadata, configOptions }) })?.find(({ option }) => option.id === engine.effortOption);
       return { model, effort: control?.option.currentValue ?? null };

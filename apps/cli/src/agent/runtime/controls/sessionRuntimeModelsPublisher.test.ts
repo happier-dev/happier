@@ -195,7 +195,10 @@ describe('createSessionRuntimeModelsPublisher', () => {
       await publisher.flush();
       const metadata = session.getMetadataSnapshot();
       expect(projectSessionObservedControlsV1(metadata)?.model).toEqual({ id: model.id, reasoningEffort: 'low' });
-      expect(metadata.sessionModelsV1?.availableModels.map(candidate => candidate.id)).toEqual([model.id]);
+      expect(metadata.sessionModelsV1).toMatchObject({
+        currentModel: { id: model.id, modelOptions: [{ id: 'reasoning_effort', currentValue: 'low' }] },
+        availableModels: [],
+      });
       expect(readSessionProviderBindingMetadataV1(metadata)?.model?.modelOptions?.[0]?.currentValue).toBe('high');
     } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
   });

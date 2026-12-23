@@ -1043,11 +1043,22 @@ const SessionOwnerModelCatalogV1Schema = lazyZodSchema(() => z.strictObject({
   updatedAt: TimestampSchema,
   currentModelId: SessionOwnerCatalogIdentifierV1Schema,
   availableModels: z.array(SessionOwnerModelCatalogItemV1Schema).check(z.maxLength(2_048)),
+  currentModel: z.optional(SessionOwnerModelCatalogItemV1Schema),
   // Optional for mixed-version producer compatibility. Absence is valid and
   // does not authorize owner-migration or backfill.
   activeSelectionV1: z.optional(SessionActiveModelSelectionSchema),
 }));
 export type SessionOwnerModelCatalogV1 = z.infer<typeof SessionOwnerModelCatalogV1Schema>;
+
+/** Read the running model without treating its observation as offered catalog membership. */
+export function findCurrentSessionModel<T extends Readonly<{ id: string }>>(state: Readonly<{
+  currentModelId: string;
+  currentModel?: T;
+  availableModels: readonly T[];
+}> | null | undefined): T | undefined {
+  if (state?.currentModel && state.currentModel.id === state.currentModelId) return state.currentModel;
+  return state?.availableModels?.find(model => model.id === state.currentModelId);
+}
 
 /** Read persisted models from the writer's schema, retaining valid sibling rows on old malformed catalogs. */
 export function parseSessionModelCatalogV1(value: unknown): SessionOwnerModelCatalogV1 | null {
@@ -1060,10 +1071,11 @@ export function parseSessionModelCatalogV1(value: unknown): SessionOwnerModelCat
   if (parsed.success) return parsed.data;
   if (!Array.isArray(input.availableModels)) return null;
 
-  // The runner observation is optional. A damaged observation does not invalidate the retained catalog.
-  const { activeSelectionV1: rawSelection, ...catalogFields } = input;
+  // Damaged runner observations do not invalidate the retained catalog.
+  const { activeSelectionV1: rawSelection, currentModel: rawCurrentModel, ...catalogFields } = input;
   const activeSelectionV1 = createStoredReadSchema(SessionActiveModelSelectionSchema).safeParse(rawSelection).data;
   const rowSchema = createStoredReadSchema(SessionOwnerModelCatalogItemV1Schema);
+  const currentModel = rowSchema.safeParse(rawCurrentModel).data;
   const optionSchema = createStoredReadSchema(SessionOwnerModelOptionV1Schema);
   const availableModels = input.availableModels.flatMap((candidate: unknown) => {
     const model = readRecord(candidate);
@@ -1078,7 +1090,10 @@ export function parseSessionModelCatalogV1(value: unknown): SessionOwnerModelCat
     const repaired = rowSchema.safeParse({ ...model, modelOptions: modelOptions.length ? modelOptions : undefined });
     return repaired.success ? [repaired.data] : [];
   });
-  return schema.safeParse({ ...catalogFields, availableModels, ...(activeSelectionV1 === undefined ? {} : { activeSelectionV1 }) }).data ?? null;
+  return schema.safeParse({ ...catalogFields, availableModels,
+    ...(currentModel === undefined ? {} : { currentModel }),
+    ...(activeSelectionV1 === undefined ? {} : { activeSelectionV1 }),
+  }).data ?? null;
 }
 
 export function readSessionModelCatalogV1(metadata: Readonly<Record<string, unknown>> | null | undefined): SessionOwnerModelCatalogV1 | null {
@@ -1104,7 +1119,8 @@ export function projectSessionObservedControlsV1(
   const current = SessionOwnerCatalogIdentifierV1Schema.safeParse(models?.currentModelId);
   if (!current.success) return modeId ? { modeId } : undefined;
 
-  const selectedModel = Array.isArray(models?.availableModels)
+  const observation = readRecord(models?.currentModel);
+  const selectedModel = observation?.id === current.data ? observation : Array.isArray(models?.availableModels)
     ? readRecord(models.availableModels.find((candidate: unknown) => readRecord(candidate)?.id === current.data))
     : null;
   const modelOptions: readonly unknown[] = Array.isArray(selectedModel?.modelOptions) ? selectedModel.modelOptions : [];

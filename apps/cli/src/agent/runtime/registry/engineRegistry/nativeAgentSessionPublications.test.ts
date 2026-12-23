@@ -1,7 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
 
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
 import type { Metadata } from '@/api/types';
@@ -17,7 +14,6 @@ import { OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } from '../../../../../../../pack
 
 describe('createNativeAgentSessionPublications', () => {
   it.each(['provider', 'native-chatgpt'] as const)('withholds prior global choices when the real OpenCode %s runtime has no Account model observation', async (source) => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'happier-opencode-catalog-'));
     const connectionId = ProviderConnectionIdSchema.parse('pc_catalog_account');
     const model = { id: 'openai/selected-model', name: 'Selected model' };
     const agentTargetKey = 'agent:happier.agent.opencode/opencode';
@@ -28,12 +24,8 @@ describe('createNativeAgentSessionPublications', () => {
         runtimeCredentialTransport: null, compatibilityFingerprint: 'pcf1:catalog-fixture' },
       credential: { kind: 'none' },
     });
-    if (output.kind !== 'configFile') throw new Error('Expected canonical OpenCode private configuration');
-    for (const file of output.files) {
-      const path = join(rootPath, file.relativePath);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, file.utf8);
-    }
+    if (output.kind !== 'spawnEnv') throw new Error('Expected canonical OpenCode inline configuration');
+    const env = Object.fromEntries(output.env.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]]));
     let metadata = createTestMetadata({ path: '/repo', sessionModelsV1: {
       v: 1, agentId: 'opencode', currentModelId: model.id, updatedAt: 1,
       availableModels: [{ id: 'ambient/global-model', name: 'Global model' }],
@@ -56,10 +48,11 @@ describe('createNativeAgentSessionPublications', () => {
     try {
       assembly = await createOpenCodeServerRuntimeAssembly({ ctx, directory: '/repo', happierSessionId: 'catalog-session',
         endpoint: { mode: 'managed-spawn' }, models: publications.services.models,
+        ...(source === 'provider' ? { env } : {}),
         request: { kind: 'create', cwd: '/repo', sessionId: 'catalog-session',
           configuration: { model: { value: model.id, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
           ...(source === 'provider' ? { providerBinding: { connectionId, model,
-            materialization: { v: 1 as const, kind: 'configFile' as const, rootPath, relativePaths: output.files.map(file => file.relativePath) } } } : {}),
+            materialization: { v: 1 as const, kind: 'spawnEnv' as const } } } : {}),
         },
       });
       publisher = createSessionRuntimeModelsPublisher({ agentId: 'opencode', source: publications.modelsSource,
@@ -72,7 +65,6 @@ describe('createNativeAgentSessionPublications', () => {
       await publisher?.stopAndDrain();
       await assembly?.dispose();
       publications.dispose();
-      await rm(rootPath, { recursive: true, force: true });
     }
   });
 
@@ -179,6 +171,12 @@ describe('createNativeAgentSessionPublications', () => {
     snapshot = { ...snapshot, catalogConfidence: 'account_unverified' };
     publish!(snapshot);
     expect(publications.modelsSource.read()).toMatchObject({ currentModelId: 'selected', models: [] });
+    expect(publications.modelsSource.read()).not.toHaveProperty('currentModel');
+    snapshot = { ...snapshot, currentModelEvidence: 'provider_observed' };
+    publish!(snapshot);
+    expect(publications.modelsSource.read()).toMatchObject({
+      currentModelId: 'selected', currentModel: { id: 'selected', name: 'Selected' }, models: [],
+    });
     snapshot = { ...snapshot, catalogConfidence: 'probe' };
     publish!(snapshot);
     expect(publications.modelsSource.read()).toMatchObject({ currentModelId: 'selected', models: snapshot.models });
@@ -313,9 +311,10 @@ describe('createNativeAgentSessionPublications', () => {
       agentId: 'qwen',
       currentModelId: 'native-current',
       updatedAt: unverified ? 0 : expect.any(Number),
-      availableModels: [
+      ...(unverified ? { currentModel: { id: 'native-current', name: 'Native current' } } : {}),
+      availableModels: unverified ? [] : [
         { id: 'native-current', name: 'Native current' },
-        ...(!unverified ? [{ id: 'vendor/private-option', name: 'Private option' }] : []),
+        { id: 'vendor/private-option', name: 'Private option' },
       ],
     });
     expect(updateMetadata).toHaveBeenCalled();

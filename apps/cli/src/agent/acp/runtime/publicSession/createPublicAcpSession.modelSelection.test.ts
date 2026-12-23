@@ -29,7 +29,7 @@ import { OPENAI_CONNECTED_ACCOUNT_SERVICE, OPENAI_SELECTED_API_KEY_ENV } from '@
 import { COPILOT_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/copilot/src/agent/providerBinding';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { OPENCODE_PLUGIN } from '../../../../../../../packages/plugins/opencode/src/manifest';
-import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 import { OPEN_CODE_OPENAI_API_KEY_PURPOSE_ID } from '../../../../../../../packages/plugins/opencode/src/agent/auth/services/purposes';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
@@ -235,7 +235,9 @@ async function fixture(dir: string, scenario: 'accept' | 'refuse' | 'current', a
         configuration: { declared: true, updateConfiguration: update => session.updateConfiguration!(update) },
       }, publications);
     },
-    providerNativeModelId: providerMaterialization?.kind === 'configFile' ? String(JSON.parse(providerMaterialization.files[0]!.utf8).model) : 'vendor/selected-model',
+    providerNativeModelId: agentId === 'opencode' && providerMaterialization?.kind === 'spawnEnv'
+      ? String(JSON.parse(providerMaterialization.env.find(entry => entry.name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value ?? '{}').model)
+      : 'vendor/selected-model',
     async open(configuration?: AgentSessionConfigurationSnapshot) {
     try {
       return await runtime.sessions!.open({ kind: 'create', sessionId: 'model-session', cwd: dir,
@@ -583,6 +585,7 @@ describe('FX model selection through the public ACP owner', () => {
         { permissionMode: 'default', modelSelection: requestedSelection });
       const abort = new AbortController();
       let transition: Awaited<ReturnType<typeof coordinator.submit>> | undefined;
+      const promptFailures: unknown[] = [];
       let issue: SessionRuntimeIssueV1 | undefined;
       try {
         await runPermissionModePromptLoop({ providerName: 'FX', agentMessageType: 'fx', explicitPermissionMode: undefined,
@@ -590,10 +593,11 @@ describe('FX model selection through the public ACP owner', () => {
           permissionHandler: { setPermissionMode() {}, reset() {} },
           readActiveModelSelection: () => coordinator.readActiveTarget().selection,
           transitionModelSelectionBeforePrompt: async (selection, runWithActiveSelection, restartRuntime) => {
-            // Exercise the actual closed transport reader, rather than an in-memory extra property.
-            transition = SessionModelTransitionResultV1Schema.parse(JSON.parse(JSON.stringify(await coordinator.submit(selection,
-              { source: 'prompt', runWithActiveSelection, restartRuntime }))));
-            return transition;
+            const result = await coordinator.submit(selection, { source: 'prompt', runWithActiveSelection, restartRuntime });
+            // Prompt custody stays on the host. Exercise the closed reader with the transport fields.
+            const { promptInputRejectedBeforeDispatch: _hostCustody, ...transportResult } = result;
+            transition = SessionModelTransitionResultV1Schema.parse(JSON.parse(JSON.stringify(transportResult)));
+            return result;
           },
           createOverrideSynchronizer: isStarted => createRuntimeOverrideSynchronizers({ agentTargetKey, session, isStarted,
             runtime: createRuntimeOverrideTarget({ runtime: operations,
@@ -603,6 +607,7 @@ describe('FX model selection through the public ACP owner', () => {
           setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
           registerProviderAcceptedEffect: () => undefined,
           onPromptFailure: (error, context) => {
+            promptFailures.push(error);
             if (!context) throw new Error('Prompt failure must carry its startup context');
             issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: context.startupPhase });
           },
@@ -610,7 +615,7 @@ describe('FX model selection through the public ACP owner', () => {
         // The ACP diagnostic owns the native refusal phase; transition and
         // prompt consumers preserve it rather than replacing it with turn_start.
         const expectedCause = { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: -32602 };
-        expect.soft(transition).toMatchObject({ ok: false, status: 'apply_failed', failureCause: expectedCause });
+        expect.soft(transition, promptFailures.map(String).join('\n')).toMatchObject({ ok: false, status: 'apply_failed', failureCause: expectedCause });
         expect.soft(issue).toMatchObject({ source: 'agent_session_error', failureCause: expectedCause });
         await expect(createRuntimeOverrideTarget({ runtime: operations,
           transitionModelSelection: selection => coordinator.submit(selection, { source: 'metadata' }),
