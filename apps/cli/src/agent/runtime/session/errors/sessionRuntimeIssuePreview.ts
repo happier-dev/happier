@@ -61,6 +61,10 @@ export function presentSessionRuntimeIssueSourcePreview(
     if (failureCause?.phase === 'turn' && failureCause.providerErrorCode === 'CyberPolicy') {
       return 'This content was flagged for possible cybersecurity risk.';
     }
+    // A sign-in fault has its own source, so this one is about what the provider allows.
+    if (failureCause?.httpStatus === 403) {
+      return 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
+    }
   }
   if (inputRejected && (source === 'agent_session_error' || source === 'agent_status_error' || source === 'unknown')) {
     return INPUT_REFUSED_PREVIEW;

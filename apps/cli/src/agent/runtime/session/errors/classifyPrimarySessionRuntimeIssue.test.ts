@@ -44,6 +44,12 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } });
     expect(issue.sanitizedPreview).toMatch(/rate limit/i);
   });
+  it('says that the provider refused, not that the sign-in failed, for a plain HTTP 403', () => {
+    const refused = projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+      code: 'opencode_provider_error', occurredAt: 1, sanitizedPreview: 'PRIVATE vendor words',
+      failureCause: { phase: 'turn', failureReason: 'unknown', httpStatus: 403 } });
+    expect(refused.sanitizedPreview).toBe('The provider refused this request. Check what your plan and region allow there, or choose another model.');
+  });
   it.each([['claude', 'claude_billing_error'], ['pi', 'pi_provider_session_error'], ['codex', 'codex_turn_failed']])('says that the provider wants credit when it answers %s with HTTP 402', (provider, code) => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider, occurredAt: 100, error: { code, severity: 'error',
       message: 'API Error: 402', details: { source: 'agent_session_error', failureCause: {

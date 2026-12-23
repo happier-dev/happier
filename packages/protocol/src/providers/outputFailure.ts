@@ -52,7 +52,7 @@ export function classifyProviderOutputFailure(text: string): ProviderOutputFailu
       for (const match of record.matchAll(pattern)) {
         const status = Number(match[1]);
         providerStatusFailure = true;
-        if (status === 401 || status === 403) authenticationError = true;
+        if (status === 401) authenticationError = true;
       }
     }
   }

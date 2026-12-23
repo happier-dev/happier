@@ -46,10 +46,19 @@ describe('projectOpenCodeTurnCancellationCause', () => {
       phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'API_KEY_INVALID', httpStatus: 400,
     } });
   });
-  it.each([401, 403])('CC6 already projects a code-less HTTP %s through the shared owner', (status) => {
+  it('CC6 already projects a code-less HTTP 401 through the shared owner', () => {
     expect(buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1,
-      error: { name: 'APIError', data: { statusCode: status } } })).toMatchObject({
-      source: 'auth_error', failureCause: { failureReason: 'authentication_required', httpStatus: status },
+      error: { name: 'APIError', data: { statusCode: 401 } } })).toMatchObject({
+      source: 'auth_error', failureCause: { failureReason: 'authentication_required', httpStatus: 401 },
+    });
+  });
+  it.each([
+    { name: 'APIError', data: { statusCode: 403, message: 'Your plan does not include this model.' } },
+    { type: 'provider.api', status: 403, message: 'Your plan does not include this model.' },
+  ])('passes on what the vendor said when it refuses a plan, not a sign-in', error => {
+    expect(buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1, error })).toMatchObject({
+      source: 'agent_session_error', sanitizedPreview: 'Error: Your plan does not include this model.',
+      failureCause: { phase: 'turn', failureReason: 'unknown', httpStatus: 403 },
     });
   });
 

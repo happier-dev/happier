@@ -51,14 +51,10 @@ describe('readPiProviderFailureDiagnostic', () => {
     } })?.failureCause).toMatchObject({ failureReason: 'unknown' });
   });
 
-  it.each([401, 403])('CC6 projects a code-less HTTP %s through the shared cause owner', (status) => {
+  it.each([[401, 'authentication_required'], [403, 'unknown']])('CC6 projects a code-less HTTP %s through the shared cause owner', (status, failureReason) => {
     const record = { type: 'turn_failed', errorMessage: `${status} Provider refused the request` };
-    expect(readPiProviderFailureDiagnostic(record)).toMatchObject({
-      failureCause: { failureReason: 'authentication_required', httpStatus: status },
-    });
-    expect(readPiPromptRejectionDiagnostic(record.errorMessage)).toMatchObject({
-      failureCause: { failureReason: 'authentication_required', httpStatus: status },
-    });
+    expect(readPiProviderFailureDiagnostic(record)).toMatchObject({ failureCause: { failureReason, httpStatus: status } });
+    expect(readPiPromptRejectionDiagnostic(record.errorMessage)).toMatchObject({ failureCause: { failureReason, httpStatus: status } });
   });
 
   it('retains the code-less direct Responses refusal emitted by managed Pi 1.8', () => {

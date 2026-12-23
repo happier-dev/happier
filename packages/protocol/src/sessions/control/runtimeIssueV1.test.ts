@@ -51,6 +51,16 @@ describe('runtime authentication recovery', () => {
     expect(projectProviderSessionFailureCause({ failureCause }, 'turn', { code: 'overloaded_error', httpStatus: 503 }))
       .toEqual(failureCause);
   });
+  it('takes HTTP 403 for a sign-in fault only when the vendor says so', () => {
+    expect(projectProviderSessionFailureCause({}, 'turn', { httpStatus: 403, authenticationEvidence: 'Your plan does not include this model.' }))
+      .toMatchObject({ phase: 'turn', failureReason: 'unknown', httpStatus: 403 });
+    expect(projectProviderSessionFailureCause({}, 'turn', { httpStatus: 403, authenticationEvidence: 'API error: 403 This model is not offered in your region.' }))
+      .toMatchObject({ phase: 'turn', failureReason: 'unknown', httpStatus: 403 });
+    expect(projectProviderSessionFailureCause({}, 'turn', { httpStatus: 403, authenticationEvidence: 'Invalid API key' }))
+      .toMatchObject({ phase: 'authentication', failureReason: 'authentication_required', httpStatus: 403 });
+    expect(projectProviderSessionFailureCause({}, 'turn', { httpStatus: 401 }))
+      .toMatchObject({ phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 });
+  });
   it('names a decoded HTTP 429 as a rate limit and keeps a known refusal', () => {
     // Pi and OpenCode decode the status at their wire boundary; a 429 is the provider limiting requests.
     expect(projectProviderSessionFailureCause({ status: 429 }, 'turn', { code: null, httpStatus: 429, retryable: true }))

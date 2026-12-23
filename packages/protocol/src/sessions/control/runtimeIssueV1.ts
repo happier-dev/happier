@@ -643,7 +643,8 @@ export function projectProviderSessionFailureCause(
   // An outer runtime diagnostic code can classify a refusal, but is not a decoded vendor fact.
   const attestationDenied = classificationCode === 'client_attestation_denied';
   const codeAuthenticationFailure = Boolean(classificationCode && classifyProviderOutputFailure(classificationCode).authenticationError);
-  if (attestationDenied || codeAuthenticationFailure || facts.httpStatus === 401 || facts.httpStatus === 403
+  // HTTP 403 alone is no sign-in fault: vendors also answer it for a plan, a model or a region.
+  if (attestationDenied || codeAuthenticationFailure || facts.httpStatus === 401
     || classifyProviderOutputFailure(facts.authenticationEvidence ?? '').authenticationError) {
     return { ...projected, phase: attestationDenied ? phase : 'authentication',
       failureReason: attestationDenied ? 'permission_denied' : 'authentication_required',

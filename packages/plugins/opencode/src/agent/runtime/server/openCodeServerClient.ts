@@ -316,8 +316,7 @@ export function isOpenCodeServerAuthFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as Readonly<Record<string, unknown>>;
   return record.code === 'opencode_server_auth_failed'
-    || record.status === 401
-    || record.status === 403;
+    || record.status === 401;
 }
 
 async function readOpenCodeServerHttpError(response: OpenCodeRuntimeFetchResponse, params: Readonly<{

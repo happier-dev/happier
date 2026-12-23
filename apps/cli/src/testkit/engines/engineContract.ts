@@ -37,6 +37,8 @@ const ADDS = ['adds a message', 'never stops the work for a message sent without
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Codex, background Run: asks only once': 'A5: the lasting answer reaches Codex as a refusal',
   'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
+  ...Object.fromEntries(['Session', 'background Run'].map(surface => [`OpenCode, ${surface}: says why the vendor refused`,
+    'A6: OpenCode refuses in the turn, not at the start; the person reads that the provider refused, not its own words'])),
   'OpenCode, background Run: asks only once': 'A5: the lasting answer reaches OpenCode as a refusal',
   ...Object.fromEntries(['Codex', 'Pi', 'OpenCode', 'Copilot', 'Kiro', 'FX', 'Antigravity', 'Oh My Pi', 'Muse'].flatMap(agent => ADDS.map(scenario =>
     [`${agent}, background Run: ${scenario}`, 'A11: the message waits although this Agent can take it now, because the conversation adapter of a detached Run only opens a new turn']))),
