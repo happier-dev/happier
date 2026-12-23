@@ -155,7 +155,7 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const max = view.improve.rounds;
     const drawn = view.rounds.filter(({ round, status }) => round > 0 && status !== 'running').length;
     const running = view.rounds.find(({ status }) => status === 'running');
-    const failed = view.rounds.find(({ status }) => status === 'failed');
+    const failed = view.rounds.find(round => round.status === 'failed');
     const best = view.rounds.find((round) => round.status === 'saved' && sameDesignRevision(round.revision, view.bestRevision));
     const kept = roundTitle(best?.round ?? 0).toLowerCase();
     const upTo = `up to ${max === 1 ? '1 round' : `${max} rounds`}${engines.improve ? ` with ${engines.improve}` : ''}`;
