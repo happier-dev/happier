@@ -7,7 +7,7 @@ import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKe
 import type { ActionExecuteResult, BackendTargetRefV2, ScmDiffSummaryGenerateInput, ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs } from '@happier-dev/protocol';
 
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
-import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
+import type { ReadRepositoryCheckpointTranscriptMessagesPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { createCliSettingsCatalogServices } from '@/session/actions/settingsCatalogServices';
@@ -37,7 +37,7 @@ export async function executeScmDiffSummaryAction(params: Readonly<{
     request: ScmDiffSummaryGenerateInput;
     sessionId?: string;
     machineId?: string;
-    readTranscriptPage?: ReadRepositoryCheckpointTranscriptPage;
+    readTranscriptPage?: ReadRepositoryCheckpointTranscriptMessagesPage;
     readPullRequestComparisonPage?: ReadPullRequestComparisonPage;
     backendTarget: BackendTargetRefV2 | null;
     executeCanonicalAction: ExecuteCanonicalAction;
