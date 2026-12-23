@@ -24,12 +24,12 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput, enrollAccountFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
-import { openMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
+import { openMachineContentRootDeliveryV1, preparePendingMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import {
     computeMachineContentRootRequestIdV1, createMachineContentRootAcknowledgementInputV1,
     createMachineContentRootAccountKeyProofV1, createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
@@ -45,6 +45,7 @@ import { auth } from "@/app/auth/auth";
 import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
 import { admitAccountPqEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
+import { listPendingMachineContentRootIdsInTx } from "@/app/machines/machineContentRootReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -563,6 +564,77 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             expect((await get(holder)).statusCode).toBe(403);
         },
     );
+
+    it("gives the Account key to a 0.2 computer that was switched off during the setup, without holding back the first one", async () => {
+        const recoverySecret = randomBytes(32);
+        const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+        const first = await fixture({
+            publicKey: Buffer.from(incumbent.publicKey).toString("hex"), contentPublicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
+        });
+        await first.storePredecessor(first.installation.publicKey);
+        const accountId = first.account.id;
+        const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
+        const second = { id: randomUUID(), installationId: randomUUID(), installation: tweetnacl.sign.keyPair(),
+            legacyBearer: await issuer.new({ user: accountId, extras: { session: randomUUID() } }) };
+        await db.machine.create({ data: { id: second.id, accountId, metadata: "switched-off", active: false,
+            installationKeyIsPredecessor: true, installationId: second.installationId,
+            installationPublicKey: new Uint8Array(second.installation.publicKey) } });
+
+        // The App is opened for the first time: it sets the Account up. The second computer is off.
+        await getOrCreateServerIdentityId();
+        await enrollAccountFromRecoverySecretV1({ homeId: await getOrCreateServerIdentityId(), accountId, recoverySecret, randomBytes,
+            credentialIsCurrent: async () => true, mutate: async request => {
+                const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, accountId, request));
+                if (result.status !== "ready" && result.status !== "enrolled") throw new Error(`Expected the setup, got ${result.status}`);
+                return result;
+            } });
+        const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const homeId = await getOrCreateServerIdentityId();
+        const send = (machineId: string, bearer: string, payload: object) => app.inject({ method: "POST",
+            url: `/v1/machines/${machineId}/content-root-upgrade`, headers: { authorization: `Bearer ${bearer}` }, payload });
+        const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+        /** One computer's own request, the App's delivery at its next opening, and the computer's confirmation. */
+        const receiveKey = async (computer: Readonly<{ id: string; installationId: string; installation: tweetnacl.SignKeyPair; legacyBearer: string }>) => {
+            const seed = randomBytes(32);
+            const request = { v: 1 as const, homeId, accountId, machineId: computer.id, installationId: computer.installationId, signInId: null,
+                installationEd25519Pk: encode(computer.installation.publicKey), xwingPk: encode((await createXWingDraft11Recipient(seed)).publicKey) };
+            const asked = await send(computer.id, computer.legacyBearer, { op: "request", request,
+                installationSignature: signMachineContentRootRequestV1(request, computer.installation.secretKey),
+                accountKeyProof: createMachineContentRootAccountKeyProofV1(request, machineKey) });
+            expect(asked.json(), asked.body).toEqual({ phase: "pending" });
+            expect(await inTx(tx => listPendingMachineContentRootIdsInTx(tx, accountId)), "the App finds it when it opens").toEqual([computer.id]);
+            const waiting = await app.inject({ method: "GET", url: `/v1/machines/${computer.id}/content-root-upgrade`,
+                headers: { authorization: `Bearer ${holder}` } });
+            const delivered = await preparePendingMachineContentRootDeliveryV1({ state: waiting.json(), homeId, accountId, machineId: computer.id,
+                recoverySecret, randomBytes });
+            if (!delivered) throw new Error("Expected the App to seal the key for this computer");
+            const delivery = await send(computer.id, holder, delivered);
+            expect(delivery.json(), delivery.body).toEqual({ phase: "delivered" });
+            const confirmed = await send(computer.id, computer.legacyBearer, { op: "acknowledge", delivery: delivered.sealed.delivery,
+                installationSignature: encode(tweetnacl.sign.detached(
+                    createMachineContentRootAcknowledgementInputV1(delivered.sealed.delivery), computer.installation.secretKey)) });
+            expect(confirmed.json(), confirmed.body).toEqual({ phase: "ready" });
+        };
+        const connect = (computer: Readonly<{ id: string; installationId: string; installation: tweetnacl.SignKeyPair; legacyBearer: string }>) =>
+            first.register(computer.legacyBearer, first.proposal(computer.installation, computer.id, computer.installationId));
+        const readWriteRule = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At;
+        const on = { id: first.id, installationId: first.proposal().installationId, installation: first.installation, legacyBearer: first.legacyBearer };
+
+        await receiveKey(on);
+        expect((await connect(on)).statusCode).toBe(200);
+        // Content stays readable for the computer that is off: the Account keeps its older write rule until that one has the key.
+        expect(await readWriteRule()).toBeNull();
+
+        // A day later the second computer starts with 0.3 and its 0.2 sign-in.
+        const late = await connect(second);
+        expect(late.statusCode, late.body).toBe(200);
+        await receiveKey(second);
+        expect(await readWriteRule()).toEqual(expect.any(Date));
+        for (const computer of [on, second]) expect((await connect(computer)).statusCode, "both keep their sign-in").toBe(200);
+    });
 
     it("publishes and reopens the retained scheduled snapshot with a ready Machine while the Account stamp is pending", async () => {
         const recoverySecret = new Uint8Array(32).fill(7);
