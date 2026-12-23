@@ -1,13 +1,28 @@
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import type { createSdkExecFixture } from '../../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } from '../../../../../../../../packages/plugins/claude/src/agent/auth/services/native/provenance';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
-import { serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { configuration } from '@/configuration';
+import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
+import { createExecutionRunConnectedServicesBridge } from '@/daemon/connectedServices/runs/executionRunMaterialization';
+import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '@/daemon/connectedServices/runs/runnerIdentity';
+import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { clearExecutionRunConnectedServicesCleanupReceipt } from '@/daemon/executionRunRegistry';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { writeDaemonState } from '@/persistence';
+import type { ExecutionRunHostBridge } from '../ExecutionRunHostBridge';
 
 /** Recorded Claude SDK allowance wording recognized by the real provider diagnostic. */
 export async function emitRecordedClaudeSessionLimit(process: ReturnType<typeof createSdkExecFixture>['processes'][number], providerSessionId: string): Promise<void> {
@@ -17,12 +32,13 @@ export async function emitRecordedClaudeSessionLimit(process: ReturnType<typeof 
             text: "You've hit your session limit · resets 4pm (UTC)" }] } });
 }
 
-/** Keep the real selector and recovery owner over simulated Home and vendor boundaries. */
-export function createClaudeModelPoolRecoveryFixture({ runId, cwd }: Readonly<{ runId: string; cwd: string }>) {
-    const serviceId = 'happier.agent.claude/claude-subscription';
-    const groupId = 'claude-model-pool';
-    const primary = 'primary';
-    const backup = 'backup';
+const serviceId = 'happier.agent.claude/claude-subscription';
+const groupId = 'claude-model-pool';
+const primary = 'primary';
+const backup = 'backup';
+
+/** One Account's pool of two Claude logins as its Home stores it, behind the real selector. */
+function createClaudeModelPool(directory: string) {
     const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
     let pool: ConnectedServiceAuthGroupSwitchState = {
         serviceId, groupId, activeProfileId: primary, generation: 1,
@@ -30,13 +46,11 @@ export function createClaudeModelPoolRecoveryFixture({ runId, cwd }: Readonly<{ 
         members: [primary, backup].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
         memberStatesByProfileId: new Map(),
     };
-    const initialSelection = { kind: 'group', serviceId, groupId, activeProfileId: primary,
-        fallbackProfileId: backup, generation: pool.generation, credentialRevision, policy: pool.policy } as const;
-    const registry = new ConnectedServiceRuntimeRegistry();
-    const target = registry.registerRunTarget({
-        runKey: runId, pid: process.pid, agentId: 'claude',
-        connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([initialSelection]),
-    });
+    const readSelection = () => {
+        const { activeProfileId, generation, policy } = pool;
+        if (!activeProfileId) throw new Error('The pool has no active login');
+        return { kind: 'group', serviceId, groupId, activeProfileId, fallbackProfileId: backup, generation, credentialRevision, policy } as const;
+    };
     const nowMs = Date.now;
     const storedRepeats = new Map<string, unknown>();
     const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
@@ -64,7 +78,19 @@ export function createClaudeModelPoolRecoveryFixture({ runId, cwd }: Readonly<{ 
             return { ok: true, mode: 'restart_resume' };
         },
     });
-    const accountEnvironment = (profileId: string) => ({ CLAUDE_CONFIG_DIR: join(cwd, profileId) });
+    const accountEnvironment = (profileId: string) => ({ CLAUDE_CONFIG_DIR: join(directory, profileId) });
+    return { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment };
+}
+
+/** Keep the real selector and recovery owner over simulated Home and vendor boundaries. */
+export function createClaudeModelPoolRecoveryFixture({ runId, cwd }: Readonly<{ runId: string; cwd: string }>) {
+    const { readSelection, commits, nowMs, switchCoordinator, temporaryThrottleScheduler, accountEnvironment } = createClaudeModelPool(cwd);
+    const initialSelection = readSelection();
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const target = registry.registerRunTarget({
+        runKey: runId, pid: process.pid, agentId: 'claude',
+        connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([initialSelection]),
+    });
     const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async ({ diagnostic, interruptedOriginId, signal }) => {
         const classification = await classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic });
         if (!classification) throw new Error('Expected Claude to report quota against the admitted pool');
@@ -77,12 +103,111 @@ export function createClaudeModelPoolRecoveryFixture({ runId, cwd }: Readonly<{ 
         if (result.status !== 'continue') return { status: 'failed' };
         return { status: 'continue', input: result.input, async prepareResume() {
             if (!result.rematerialize) throw new Error('Changing members requires new account material');
-            return { values: accountEnvironment(pool.activeProfileId), unset: [] };
+            return { values: accountEnvironment(readSelection().activeProfileId), unset: [] };
         } };
     };
     return {
         backup, commits, nowMs, prepareRuntimeFailureRecovery,
         primaryEnvironment: accountEnvironment(primary), backupEnvironment: accountEnvironment(backup),
         dispose: () => temporaryThrottleScheduler.dispose(),
+    };
+}
+
+/** What a person picks at the start: the pool, not one login. */
+export const claudeModelPoolBindings = { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId } } } as const;
+
+/**
+ * The daemon's account side of a background Run, over its real HTTP routes: custody of the Run, materialization,
+ * limit recovery and release. The caller has the Claude plugin loaded, as a daemon does. Simulated are only each Account's Home storage and writing a login to disk.
+ */
+export async function startClaudeModelPoolDaemon(input: Readonly<{
+    directory: string; machineId: string; serverId: string;
+    /** The computer's owner first, then everybody else who works there. */
+    accountIds: readonly [string, ...string[]];
+    readRunHost(): ExecutionRunHostBridge | null;
+}>) {
+    const [ownerAccountId] = input.accountIds;
+    const pools = new Map(input.accountIds.map(accountId => [accountId, createClaudeModelPool(join(input.directory, accountId))]));
+    // A Run without a requester of its own is the owner's, as in the daemon.
+    const readPool = (requester: Readonly<{ attribution: Readonly<{ accountId: string }> }> | undefined) => {
+        const pool = pools.get(requester?.attribution.accountId ?? ownerAccountId);
+        if (!pool) throw new Error('This Account has no pool');
+        return pool;
+    };
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const bridge = createExecutionRunConnectedServicesBridge({
+        captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
+            machineId: input.machineId, serverId: input.serverId, externalActionAccountId: ownerAccountId, trackedSessionsByKey: new Map(),
+            // The Machine connection only hands these questions on to the Run host.
+            getApiMachineForSessions: () => ({
+                captureExecutionRunResumeMaterialization: (runId: string, occurrenceId: string) =>
+                    input.readRunHost()?.captureResumeMaterialization(runId, occurrenceId) ?? null,
+                captureExecutionRunWorkflowRequester: () => null,
+            }) as never,
+            isCurrent: () => true,
+        }),
+        acquireAgentPurposeContributions: async () => ({
+            contributions: getResolvedContributionRegistry(), isCurrent: () => true, release: async () => {},
+        }),
+        resolveAuthForSpawn: async ({ requesterSessionBootstrap }) => {
+            const pool = readPool(requesterSessionBootstrap);
+            const selection = pool.readSelection();
+            const { activeProfileId, generation, credentialRevision } = selection;
+            const login = pool.accountEnvironment(activeProfileId);
+            const credentials = { claudeAiOauth: { accessToken: activeProfileId, refreshToken: activeProfileId, expiresAt: Date.now() + 3_600_000, scopes: [] } };
+            await mkdir(login.CLAUDE_CONFIG_DIR, { recursive: true });
+            await writeFile(join(login.CLAUDE_CONFIG_DIR, '.credentials.json'), JSON.stringify(credentials));
+            // Claude's limit names its login from this file.
+            await writeFile(join(login.CLAUDE_CONFIG_DIR, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME), JSON.stringify(
+                buildClaudeCodeNativeAuthProvenance({ record: { profileId: activeProfileId, createdAt: 1 }, payload: credentials, groupId, generation, credentialRevision })));
+            return { env: { ...login,
+                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection])! },
+                producedConnectedAccountPurposes: [], connectedServicesBindings: claudeModelPoolBindings,
+                qualifiedPurposeBindingSnapshot: null, cleanupOnFailure: null, cleanupOnExit: null };
+        },
+        prepareRequesterHome: createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
+            readIsolation: () => undefined, resolveBaseDir: async (_sessionId, runId) => join(input.directory, 'homes', runId) }),
+        classifyRuntimeFailure: classifyConnectedServiceRuntimeFailureForTarget,
+        recoverRuntimeFailure: async ({ runId, requesterSessionBootstrap, interruptedOriginId, ...failure }) => {
+            const { switchCoordinator, temporaryThrottleScheduler, nowMs } = readPool(requesterSessionBootstrap);
+            return await recoverConnectedServiceRuntimeFailure({ ...failure, scope: { kind: 'run', runId },
+                switchCoordinator, temporaryThrottleScheduler, nowMs,
+                continuation: { interruptedOriginId, resumePromptMode: 'standard', customResumePrompt: null,
+                    recoveryKind: failure.classification.kind } });
+        },
+        recordRuntimeTurnCompleted: async () => {},
+        getRunRuntimeTarget: runKey => registry.getRunTargetByRunKey(runKey),
+        registerRunTargets: registration => { registry.registerRunTarget({ ...registration, pid: registration.runnerPid }); },
+        unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
+        resolveRunMaterializedRoot: () => null, createAdoptedRootCleanup: () => null,
+        purposeBindingOwner: { activatePurposeBindings: async () => { throw new Error('No purpose is bound here'); } },
+        requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 0,
+        createRedactionLease: () => createProviderRedactionLease({ values: [] }),
+        clearTerminalCleanupReceipt: clearExecutionRunConnectedServicesCleanupReceipt,
+    });
+    const controlToken = 'claude-model-pool-daemon';
+    const app = createDaemonControlApp({
+        getChildren: () => [], machineId: input.machineId, controlToken, stopSession: async () => ({ status: 'not_found' }),
+        spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+        requestShutdown() {}, onHappySessionWebhook() {},
+        verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, controlToken),
+        materializeConnectedServicesForExecutionRun: bridge.materialize,
+        recoverConnectedServiceRuntimeFailureForExecutionRun: bridge.recoverRuntimeFailure,
+        completeConnectedServiceRuntimeTurnForExecutionRun: bridge.completeRuntimeTurn,
+        releaseConnectedServicesForExecutionRun: bridge.release,
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('The daemon has no port');
+    writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken });
+    return {
+        /** The logins an Account's pool has changed to, in order. */
+        readChanges: (accountId: string) => [...pools.get(accountId)!.commits],
+        loginDirectory: (accountId: string, login: 'primary' | 'backup') => pools.get(accountId)!.accountEnvironment(login).CLAUDE_CONFIG_DIR,
+        async dispose() {
+            for (const pool of pools.values()) pool.temporaryThrottleScheduler.dispose();
+            app.server.closeAllConnections();
+            await app.close();
+        },
     };
 }

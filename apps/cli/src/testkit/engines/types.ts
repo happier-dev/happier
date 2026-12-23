@@ -1,4 +1,4 @@
-import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentConnectedAccountLaunchContributionV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 
@@ -47,6 +47,8 @@ export type SimulatedEngine = Readonly<{
   services: { readonly [Service in keyof PluginServices]?: object };
   /** Host owners of a Session that the simulated vendor calls back into. */
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
+  /** What the plugin declares about its connected accounts; needed for a Run on one. */
+  connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
   cwd: string;
   env?: Readonly<Record<string, string>>;
   launchSecret?: Readonly<{ name: string; value: string }>;
