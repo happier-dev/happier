@@ -878,6 +878,18 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     expect(inventoryBatchReads).toHaveBeenCalledTimes(2);
   });
 
+  it('observes a pool as available while its own or its borrowed active member exists', async () => {
+    const { runtime, qualifiedApi } = await coordinatorFixture();
+    const target = { kind: 'group' as const, service: openAiService, groupId: 'primary' };
+    const signal = new AbortController().signal;
+    await expect(runtime.observeTargetAvailability(target, signal)).resolves.toBe(true);
+    const own = testQualifiedGroup({ activeAccountId: 'standard-openai', members: [{ accountId: 'standard-openai' }] });
+    qualifiedApi.readGroup.mockResolvedValue({ ...own, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed-member', members: [] });
+    await expect(runtime.observeTargetAvailability(target, signal)).resolves.toBe(true);
+    qualifiedApi.readGroup.mockResolvedValue(null);
+    await expect(runtime.observeTargetAvailability(target, signal)).resolves.toBe(false);
+  });
+
   it('records payload-free inventory invalidation scope and reason at the inventory owner', async () => {
     const diagnostic = vi.spyOn(logger, 'debug');
     const { runtime } = await coordinatorFixture(true);

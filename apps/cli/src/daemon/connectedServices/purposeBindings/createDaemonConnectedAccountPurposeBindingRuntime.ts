@@ -917,7 +917,8 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     resolveBindingIntentSelection: bindingOwner.resolveBindingIntentSelection,
     readBrokerSelection: resolveTarget.readBrokerSelection,
     async observeTargetAvailability(target, signal) {
-      return (await resolveTarget(target, signal, true)) !== null;
+      // A pool whose active member is borrowed from a Team exists too, without an account of its own.
+      return (await resolveTarget.readBrokerSelection(target, signal, true)) !== null;
     },
     listActionFormConnectedAccountOptions,
     async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {

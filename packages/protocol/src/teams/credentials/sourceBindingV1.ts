@@ -28,6 +28,12 @@ export const TeamCredentialConnectedPoolSourceBindingV1Schema = lazyZodSchema(()
   poolIncarnation: QualifiedConnectedAccountGroupIncarnationV4Schema,
 }));
 
+/** Sources whose existence the Account or pool owner decides, apart from any Provider that could serve them. */
+export const TeamCredentialConnectedSourceBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  TeamCredentialConnectedAccountSourceBindingV1Schema,
+  TeamCredentialConnectedPoolSourceBindingV1Schema,
+]));
+
 /** Canonical closed source identity shared by resource and broker schemas. */
 export const TeamCredentialSourceBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialConnectedAccountSourceBindingV1Schema,

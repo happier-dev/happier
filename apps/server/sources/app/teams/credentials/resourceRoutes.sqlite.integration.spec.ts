@@ -920,6 +920,29 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 expect(catalog.json().resources).toContainEqual(expect.objectContaining(expected));
                 expect(catalog.body).not.toContain(credential.id);
             }
+            // A pool names no Provider purpose either: whether its members exist is asked of the account owner,
+            // not of the model broker, which serves only some services.
+            const groupId = "boat-pool";
+            const pool = await db.connectedServiceAuthGroup.create({ data: {
+                accountId: owner.id, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+                qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+                groupId, displayName: "Boat pool", policyJson: "{}", activeConnectedAccountId: account.accountId,
+            } });
+            await db.connectedServiceAuthGroupMember.create({ data: {
+                groupDbId: pool.id, accountId: owner.id, credentialId: credential.id,
+                qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }),
+                qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(account), priority: 0, enabled: true,
+            } });
+            const poolShare = await db.teamCredentialResource.create({ data: {
+                teamId: team.id, custodianAccountId: owner.id, displayName: "Boat pool share",
+                disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", brokerMachineId: broker.id,
+                sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_pool",
+                    target: { kind: "group", service, groupId }, poolIncarnation: pool.id }),
+            } });
+            expect((await post("/v1/teams/credential-resources/get", owner.id, { resourceId: poolShare.id })).json())
+                .toMatchObject({ id: poolShare.id, readiness: { kind: "available" }, recoveryAction: null });
             sourceAvailable = false;
             for (const reason of ["share_again_required", "share_record_unavailable"]) {
                 refusal = reason;

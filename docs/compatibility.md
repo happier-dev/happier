@@ -2432,7 +2432,8 @@ release wire epoch, migration or compatibility adapter changes. The inspected
 `connect/connectedAccountUiProjectionV1.ts` counterpart.
 
 The closed Team broker eligibility RPC adds `source_credential` for
-administration of an exact Connected Account binding with no Provider purpose.
+administration of an exact Connected Account binding with no Provider purpose,
+and of a Connected Pool, which never names one.
 It observes qualified credential readiness on the custodian's Machine without
 acquiring credential material. Provider model and Action eligibility retain
 their existing request variants. Load the matching Home and daemon to use the

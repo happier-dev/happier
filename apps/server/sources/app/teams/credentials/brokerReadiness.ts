@@ -45,7 +45,10 @@ export async function readTeamCredentialBrokerSourceEligibility(
                 resourceId: input.resourceId,
                 expectedResourceRevision: input.resourceRevision,
                 source: input.source,
-                scope: input.source.kind === 'connected_account' && !input.source.providerPurpose
+                // A pool, like an account shared without a Provider purpose, is asked about itself. Asking whether
+                // the model broker can serve it would call every service that broker does not know missing.
+                scope: input.source.kind === 'connected_pool'
+                    || (input.source.kind === 'connected_account' && !input.source.providerPurpose)
                     ? 'source_credential'
                     : 'source_any',
             },

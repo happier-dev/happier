@@ -7,7 +7,8 @@ import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { PluginConnectedAccountAuthenticationV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import { createCliActionInventoryDeps } from '@/session/actions/cliActionDeps/createCliActionInventoryDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -1431,6 +1432,10 @@ describe('runtime provider model-management composition', () => {
       available: true,
       resolveService: async () => ({ service, authentication }),
       listAccounts: async () => sourceAvailable ? [profile] : [],
+      readGroup: async ref => QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref, incarnation: 'pool-1',
+        displayName: 'Boat pool', policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+        activeConnectedAccountId: profile.ref.accountId, generation: 1, runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+        members: [{ v: 1, connectedAccountId: profile.ref.accountId, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] }),
     });
     const purposes = createConnectedAccountPurposeBindingOwner({
       store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
@@ -1487,6 +1492,12 @@ describe('runtime provider model-management composition', () => {
       const sourceRequest = { ...base, scope: 'source_credential' };
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, sourceRequest))
         .resolves.toEqual({ status: 'eligible' });
+      const poolSource = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool',
+        target: { kind: 'group', service, groupId: 'boat-pool' }, poolIncarnation: 'pool-1' });
+      shareAdmission.replace([shareEntry({ teamId: 'team', resourceId: 'pool-share', source: poolSource }),
+        shareEntry({ teamId: 'team', resourceId: 'resource', source: TeamCredentialSourceBindingV1Schema.parse(source) })]);
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY,
+        { ...sourceRequest, resourceId: 'pool-share', source: poolSource })).resolves.toEqual({ status: 'eligible' });
       await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, { ...base, scope: 'source_any' }))
         .resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
       sourceAvailable = false;
