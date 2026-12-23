@@ -7,6 +7,7 @@ import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEng
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
+import { t } from '@/text';
 
 import { useCrewMarkIds } from './crewMarks';
 import { findCrewRowPreset, readCrewRowStartEngine } from './crewRowPresentation';
@@ -15,7 +16,8 @@ const NO_PRESETS: readonly AiLaunchProfile[] = [];
 
 /**
  * What each row of a Crew runs on: its Agent's mark, and its model and effort in words. A row whose preset or
- * crew is not open here, or that names no Agent at all, has no words.
+ * crew is not open here has no words. In a list without a lead, a row that names no Agent runs on the one of the
+ * Session that uses the list (`startedBySession`).
  */
 export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRESETS }: Readonly<{
     scope: ServerAccountScope | null;
@@ -44,14 +46,15 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         return undefined;
     }, [presets, roles]);
     return {
-        agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []) =>
-            markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]),
+        agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) =>
+            markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
         /** The row names a preset this person can't open, so it can't start. Said only once their presets are read. */
         setupProblemForRow: React.useCallback((row: CrewRowV1): string | null => hasCompleteData && row.setup?.kind === 'preset'
             && !findCrewRowPreset(row, presets) ? row.setup.presetName : null, [hasCompleteData, presets]),
-        engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []) => {
+        engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) => {
             const engine = startEngineForRow(row, starters);
+            if (engine === undefined && startedBySession) return t('agentInput.agent.sameAsSession');
             return engine === null ? null : presentEngine(engine).choiceLabel;
         }, [presentEngine, startEngineForRow]),
     };

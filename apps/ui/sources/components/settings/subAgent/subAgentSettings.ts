@@ -9,6 +9,12 @@ import { DELEGATION_SETTING_DECLARATIONS_V1 } from '@happier-dev/protocol/action
 export const SUB_AGENT_SETTINGS = defineSettingsPage({
     pageId: 'subAgent',
     sections: {
+        defaults: {
+            titleKey: 'subAgentGuidance.settings.defaults.title',
+            settings: {
+                defaultSubagentsCrewId: {},
+            },
+        },
         workDepth: {
             titleKey: 'roles.delegation.depthTitle',
             settings: {

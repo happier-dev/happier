@@ -75,6 +75,21 @@ it('stores a saved Workflow binding as an exact recipe reference through command
   }
 });
 
+it('sets and clears the Account default Subagents list through the declared Settings Action', () => {
+  const declaration = readBuiltInSettingDeclarationV1('subAgent.defaultSubagentsCrewId');
+  if (!declaration) throw new Error('Default Subagents preference is not declared');
+  const defaults = accountSettingsParse({});
+  expect(readBuiltInAccountSettingValueV1(declaration, defaults)).toBeNull();
+  const delta = buildBuiltInAccountSettingMutationV1(declaration, defaults, 'review-list');
+  expect(delta).toEqual({ defaultSubagentsCrewId: 'review-list' });
+  const saved = accountSettingsParse({ ...defaults, ...delta });
+  expect(readBuiltInAccountSettingValueV1(declaration, saved)).toBe('review-list');
+  expect(buildBuiltInAccountSettingMutationV1(declaration, saved, '')).toBeNull();
+  expect(buildBuiltInAccountSettingMutationV1(declaration, saved, { crewId: 'review-list' })).toBeNull();
+  expect(buildBuiltInAccountSettingMutationV1(declaration, saved, null)).toEqual({ defaultSubagentsCrewId: null });
+  expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: null });
+});
+
 it('lets Settings Actions enable and clear external GIF consent', () => {
   const declaration = readBuiltInSettingDeclarationV1('transcript.askBeforeLoadingExternalGifs');
   if (!declaration) throw new Error('External GIF consent preference is not declared');

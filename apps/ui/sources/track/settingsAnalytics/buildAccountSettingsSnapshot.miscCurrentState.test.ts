@@ -15,7 +15,6 @@ describe('buildAccountSettingsSnapshot', () => {
             showLineNumbersInToolViews: true,
             wrapLinesInDiffs: true,
             sessionReplayStrategy: 'summary_plus_recent',
-            executionRunsGuidanceEnabled: true,
             attachmentsUploadsUploadLocation: 'os_temp',
             attachmentsUploadsVcsIgnoreStrategy: 'none',
             attachmentsUploadsVcsIgnoreWritesEnabled: false,
@@ -29,7 +28,7 @@ describe('buildAccountSettingsSnapshot', () => {
         expect(snapshot.properties.acct_setting__showLineNumbersInToolViews).toBe(true);
         expect(snapshot.properties.acct_setting__wrapLinesInDiffs).toBe(true);
         expect(snapshot.properties.acct_setting__sessionReplayStrategy).toBe('summary_plus_recent');
-        expect(snapshot.properties.acct_setting__executionRunsGuidanceEnabled).toBe(true);
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__executionRunsGuidanceEnabled');
         expect(snapshot.properties.acct_setting__attachmentsUploadsUploadLocation).toBe('os_temp');
         expect(snapshot.properties.acct_setting__attachmentsUploadsVcsIgnoreStrategy).toBe('none');
         expect(snapshot.properties.acct_setting__attachmentsUploadsVcsIgnoreWritesEnabled).toBe(false);

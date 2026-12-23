@@ -37,7 +37,7 @@ function useCrewCopyRoster(copy: PortableCrewV1) {
     const rows = React.useMemo(() => projectCrewRows(copy.crew), [copy]);
     const markId = useCrewMarkIds(roles, presetTargets);
     return { roles, rows, agentIdForRow: (row: CrewRowV1, starters: readonly CrewRowV1[]) =>
-        markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)) };
+        markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), copy.crew.lead === undefined) };
 }
 
 export function CrewCopyMark({ copy, size }: Readonly<{ copy: PortableCrewV1; size: number }>) {

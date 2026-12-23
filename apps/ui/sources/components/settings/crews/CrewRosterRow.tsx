@@ -50,6 +50,7 @@ export type CrewRowSetupControl = React.ComponentType<Readonly<{
     /** Its Custom agent is being written; the row then gives it a line of its own. */
     editing: boolean; onEditingChange: (editing: boolean) => void;
     inheritedEngine?: RoleEngineV1;
+    startedBySession?: boolean;
     onSelect: (value: CrewRowV1['setup']) => void;
 }>>;
 
@@ -67,6 +68,8 @@ export function CrewRosterRow(props: Readonly<{
     engineLabel?: string | null;
     /** The Agent of whoever starts it, for a Setup that names none. */
     inheritedEngine?: RoleEngineV1;
+    /** Nobody in this list starts it: the Session that uses the list does. */
+    startedBySession?: boolean;
     open: boolean;
     /** The row was just added with its Role: the Job is what is left to say. */
     focusJob: boolean;
@@ -148,7 +151,7 @@ export function CrewRosterRow(props: Readonly<{
     const setupField = open ? <View>
         <Text variant="label">{t('crews.setup')}</Text>
         {editable && props.SetupControl ? <props.SetupControl row={row} role={role} scope={props.dragContext.scope} lead={lead} hasChildren={hasChildren}
-                editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine}
+                editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine} startedBySession={props.startedBySession}
                 onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
     </View> : null;
 

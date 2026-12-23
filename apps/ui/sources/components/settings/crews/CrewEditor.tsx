@@ -69,8 +69,8 @@ type CrewEditorProps = Readonly<{
     /** Once `ready`, a Role the catalog does not list is really gone. */
     rolesStatus: RoleCatalogState['status'];
     /** What a row starts on; `starters` are the rows it hangs from (`crewRowStarters`). */
-    agentIdForRow?: (row: CrewRowV1, starters?: readonly CrewRowV1[]) => string | null;
-    engineLabelForRow?: (row: CrewRowV1, starters?: readonly CrewRowV1[]) => string | null;
+    agentIdForRow?: ReturnType<typeof useCrewRowEngines>['agentIdForRow'];
+    engineLabelForRow?: ReturnType<typeof useCrewRowEngines>['engineLabelForRow'];
     startEngineForRow?: ReturnType<typeof useCrewRowEngines>['startEngineForRow'];
     setupProblemForRow?: ReturnType<typeof useCrewRowEngines>['setupProblemForRow'];
     onCreated: (crewId: string) => void;
@@ -108,7 +108,10 @@ export function CrewEditor(props: CrewEditorProps) {
     const rows = React.useMemo(() => projectCrewRows(crew), [crew]);
     const roles = React.useMemo(() => new Map(props.roleEntries.map(role => [role.roleId, role])), [props.roleEntries]);
     const { agentIdForRow } = props;
-    const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row))) : [], [agentIdForRow, rows]);
+    // Without a lead, whichever Session uses this list starts its rows.
+    const startedBySession = crew.lead === undefined;
+    const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
+        [agentIdForRow, rows, startedBySession]);
 
     const drop = async (rowId: string, instruction: TreeInstruction) => {
         setMoveError(instruction.kind === 'blocked' && instruction.reason !== 'same-position'
@@ -174,8 +177,8 @@ export function CrewEditor(props: CrewEditorProps) {
         return <React.Fragment key={row.rowId}>
             <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
                 row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} setupProblem={props.setupProblemForRow?.(row)} model={model} roleEntries={props.roleEntries}
-                agentId={agentIdForRow?.(row, starters)} engineLabel={props.engineLabelForRow?.(row, starters)}
-                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} editable={editable} lead={row.rowId === crew.lead?.rowId}
+                agentId={agentIdForRow?.(row, starters, startedBySession)} engineLabel={props.engineLabelForRow?.(row, starters, startedBySession)}
+                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} lead={row.rowId === crew.lead?.rowId}
                 treeGuide={inTree ? { continues, last } : undefined}
                 // Under the lead come its own rows, the crew's other Sessions and Add session.
                 treeHasChildren={children.length > 0 || (row.rowId === crew.lead?.rowId && (editable || topSessions))}
@@ -221,7 +224,7 @@ export function CrewEditor(props: CrewEditorProps) {
         open={choosing !== null && sameAddPlace(choosing, shape)} onOpenChange={next => { if (next) startAdding(shape); else setChoosing(null); }}
         search={roleChoices(shape).length > COLLECTION_LIST_SEARCH_THRESHOLD} searchPlaceholder={t('roles.rail.searchPlaceholder')} matchTriggerWidth={false}
         items={[...roleChoices(shape).map(entry => {
-            const agentId = agentIdForRow?.({ rowId: entry.roleId, as: shape.kind === 'lead' ? 'session' : shape.as, roleId: entry.roleId, job: '' });
+            const agentId = agentIdForRow?.({ rowId: entry.roleId, as: shape.kind === 'lead' ? 'session' : shape.as, roleId: entry.roleId, job: '' }, [], shape.kind !== 'lead' && startedBySession);
             return { id: entry.roleId, title: roleDisplayName(entry.role), subtitle: describeRolePurpose(entry.role), subtitleLines: 1,
                 icon: agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} /> : undefined };
         }), { id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') }]}

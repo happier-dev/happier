@@ -136,7 +136,7 @@ export async function resolveUiVoicePromptStackPreparation(args?: UiVoicePromptS
         memoryEnabled: readSessionMemoryEnabledV1(metadata) } : {}),
     }, context, assertCurrent);
     assertCurrent();
-    const roleBlock = renderSessionRoleBlockV1({ modality: 'voice', role, notes: roles?.notes });
+    const roleBlock = renderSessionRoleBlockV1({ modality: 'voice', role, notes: roles?.notes, startedCrewRow: roles?.startedCrewRow });
     if (roleBlock) result.blocks.push(roleBlock);
     assertCurrent();
     return { blocks: result.blocks, ...(target && result.admittedEntries.some(entry => entry.layer === 'session'

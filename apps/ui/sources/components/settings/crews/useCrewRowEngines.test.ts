@@ -3,6 +3,7 @@ import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { renderHook } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { crewRowStarters, projectCrewRows } from './crewRows';
 import { useCrewRowEngines } from './useCrewRowEngines';
@@ -18,8 +19,9 @@ it('names the Agent a row will really start on', async () => {
     const engines = (crew: CrewArtifactV1) => {
         const rows = projectCrewRows(crew);
         const { agentIdForRow, engineLabelForRow } = hook.getCurrent();
+        const bySession = crew.lead === undefined;
         return Object.fromEntries(rows.ordered.map(({ row: item }) => [item.rowId,
-            [agentIdForRow(item, crewRowStarters(rows, item)), engineLabelForRow(item, crewRowStarters(rows, item))]]));
+            [agentIdForRow(item, crewRowStarters(rows, item), bySession), engineLabelForRow(item, crewRowStarters(rows, item), bySession)]]));
     };
     expect(engines({ name: 'Crew', lead: row('lead', { setup: codex }), members: [
         row('member'), row('subagent', { as: 'subagent' }),
@@ -29,5 +31,9 @@ it('names the Agent a row will really start on', async () => {
     ] })).toEqual({
         lead: ['codex', 'Codex'], member: ['codex', 'Codex'], subagent: ['codex', 'Codex'],
         parent: ['claude', 'Claude'], child: ['claude', 'Claude'], 'own-crew': [null, null],
+    });
+    // A list without a lead is started by whichever Session uses it, not by the Account's default Agent.
+    expect(engines({ name: 'Subagents', members: [row('follows', { as: 'subagent' }), row('own', { as: 'subagent', setup: codex })] })).toEqual({
+        follows: [null, t('agentInput.agent.sameAsSession')], own: ['codex', 'Codex'],
     });
 });

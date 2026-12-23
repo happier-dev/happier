@@ -700,10 +700,18 @@ describe('accountSettings', () => {
     expect(accountSettingsParse({ sessionListSectionModeV1: 'activity' }).sessionListLayoutV1).toBe('projects');
   });
 
-  it('defaults Happier run instructions on while retaining an explicit opt-out', () => {
-    expect(ACCOUNT_SETTING_DEFINITIONS.executionRunsGuidanceEnabled.default).toBe(true);
-    expect(accountSettingsParse({}).executionRunsGuidanceEnabled).toBe(true);
-    expect(accountSettingsParse({ executionRunsGuidanceEnabled: false }).executionRunsGuidanceEnabled).toBe(false);
+  it('omits predecessor run guidance controls from the current settings catalog', () => {
+    expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('executionRunsGuidanceEnabled');
+    expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('executionRunsGuidanceMaxChars');
+  });
+
+  it('retains the deliberate MCP binding from a Crew entry with obsolete software progress', () => {
+    expect(accountSettingsParse({ crewRecipientChoicesV1: { crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+      software: [{ machineId: 'machine', choices: [{ key: 'lint', action: 'skip' }] }],
+    } } }).crewRecipientChoicesV1).toEqual({ crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+    } });
   });
 
   it('retains the deliberate MCP binding from a Crew entry with obsolete software progress', () => {

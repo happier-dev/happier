@@ -70,7 +70,6 @@ describe('buildAccountSettingsSnapshot', () => {
             filesEditorBridgeMaxChunkBytes: 128_000,
             sessionReplayRecentMessagesCount: 600,
             sessionReplayMaxSeedChars: 300_000,
-            executionRunsGuidanceMaxChars: 6_000,
             attachmentsUploadsMaxFileBytes: 100 * 1024 * 1024,
         });
 
@@ -105,7 +104,7 @@ describe('buildAccountSettingsSnapshot', () => {
         expect(snapshot.properties.acct_setting__filesEditorBridgeMaxChunkBytes).toBeUndefined();
         expect(snapshot.properties.acct_setting__sessionReplayRecentMessagesCount).toBe('large');
         expect(snapshot.properties.acct_setting__sessionReplayMaxSeedChars).toBe('large');
-        expect(snapshot.properties.acct_setting__executionRunsGuidanceMaxChars).toBe('large');
+        expect(snapshot.properties).not.toHaveProperty('acct_setting__executionRunsGuidanceMaxChars');
         expect(snapshot.properties.acct_setting__attachmentsUploadsMaxFileBytes).toBe('large');
     });
 });

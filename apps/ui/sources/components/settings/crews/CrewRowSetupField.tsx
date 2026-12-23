@@ -32,7 +32,7 @@ const crewChoiceId = (id: string) => `crew:${id}`;
  *
  * `unsavedPresets` are the ones a copied crew brings: they are saved with it, so until then only its draft lists them.
  */
-export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, inheritedEngine, unsavedPresets = [] }: React.ComponentProps<CrewRowSetupControl>
+export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, inheritedEngine, startedBySession, unsavedPresets = [] }: React.ComponentProps<CrewRowSetupControl>
     & Readonly<{ unsavedPresets?: readonly LaunchProfileV2[] }>) {
     const { setup } = row;
     const [open, setOpen] = React.useState(false);
@@ -44,7 +44,8 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
     const crewActions = useScopedCrewActions(scope?.serverId, offersCrews && open);
     const crews = useCrewCollection(crewActions.api, offersCrews && open && crewActions.ready);
 
-    const ownEngine = presentEngine(role?.role.engine ?? inheritedEngine, 14);
+    const namedEngine = role?.role.engine ?? inheritedEngine;
+    const ownEngine = !namedEngine && startedBySession ? { icon: null, label: t('agentInput.agent.sameAsSession') } : presentEngine(namedEngine, 14);
     const ownLabel = crewRowOwnSetupLabel(row, role);
     const eligible = [...presets.profiles, ...unsavedPresets.filter(({ id }) => !presets.profiles.some(profile => profile.id === id))]
         .filter(profile => isCrewRowPresetEligibleV1(profile, row.roleId));

@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SUB_AGENT_SETTINGS } from '@/components/settings/subAgent/subAgentSettings';
+import { DefaultSubagentsSection } from './DefaultSubagentsSection';
 import { SubAgentWorkDepthSection } from '@/components/settings/subAgent/SubAgentWorkDepthSection';
 
 /**
@@ -77,6 +78,7 @@ export const SubAgentSettingsView = React.memo(function SubAgentSettingsView() {
         <ItemList testID="settings.subAgent">
             <SettingsPageHeader description={t('subAgentGuidance.settings.pagePurpose')} />
 
+            <DefaultSubagentsSection />
             <SubAgentWorkDepthSection />
 
             {executionRunsEnabled ? (
