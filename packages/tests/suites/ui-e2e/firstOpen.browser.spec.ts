@@ -140,6 +140,8 @@ async function openApp(page: Page, path = '/') {
     await gotoCommittedWithRetries(page, firstOpenAppUrl(
         uiBaseUrl, path, target.kind === 'shared-expo' ? server?.baseUrl : undefined,
     ));
+    // A new browser downloads the whole App first. That is not part of the next step's own time.
+    await page.locator('#root [data-testid]').first().waitFor({ state: 'attached', timeout: 60_000 });
 }
 
 async function expectHome(page: Page) {
