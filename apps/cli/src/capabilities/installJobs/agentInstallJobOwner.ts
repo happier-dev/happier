@@ -60,7 +60,7 @@ type JobRecord = {
   snapshot: AgentInstallJob;
   events: AgentInstallJobEvent[];
   lastLog?: string;
-  observers?: Set<(update: AgentInstallJobUpdate) => void>;
+  observers?: Set<() => void>;
   controller: AbortController;
   completion: Promise<void>;
   cleanupError: ExecFileTerminationError | null;
@@ -70,6 +70,12 @@ type JobObservation = Readonly<{
   signal: AbortSignal;
   send: (update: AgentInstallJobUpdate) => Promise<unknown>;
 }>;
+
+/** Only the latest byte count of a step still says something. */
+function withoutSupersededProgress(events: readonly AgentInstallJobEvent[]): AgentInstallJobEvent[] {
+  return events.filter((event, index) => event.t !== 'progress'
+    || !events.some((later, laterIndex) => laterIndex > index && later.t === 'progress' && later.stepId === event.stepId));
+}
 
 export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions = {}) {
   let accountId = options.accountId;
@@ -123,10 +129,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       job.lastLog = event.line;
     }
     job.events.push(event);
-    if (job.observers?.size) {
-      const update = { events: [event], nextCursor: job.events.length };
-      for (const observer of job.observers) observer(update);
-    }
+    for (const observer of job.observers ?? []) observer();
   };
   const targetKey = (target: Pick<DaemonAgentInstallStartRequest, 'agentId' | 'definitionId'>, account?: string) =>
     JSON.stringify([account, buildMachineAgentInventoryKey(target)]);
@@ -176,20 +179,31 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
   function follow(job: JobRecord, cursor: number, { signal, send }: JobObservation): Promise<void> {
     signal.throwIfAborted();
     const observers = job.observers ??= new Set();
-    let pending: Promise<unknown> = Promise.resolve();
+    let sending: Promise<void> | undefined;
+    let sentCursor = cursor;
     let stopped = false;
     let onAbort: () => void;
-    let receive: (update: AgentInstallJobUpdate) => void;
+    let receive: () => void;
+    // One update travels at a time; whatever happened meanwhile goes together in the next one.
+    const sendNew = async (): Promise<void> => {
+      do {
+        const events = job.events.slice(sentCursor);
+        sentCursor = job.events.length;
+        await send({ events: structuredClone(withoutSupersededProgress(events)), nextCursor: sentCursor });
+      } while (!stopped && sentCursor < job.events.length);
+      sending = undefined;
+    };
     const observed = new Promise<void>((resolve, reject) => {
       onAbort = () => reject(signal.reason);
-      receive = update => {
-        pending = pending.then(() => stopped ? undefined : send(update));
-        void pending.catch(reject);
+      receive = () => {
+        if (stopped || sending) return;
+        sending = sendNew();
+        void sending.catch(reject);
       };
       signal.addEventListener('abort', onAbort, { once: true });
       observers.add(receive);
-      receive({ events: structuredClone(job.events.slice(cursor)), nextCursor: job.events.length });
-      void job.completion.then(() => pending).then(() => resolve(), reject);
+      receive();
+      void job.completion.then(() => sending).then(() => resolve(), reject);
     });
     return observed.finally(() => {
       stopped = true;

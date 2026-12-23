@@ -11,6 +11,7 @@ import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescri
 import { execFileWithDeadline, isPidPresent, ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { create as createTar } from 'tar';
 import type { AgentInstallJobOutcome } from '@happier-dev/protocol';
+import type { AgentInstallJobUpdate } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { projectAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { PLUGIN_MANIFEST as devinManifest } from '@happier-dev/plugins-devin/manifest';
@@ -30,6 +31,45 @@ function createAgentInstallJobOwner(options: Parameters<typeof createProductionA
   // These fixtures own no live sessions; destructive operations require an observed runner set.
   return createProductionAgentInstallJobOwner({ readTrackedSessions: () => [], ...options });
 }
+
+test.skipIf(process.platform === 'win32')('keeps a slow follower at the current download instead of replaying every chunk', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-slow-follower-'));
+  const binary = Buffer.concat([Buffer.from('#!/bin/sh\nprintf "fixture-slow 1.2.3\\n"\nexit 0\n'), Buffer.alloc(64 * 1024, 10)]);
+  const server = createServer(async (_request, response) => {
+    response.writeHead(200, { 'content-length': binary.length });
+    for (let offset = 0; offset < binary.length; offset += 1024) {
+      response.write(binary.subarray(offset, offset + 1024));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address(); if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const spec: AgentCliRuntimeDescriptor = { id: 'fixture-slow', title: 'Fixture slow', binaryName: 'fixture-slow',
+      sourcePreferenceDefault: 'managed-first', manualInstallKind: 'none', manualInstallRecipes: {}, acceptsJavaScriptFileOverride: false,
+      managedInstall: { kind: 'github_release_binary', githubRepo: 'fixture/slow', binaryName: 'fixture-slow' } };
+    const owner = createAgentInstallJobOwner({ env: { NODE_ENV: process.env.NODE_ENV, HAPPIER_HOME_DIR: root, HOME: root, PATH: '' },
+      readRegistry: () => registryWith(spec), installerDeps: { fetchGitHubLatestRelease: async () => ({ assets: [{
+        name: `fixture-slow-${process.platform}-${process.arch}`, browser_download_url: `http://127.0.0.1:${address.port}/binary`,
+        digest: `sha256:${createHash('sha256').update(binary).digest('hex')}`,
+      }] }) } });
+    const started = owner.start({ agentId: spec.id, intent: 'install', consent: { vendorRecipe: false } });
+    expect(started.ok).toBe(true); if (!started.ok) return;
+    const updates: AgentInstallJobUpdate[] = [];
+    // The first update's round trip outlasts the whole install.
+    const finished = outcome(owner, started.jobId);
+    const read = await owner.read({ jobId: started.jobId, cursor: 0 }, undefined, { signal: new AbortController().signal,
+      send: async update => { updates.push(update); if (updates.length === 1) await finished; } });
+    expect(read).toMatchObject({ ok: true, done: true, outcome: { kind: 'succeeded' } });
+    expect(updates).toHaveLength(2);
+    expect(updates[1]!.events.filter(event => event.t === 'progress').map(event => event.bytesDone)).toEqual([binary.length]);
+    expect(updates[1]!.nextCursor).toBe(read.ok ? read.nextCursor : -1);
+  } finally {
+    server.closeAllConnections(); server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test.skipIf(process.platform === 'win32')('ordinary install refuses replacing existing managed bytes for a live Agent but permits its first acquisition', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-live-agent-repair-'));
