@@ -87,6 +87,8 @@ import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/revi
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, type ReviewArtifactBodyV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 
 type TestExecutionRunRuntimeFactory = (opts: Readonly<{
   runId?: string;
@@ -4003,6 +4005,34 @@ describe('executionRuns session RPC handlers', () => {
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true, created: true });
     const { run } = await client.call<ExecutionRunGetResponse, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: started.runId });
     expect(run).toMatchObject({ status: 'running', launchOrigin });
+  });
+
+  it.each([SESSION_RPC_METHODS.EXECUTION_RUN_START, SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1] as const)(
+    'starts the Role a person picked through %s', async (method) => {
+    const backendTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const roleId = 'saved-task-role';
+    const prompts: string[] = [];
+    const role = { ...BUILT_IN_ROLES_V1.builder, roleId, name: 'Saved task Role', enabled: true,
+      instructions: roleInstructionsFromTextV1('Work like the saved Role.'),
+      runsAs: { kind: 'background_run' as const, intent: 'delegate' as const },
+      engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } };
+    const client = createEncryptedRpcTestClient({
+      scopePrefix: 'sess_1', callerAuthority: 'present_user',
+      authorization: { kind: 'session.write', authority: 'sessionOwner', sessionId: 'sess_1' },
+      registerHandlers: rpc => registerExecutionRunHandlers(rpc, {
+        sessionId: 'sess_1', cwd: process.cwd(), parentProvider: 'claude', sendAcp: async () => {},
+        createBackend: () => createTestExecutionRunHostRuntime({ runtimeId: 'role-run', onSendPrompt: (_id, prompt) => { prompts.push(JSON.stringify(prompt)); } }),
+        resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 }, initiator: 'user',
+          baseline: { machineId: 'execution-run-machine', directory: process.cwd() },
+          roles: { [roleId]: role }, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo' }),
+      }),
+    });
+    const start = { intent: 'delegate', roleId, retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      backendTarget, modelSelection: null, instructions: 'Reply.', permissionMode: 'read_only' };
+    const started = await client.call<any, any>(method,
+      method === SESSION_RPC_METHODS.EXECUTION_RUN_START ? start : { runId: null, resume: false, start });
+    expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+    await vi.waitFor(() => expect(prompts.join()).toContain('Work like the saved Role.'));
   });
 
   it('supports execution.run.start with resumeHandle when backend supports loadSession', async () => {

@@ -1626,8 +1626,10 @@ export function createExecutionRunRpcActionExecutor(
       const hostRoleStart = context?.authority === 'present_user'
         || context?.authority === 'account_automation'
           && (context.actionCaller?.kind === 'host' || context.surface === 'rpc' && !context.actionCaller);
-      if (hostRoleStart && context && !context.startedCrewRunRow && isAgentStartActionV1(actionId) && isRecord(input)) {
-        const prepared = await prepareRoleStartContext(context, input, params.context.resolveAgentStartContext);
+      const runStartInput = !startsRun ? undefined
+        : actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? readRecord(input) : readRecord(readRecord(input).start);
+      if (hostRoleStart && context && !context.startedCrewRunRow && (runStartInput || isAgentStartActionV1(actionId) && isRecord(input))) {
+        const prepared = await prepareRoleStartContext(context, runStartInput ?? readRecord(input), params.context.resolveAgentStartContext);
         if (!prepared.ok) return prepared;
         context = prepared.context;
       }
@@ -1641,8 +1643,7 @@ export function createExecutionRunRpcActionExecutor(
           && context.surface === 'rpc' && context.authority === 'present_user' && !context.agentAuthoredContent
           && (!context.actionCaller || context.actionCaller.kind === 'host')
           && !params.context.attachedRequesterAuthorization && !carriesNonLocalRequesterAuthority(withoutOwnerReceipt)) {
-          const startInput = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? readRecord(input) : readRecord(readRecord(input).start);
-          const origin = ExecutionRunLaunchOriginSchema.safeParse(startInput.launchOrigin);
+          const origin = ExecutionRunLaunchOriginSchema.safeParse(runStartInput?.launchOrigin);
           // Without a Machine receipt, the registrar binds this Account to the receiving Session token.
           const accountId = context.machineAdmission?.actorAccountId ?? params.context.runtimeAccountId;
           context = {
