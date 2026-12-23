@@ -239,7 +239,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
     // The Session this row shows is demanded like a visible list row: an undecided one is not "locked".
     const demanded = item.kind === 'session'
         ? { sessionId: item.entry.candidate.session?.id, serverId: item.entry.candidate.address?.serverId ?? item.entry.candidate.serverId }
-        : item.kind === 'stalled' ? { sessionId: item.session.id, serverId: sessionServerId(item.session) } : null;
+        : 'session' in item ? { sessionId: item.session.id, serverId: sessionServerId(item.session) } : null;
     const demandedAddress = normalizeSessionAddress(demanded?.serverId, demanded?.sessionId);
     useSessionContentDemand(demandedAddress ? [demandedAddress] : NO_SESSION_ADDRESSES, { tag: 'inbox.hydrateSessionRow', hydrate: 'unsettled' });
     const nowMs = Date.now();

@@ -106,6 +106,24 @@ describe('Inbox Work row stability', () => {
         await screen.unmount();
     });
 
+    it.each(['stalled', 'landing', 'snoozed'] as const)('asks for the content of the unread Session a %s row names', async kind => {
+        const { sync } = await import('@/sync/sync');
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows');
+        const session = createSessionFixture({ id: `unread-${kind}`, serverId: 'home', encryptionMode: 'e2ee',
+            encryptedContentAvailability: undefined, metadata: null });
+        const row = { key: `${kind}:${session.id}`, session };
+        const item: InboxWorkItem = kind === 'snoozed' ? { kind, ...row, remindAt: Date.now() + 60_000 }
+            : kind === 'landing' ? { kind, ...row, link: { number: 12, title: 'Fix', state: 'open', url: 'https://example.test/12' } }
+                : { kind, ...row };
+        const screen = await renderScreen(<InboxWorkItemRow item={item} spansHomes={false} workflowServerId="home" identityDisplay="none"
+            presentation="popover" navigate={vi.fn()} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />);
+        try {
+            expect(hydrate.mock.calls.flatMap(([addresses]) => addresses)).toEqual([{ serverId: 'home', sessionId: session.id }]);
+            expect(screen.getTextContent()).toContain('message.provenanceSession');
+            expect(screen.getTextContent()).not.toContain('session.access.lockedTitleFallback');
+        } finally { await screen.unmount(); hydrate.mockRestore(); }
+    });
+
     it('offers a Session row to the workspace as the same page its press opens', async () => {
         const session = createSessionFixture({ id: 'stuck', serverId: 'home' });
         const item = { kind: 'stalled', key: 'stalled:stuck', session } as const;

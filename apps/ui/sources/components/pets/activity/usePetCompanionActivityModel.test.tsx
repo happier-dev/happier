@@ -149,6 +149,32 @@ describe('usePetCompanionActivityModel', () => {
         } finally { clearFocusedSessionId('open-session', serverId); storage.setState(previousState, true); }
     });
 
+    it("asks for the name of a Session it shows before anyone has read it, and doesn't call it encrypted meanwhile", async () => {
+        const previousState = storage.getState();
+        const { sync } = await import('@/sync/sync');
+        const { t } = await import('@/text');
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
+        const sessions = [undefined, 'ready' as const].map((encryptedContentAvailability, index) => createSessionFixture({
+            id: index === 0 ? 'unread' : 'read', encryptionMode: 'e2ee', encryptedContentAvailability,
+            active: true, activeAt: 4_000, pendingPermissionRequestCount: 1, pendingRequestObservedAt: 4_000,
+            metadata: { path: '/repo', host: 'host', name: 'Release notes' },
+        }));
+        try {
+            storage.setState({ isDataReady: true, sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+                ...buildSessionListProjection(sessions), sessionMessages: {},
+            });
+            const hook = await renderHook(() => usePetCompanionActivityModel({ insideApp: true }), {
+                wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled={false}>{children}</ActivityPersonalSessionMembershipProvider>,
+                flushOptions: { cycles: 1, turns: 4 },
+            });
+            const titles = Object.fromEntries(hook.getCurrent().trayItems.map(item => [item.sessionId, item.title]));
+            expect(titles.read).toBe('Release notes');
+            expect(titles.unread).toBe(t('message.provenanceSession'));
+            expect(hydrate.mock.calls.flatMap(([addresses]) => addresses)).toEqual([{ serverId, sessionId: 'unread' }]);
+            await hook.unmount();
+        } finally { storage.setState(previousState, true); }
+    });
+
     it.each([false, true])('honors Home-restricted pet delivery with a permitted control (permitted=%s)', async permitted => {
         const previousState = storage.getState();
         const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
