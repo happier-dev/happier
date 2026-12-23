@@ -60,7 +60,8 @@ describe('definition-qualified Custom ACP daemon admission', () => {
   it('refuses a deleted or unavailable definition rather than admitting an unqualified runtime', async () => {
     for (const catalog of [{ status: 'ready', revision: 5, record: { v: 1, definitions: [] } },
       { status: 'unavailable', reason: 'unreachable' }] satisfies AcpCatalogSnapshotV1[]) {
-      expect(await prepare('review-a', catalog)).toMatchObject({ type: 'error', errorCode: 'INVALID_REQUEST' });
+      expect(await prepare('review-a', catalog)).toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+        errorDetail: { kind: 'launch_error', code: 'ACP_CATALOG_UNAVAILABLE' } });
     }
   });
 
