@@ -52,6 +52,43 @@ export HAPPY_DB_PROVIDER="$provider"
 export HAPPIER_SERVER_FLAVOR="$flavor"
 export HAPPY_SERVER_FLAVOR="$flavor"
 
+# 0.2 kept its secret and files in the image's /data even when another folder was named. Take them over
+# once, before anything opens the folder the person named.
+adopt_released_relay_data() (
+  legacy="$1"
+  current="$2"
+  if [ "$legacy" -ef "$current" ]; then exit 0; fi
+
+  for name in handy-master-secret.txt files private-files pglite; do
+    if [ ! -e "$legacy/$name" ] || [ -e "$current/$name" ]; then continue; fi
+    mkdir -p -- "$current"
+    stage="$(mktemp -d -- "$current/.relay-upgrade.XXXXXX")"
+    if ! cp -a -- "$legacy/$name" "$stage/$name" || ! mv -T -- "$stage/$name" "$current/$name"; then
+      rm -rf -- "$stage"
+      echo "[entrypoint] Could not copy $legacy/$name to $current. The old data is untouched; free some space or check the permissions, then start again." >&2
+      exit 1
+    fi
+    rmdir -- "$stage"
+  done
+
+  if [ -z "$(printf '%s' "${HANDY_MASTER_SECRET:-}" | tr -d '[:space:]')" ] && [ ! -s "$current/handy-master-secret.txt" ] &&
+     { [ -s "$current/happier-server-light.sqlite" ] || [ -f "$current/pglite/PG_VERSION" ]; }; then
+    echo "[entrypoint] The database in $current has no secret, neither there nor in $legacy. Attach the volume the previous container had at $legacy. If it is gone, set HANDY_MASTER_SECRET to a new long random value; everybody then signs in again." >&2
+    exit 1
+  fi
+)
+
+if [ -n "$server_binary" ]; then
+  legacy_relay_data="$(printf '%s' "${HAPPY_SERVER_LIGHT_DATA_DIR:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  relay_data="$(printf '%s' "${HAPPIER_SERVER_LIGHT_DATA_DIR:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  case "$legacy_relay_data:$relay_data" in
+    /*:/*)
+      adopt_released_relay_data "$legacy_relay_data" "$relay_data"
+      export HAPPY_SERVER_LIGHT_DATA_DIR="$relay_data"
+      ;;
+  esac
+fi
+
 if [ "$provider" = "sqlite" ]; then
   if [ "$migrations_enabled" = "0" ]; then
     sqlite_auto_migrate="0"

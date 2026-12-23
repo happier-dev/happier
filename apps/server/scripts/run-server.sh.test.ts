@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -89,6 +89,108 @@ describe('run-server.sh', () => {
   afterEach(async () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
+
+  it.each(['sqlite', 'pglite', 'postgres'] as const)(
+    'converts the released split %s layout before running the packaged runtime',
+    async (provider) => {
+      const oldDir = join(tmpDir, 'data');
+      const dataDir = join(oldDir, 'mounted');
+      const serverPath = await writeFakePackagedRuntime({ dir: binDir, logPath });
+      await mkdir(join(oldDir, 'files'), { recursive: true });
+      await mkdir(join(oldDir, 'private-files', 'private', 'accounts'), { recursive: true });
+      await mkdir(dataDir);
+      if (provider !== 'postgres') {
+        await writeFile(join(oldDir, 'handy-master-secret.txt'), 'existing-secret', { mode: 0o600 });
+      }
+      await writeFile(join(oldDir, 'files', 'avatar'), 'existing avatar');
+      await writeFile(join(oldDir, 'private-files', 'private', 'accounts', 'asset'), 'existing private asset', { mode: 0o600 });
+      if (provider === 'sqlite') {
+        await writeFile(join(dataDir, 'happier-server-light.sqlite'), 'existing sqlite');
+      }
+      if (provider === 'pglite') {
+        await mkdir(join(oldDir, 'pglite'));
+        await writeFile(join(oldDir, 'pglite', 'PG_VERSION'), 'existing pglite');
+      }
+
+      const checkStartupFiles = `#!/bin/sh
+set -eu
+test "$HAPPY_SERVER_LIGHT_DATA_DIR" = "$HAPPIER_SERVER_LIGHT_DATA_DIR"
+cd "$HAPPIER_SERVER_LIGHT_DATA_DIR"
+test -r files/avatar
+test -r private-files/private/accounts/asset
+case "$HAPPIER_DB_PROVIDER" in
+    sqlite) test -r handy-master-secret.txt && test -r happier-server-light.sqlite ;;
+    pglite) test -r handy-master-secret.txt && test -r pglite/PG_VERSION ;;
+    postgres) test -n "$HANDY_MASTER_SECRET" ;;
+esac
+`;
+      await writeFile(serverPath, checkStartupFiles);
+      await writeFile(join(binDir, 'happier-server-migrate'), checkStartupFiles);
+      const start = () => spawnSync('sh', [getScriptPath(), serverPath], {
+        env: {
+          ...process.env,
+          HAPPIER_SERVER_FLAVOR: provider === 'postgres' ? 'full' : 'light',
+          HAPPIER_DB_PROVIDER: provider,
+          HAPPIER_FILES_BACKEND: 'local',
+          HAPPY_SERVER_LIGHT_DATA_DIR: oldDir,
+          HAPPIER_SERVER_LIGHT_DATA_DIR: dataDir,
+          DATABASE_URL: provider === 'postgres' ? 'postgresql://test@localhost/test' : '',
+          HANDY_MASTER_SECRET: provider === 'postgres' ? 'configured-secret' : '',
+          RUN_MIGRATIONS: '1',
+          MIGRATIONS_MAX_ATTEMPTS: '1',
+        },
+        encoding: 'utf8',
+      });
+
+      const first = start();
+      expect(first.status, first.stdout + first.stderr).toBe(0);
+      expect(await readFile(join(dataDir, 'files', 'avatar'), 'utf8')).toBe('existing avatar');
+      expect(await readFile(join(dataDir, 'private-files', 'private', 'accounts', 'asset'), 'utf8')).toBe('existing private asset');
+      if (provider !== 'postgres') {
+        expect(await readFile(join(dataDir, 'handy-master-secret.txt'), 'utf8')).toBe('existing-secret');
+      }
+      await writeFile(join(dataDir, 'files', 'avatar'), 'updated avatar');
+      const second = start();
+      expect(second.status, second.stdout + second.stderr).toBe(0);
+      expect(await readFile(join(dataDir, 'files', 'avatar'), 'utf8')).toBe('updated avatar');
+    },
+  );
+
+  it.each(['database without a secret', 'new installation'] as const)(
+    'starts or stops a relay whose folders hold nothing from 0.2 (%s)',
+    async (state) => {
+      const oldDir = join(tmpDir, 'data');
+      const dataDir = join(oldDir, 'mounted');
+      const serverPath = await writeFakePackagedRuntime({ dir: binDir, logPath });
+      await mkdir(dataDir, { recursive: true });
+      if (state === 'database without a secret') {
+        await writeFile(join(dataDir, 'happier-server-light.sqlite'), 'retained sqlite');
+      }
+      const result = spawnSync('sh', [getScriptPath(), serverPath], {
+        env: {
+          ...process.env,
+          HAPPIER_SERVER_FLAVOR: 'light',
+          HAPPIER_DB_PROVIDER: 'sqlite',
+          HAPPIER_FILES_BACKEND: 'local',
+          HAPPY_SERVER_LIGHT_DATA_DIR: oldDir,
+          HAPPIER_SERVER_LIGHT_DATA_DIR: dataDir,
+          DATABASE_URL: '',
+          HANDY_MASTER_SECRET: '',
+          RUN_MIGRATIONS: '1',
+        },
+        encoding: 'utf8',
+      });
+      if (state === 'new installation') {
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        return;
+      }
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('HANDY_MASTER_SECRET');
+      expect(result.stderr).toContain(oldDir);
+      expect(result.stderr).toContain(dataDir);
+      expect(await readLogLines(logPath)).toEqual([]);
+    },
+  );
 
   it('starts the light flavor when HAPPIER_SERVER_FLAVOR=light', async () => {
     const res = spawnSync('sh', [getScriptPath()], {
