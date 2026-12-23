@@ -311,7 +311,7 @@ it.each([
 });
 
 /** A Home whose own address the person declined: it is used at `keptAddress`. */
-async function adoptHomeAtKeptAddress() {
+async function adoptHomeAtKeptAddress(answeringIdentity = 'srv_kept_home') {
     const declined = 'https://declined-home.example.test';
     const keptAddress = 'http://kept-home.localhost:3033';
     const home = await adoptHomeProfile({
@@ -321,7 +321,7 @@ async function adoptHomeAtKeptAddress() {
     });
     await setActiveServerId(home.id, { scope: 'device' });
     const features = createRootLayoutFeaturesResponse({ capabilities: { server: { canonicalServerUrl: declined },
-        serverIdentity: { serverIdentityId: 'srv_kept_home' } } });
+        serverIdentity: { serverIdentityId: answeringIdentity } } });
     const asked: { origin: string; path: string }[] = [];
     boundary.request.mockImplementation(async (origin: string, path: string) => {
         asked.push({ origin, path: path.split('?')[0]! });
@@ -341,6 +341,33 @@ it('finishes a provider reset at the address the person kept for that Home', asy
     // The reset proves its new key first, so the challenge is its first request beyond discovery.
     await vi.waitFor(() => expect(asked.map(({ path }) => path)).toContain('/v1/auth/challenge'));
     expect([...new Set(asked.map(({ origin }) => origin))]).toEqual([keptAddress]);
+});
+
+it.each([
+    { kind: 'sign-in', answers: 'another Home' }, { kind: 'reset', answers: 'another Home' }, { kind: 'sign-in', answers: 'nobody' },
+] as const)('sends a returning provider $kind to nobody but the saved Home ($answers answers)', async ({ kind, answers }) => {
+    // The network can change while the person is at the provider, so the kept address may be someone else's by now.
+    const { home, keptAddress, asked } = await adoptHomeAtKeptAddress('srv_another_machine');
+    if (answers === 'nobody') boundary.request.mockImplementation(async (origin: string, path: string) => {
+        asked.push({ origin, path: path.split('?')[0]! });
+        throw new TypeError('Failed to fetch');
+    });
+    boundary.params.accountMode = kind === 'reset' ? '' : 'plain';
+    expect(await TokenStorage.setPendingExternalAuth({ provider: 'github', serverUrl: home.serverUrl, serverId: 'srv_kept_home', returnTo: '/restore',
+        ...(kind === 'reset' ? { secret: Buffer.alloc(32, 7).toString('base64url'), intent: 'reset' as const } : { proof: 'one-time-proof' }) },
+    { serverUrl: home.serverUrl, serverId: 'srv_kept_home' })).toBe(true);
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    const wrongHome = t('errors.homeIdentityMismatch', { home: 'kept-home.localhost:3033' });
+    if (answers === 'nobody') {
+        expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.unavailable.title'));
+        expect(screen.getTextContent()).not.toContain(wrongHome);
+    } else {
+        expect(screen.getTextContent()).toContain(wrongHome);
+        expect(screen.getTextContent()).not.toContain(t('common.retry'));
+    }
+    // Nothing but the public question left this device.
+    expect([...new Set(asked.map(({ origin, path }) => `${origin}${path}`))]).toEqual([`${keptAddress}/v1/features`]);
 });
 
 it('starts a provider sign-in at the address the person kept and keeps its return', async () => {

@@ -45,12 +45,15 @@ import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport, createV
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
 import { cancelAccountServiceOAuth, launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
+import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
+import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
 import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { Text } from '@/components/ui/text/Text';
@@ -432,6 +435,23 @@ function OAuthProviderReturnBody() {
                     ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
                 } : {});
             };
+            const showFinalizeFailure = async (presentation: ReturnType<typeof describeHomeOAuthFinalizeFailure>) => {
+                await clearTeamContinuationCustody();
+                pendingAuthContextRef.current = null;
+                const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
+                    ? getServerProfileById(ctx.serverId)
+                    : null;
+                let restart: Href;
+                if (home) {
+                    restart = buildHomeRecoveryHref({ profileRef: home.id, returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/' });
+                } else {
+                    restart = admitInternalRouteHref(failureReturnTo);
+                }
+                setExternalFailure({ presentation, iconName, restart, ...(home ? { retry: {
+                    profileRef: home.id, providerId: ctx.providerId,
+                    returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
+                } } : {}) });
+            };
             try {
                 if (!await ownsContinuation()) return;
                 if (params.mode === 'plain' && !ctx.proof) {
@@ -503,6 +523,22 @@ function OAuthProviderReturnBody() {
                     : serverFetch;
 
                 const signal = ctx.continuationCustody?.signal;
+                // What follows carries the provider's one-time code and proof. Another machine may have this address by
+                // now, so it is asked first; an Account Service return was asked when its transport was acquired.
+                if (base && !ctx.accountContinuation) {
+                    try {
+                        await assertSameHomeAnswers({ serverUrl: base, runtimeOrigin: acquired?.transport.runtimeOrigin ?? base, signal });
+                    } catch (error) {
+                        if (signal?.aborted) return;
+                        // Asking another Home again can't help, so its card leads back to choosing how to sign in.
+                        await showFinalizeFailure(error instanceof Error && 'code' in error && error.code === HOME_IDENTITY_MISMATCH_AUTH_CODE ? {
+                            title: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'token_exchange_failed' }).title,
+                            body: t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(base) }),
+                            action: { kind: 'leave', label: t('common.done') },
+                        } : describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }));
+                        return;
+                    }
+                }
                 const sendFinalize = async (body: object) => await request(finalizePath, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(body), signal,
@@ -684,22 +720,7 @@ function OAuthProviderReturnBody() {
                     return;
                 }
 
-                const presentation = describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl);
-                await clearTeamContinuationCustody();
-                pendingAuthContextRef.current = null;
-                const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
-                    ? getServerProfileById(ctx.serverId)
-                    : null;
-                let restart: Href;
-                if (home) {
-                    restart = buildHomeRecoveryHref({ profileRef: home.id, returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/' });
-                } else {
-                    restart = admitInternalRouteHref(failureReturnTo);
-                }
-                setExternalFailure({ presentation, iconName, restart, ...(home ? { retry: {
-                    profileRef: home.id, providerId: ctx.providerId,
-                    returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
-                } } : {}) });
+                await showFinalizeFailure(describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl));
             } finally {
                 await closeTransport();
                 setBusy(false);
