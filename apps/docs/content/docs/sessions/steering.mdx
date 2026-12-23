@@ -24,11 +24,13 @@ The main session composer's **Stop run** control follows the active agent's turn
 
 In the app, open **Settings → Session → Message sending** and choose what happens when you send while the agent is working:
 
-- **Steer into the current turn**: add your message to the active turn. If the session cannot steer right now, the message waits in Pending until the turn ends. That includes while the agent waits for a permission or question answer, and when the agent refuses the steer; the running turn continues either way.
+- **Steer into the current turn**: send your message while the agent is working. If the session cannot steer right now, the message stays in Pending for another delivery opportunity. The running turn continues while the agent waits for a permission or question answer.
 - **Queue until the turn ends**: keep the message in Pending; it is sent after the turn.
 - **Interrupt and send**: stop the current turn, then send.
 
 See [Pending queue](/sessions/pending-queue#message-sending-settings) for details.
+
+OpenCode V2 accepts steering as session input. If the current turn finishes before OpenCode reads the message, it can start a follow-up. See [OpenCode server sessions](/agents/opencode).
 
 ## Execution-run delivery modes
 

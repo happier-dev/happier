@@ -281,7 +281,6 @@ export class PermissionRequestCoordinator<TResult> {
         completion: PermissionRequestCoordinatorCompletion<TResult>;
         onAdmitted?: () => void;
         observedCompletion?: true;
-        cacheDecision?: boolean;
     }>): boolean {
         if (this.isRequestClaimed(params.context.requestId)) return false;
         const entry = this.pendingRequests.get(params.context.requestId);
@@ -346,7 +345,6 @@ export class PermissionRequestCoordinator<TResult> {
         observedCompletion?: true;
         requireAck?: boolean;
         expectedOccurrenceId?: string;
-        cacheDecision?: boolean;
     }>): Promise<boolean> {
         const { context, completion } = params;
         if (params.expectedOccurrenceId !== undefined
@@ -383,7 +381,7 @@ export class PermissionRequestCoordinator<TResult> {
             })) return false;
             params.onAdmitted?.();
             if (entry && this.pendingRequests.get(context.requestId) === entry) {
-                this.finishPendingResponse(entry, completion.result, params.cacheDecision !== false);
+                this.finishPendingResponse(entry, completion.result);
             }
             return true;
         } finally {
@@ -409,35 +407,20 @@ export class PermissionRequestCoordinator<TResult> {
         };
     }
 
-    private finishPendingResponse(
-        entry: PendingPermissionRequest<TResult>,
-        result: TResult,
-        cacheDecision: boolean = true,
-    ): void {
+    private finishPendingResponse(entry: PendingPermissionRequest<TResult>, result: TResult): void {
         const waiters = [...entry.waiters.values()];
         entry.waiters.clear();
         this.pendingRequests.delete(entry.requestId);
-        if (cacheDecision) {
-            this.cachedDecisions.set(entry.requestId, {
-                result,
-                toolName: entry.toolName,
-                toolInput: entry.toolInput,
-                sourceLocalId: entry.sourceLocalId,
-            });
-        } else {
-            this.cachedDecisions.delete(entry.requestId);
-            this.invalidatedDecisionRequestIds.add(entry.requestId);
-        }
+        this.cachedDecisions.set(entry.requestId, {
+            result,
+            toolName: entry.toolName,
+            toolInput: entry.toolInput,
+            sourceLocalId: entry.sourceLocalId,
+        });
         for (const waiter of waiters) {
             if (waiter.aborted) continue;
             detachWaiter(waiter);
             waiter.resolve(result);
-        }
-    }
-
-    invalidateCachedDecision(requestId: string): void {
-        if (this.cachedDecisions.delete(requestId)) {
-            this.invalidatedDecisionRequestIds.add(requestId);
         }
     }
 

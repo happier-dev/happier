@@ -151,35 +151,23 @@ describe('publishInFlightSteerCapability — unavailable-reason seam (lane P, O-
       },
     };
 
-    const firstWrite = publishInFlightSteerCapability({
-      session: session as any,
-      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => canSteer } as any,
+    await publishInFlightSteerCapability({
+      session,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => canSteer },
       isCurrent: () => isCurrent,
     });
     // Window closes before socket runs updater: should commit false rather than stale true.
     canSteer = false;
     state = pendingUpdater!(state);
-    await expect(firstWrite).resolves.toBe(true);
     expect(state.capabilities?.inFlightSteerAvailable).toBe(false);
+    const publishedState = state;
 
-    // Superseded lifecycle skips mutation and resolves false.
-    const secondWrite = publishInFlightSteerCapability({
-      session: session as any,
-      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true } as any,
+    await publishInFlightSteerCapability({
+      session,
+      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true },
       isCurrent: () => isCurrent,
     });
     isCurrent = false;
-    state = pendingUpdater!(state);
-    await expect(secondWrite).resolves.toBe(false);
-    expect(state.capabilities?.inFlightSteerAvailable).toBe(false);
-
-    // No-op session stubs that resolve updateAgentState without calling updater must return false.
-    const noopSession = {
-      updateAgentState: async (_updater: (current: AgentState) => AgentState) => undefined,
-    };
-    await expect(publishInFlightSteerCapability({
-      session: noopSession,
-      runtime: { supportsInFlightSteer: () => true, canSteerPrompt: () => true },
-    })).resolves.toBe(false);
+    expect(pendingUpdater!(state)).toBe(publishedState);
   });
 });

@@ -58,11 +58,7 @@ import {
   prepareAgentNativeReturnStrictResume,
 } from '@/session/agentTransition/agentNativeReturn';
 import { withCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
-import {
-  ProviderPromptSubmissionUnconfirmedError,
-  type ProviderPromptTurnOwner,
-  type ProviderTurnCompletionResult,
-} from './providerPromptSubmission';
+import type { ProviderPromptTurnOwner, ProviderTurnCompletionResult } from './providerPromptSubmission';
 
 type RuntimeForLoop = {
   promptTurnOwner?: ProviderPromptTurnOwner;
@@ -77,10 +73,8 @@ type RuntimeForLoop = {
   listVendorPlugins?: () => Promise<unknown>;
   listSkills?: () => Promise<unknown>;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
-  supportsNativeCommandInFlightSteer?: () => boolean;
   supportsInFlightSteer?: () => boolean;
   canSteerPrompt?: () => boolean;
-  getActiveTurnToken?: () => unknown;
   isTurnInFlight?: () => boolean;
   steerPrompt?: (
     message: string,
@@ -93,7 +87,7 @@ type RuntimeForLoop = {
   reset: () => Promise<void>;
   getSessionId: () => string | null;
   cancel: (options?: AgentCancelOptions) => Promise<void>;
-  cancelActiveTurnForInterrupt?: (options?: Readonly<{ expectedTurnToken?: unknown }>) => Promise<void>;
+  cancelActiveTurnForInterrupt?: () => Promise<void>;
   setSessionMode: (modeId: string) => Promise<void>;
   clearSessionModeOverride?: () => Promise<void>;
   applyPermissionModeInPlace?: () => Promise<boolean>;
@@ -321,10 +315,8 @@ export async function runStandardAcpProvider(
   };
   let permissionHandler: ProviderEnforcedPermissionHandler;
   let rebindPermissionModeQueueSession: ((session: ApiSessionClient) => void) | null = null;
-  let rebindProviderInputConsumerSession: ((session: ApiSessionClient) => void) | null = null;
   let rebindOverrideSynchronizerSession: ((session: ApiSessionClient) => Promise<void>) | null = null;
   let pendingPermissionModeQueueSessionSwap: ApiSessionClient | null = null;
-  let pendingProviderInputConsumerSessionSwap: ApiSessionClient | null = null;
   // Used by the message-queue binding to optionally steer additional user input into an in-flight turn.
   // This is late-bound because the queue binding is initialized before the runtime is created.
   let runtimeForInFlightSteer: RuntimeForLoop | null = null;
@@ -350,11 +342,6 @@ export async function runStandardAcpProvider(
         rebindPermissionModeQueueSession(newSession);
       } else {
         pendingPermissionModeQueueSessionSwap = newSession;
-      }
-      if (rebindProviderInputConsumerSession) {
-        rebindProviderInputConsumerSession(newSession);
-      } else {
-        pendingProviderInputConsumerSessionSwap = newSession;
       }
       if (runtimeForInFlightSteer) {
         newSession.setSessionRuntimeControls?.(runtimeForInFlightSteer);
@@ -398,19 +385,11 @@ export async function runStandardAcpProvider(
   });
   permissionHandler.setPermissionMode(initialPermissionMode);
 
-  let providerInputConsumerForInFlightSteer: Readonly<{ getActiveDrainClaimTurnToken?: () => unknown }> | null = null;
   const inFlightSteerController: InFlightSteerController = {
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
-    canSteerPrompt: () => (
-      runtimeForInFlightSteer?.canSteerPrompt
-        ? runtimeForInFlightSteer.canSteerPrompt() === true
-        : (runtimeForInFlightSteer?.supportsInFlightSteer?.() === true && runtimeForInFlightSteer?.isTurnInFlight?.() === true)
-    ),
-    getActiveTurnToken: () => runtimeForInFlightSteer?.getActiveTurnToken?.(),
-    getClaimedSteerTurnToken: () => providerInputConsumerForInFlightSteer?.getActiveDrainClaimTurnToken?.() ?? runtimeForInFlightSteer?.getActiveTurnToken?.(),
+    canSteerPrompt: () => runtimeForInFlightSteer?.canSteerPrompt?.(),
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     isProviderNativeCommand: (text) => runtimeForInFlightSteer?.isProviderNativeCommand?.(text) ?? false,
-    supportsNativeCommandInFlightSteer: () => runtimeForInFlightSteer?.supportsNativeCommandInFlightSteer?.() ?? true,
     isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,
     listSkills: () => runtimeForInFlightSteer?.listSkills?.() ?? Promise.resolve({ supported: false, skills: [] }),
     listVendorPlugins: () => runtimeForInFlightSteer?.listVendorPlugins?.() ?? Promise.resolve({ supported: false, vendorPlugins: [] }),
@@ -447,24 +426,11 @@ export async function runStandardAcpProvider(
               });
             }
           };
-          try {
-            await runtime.steerPrompt!(text, {
-              ...(identity ?? {}),
-              onProviderPromptAccepted,
-              onProviderPromptRejected,
-            });
-          } catch (error) {
-            if (error instanceof ProviderPromptSubmissionUnconfirmedError && localIds.length === 1 && providerInputOutcomeObserver) {
-              providerInputOutcomeObserver({
-                kind: 'effect_may_have_occurred',
-                localId: localIds[0],
-              });
-              throw new ProviderPromptSubmissionUnconfirmedError(error.cause ?? error, {
-                reportedToOutcomeObserver: true,
-              });
-            }
-            throw error;
-          }
+          await runtime.steerPrompt!(text, {
+            ...(identity ?? {}),
+            onProviderPromptAccepted,
+            onProviderPromptRejected,
+          });
         },
       });
       if (outcome.status === 'cancelled') {
@@ -473,16 +439,16 @@ export async function runStandardAcpProvider(
         throw error;
       }
     },
-    cancelActiveTurn: async (cancelOpts) => {
+    cancelActiveTurn: async () => {
       const runtime = runtimeForInFlightSteer;
       if (!runtime) {
         throw new Error('active-turn cancellation is not available');
       }
-      if (typeof runtime.cancelActiveTurnForInterrupt === 'function') {
-        await runtime.cancelActiveTurnForInterrupt(cancelOpts);
-        return;
+      if (runtime.cancelActiveTurnForInterrupt) {
+        await runtime.cancelActiveTurnForInterrupt();
+      } else {
+        await runtime.cancel();
       }
-      await runtime.cancel();
     },
   };
 
@@ -644,19 +610,11 @@ export async function runStandardAcpProvider(
       const runtime = runtimeForInFlightSteer;
       return resolveRuntimeAwarePendingForegroundSteerability({
         hasActiveProviderTurn: runtime?.isTurnInFlight?.() === true,
-        canSteerPrompt: (runtime?.canSteerPrompt ? runtime.canSteerPrompt() : runtime?.supportsInFlightSteer?.()) === true
+        canSteerPrompt: (runtime?.canSteerPrompt?.() ?? runtime?.supportsInFlightSteer?.()) === true
           && typeof runtime?.steerPrompt === 'function',
       });
     },
   });
-  providerInputConsumerForInFlightSteer = providerInputConsumer;
-  rebindProviderInputConsumerSession = (nextSession) => {
-    providerInputConsumer.rebindSession?.(nextSession);
-  };
-  if (pendingProviderInputConsumerSessionSwap) {
-    rebindProviderInputConsumerSession(pendingProviderInputConsumerSessionSwap);
-    pendingProviderInputConsumerSessionSwap = null;
-  }
   // Late-bound: termination handlers register after the runtime exists, and a runtime can
   // only observe its provider ending after it has started.
   let terminationHandlers: RunnerTerminationHandlerRegistration | null = null;

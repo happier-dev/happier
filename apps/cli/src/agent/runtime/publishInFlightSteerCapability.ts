@@ -7,7 +7,7 @@ export type InFlightSteerCapabilityRuntime = {
   canSteerPrompt?: () => boolean;
 };
 
-export function buildInFlightSteerCapabilityFields(opts: {
+function buildInFlightSteerCapabilityFields(opts: {
   runtime: InFlightSteerCapabilityRuntime;
   nowMs?: () => number;
 }) {
@@ -37,47 +37,19 @@ export function publishInFlightSteerCapability(opts: {
   nowMs?: () => number;
   isCurrent?: () => boolean;
   extraCapabilities?: Partial<NonNullable<AgentState['capabilities']>>;
-}): Promise<boolean> {
-  try {
-    let applied = false;
-    const result = opts.session.updateAgentState((currentState) => {
-      if (opts.isCurrent && !opts.isCurrent()) {
-        applied = false;
-        return currentState;
-      }
-      const capabilityFields = buildInFlightSteerCapabilityFields({
-        runtime: opts.runtime,
-        nowMs: opts.nowMs,
-      });
-      applied = true;
-      return {
-        ...currentState,
-        capabilities: {
-          ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
-          ...(opts.extraCapabilities ?? {}),
-          ...capabilityFields,
-        },
-      };
-    });
-    return Promise.resolve(result).then(
-      () => applied,
-      (error) => {
-        void updateAgentStateBestEffort(
-          { updateAgentState: () => Promise.reject(error) },
-          (currentState) => currentState,
-          opts.logPrefix ?? '[runtime]',
-          'publish_in_flight_steer_capability',
-        );
-        return false;
-      },
-    );
-  } catch (error) {
-    void updateAgentStateBestEffort(
-      { updateAgentState: () => { throw error; } },
-      (currentState) => currentState,
-      opts.logPrefix ?? '[runtime]',
-      'publish_in_flight_steer_capability',
-    );
-    return Promise.resolve(false);
-  }
+}): Promise<void> {
+  return updateAgentStateBestEffort(opts.session, (currentState) => {
+    if (opts.isCurrent && !opts.isCurrent()) return currentState;
+    const currentCapabilities = currentState.capabilities;
+    const { inFlightSteerStateAt, ...fields } = buildInFlightSteerCapabilityFields(opts);
+    const nextFields = { ...opts.extraCapabilities, ...fields };
+    const keys = Object.keys(nextFields) as Array<keyof typeof nextFields>;
+    if (keys.every((key) => currentCapabilities?.[key] === nextFields[key])) {
+      return currentState;
+    }
+    return {
+      ...currentState,
+      capabilities: { ...currentCapabilities, ...nextFields, inFlightSteerStateAt },
+    };
+  }, opts.logPrefix ?? '[runtime]', 'publish_in_flight_steer_capability');
 }

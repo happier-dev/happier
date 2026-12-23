@@ -17,7 +17,6 @@ import type {
   PendingMaterializationReconcileWhenEmpty,
   PendingMaterializationResult,
   SessionProviderInputConsumer,
-  SessionProviderInputConsumerSession,
 } from './types';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import type { RuntimeActivitySnapshotTail } from '@/api/session/mutations/createSessionMutationOutbox';
@@ -35,7 +34,22 @@ export class PendingQueueMaterializationAuthError extends Error {
   }
 }
 
-export type { SessionProviderInputConsumerSession };
+export interface SessionProviderInputConsumerSession {
+  materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions) => Promise<PendingMaterializationResult>;
+  shouldAttemptPendingMaterialization?: ((opts?: {
+    activeTurnSteerability?: PendingForegroundSteerability;
+    pendingQueueDeliveryTiming?: PendingQueueDeliveryTiming;
+  }) => boolean) | undefined;
+  reconcilePendingQueueState?: ((opts: { force: boolean }) => unknown | Promise<unknown>) | undefined;
+  blockPendingMessageDelivery?: ((params: Readonly<{
+    localIds: readonly string[];
+    reason: 'unknown';
+  }>) => Promise<boolean>) | undefined;
+  waitForPendingEligibilityUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
+  waitForMetadataUpdate?: ((abortSignal?: AbortSignal) => Promise<boolean>) | undefined;
+  readRuntimeActivitySnapshotTail?: (() => RuntimeActivitySnapshotTail | undefined) | undefined;
+  waitForRuntimeActivitySnapshotTailChange?: ((sequence: number, signal?: AbortSignal) => Promise<boolean>) | undefined;
+}
 
 export interface SessionProviderInputConsumerOptions<Mode, Message> {
   messageQueue: MessageQueue2<Mode, Message>;
@@ -241,11 +255,6 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     }
   };
 
-  let currentSession = opts.session;
-  let sessionBindingGeneration = 0;
-  let sessionRebindWaitController = new AbortController();
-  let currentDrainClaimTurnToken: unknown = undefined;
-
   const admissionTrackedSession: SessionProviderInputConsumerSession = {
     materializeNextPendingMessageSafely: async (materializeOpts) => {
       if (!providerInputAdmissionOpen || retainedBatches.some(reservesPendingDelivery)) {
@@ -253,42 +262,16 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
       activePendingMaterializationRequests += 1;
       try {
-        const targetSession = currentSession;
-        let result: PendingMaterializationResult;
-        try {
-          result = await targetSession.materializeNextPendingMessageSafely(materializeOpts);
-        } catch (error) {
-          if ((!providerInputAdmissionOpen || targetSession !== currentSession) && readAuthenticationStatus(error) !== null) {
-            return { type: 'deferred', reason: 'request_auth_source_cutover' };
-          }
-          throw error;
-        }
-        const isObsoleteSession = !providerInputAdmissionOpen || targetSession !== currentSession;
-        if (
-          isObsoleteSession
-          && (
-            result.type === 'auth_failure'
-            || (result.type === 'deferred' && result.reason === 'supervisor_auth_failed')
-          )
-        ) {
-          return { type: 'deferred', reason: 'request_auth_source_cutover' };
-        }
-        // Only admission close fails closed on a late materialized row. `rebindSession` only
-        // transitions from an offline stub to the online session and must not block a live
-        // materialized row (where `blockPendingMessageDelivery` can return `true` on transient
-        // errors without durable effect, or collide with a message already queued for dispatch).
+        const result = await opts.session.materializeNextPendingMessageSafely(materializeOpts);
         if (!providerInputAdmissionOpen && result.type === 'materialized') {
           const localId = readPendingLocalId(result.localId);
-          if (localId && targetSession.blockPendingMessageDelivery) {
-            const blocked = await targetSession.blockPendingMessageDelivery({
+          if (localId && opts.session.blockPendingMessageDelivery) {
+            await opts.session.blockPendingMessageDelivery({
               localIds: [localId],
               reason: 'unknown',
-            }).catch(() => false);
-            return blocked === true
-              ? { type: 'no_pending' }
-              : { type: 'retryable_transport' };
+            });
           }
-          return { type: 'retryable_transport' };
+          return { type: 'no_pending' };
         }
         return result;
       } finally {
@@ -296,94 +279,60 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         notifyProviderInputAdmissionWorkDrained();
       }
     },
-    waitForPendingEligibilityUpdate: async (abortSignal) => {
-      if (abortSignal?.aborted || !providerInputAdmissionOpen) return false;
-      const rebindController = sessionRebindWaitController;
-      const waitSignal = abortSignal
-        ? AbortSignal.any([abortSignal, rebindController.signal])
-        : rebindController.signal;
-      const result = await currentSession.waitForPendingEligibilityUpdate(waitSignal);
-      if (rebindController.signal.aborted && !abortSignal?.aborted && providerInputAdmissionOpen) {
-        return true;
-      }
-      return result;
-    },
-    waitForMetadataUpdate: async (abortSignal) => {
-      if (abortSignal?.aborted || !providerInputAdmissionOpen) return false;
-      const targetSession = currentSession;
-      const rebindController = sessionRebindWaitController;
-      const waitSignal = abortSignal
-        ? AbortSignal.any([abortSignal, rebindController.signal])
-        : rebindController.signal;
-      if (typeof targetSession.waitForMetadataUpdate !== 'function') {
-        const rebound = await new Promise<boolean>((resolve) => {
-          if (waitSignal.aborted) {
-            resolve(rebindController.signal.aborted && !abortSignal?.aborted);
-            return;
-          }
-          const onAbort = () => {
-            resolve(rebindController.signal.aborted && !abortSignal?.aborted);
-          };
-          waitSignal.addEventListener('abort', onAbort, { once: true });
-        });
-        if (rebound && providerInputAdmissionOpen) {
-          return true;
+    waitForPendingEligibilityUpdate: (abortSignal) => opts.session.waitForPendingEligibilityUpdate(abortSignal),
+    ...(opts.session.waitForMetadataUpdate
+      ? { waitForMetadataUpdate: (abortSignal?: AbortSignal) => opts.session.waitForMetadataUpdate!(abortSignal) }
+      : {}),
+    ...(opts.session.readRuntimeActivitySnapshotTail
+      ? { readRuntimeActivitySnapshotTail: () => opts.session.readRuntimeActivitySnapshotTail!() }
+      : {}),
+    ...(opts.session.waitForRuntimeActivitySnapshotTailChange
+      ? {
+          waitForRuntimeActivitySnapshotTailChange: (sequence, signal) =>
+            opts.session.waitForRuntimeActivitySnapshotTailChange!(sequence, signal),
         }
-        return false;
-      }
-      const result = await targetSession.waitForMetadataUpdate(waitSignal);
-      if (rebindController.signal.aborted && !abortSignal?.aborted && providerInputAdmissionOpen) {
-        return true;
-      }
-      return result;
-    },
-    readRuntimeActivitySnapshotTail: () => currentSession.readRuntimeActivitySnapshotTail?.(),
-    waitForRuntimeActivitySnapshotTailChange: async (sequence, signal) => {
-      const fn = currentSession.waitForRuntimeActivitySnapshotTailChange;
-      if (!fn) return false;
-      const rebindController = sessionRebindWaitController;
-      const waitSignal = signal
-        ? AbortSignal.any([signal, rebindController.signal])
-        : rebindController.signal;
-      const result = await fn.call(currentSession, sequence, waitSignal);
-      if (rebindController.signal.aborted && !signal?.aborted && providerInputAdmissionOpen) {
-        return true;
-      }
-      return result;
-    },
-    shouldAttemptPendingMaterialization: (attemptOpts) =>
-      currentSession.shouldAttemptPendingMaterialization?.(attemptOpts) ?? true,
-    reconcilePendingQueueState: async (reconcileOpts) =>
-      await currentSession.reconcilePendingQueueState?.(reconcileOpts),
-    blockPendingMessageDelivery: async (params) =>
-      (await currentSession.blockPendingMessageDelivery?.(params)) ?? false,
+      : {}),
+    ...(opts.session.shouldAttemptPendingMaterialization
+      ? {
+          shouldAttemptPendingMaterialization: (attemptOpts) =>
+            opts.session.shouldAttemptPendingMaterialization!(attemptOpts),
+        }
+      : {}),
+    ...(opts.session.reconcilePendingQueueState
+      ? {
+          reconcilePendingQueueState: (reconcileOpts) =>
+            opts.session.reconcilePendingQueueState!(reconcileOpts),
+        }
+      : {}),
+    ...(opts.session.blockPendingMessageDelivery
+      ? {
+          blockPendingMessageDelivery: (params) =>
+            opts.session.blockPendingMessageDelivery!(params),
+        }
+      : {}),
   };
 
   const reconcileReservedProviderInputBatch = async (): Promise<void> => {
-    const targetSession = currentSession;
     if (
       !providerInputBatchReserved
-      || !targetSession.reconcilePendingQueueState
-      || !targetSession.shouldAttemptPendingMaterialization
+      || !opts.session.reconcilePendingQueueState
+      || !opts.session.shouldAttemptPendingMaterialization
     ) {
       return;
     }
 
     try {
-      await targetSession.reconcilePendingQueueState({ force: false });
+      await opts.session.reconcilePendingQueueState({ force: false });
     } catch (error) {
       logger.debug('[pendingQueue] reserved provider-input reconciliation deferred', {
         error: error instanceof Error ? error.message : String(error),
       });
       return;
     }
-    if (currentSession !== targetSession) {
-      return;
-    }
     const activeTurnSteerability = readActiveTurnSteerability(opts);
     const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming(opts);
     if (
-      targetSession.shouldAttemptPendingMaterialization?.(
+      opts.session.shouldAttemptPendingMaterialization(
         buildAttemptOptions(activeTurnSteerability, pendingQueueDeliveryTiming),
       )
     ) {
@@ -391,7 +340,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     }
   };
 
-  const drainPending = async (drainOpts?: DrainPendingOptions): Promise<DrainPendingResult> => {
+  const drainPending = async (drainOpts?: DrainPendingOptions, rejoinOnRetry = false): Promise<DrainPendingResult> => {
     const previousTurn = drainPendingTurn;
     let releaseTurn: () => void = () => {};
     const currentTurn = new Promise<void>((resolve) => {
@@ -417,26 +366,20 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         return { materialized: 0, stoppedReason: 'drain_disallowed' };
       }
       const callerShouldContinue = drainOpts?.shouldContinue;
-      const previousDrainClaimTurnToken = currentDrainClaimTurnToken;
-      currentDrainClaimTurnToken = drainOpts?.claimTurnToken;
-      try {
-        return await drainPendingMessages(withDefaultDrainOptions(
-          admissionTrackedSession,
-          opts.activeTurnSteerability,
-          opts.resolveActiveTurnSteerability,
-          opts.pendingQueueDeliveryTiming,
-          opts.resolvePendingQueueDeliveryTiming,
-          {
-            ...drainOpts,
-            shouldContinue: () => (
-              providerInputAdmissionOpen
-              && (callerShouldContinue?.() ?? true)
-            ),
-          },
-        ));
-      } finally {
-        currentDrainClaimTurnToken = previousDrainClaimTurnToken;
-      }
+      return await drainPendingMessages(withDefaultDrainOptions(
+        admissionTrackedSession,
+        opts.activeTurnSteerability,
+        opts.resolveActiveTurnSteerability,
+        opts.pendingQueueDeliveryTiming,
+        opts.resolvePendingQueueDeliveryTiming,
+        {
+          ...drainOpts,
+          shouldContinue: () => (
+            providerInputAdmissionOpen
+            && (callerShouldContinue?.() ?? true)
+          ),
+        },
+      ), rejoinOnRetry ? (opts.metadataWaitRetryBackoffMs ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS) : undefined);
     } finally {
       releaseTurn();
     }
@@ -482,8 +425,6 @@ export function createSessionProviderInputConsumer<Mode, Message>(
             abortSignal: waitSignal,
             accepts,
             isProviderInputAdmissionOpen: () => providerInputAdmissionOpen,
-            getSessionBindingGeneration: () => sessionBindingGeneration,
-            getSessionRebindSignal: () => sessionRebindWaitController.signal,
           });
           if (!batch) return null;
           // Keep the dequeued batch, including isolation and Pending attribution, until a
@@ -504,23 +445,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       await pumpPendingWhileActive({
         ...pumpOpts,
         waitForPendingEligibilityUpdate: admissionTrackedSession.waitForPendingEligibilityUpdate,
-        getSessionBindingGeneration: () => sessionBindingGeneration,
-        getSessionRebindSignal: () => sessionRebindWaitController.signal,
-        drainPending,
+        drainPending: (drainOpts) => drainPending(drainOpts, true),
+        metadataWaitRetryBackoffMs: opts.metadataWaitRetryBackoffMs ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
       });
-    },
-    getActiveDrainClaimTurnToken: () => currentDrainClaimTurnToken,
-    rebindSession(nextSession) {
-      if (currentSession === nextSession) return;
-      currentSession = nextSession;
-      sessionBindingGeneration += 1;
-      const previous = sessionRebindWaitController;
-      sessionRebindWaitController = new AbortController();
-      try {
-        previous.abort('session_rebound');
-      } catch {
-        // ignore
-      }
     },
   };
 }
@@ -528,11 +455,11 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 async function pumpPendingWhileActive(
   opts: ActiveTurnPendingPumpOptions & Readonly<{
     waitForPendingEligibilityUpdate: SessionProviderInputConsumerSession['waitForPendingEligibilityUpdate'];
-    getSessionBindingGeneration?: () => number;
-    getSessionRebindSignal?: () => AbortSignal;
     drainPending: (drainOpts?: DrainPendingOptions) => Promise<DrainPendingResult>;
+    metadataWaitRetryBackoffMs: number;
   }>,
 ): Promise<void> {
+  let timedRejoinConsumed = false;
   while (!opts.abortSignal.aborted && (opts.shouldContinue?.() ?? true)) {
     const wakeController = new AbortController();
     const onAbort = () => wakeController.abort(opts.abortSignal.reason);
@@ -542,10 +469,8 @@ async function pumpPendingWhileActive(
     let passDirty = false;
     const armedWake = waitForWakeSignal({
       waitForPendingEligibilityUpdate: opts.waitForPendingEligibilityUpdate,
-      getSessionBindingGeneration: opts.getSessionBindingGeneration,
-      getSessionRebindSignal: opts.getSessionRebindSignal,
       controller: wakeController,
-      metadataWaitRetryBackoffMs: DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
+      metadataWaitRetryBackoffMs: opts.metadataWaitRetryBackoffMs,
     }).then((winner) => {
       const updated = winner.kind === 'meta' ? winner.ok : winner.hasMessages;
       if (updated) passDirty = true;
@@ -563,8 +488,25 @@ async function pumpPendingWhileActive(
         || result.stoppedReason === 'aborted'
         || result.stoppedReason === 'auth_failure'
       ) return;
-      if (passDirty) continue;
+      if (passDirty) {
+        timedRejoinConsumed = false;
+        continue;
+      }
+      if (result.retryAfterMs !== undefined && !timedRejoinConsumed) {
+        timedRejoinConsumed = true;
+        const winner = await Promise.race([
+          armedWake,
+          waitForSessionMetadataRetryBackoff({
+            abortSignal: wakeController.signal,
+            backoffMs: result.retryAfterMs,
+          }).then(() => null),
+        ]);
+        if (winner === false) return;
+        if (winner === true) timedRejoinConsumed = false;
+        continue;
+      }
       if (!await armedWake) return;
+      timedRejoinConsumed = false;
     } finally {
       opts.abortSignal.removeEventListener('abort', onAbort);
       wakeController.abort('active-turn-pending-pass-complete');
@@ -602,8 +544,6 @@ async function waitForNextInput<Mode, Message>(
     abortSignal: AbortSignal;
     accepts?: PendingInputSelection['accepts'] | undefined;
     isProviderInputAdmissionOpen: () => boolean;
-    getSessionBindingGeneration?: () => number;
-    getSessionRebindSignal?: () => AbortSignal;
   },
 ): Promise<MessageBatch<Mode, Message> | null> {
   const metadataWaitRetryBackoffMs = opts.metadataWaitRetryBackoffMs ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS;
@@ -626,8 +566,6 @@ async function waitForNextInput<Mode, Message>(
       waitForPendingEligibilityUpdate: opts.session.waitForPendingEligibilityUpdate,
       waitForMetadataUpdate: opts.session.waitForMetadataUpdate,
       onMetadataUpdate: opts.onMetadataUpdate,
-      getSessionBindingGeneration: opts.getSessionBindingGeneration,
-      getSessionRebindSignal: opts.getSessionRebindSignal,
       controller,
       metadataWaitRetryBackoffMs,
     }).then((winner) => {
@@ -778,20 +716,26 @@ async function materializePendingMessage<Mode, Message>(
   if (result.type === 'deferred' && result.reason === 'supervisor_auth_failed') {
     throw new PendingQueueMaterializationAuthError();
   }
-  if (result.type !== 'retryable_transport' || !opts.isProviderInputAdmissionOpen()) return null;
+  if (result.type !== 'retryable_transport') return null;
 
+  return await resolveMaterializationRetryDelay(opts.session, result, opts.metadataWaitRetryBackoffMs);
+}
+
+async function resolveMaterializationRetryDelay(
+  session: SessionProviderInputConsumerSession,
+  result: Extract<PendingMaterializationResult, { type: 'retryable_transport' }>,
+  defaultDelayMs = DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
+): Promise<number> {
   // A transport retry without a server-provided delay can otherwise consume the only
   // eligibility wake and then wait forever for another event. Reuse the session client's
   // authoritative reconciliation hook before one bounded local retry; connection recovery
   // remains responsible for publishing subsequent wakes, so this is not a polling loop.
-  if (opts.session.reconcilePendingQueueState) {
-    await Promise.resolve(opts.session.reconcilePendingQueueState({ force: true })).catch((error: unknown) => {
+  if (session.reconcilePendingQueueState) {
+    await Promise.resolve(session.reconcilePendingQueueState({ force: true })).catch((error: unknown) => {
       logger.debug('[pendingQueue] retryable transport reconciliation failed (non-fatal)', error);
     });
   }
-  return result.retryAfterMs
-    ?? opts.metadataWaitRetryBackoffMs
-    ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS;
+  return result.retryAfterMs ?? defaultDelayMs;
 }
 
 function withDefaultDrainOptions(
@@ -819,6 +763,7 @@ function withDefaultDrainOptions(
 
 async function drainPendingMessages(
   opts: DrainPendingOptions & { session: SessionProviderInputConsumerSession },
+  metadataWaitRetryBackoffMs?: number,
 ): Promise<DrainPendingResult> {
   // A materialized row has already left durable server custody and may be replaced locally by a
   // later isolate/control prompt, so one drain claims at most one row; the provider loop consumes
@@ -845,61 +790,48 @@ async function drainPendingMessages(
       }
     }
 
-    const result = await materializeNextPendingForDrain(
-      opts.session,
-      opts,
-    );
-    return result === 'materialized'
-      ? { materialized: 1, stoppedReason: 'max_pop_per_wake' }
-      : { materialized: 0, stoppedReason: result };
-  } catch (error) {
-    return { materialized: 0, stoppedReason: readDrainErrorStoppedReason(error, opts) };
-  }
-}
-
-async function materializeNextPendingForDrain(
-  session: SessionProviderInputConsumerSession,
-  opts: DrainPendingOptions,
-): Promise<Exclude<DrainPendingResult['stoppedReason'], 'aborted' | 'drain_disallowed' | 'materialization_blocked' | 'max_pop_per_wake'> | 'materialized'> {
-  try {
+    const session = opts.session;
     const reconcileWhenEmpty = 'force';
-    let activeTurnSteerability = readActiveTurnSteerability(opts);
-    if (opts.shouldContinue && !opts.shouldContinue()) return 'no_pending';
-    activeTurnSteerability = readActiveTurnSteerability(opts);
-    const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming(opts);
+    if (opts.shouldContinue && !opts.shouldContinue()) return { materialized: 0, stoppedReason: 'no_pending' };
+    const liveSteerability = readActiveTurnSteerability(opts);
+    const liveDeliveryTiming = readPendingQueueDeliveryTiming(opts);
     const result = await materializeWithRuntimeActivityTail(
       session,
       buildMaterializeOptions(
         reconcileWhenEmpty,
-        activeTurnSteerability,
-        pendingQueueDeliveryTiming,
+        liveSteerability,
+        liveDeliveryTiming,
       ),
       opts.abortSignal ?? new AbortController().signal,
     );
     logInputConsumerMaterializationDecision({
       source: 'drainPending',
       reconcileWhenEmpty,
-      activeTurnSteerability,
+      activeTurnSteerability: liveSteerability,
       result,
     });
     if (result.type === 'materialized') {
-      return 'materialized';
+      return { materialized: 1, stoppedReason: 'max_pop_per_wake' };
     }
     if (result.type === 'deferred') {
       if (result.reason === 'supervisor_auth_failed') {
         logTerminalAuthDrainStop(opts, null);
-        return 'auth_failure';
+        return { materialized: 0, stoppedReason: 'auth_failure' };
       }
-      return 'deferred';
+      return { materialized: 0, stoppedReason: 'deferred' };
     }
     if (result.type === 'auth_failure') {
       logTerminalAuthDrainStop(opts, result.statusCode);
-      return 'auth_failure';
+      return { materialized: 0, stoppedReason: 'auth_failure' };
     }
-    if (result.type === 'retryable_transport') return 'error';
-    return 'no_pending';
+    if (result.type === 'retryable_transport') {
+      if (metadataWaitRetryBackoffMs === undefined) return { materialized: 0, stoppedReason: 'error' };
+      const retryAfterMs = await resolveMaterializationRetryDelay(session, result, metadataWaitRetryBackoffMs);
+      return { materialized: 0, stoppedReason: 'error', retryAfterMs };
+    }
+    return { materialized: 0, stoppedReason: 'no_pending' };
   } catch (error) {
-    return readDrainErrorStoppedReason(error, opts);
+    return { materialized: 0, stoppedReason: readDrainErrorStoppedReason(error, opts) };
   }
 }
 
@@ -925,16 +857,9 @@ async function waitForWakeSignal<Mode, Message>(opts: {
   waitForPendingEligibilityUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
   waitForMetadataUpdate?: ((abortSignal?: AbortSignal) => Promise<boolean>) | undefined;
   onMetadataUpdate?: ((abortSignal: AbortSignal) => void | Promise<void>) | null | undefined;
-  getSessionBindingGeneration?: (() => number) | undefined;
-  getSessionRebindSignal?: (() => AbortSignal) | undefined;
   controller: AbortController;
   metadataWaitRetryBackoffMs: number;
 }): Promise<WakeWinner> {
-  const initialBindingGeneration = opts.getSessionBindingGeneration?.() ?? 0;
-  const hasSessionRebound = () => (
-    !opts.controller.signal.aborted
-    && (opts.getSessionBindingGeneration?.() ?? 0) !== initialBindingGeneration
-  );
   const queueWait = opts.messageQueue
     ?.waitForMessagesSignal(opts.controller.signal, opts.accepts)
     .then((hasMessages) => ({ kind: 'queue' as const, hasMessages }));
@@ -950,9 +875,6 @@ async function waitForWakeSignal<Mode, Message>(opts: {
       if (opts.controller.signal.aborted) {
         return { kind: 'meta', ok: false };
       }
-      if (hasSessionRebound()) {
-        return { kind: 'meta', ok: true };
-      }
 
       const pendingWait = opts.waitForPendingEligibilityUpdate(opts.controller.signal).then(
         (ok) => ({ kind: 'meta' as const, ok }),
@@ -961,7 +883,6 @@ async function waitForWakeSignal<Mode, Message>(opts: {
       let winner: WakeWinner;
       while (true) {
         if (opts.controller.signal.aborted) return { kind: 'meta', ok: false };
-        if (hasSessionRebound()) return { kind: 'meta', ok: true };
         const next = await Promise.race([
           ...(queueWait ? [queueWait] : []), pendingWait,
           ...(controlsWait ? [controlsWait] : []),
@@ -975,31 +896,21 @@ async function waitForWakeSignal<Mode, Message>(opts: {
         controlsWait = next.ok ? waitForControls() : undefined;
         if (next.ok) await callMetadataUpdate(opts.onMetadataUpdate, opts.controller.signal);
       }
-      if (hasSessionRebound()) {
-        return { kind: 'meta', ok: true };
-      }
       if (winner.kind !== 'meta' || winner.ok || opts.controller.signal.aborted) {
         return winner;
       }
 
       // Offline/deferred adapters may have no live wake source yet. Retry attaching to that
       // source without polling the queue; real client waits survive transient disconnects.
-      const rebindSignal = opts.getSessionRebindSignal?.();
-      const backoffSignal = rebindSignal
-        ? AbortSignal.any([opts.controller.signal, rebindSignal])
-        : opts.controller.signal;
       const queueIdleOrBackoffWinner = await Promise.race([
         ...(queueWait ? [queueWait] : []),
         waitForSessionMetadataRetryBackoff({
-          abortSignal: backoffSignal,
+          abortSignal: opts.controller.signal,
           backoffMs: opts.metadataWaitRetryBackoffMs,
         }).then(() => null),
       ]);
       if (queueIdleOrBackoffWinner) {
         return queueIdleOrBackoffWinner;
-      }
-      if (hasSessionRebound()) {
-        return { kind: 'meta', ok: true };
       }
     }
   } finally {

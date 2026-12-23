@@ -5,8 +5,6 @@ import { logger } from '@/ui/logger';
 export type AgentStateWriteOptions = Readonly<{
   /** Journal failed automatic permission history through the Session's canonical completion owner. */
   retainPermissionCompletionsOnFailure?: boolean;
-  /** Allow journaled automatic completion writes to replace an earlier terminal completion (e.g. mode-tightening denial overrides). */
-  replacePermissionCompletionsOnFailure?: boolean;
 }>;
 
 function logBestEffortWriteFailure(message: string, error: unknown): void {

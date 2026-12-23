@@ -43,7 +43,6 @@ import {
     AgentStateRequestSettlementSchema,
     applyAgentStateRequestSettlement,
     buildAgentStateRequestSettlement,
-    type AgentStateRequestSettlementOptions,
 } from './agentStateRequestSettlement';
 import { retireCompletedRequestHistory } from '@/agent/permissions/agentStateRequestStore';
 import { isStreamingToolResultOutput } from '@/agent/acp/bridge/AcpToolCallRevisionPublisher';
@@ -905,10 +904,6 @@ export class ApiSessionClient extends EventEmitter {
     subscribeToTranscriptReplayReady(listener: (signal: AbortSignal) => Promise<void>): () => void {
         this.transcriptReplayReadyListeners.add(listener);
         return () => { this.transcriptReplayReadyListeners.delete(listener); };
-    }
-
-    isSessionSocketOnline(): boolean {
-        return this.isSessionSocketOnlineForAckWrite();
     }
 
     private isSessionSocketOnlineForAckWrite(): boolean {
@@ -5921,10 +5916,7 @@ export class ApiSessionClient extends EventEmitter {
                     toolCallClosedAtMs: this.completedRequestToolCallClosedAtMs,
                 });
                 if (options?.retainPermissionCompletionsOnFailure) {
-                    captured = buildAgentStateRequestSettlement(state, updated, {
-                        automaticHistory: true,
-                        ...(options.replacePermissionCompletionsOnFailure ? { replaceExistingCompletion: true } : {}),
-                    });
+                    captured = buildAgentStateRequestSettlement(state, updated, { automaticHistory: true });
                 }
                 return updated;
             };
@@ -5998,22 +5990,18 @@ export class ApiSessionClient extends EventEmitter {
     /** Durable exact request completion; publication and unrelated state updates retain their owner. */
     updateAgentStateRequestSettlement(
         handler: (state: AgentState) => AgentState,
-        options?: AgentStateRequestSettlementOptions,
     ): Promise<void> {
-        const admission = this.admitAgentStateRequestSettlement(handler, options);
+        const admission = this.admitAgentStateRequestSettlement(handler);
         const tracked = admission.catch(() => undefined);
         this.pendingDurableSessionWrites.add(tracked);
         void tracked.then(() => this.pendingDurableSessionWrites.delete(tracked));
         return admission;
     }
 
-    private async admitAgentStateRequestSettlement(
-        handler: (state: AgentState) => AgentState,
-        options?: AgentStateRequestSettlementOptions,
-    ): Promise<void> {
+    private async admitAgentStateRequestSettlement(handler: (state: AgentState) => AgentState): Promise<void> {
         const { admission } = await this.agentStateLock.inLock(() => {
             const state = this.agentState ?? {};
-            const settlement = buildAgentStateRequestSettlement(state, handler(state), options);
+            const settlement = buildAgentStateRequestSettlement(state, handler(state));
             // Reserve admission in capture order without holding the state lock over disk I/O.
             return { admission: this.enqueueAgentStateRequestSettlement(settlement) };
         });

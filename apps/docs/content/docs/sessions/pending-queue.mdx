@@ -66,7 +66,7 @@ From Discarded messages you can:
 
 Go to **Settings → Session → Message sending** and pick what happens when you send while the agent is working:
 
-- **Steer into the current turn (default):** the agent reads your message right away and keeps working, like typing into its own terminal. If the agent cannot take a message mid-turn, for example because the session does not support steering, the message waits in Pending until the turn ends and its row shows that it is waiting.
+- **Steer into the current turn (default):** Happier tries to send your message while the agent keeps working. When steering is unavailable, the row shows that it is waiting in Pending. See [busy-session send policy](/sessions/steering#busy-session-send-policy).
 - **Queue until the turn ends:** the message stays in Pending, where you can edit, reorder, or remove it, and is sent when the turn finishes. Use **Steer now** on a row to add one message to the turn anyway.
 - **Interrupt and send:** Happier stops the current turn, then sends your message.
 

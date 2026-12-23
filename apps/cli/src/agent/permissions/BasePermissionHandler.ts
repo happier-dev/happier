@@ -85,8 +85,6 @@ export abstract class BasePermissionHandler {
     private allowedToolIdentifiers = new Set<string>();
     /** Pending requests the provider keeps waiting on after the turn that asked them ended. */
     private readonly requestsRetainedPastTurn = new Set<string>();
-    private readonly explicitlyDecidedRequestIds = new Set<string>();
-    private readonly revokedAllowlistRequestTokens = new Map<string, { settled: boolean }>();
     private readonly requestStore: AgentStateRequestStore;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
     private readonly onAbortRequested: (() => void | Promise<void>) | null;
@@ -163,8 +161,6 @@ export abstract class BasePermissionHandler {
     updateSession(newSession: ApiSessionClient): void {
         const pendingContexts = [...this.pendingRequests.keys()]
             .map((id) => this.requestCoordinator.getResponseContext(id));
-        const sameSession = newSession === this.session
-            || Boolean(this.session?.sessionId && newSession?.sessionId && this.session.sessionId === newSession.sessionId);
         logger.debug(`${this.getLogPrefix()} Session reference updated`);
         this.session = newSession;
         // Re-setup RPC handler with new session
@@ -173,9 +169,6 @@ export abstract class BasePermissionHandler {
         // Prevent per-session allowlists from leaking across session references.
         // The new session snapshot will re-seed any persisted per-session approvals.
         this.allowedToolIdentifiers.clear();
-        if (!sameSession) {
-            this.revokedAllowlistRequestTokens.clear();
-        }
         this.requestStore.updateSession(newSession);
         this.seedAllowedToolsFromAgentState();
 
@@ -197,36 +190,13 @@ export abstract class BasePermissionHandler {
     }
 
     private seedAllowedToolsFromAgentState(): void {
-        this.rebuildAllowedToolsFromAgentState();
-    }
-
-    private rebuildAllowedToolsFromAgentState(
-        fallbackRemovedTool?: Readonly<{ toolName: string; input: unknown }>,
-    ): void {
         try {
             const snapshot = this.session.getAgentStateSnapshot?.() ?? null;
             const completed = snapshot?.completedRequests;
-            if (!completed) {
-                if (fallbackRemovedTool) {
-                    this.allowedToolIdentifiers.delete(makeToolIdentifier(fallbackRemovedTool.toolName, fallbackRemovedTool.input));
-                }
-                return;
-            }
-            this.allowedToolIdentifiers.clear();
-            if (this.revokedAllowlistRequestTokens.size === 0) {
-                seedAllowlistFromCompletedRequests(this.allowedToolIdentifiers, completed);
-                return;
-            }
-            const filtered = cloneStringKeyedRecordToNullProto<AgentStateCompletedRequestsRecord[string]>(completed);
-            for (const [revokedId, revocation] of Array.from(this.revokedAllowlistRequestTokens.entries())) {
-                if (revocation.settled && filtered[revokedId]?.status === 'denied') {
-                    this.revokedAllowlistRequestTokens.delete(revokedId);
-                }
-                delete filtered[revokedId];
-            }
-            seedAllowlistFromCompletedRequests(this.allowedToolIdentifiers, filtered);
+            if (!completed) return;
+            seedAllowlistFromCompletedRequests(this.allowedToolIdentifiers, completed);
         } catch (error) {
-            logger.warnFile(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);
+            logger.debug(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);
         }
     }
 
@@ -449,10 +419,6 @@ export abstract class BasePermissionHandler {
             requestSource,
         );
         const onAdmitted = () => {
-            this.recordExplicitUserDecision(response.id);
-            if (response.approved) {
-                this.revokedAllowlistRequestTokens.delete(response.id);
-            }
             if (choice) return;
             this.applyPermissionResponseSideEffects({
                 response,
@@ -505,60 +471,6 @@ export abstract class BasePermissionHandler {
         return this.requestCoordinator.isRequestClaimed(requestId);
     }
 
-    private recordExplicitUserDecision(requestId: string): void {
-        this.explicitlyDecidedRequestIds.delete(requestId);
-        if (this.explicitlyDecidedRequestIds.size >= 256) {
-            const oldest = this.explicitlyDecidedRequestIds.values().next().value;
-            if (oldest !== undefined) this.explicitlyDecidedRequestIds.delete(oldest);
-        }
-        this.explicitlyDecidedRequestIds.add(requestId);
-    }
-
-    consumeExplicitUserDecision(requestId: string): boolean {
-        return this.explicitlyDecidedRequestIds.delete(requestId);
-    }
-
-    private recordRevokedAllowlistRequest(requestId: string): { settled: boolean } {
-        this.revokedAllowlistRequestTokens.delete(requestId);
-        const token = { settled: false };
-        this.revokedAllowlistRequestTokens.set(requestId, token);
-        return token;
-    }
-
-    recordCompletedDenial(
-        toolCallId: string,
-        toolName: string,
-        input: unknown,
-        reason?: string,
-    ): Promise<void> {
-        if (this.isPermissionRequestClaimed(toolCallId)) return Promise.resolve();
-        this.explicitlyDecidedRequestIds.delete(toolCallId);
-        this.requestCoordinator.invalidateCachedDecision(toolCallId);
-        const revocationToken = this.recordRevokedAllowlistRequest(toolCallId);
-        this.rebuildAllowedToolsFromAgentState({ toolName, input });
-        return this.requestStore.recordCompletedRequest({
-            requestId: toolCallId,
-            toolName,
-            toolInput: input,
-            status: 'denied',
-            decision: 'denied',
-            replaceExistingCompletion: true,
-            requireDurableAdmission: true,
-            ...(typeof reason === 'string' && reason.length > 0 ? { reason } : {}),
-        }).then(() => {
-            if (this.revokedAllowlistRequestTokens.get(toolCallId) !== revocationToken) return;
-            revocationToken.settled = true;
-            try {
-                const completed = this.session.getAgentStateSnapshot?.()?.completedRequests;
-                if (!completed || completed[toolCallId]?.status === 'denied') {
-                    this.revokedAllowlistRequestTokens.delete(toolCallId);
-                }
-            } catch (error) {
-                logger.warnFile(`${this.getLogPrefix()} Failed to inspect agentState after denial write`, error);
-            }
-        });
-    }
-
     protected recordAutoDecision(
         toolCallId: string,
         toolName: string,
@@ -567,10 +479,6 @@ export abstract class BasePermissionHandler {
     ): void {
         if (this.isPermissionRequestClaimed(toolCallId)) {
             throw new Error(`Permission request ${toolCallId} is reserved by a newer runtime`);
-        }
-        this.explicitlyDecidedRequestIds.delete(toolCallId);
-        if (decision !== 'denied' && decision !== 'abort') {
-            this.revokedAllowlistRequestTokens.delete(toolCallId);
         }
         const allowedTools = decision === 'approved_for_session'
             ? [makeToolIdentifier(toolName, input)]
@@ -595,7 +503,6 @@ export abstract class BasePermissionHandler {
         if (this.isPermissionRequestClaimed(toolCallId)) {
             return Promise.reject(new Error(`Permission request ${toolCallId} is reserved by a newer runtime`));
         }
-        this.explicitlyDecidedRequestIds.delete(toolCallId);
         const normalizedInput = normalizeAskUserQuestionInputForPublication(toolName, input);
         const hasExistingContext = this.requestCoordinator.getResponseContext(toolCallId) !== null;
         if (!hasExistingContext) {
@@ -654,7 +561,6 @@ export abstract class BasePermissionHandler {
             this.pendingRequests.delete(requestId);
             return;
         }
-        this.explicitlyDecidedRequestIds.delete(requestId);
 
         this.completePendingPermissionRequest(
             requestId,
@@ -664,8 +570,6 @@ export abstract class BasePermissionHandler {
                 status: result.decision === 'denied' || result.decision === 'abort' ? 'denied' : 'approved',
                 decision: result.decision,
             },
-            undefined,
-            false,
         );
     }
 
@@ -675,7 +579,6 @@ export abstract class BasePermissionHandler {
         result: PermissionResult,
         completedRequest: PermissionRequestCoordinatorCompletedRequest,
         onAdmitted?: () => void,
-        cacheDecision: boolean = true,
     ): boolean {
         const completed = this.requestCoordinator.completeResponse({
             context,
@@ -684,7 +587,6 @@ export abstract class BasePermissionHandler {
                 completedRequest,
             },
             onAdmitted,
-            cacheDecision,
         });
         return completed;
     }
@@ -697,7 +599,6 @@ export abstract class BasePermissionHandler {
         if (this.isPermissionRequestClaimed(requestId)) return false;
         const context = this.requestCoordinator.getResponseContext(requestId);
         if (!context || (context.correlation === 'agent_state' && !this.ownsPersistedRequest(requestId))) return false;
-        this.explicitlyDecidedRequestIds.delete(requestId);
         return this.completePendingPermissionRequest(
             requestId,
             context,
@@ -738,7 +639,6 @@ export abstract class BasePermissionHandler {
         for (const [requestId, pending] of pendingSnapshot) {
             if (this.pendingRequests.get(requestId) === pending) {
                 this.pendingRequests.delete(requestId);
-                this.explicitlyDecidedRequestIds.delete(requestId);
             }
         }
     }
@@ -776,10 +676,6 @@ export abstract class BasePermissionHandler {
 
             this.allowedToolIdentifiers.clear();
             this.requestsRetainedPastTurn.clear();
-            this.explicitlyDecidedRequestIds.clear();
-            // Retain unsettled/unpersisted allowlist revocations across turn resets on the same session
-            // so a subsequent rebuild cannot restore a revoked grant from a stale snapshot before its
-            // denial write persists. Cross-session swaps clear this map in updateSession().
             // A turn reset can be followed by another request on this handler.
             // Keep its session RPC subscription; updateSession moves it when the session swaps.
             this.requestStore.dispose();
