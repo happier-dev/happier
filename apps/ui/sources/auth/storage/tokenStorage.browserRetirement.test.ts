@@ -98,7 +98,8 @@ it('reports the first key another tab gave the same Account, and nothing for an 
         await writeFromPeer({ token: createAccountTokenForTests('keyed-account', { currentAccount: true }) });
         expect(seen).toEqual([]);
         await writeFromPeer(keyed);
-        expect(seen).toEqual([['credentials_set', expect.objectContaining({ secret: keyed.secret })]]);
+        // This tab has no unsaved editor, so nothing is asked.
+        await vi.waitFor(() => expect(seen).toEqual([['credentials_set', expect.objectContaining({ secret: keyed.secret })]]));
     } finally {
         stop?.();
         browser.restore();

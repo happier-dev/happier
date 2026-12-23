@@ -8,7 +8,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { BrowserIrohHomeCarrier, BrowserIrohHomeCarrierRequest } from '@/sync/runtime/browserIroh/homeCarrier/browserHomeCarrier';
 import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -67,9 +67,9 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | RefusalFixture = 'blocked',
 ) {
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key') {
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -93,6 +93,9 @@ export async function expectColdHomeLaunch(
         throw new Error(`Unexpected workspace route in cold launch test: ${key}`);
     });
     const { WorkspaceDestinationBody } = await import('./WorkspaceDestinationBody');
+    const { useUnsavedChangesBeforeRemoveGuard } = await import('@/utils/navigation/useUnsavedChangesBeforeRemoveGuard');
+    const { promptUnsavedChangesAlert } = await import('@/utils/ui/promptUnsavedChangesAlert');
+    const { Modal } = await import('@/modal');
     const { DestinationInstanceHost } = await import('./DestinationInstanceHost');
     const { InboxSummaryBoundary } = await import('@/hooks/inbox/useInboxSummary');
     const { MachineFleetWidget } = await import('@/components/machines/widgets/MachineFleetWidget');
@@ -138,7 +141,7 @@ export async function expectColdHomeLaunch(
     const liveOptIn = connection === 'token-only-live-opt-in';
     const firstKey = connection === 'interrupted-first-key'
         ? await (await import('@/dev/testkit/fixtures/accountEncryptionFirstKey')).createAccountEncryptionFirstKeyFixture({ accountId }) : null;
-    const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || (typeof connection === 'object' && connection.tokenOnly)
+    const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || connection === 'second-tab-key' || (typeof connection === 'object' && connection.tokenOnly)
         ? { token }
         : { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
@@ -204,6 +207,17 @@ export async function expectColdHomeLaunch(
     function AdmittedDestination() {
         return React.createElement('AdmittedDestination');
     }
+    /** An open editor with typed text, on the guard every settings and file editor uses. */
+    function Editor() {
+        const [text, setText] = React.useState('');
+        const isDirtyRef = React.useRef(false);
+        isDirtyRef.current = text !== '';
+        useUnsavedChangesBeforeRemoveGuard({ isDirty: text !== '', isDirtyRef, tag: 'second tab editor', onContinue() {},
+            onDiscard: () => setText(''),
+            requestDecision: () => promptUnsavedChangesAlert((...args) => Modal.alert(...args), {
+                title: 'Unsaved', message: 'Unsaved', discardText: 'Discard', keepEditingText: 'Keep editing' }) });
+        return React.createElement('Editor', { text, onChangeText: setText });
+    }
     function Destination() {
         const renderSession = () => <SessionDestinationBody />;
         return <>
@@ -212,6 +226,7 @@ export async function expectColdHomeLaunch(
                 navigation={{ push() {}, replace() {}, back() {} }}>
                 <WorkspaceDestinationBody target={target} pathname={route.pathname}
                     renderSession={renderSession} renderSessionDetails={() => null} />
+                {connection === 'second-tab-key' ? <Editor /> : null}
             </DestinationInstanceHost>
         </>;
     }
@@ -266,7 +281,6 @@ export async function expectColdHomeLaunch(
     // What the Home answers after opt-in, the same as the change it announces.
     let encryptedCurrentness: Record<string, unknown> | null = null;
     if (firstKey) {
-        const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
         encryptedCurrentness = { ...createAccountEncryptionCurrentnessFixtureForCredentials(firstKey.proposedCredentials),
             signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(Buffer.from(firstKey.request.keyProof!.publicKey, 'base64url'))) };
@@ -342,6 +356,8 @@ export async function expectColdHomeLaunch(
             if (firstKey && path === '/v1/account/encryption/migrate') {
                 return Response.json({ error: 'migration_inventory_changed' }, { status: 400 });
             }
+            // A lost answer is lost however the App asks: a read that got through would bring the card back by itself.
+            if (firstMessageLost && path === '/v1/account/encryption/currentness') throw new TypeError('Failed to fetch');
             if (path === '/v1/account/encryption/currentness') {
                 if (connection === 'slow') {
                     accountReadStarted.resolve();
@@ -662,6 +678,46 @@ export async function expectColdHomeLaunch(
         }
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         expect(retry()).toBeNull();
+        if (connection === 'second-tab-key') {
+            const secret = Buffer.alloc(32, 7).toString('base64url');
+            const answers = vi.spyOn(Modal, 'alert').mockImplementation(() => 'unsaved');
+            const editor = () => screen.root.findByType('Editor');
+            const type = (text: string) => act(async () => { editor().props.onChangeText(text); });
+            const answer = (text: string) => act(async () => {
+                await answers.mock.calls.at(-1)![2]!.find(button => button.text === text)!.onPress!();
+            });
+            // Both tabs keep this Home's sign-in in the browser's shared storage.
+            const area = window.localStorage;
+            const key = `auth_credentials__srv_${restore.serverId}`;
+            expect(JSON.parse(area.getItem(key) ?? 'null'), 'the sign-in as this tab saved it').toMatchObject({ token });
+            // Another tab finished the setup: the shared storage now holds this Account's sign-in with its key.
+            const gainKey = () => act(async () => {
+                const newValue = JSON.stringify({ token, secret });
+                encryptedCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials({ token, secret });
+                area.setItem(key, newValue);
+                window.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue: JSON.stringify({ token }), newValue, storageArea: area }));
+            });
+            await type('half a sentence');
+            await gainKey();
+            await vi.waitFor(() => expect(answers).toHaveBeenCalledTimes(1), { timeout: 8000 });
+            expect(editor().props.text).toBe('half a sentence');
+            await answer('Keep editing');
+            await paint();
+            // The tab stays usable with everything typed.
+            expect(admit()).toBe(1);
+            await type('half a sentence, and more');
+            expect(editor().props.text).toBe('half a sentence, and more');
+            expect(getCurrentAuth()?.credentials).toEqual({ token });
+
+            await gainKey();
+            await vi.waitFor(() => expect(answers).toHaveBeenCalledTimes(2), { timeout: 8000 });
+            await answer('Discard');
+            await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toMatchObject({ secret }), { timeout: 8000 });
+            await vi.waitFor(() => expect(admit()).toBe(1), { timeout: 8000 });
+            expect(screen.findHostByTestId('home-admission-restore')).toBeNull();
+            answers.mockRestore();
+            return;
+        }
         if (liveOptIn) {
             const socket = activeSocket;
             if (!socket?.connected) throw new Error('The rendered Plain workspace must have an active user socket');

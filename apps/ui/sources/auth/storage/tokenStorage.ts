@@ -232,25 +232,40 @@ function observeBrowserHomeCredentials(): (() => void) | undefined {
         if (!key?.startsWith(`${AUTH_KEY}__srv_`) || !storageArea || storageArea !== target.localStorage) return;
         const previous = newValue === null ? null : parseCredentialsRaw(oldValue);
         if (newValue !== null && (!previous || holdsAccountE2eeMaterial(previous))) return;
+        const readGainedKey = async (authority: HomeMutationAuthority, serverUrl: string, serverId: string | null | undefined) => {
+            const current = previous && await getHomeCredentialsUnderMutationAuthority(authority, serverUrl, { serverId });
+            return current && holdsAccountE2eeMaterial(current) && homeAccountCredentialScope(serverId ?? null, current.token)?.accountId
+                === homeAccountCredentialScope(serverId ?? null, previous.token)?.accountId ? current : null;
+        };
         // Another tab's write may be followed by a rollback before it releases the Home lock.
-        fireAndForget(withHomeMutationAuthority(undefined, async (authority) => {
-            for (const { serverUrl, serverId } of listKnownServerCleanupTargets()) {
-                const lookup = { serverId };
-                const keys = await getAuthKeys(serverUrl, lookup);
-                if (!keys || (key !== keys.primary && !keys.legacy.includes(key))) continue;
-                if (previous) {
-                    const current = await getHomeCredentialsUnderMutationAuthority(authority, serverUrl, lookup);
-                    if (current && holdsAccountE2eeMaterial(current) && homeAccountCredentialScope(serverId, current.token)?.accountId
-                        === homeAccountCredentialScope(serverId, previous.token)?.accountId) {
-                        emitHomeCredentialMutation('credentials_set', serverUrl, lookup, current, previous);
+        fireAndForget((async () => {
+            const focusedGain = await withHomeMutationAuthority(undefined, async (authority) => {
+                let gainedAtFocus: Readonly<{ serverUrl: string; serverId?: string | null }> | null = null;
+                for (const { serverUrl, serverId } of listKnownServerCleanupTargets()) {
+                    const lookup = { serverId };
+                    const keys = await getAuthKeys(serverUrl, lookup);
+                    if (!keys || (key !== keys.primary && !keys.legacy.includes(key))) continue;
+                    if (previous) {
+                        const current = await readGainedKey(authority, serverUrl, serverId);
+                        if (current && serverId && areServerProfileIdentifiersEquivalent(serverId, getActiveServerId())) gainedAtFocus = { serverUrl, serverId };
+                        else if (current) emitHomeCredentialMutation('credentials_set', serverUrl, lookup, current, previous);
+                        continue;
                     }
-                    continue;
+                    if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
+                        emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
+                    }
                 }
-                if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
-                    emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
-                }
-            }
-        }), { tag: 'TokenStorage.browserHomeCredentialChange', logError: false });
+                return gainedAtFocus;
+            });
+            // The key reopens this tab's workspace, so its unsaved editors are asked first, outside the Home lock.
+            // Keep editing leaves the tab on the sign-in it opened with until it reloads.
+            if (!focusedGain || !await (await import('@/utils/navigation/runGuardedNavigation')).prepareMountedWindowPresentationTransfer()) return;
+            await withHomeMutationAuthority(undefined, async (authority) => {
+                const { serverUrl, serverId } = focusedGain;
+                const current = await readGainedKey(authority, serverUrl, serverId);
+                if (current && previous) emitHomeCredentialMutation('credentials_set', serverUrl, { serverId }, current, previous);
+            });
+        })(), { tag: 'TokenStorage.browserHomeCredentialChange', logError: false });
     };
     target.addEventListener('storage', onStorage);
     return () => target.removeEventListener('storage', onStorage);
