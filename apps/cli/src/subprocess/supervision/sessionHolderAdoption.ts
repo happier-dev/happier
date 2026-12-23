@@ -53,8 +53,8 @@ export type SessionHolderAdoptStateV1 = Readonly<{
     nextId: number;
     /** Adoptions so far; string ids sent after an adopt carry it. */
     generation: number;
-    /** Agent turns started and not yet ended (codecs with `turn`), as the last runner saw them. */
-    turnsInFlight?: number;
+    /** Messages the Agent has not answered yet (codecs with `turn`), oldest first, as the last runner saw them. */
+    openTurns?: readonly string[];
 }>;
 
 export type SessionHolderHeldRequest = Readonly<{
@@ -76,8 +76,15 @@ export type SessionHolderFrameCodec = Readonly<{
     withResponseId(frame: Frame, id: WireId): Frame;
     /** The incoming frame answering request `id` with `result`. */
     answerFrame(id: WireId, result: unknown): Frame;
-    /** Turn boundaries, for protocols whose turns are not requests (stream-json `user` → `result`). */
-    turn?: Readonly<{ opens(outgoing: Frame): boolean; closes(incoming: Frame): boolean }>;
+    /**
+     * Turn boundaries, for protocols whose turns are not requests (stream-json `user` → `result`).
+     * `opens` names the message ('' when it carries no id). `closes` names every message the
+     * frame ends; `ends` is a turn's end, which answers the oldest message when it names none we know.
+     */
+    turn?: Readonly<{
+        opens(outgoing: Frame): string | null;
+        closes(incoming: Frame): Readonly<{ ids: readonly string[]; ends: boolean }> | null;
+    }>;
 }>;
 
 /**
@@ -168,10 +175,20 @@ export const JSON_STREAM_CONTROL_FRAME_CODEC: SessionHolderFrameCodec = Object.f
     withRequestId: (frame: Frame, id: WireId) => ({ ...frame, request_id: id }),
     withResponseId: (frame: Frame, id: WireId) => ({ ...frame, response: { ...asRecord(frame.response), request_id: id } }),
     answerFrame: (id: WireId, result: unknown) => ({ type: 'control_response', response: { subtype: 'success', request_id: id, response: result } }),
-    // Each main-thread user message is answered by one main-thread result.
+    // A main-thread result answers every message it names: messages sent into a running turn
+    // share its result. A message dropped before Claude read it gets a cancelled receipt instead.
     turn: Object.freeze({
-        opens: (frame: Frame) => frame.type === 'user' && frame.parent_tool_use_id == null,
-        closes: (frame: Frame) => frame.type === 'result' && frame.parent_tool_use_id == null,
+        opens: (frame: Frame) => frame.type !== 'user' || frame.parent_tool_use_id != null ? null
+            : typeof frame.uuid === 'string' ? frame.uuid : '',
+        closes(frame: Frame) {
+            if (frame.type === 'command_lifecycle') {
+                return frame.state === 'cancelled' && typeof frame.command_uuid === 'string'
+                    ? { ids: [frame.command_uuid], ends: false } : null;
+            }
+            if (frame.type !== 'result' || frame.parent_tool_use_id != null) return null;
+            const ids = Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [frame.user_message_uuid];
+            return { ids: ids.filter((id): id is string => typeof id === 'string'), ends: true };
+        },
     }),
 });
 
@@ -257,7 +274,7 @@ export function createSessionHolderAdoption(input: Readonly<{
     let base = 0;
     let generation = 0;
     let nextId = 0;
-    let turnsInFlight = 0;
+    let openTurns: readonly string[] = [];
     const handshake: Record<string, unknown> = {};
     const inFlight = new Map<WireId, Readonly<{ method: string; params: unknown }>>();
     const held = new Map<WireId, { method: string; settle(answer: Answer): void; response: Promise<Answer> }>();
@@ -272,7 +289,7 @@ export function createSessionHolderAdoption(input: Readonly<{
         if (!state) return false;
         base = nextId = state.nextId;
         generation = state.generation + 1;
-        turnsInFlight = state.turnsInFlight ?? 0;
+        openTurns = state.openTurns ?? [];
         Object.assign(handshake, state.handshake);
         for (const entry of state.inFlight) {
             let settle!: (answer: Answer) => void;
@@ -300,7 +317,7 @@ export function createSessionHolderAdoption(input: Readonly<{
                 ...[...inFlight.entries()].map(([id, entry]) => ({ id, method: entry.method }))],
             nextId,
             generation,
-            ...(codec.turn ? { turnsInFlight } : {}),
+            ...(codec.turn ? { openTurns } : {}),
         } satisfies SessionHolderAdoptStateV1);
     };
 
@@ -323,10 +340,15 @@ export function createSessionHolderAdoption(input: Readonly<{
     };
 
     function route(frame: Frame): Frame | null {
-        if (turnsInFlight > 0 && codec.turn?.closes(frame)) {
-            // Stored before the client sees it: a crash after delivery never re-counts it.
-            turnsInFlight -= 1;
-            publish();
+        const closed = openTurns.length > 0 ? codec.turn?.closes(frame) : null;
+        if (closed) {
+            const remaining = openTurns.filter(id => !closed.ids.includes(id));
+            const next = remaining.length === openTurns.length && closed.ends ? remaining.slice(1) : remaining;
+            if (next.length !== openTurns.length) {
+                // Stored before the client sees it: a crash after delivery never re-counts it.
+                openTurns = next;
+                publish();
+            }
         }
         const response = codec.readResponse(frame);
         if (!response) return frame;
@@ -372,7 +394,7 @@ export function createSessionHolderAdoption(input: Readonly<{
     }
 
     const heldTurn = attached.then((adopted): SessionHolderHeldTurn => !adopted ? 'none'
-        : !codec.turn ? 'unknown' : turnsInFlight > 0 ? 'turn' : 'idle');
+        : !codec.turn ? 'unknown' : openTurns.length > 0 ? 'turn' : 'idle');
     heldTurn.catch(() => undefined);
 
     return Object.freeze({
@@ -384,9 +406,10 @@ export function createSessionHolderAdoption(input: Readonly<{
             const refuseExitedRequest = () => {
                 throw Object.assign(new Error('The held Agent exited before adoption'), { code: 'session_holder_agent_exited' });
             };
-            if (codec.turn?.opens(frame)) {
+            const opened = codec.turn?.opens(frame) ?? null;
+            if (opened !== null) {
                 if (agentExited) return refuseExitedRequest();
-                turnsInFlight += 1;
+                openTurns = [...openTurns, opened];
                 // The state reaches the holder before the turn's bytes do.
                 publish();
                 return frame;

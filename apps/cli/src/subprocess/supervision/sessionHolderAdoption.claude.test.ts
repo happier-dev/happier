@@ -38,13 +38,16 @@ const prebuiltHolder = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE ?? res
 const cargoAvailable = Boolean(prebuiltHolder) || spawnSync('cargo', ['--version']).status === 0;
 
 // Claude Code stream-json: control requests answered, a user message is echoed
-// (its receipt), then 40 text deltas and one result for that prompt.
+// (its receipt), then 40 text deltas and one result for that prompt. A message sent
+// while a turn runs joins it, so that turn's one result names both. A message dropped
+// before Claude read it gets a cancelled receipt and no result.
 const CLAUDE_CLI_SOURCE = String.raw`
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const log = entry => appendFileSync(process.env.T_LOG, JSON.stringify({ pid: process.pid, ...entry }) + '\n');
 const send = record => process.stdout.write(JSON.stringify(record) + '\n');
 log({ type: 'started' });
+let answering = null;
 createInterface({ input: process.stdin }).on('line', line => {
   const record = JSON.parse(line);
   log({ type: record.type, subtype: record.request?.subtype ?? null });
@@ -52,7 +55,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
   }
   if (record.type !== 'user') return;
+  if (answering && JSON.stringify(record.message.content).includes('dropped')) {
+    return send({ type: 'command_lifecycle', command_uuid: record.uuid, state: 'cancelled', session_id: 'native-held-1' });
+  }
   send({ ...record, isReplay: true, parent_tool_use_id: null, session_id: 'native-held-1' });
+  if (answering) return void answering.push(record.uuid);
+  answering = [record.uuid];
   send({ type: 'system', subtype: 'init', session_id: 'native-held-1' });
   let n = 0;
   const timer = setInterval(() => {
@@ -62,7 +70,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (n === 40) {
       clearInterval(timer);
       send({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'native-held-1',
-        user_message_uuids: [record.uuid] });
+        user_message_uuids: answering });
+      answering = null;
     }
   }, 20);
 });
@@ -267,6 +276,33 @@ describeHolder('Claude SDK runtime adopts a held Agent after a runner crash', ()
         const sent = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { pid: number; type: string });
         expect(sent.filter(entry => entry.type === 'started')).toHaveLength(1);
         expect(sent.filter(entry => entry.type === 'user')).toHaveLength(1);
+
+        await second.operations.disposeProviderSession();
+    }, 60_000);
+
+    it.each(['joined', 'dropped'])('an idle Agent stays idle after the respawn when its last turn had a %s follow-up message', async followUp => {
+        const log = join(directory, `claude-${followUp}.log`);
+        const socketPath = createSessionHolderSocketPath();
+        const first = openRunner({ log, socketPath, holder: 'spawn', adoptsHeldAgent: false });
+        first.operations.beginProviderTurn('host-turn-1');
+        await expect(first.operations.sendProviderTurnPrompt('hello')).resolves.toEqual({ kind: 'accepted' });
+        const held = first.children[0]!;
+        if (held.pid) started.add(held.pid);
+        if (held.holderPid) started.add(held.holderPid);
+        await until(() => first.deltas.length >= 5);
+        await Promise.resolve(first.operations.steerProviderTurn!(followUp)).catch(() => undefined);
+        await until(() => first.events.some(event => event.kind === 'turn-complete'));
+        expect(first.events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+        first.crash();
+
+        const second = openRunner({ log, socketPath, holder: 'adopt', adoptsHeldAgent: true });
+        second.operations.beginProviderTurn('host-turn-2');
+        await expect(second.operations.sendProviderTurnPrompt('next')).resolves.toEqual({ kind: 'accepted' });
+        await until(() => second.events.some(event => event.kind === 'turn-complete'));
+        const turns = second.events.filter(event => event.kind.startsWith('turn-'));
+        expect(turns.filter(event => event.startedBy === 'provider')).toEqual([]);
+        expect(turns.map(event => event.turnId)).toEqual(expect.arrayContaining(['host-turn-2']));
+        expect(second.launches()).toBe(1);
 
         await second.operations.disposeProviderSession();
     }, 60_000);
