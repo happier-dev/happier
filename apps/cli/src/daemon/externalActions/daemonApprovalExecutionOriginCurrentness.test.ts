@@ -2,6 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import axios from 'axios';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
   API_TOKEN_FULL_GRANT_V1,
@@ -678,6 +680,35 @@ describe('daemon approval execution-origin currentness', () => {
       request: { ...request, actionArgs: { ...actionArgs, message: 'substituted' } },
     })).resolves.toBe(false);
     expect(verifyExternalExecutionAuthorization).toHaveBeenCalledTimes(1);
+
+    // Home refuses the marked verification because the requester lost the role it asked with: the stale result carries
+    // that typed cause. An untyped refusal carries none.
+    const refuse = (failure: ActionExecuteFailure & { errorCode: 'credential_scope_denied' | 'action_forbidden' }) => vi.fn(async () => {
+      throw new SignedHomeAuthorizationHttpError(403, failure, undefined);
+    });
+    const staleWith = async (verify: ReturnType<typeof refuse>) => {
+      const reports: Array<readonly [string, unknown]> = [];
+      const current = createDaemonApprovalExecutionOriginCurrentness({
+        accountId: 'account-1', machineId: 'machine-1', serverId: 'home-1', resolveCurrentMachineExecutionOriginContext,
+        resolveTarget, isAccountCurrent: async () => true, listAccountApiTokens, externalActionMachinePublicKey: keyPair.publicKey,
+        verifyExternalExecutionAuthorization: verify as never,
+      });
+      await expect(current({ origin: externalOrigin, request, reportStale: (reason: string, cause?: unknown) => { reports.push([reason, cause]); } }))
+        .resolves.toBe(false);
+      return reports;
+    };
+    const cause = { phase: 'home.authorization.signed_request', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 };
+    expect(await staleWith(refuse({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', failureCause: cause } as never)))
+      .toEqual([['credential_changed', cause]]);
+    // An untyped refusal is not a stale approval: it keeps its own failure and reports no cause.
+    const untyped = refuse({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' } as never);
+    const reports: unknown[] = [];
+    await expect(createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: 'machine-1', serverId: 'home-1', resolveCurrentMachineExecutionOriginContext,
+      resolveTarget, isAccountCurrent: async () => true, listAccountApiTokens, externalActionMachinePublicKey: keyPair.publicKey,
+      verifyExternalExecutionAuthorization: untyped as never,
+    })({ origin: externalOrigin, request, reportStale: (...args: unknown[]) => { reports.push(args); } })).rejects.toMatchObject({ errorCode: 'action_forbidden' });
+    expect(reports).toEqual([]);
   });
 
   it('keeps nested contributed PAT approval replay bound to its signed effect across a plugin update', async () => {

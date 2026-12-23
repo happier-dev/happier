@@ -33,7 +33,8 @@ import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 }
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import type { ApprovalStaleReason, ReportApprovalOriginStale } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import type { ResolveExternalActionTarget } from './executeExternalAction';
@@ -67,7 +68,7 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   /** The Ask being replayed, matched against the one its Workflow step recorded. */
   replayArtifactId?: string;
   signal?: AbortSignal;
-  reportStale?: (reason: DaemonApprovalExecutionOriginStaleReason) => void;
+  reportStale?: ReportApprovalOriginStale;
   onWorkflowRequesterAdmitted?: (requester: AdmittedWorkflowApprovalRequester) => void;
   onWorkflowStepAdmission?: (admission: WorkflowApprovalReplayAdmission) => void;
   onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
@@ -128,7 +129,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     target: NonNullable<ApprovalExecutionOriginV1['target']>;
     retainedDiscussionSource?: SessionInputSourceSessionV1;
     approvedAskReplay?: true;
-    onSessionSourceNotCurrent?: () => void;
+    onSessionSourceNotCurrent?: (failure: SignedHomeAuthorizationHttpError) => void;
     signal?: AbortSignal;
   }>) => Promise<boolean>;
   /** Whether the plugin is still installed here (runtime slot); defaults to the authoritative slot. */
@@ -163,8 +164,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
-    const stale = (reason: DaemonApprovalExecutionOriginStaleReason) => {
-      reportStale?.(reason);
+    const stale = (reason: DaemonApprovalExecutionOriginStaleReason, failureCause?: ActionFailureCauseV1) => {
+      if (failureCause) reportStale?.(reason, failureCause);
+      else reportStale?.(reason);
       return false;
     };
     const readApprovedWorkflowInvocation = async (runId: string, context: ActionExecutorContext, actionId: string) => {
@@ -301,6 +303,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         ) return stale('credential_changed');
         const target = origin.target;
         let authorizationStaleReason: DaemonApprovalExecutionOriginStaleReason = 'credential_changed';
+        let authorizationFailureCause: ActionFailureCauseV1 | undefined;
         if ((!retainedWorkflow || switchedForeignWorkflow) && !await phase('external_authorization', () => input.verifyExternalExecutionAuthorization!({
           authorization: externalAuthorization,
           // Account currentness verifies the retained root; the installation
@@ -314,14 +317,20 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           // exemption. Only an addressed original can prove this Home purpose.
           ...(retainedDiscussionSource?.discussionAddressing
             ? { retainedDiscussionSource } : {}),
-          ...(acceptedSession ? { onSessionSourceNotCurrent: () => { authorizationStaleReason = 'session_changed'; } } : {}),
+          ...(acceptedSession ? { onSessionSourceNotCurrent: (failure: SignedHomeAuthorizationHttpError) => {
+            authorizationStaleReason = 'session_changed';
+            authorizationFailureCause = failure.failure.failureCause;
+          } } : {}),
           ...(signal ? { signal } : {}),
         })).catch((error: unknown) => {
-          // A revoked PAT principal cannot execute the approved effect.
+          // The retained credential was revoked or no longer has the scope Home
+          // verified for this approval. Keep Home's refusal in the stale receipt.
           if (!(error instanceof SignedHomeAuthorizationHttpError)
-            || !(error.code === 'invalid_token' && error.authorizationRefusal === 'principal')) throw error;
+            || (error.code !== 'credential_scope_denied'
+              && !(error.code === 'invalid_token' && error.authorizationRefusal === 'principal'))) throw error;
+          authorizationFailureCause = error.failure.failureCause;
           return false;
-        })) return stale(authorizationStaleReason);
+        })) return stale(authorizationStaleReason, authorizationFailureCause);
         // The verified Home binding owns the remote Session source for an
         // exact same-Account Machine relay or a retained managed creation.
         hasVerifiedRemoteSessionSource = acceptedSession
