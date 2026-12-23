@@ -150,7 +150,10 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   if (reviewInput.then === 'fix') blocks.push({ kind: 'action', id: 'review-result', name: 'Read the persisted Review result', actionId: 'review.get',
     input: { reviewId: result('prepare', ['reviewRound', 'reviewId']) } });
   if (reviewInput.then === 'fix') blocks.push({ kind: 'action', id: 'fix', name: 'Fix accepted findings once', actionId: 'review.apply',
-    onlyWhen: { kind: 'compare', operator: 'gt', left: result('review-result', ['review', 'counts', 'total']), right: literal(0) },
+    onlyWhen: { kind: 'all', conditions: [
+      { kind: 'compare', operator: 'gt', left: result('review-result', ['review', 'counts', 'total']), right: literal(0) },
+      { kind: 'compare', operator: 'neq', left: result('review-result', ['review', 'state']), right: literal('cancelled') },
+    ] },
     input: {
       reviewId: result('prepare', ['reviewRound', 'reviewId']),
       sessionId: reviewInput.sessionId ? literal(reviewInput.sessionId) : { kind: 'origin_session_id' },

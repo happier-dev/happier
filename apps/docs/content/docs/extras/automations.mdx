@@ -1634,6 +1634,10 @@ execution coverage and outstanding human requests. An empty successful review
 remains distinct from a failed or incomplete reviewer. Required human requests
 remain visible without holding the Workflow open.
 
+Stopping one reviewer lets the other reviewers finish and the Workflow continue
+with their findings. A cancelled Review round skips the Fix step in new Review
+workflows.
+
 Choose **Fix** explicitly to send accepted findings to a Session for one
 verification-and-fix pass. It does not automatically run another review. Start
 another round when you want fresh review coverage over the current changes.

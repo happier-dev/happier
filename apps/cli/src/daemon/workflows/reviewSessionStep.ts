@@ -22,12 +22,13 @@ export type WorkflowSessionReviewInput = Readonly<{
   rawText: string;
 }>;
 
-/** A terminal reviewer failure is a Review receipt, so collect_outcomes retains its cause. */
+/** A terminal reviewer outcome is a Review receipt so sibling reviewers can finish. */
 export function projectWorkflowSessionReviewResult(
   params: Parameters<WorkflowStepExecutor>[0],
   result: WorkflowStepExecutionResult,
 ): WorkflowStepExecutionResult {
-  if (result.kind !== 'failed') return result;
+  if (result.kind !== 'failed' && result.kind !== 'cancelled') return result;
+  if (result.kind === 'cancelled' && params.signal?.aborted) return result;
   const selection = params.input.values.map(value => ReviewSessionInputV1Schema.safeParse(value))
     .find(value => value.success);
   const prepared = params.input.values.map(value => ReviewPreparedRoundV1Schema.safeParse(value))
@@ -38,9 +39,11 @@ export function projectWorkflowSessionReviewResult(
     ...(result.replyOutcome ? { replyOutcome: result.replyOutcome } : {}),
     result: projectNativeJsonValueForTransport({ reviewRound: prepared.data.reviewRound,
       reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{ key: selection.data.reviewerId,
-        outcome: 'failed', errorCode: result.code,
-        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
-        ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}), finishedAt: Date.now() }],
+        outcome: result.kind,
+        ...(result.kind === 'failed' ? { errorCode: result.code } : {}),
+        ...(result.kind === 'failed' && result.failureCause ? { failureCause: result.failureCause } : {}),
+        ...(result.kind === 'failed' && result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}),
+        finishedAt: Date.now() }],
     } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>),
   };
 }

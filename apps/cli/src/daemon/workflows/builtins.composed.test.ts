@@ -41,6 +41,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -546,6 +547,8 @@ function harness(fixtures: Fixtures = {}) {
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     resolveExistingSessionConversation: async () => { throw new Error('Unexpected existing model Session'); },
   });
+  const usesFreshModelConversation = (params: Parameters<WorkflowStepExecutor>[0]) =>
+    fixtures.freshSessionId !== undefined && params.participant?.kind === 'model';
   const session = createWorkflowSessionStepExecutor({ credentials,
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
@@ -554,7 +557,7 @@ function harness(fixtures: Fixtures = {}) {
     }),
     prepareConversation: async (params) => {
       sessionStep = params;
-      if (fixtures.freshSessionId) return freshConversations.prepare(params);
+      if (usesFreshModelConversation(params)) return freshConversations.prepare(params);
       const sessionId = params.execution.conversation?.kind === 'existing_session' ? params.execution.conversation.sessionId : 'origin';
       sessionTargets.push(sessionId);
       sessionSteps.set(sessionId, params);
@@ -563,8 +566,9 @@ function harness(fixtures: Fixtures = {}) {
     },
 
     materializeConversation: async (prepared, params) => {
-      const sessionId = fixtures.freshSessionId ? (await freshConversations.materialize(prepared, params)).sessionId : prepared.existing?.sessionId ?? 'origin';
-      if (fixtures.freshSessionId) { sessionTargets.push(sessionId); sessionSteps.set(sessionId, params); }
+      const freshModel = usesFreshModelConversation(params);
+      const sessionId = freshModel ? (await freshConversations.materialize(prepared, params)).sessionId : prepared.existing?.sessionId ?? 'origin';
+      if (freshModel) { sessionTargets.push(sessionId); sessionSteps.set(sessionId, params); }
       return { sessionId, machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'native-input' }) };
     },
     sessionInput: { enqueue: async (request) => {
@@ -1949,6 +1953,108 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.sessionTargets).toEqual(['model-session']);
     expect(h.aggregateReads).toEqual([]);
   });
+  it.each([
+    { ending: 'after stopping only its existing Session reviewer', stop: 'session' },
+    { ending: 'after stopping only its newly launched Agent reviewer', stop: 'model' },
+  ] as const)('reopens a partial Review $ending', async ({ stop }) => {
+    const interruptedReviewerStarted = Promise.withResolvers<void>();
+    const survivorStarted = Promise.withResolvers<void>();
+    const stopReviewer = Promise.withResolvers<void>();
+    const finishSurvivor = Promise.withResolvers<void>();
+    const savedComments: ReviewCommentV1[] = [];
+    const h = harness({
+      ...(stop === 'model' ? { freshSessionId: 'stopped-reviewer' } : {}),
+      reviewCounts: () => ({ total: savedComments.length, needsDecision: savedComments.length }),
+      comments: () => savedComments,
+      reply: sessionId => sessionId === 'stopped-reviewer' ? { kind: 'cancelled' }
+        : { kind: 'answer', result: { sessionId, messageId: 'finding-reply' } },
+      session: async reviewerId => {
+        if (reviewerId === 'step-1-reviewer-1') {
+          interruptedReviewerStarted.resolve();
+          await stopReviewer.promise;
+        } else {
+          survivorStarted.resolve();
+          await finishSurvivor.promise;
+        }
+        return { reviewOutcome: 'complete', summary: 'One defect', overviewMarkdown: 'One defect.',
+          findings: [{ id: 'input', title: 'Unchecked input', summary: 'Validate before reading.', severity: 'high',
+            category: 'correctness', filePath: 'a.ts', startLine: 1 }], questions: [], assumptions: [] };
+      },
+      commentWrite: async (actionId, input) => {
+        expect(actionId).toBe('reviews.comments.create');
+        const request = ReviewCommentCreateRequestV1Schema.parse(input);
+        expect(request).toMatchObject({ reviewId: 'review', sessionId: 'reporting-reviewer',
+          appearance: { roundOrdinal: 1, reviewerId: 'step-1-reviewer-2' } });
+        const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'surviving-finding', accountId: 'account', reviewId: 'review',
+          sessionId: 'reporting-reviewer', findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' },
+          body: request.body, bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'surviving-finding', transitions: [],
+          anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
+          author: { kind: 'workflow', runId: 'builtin-run' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 });
+        savedComments.push(comment);
+        return { comment };
+      },
+    });
+    const reviewInput = ReviewStartInputSchema.parse({ reviewers: [
+      stop === 'model'
+        ? { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'machine' },
+          directory: { kind: 'path', path: '/repo' }, agentTarget, permissionMode: 'yolo' } }
+        : { kind: 'session', session: { serverId: 'home', sessionId: 'stopped-reviewer' } },
+      { kind: 'session', session: { serverId: 'home', sessionId: 'reporting-reviewer' } },
+    ], instructions: 'Review independently' });
+    const binding = await h.admitReview(reviewInput);
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+    const run = h.run(composed.definition, composed.inputs);
+    try {
+      const bothStarted = Promise.all([interruptedReviewerStarted.promise, survivorStarted.promise]).then(() => true);
+      expect(await Promise.race([bothStarted, run.then(() => false)])).toBe(true);
+      stopReviewer.resolve();
+      await vi.waitFor(() => expect(h.store.list().find(row => row.blockId === 'step-1-reviewer-1'))
+        .toMatchObject({ lifecycle: 'completed' }));
+    } finally {
+      // The native turn observer reports cancellation after the individual reviewer stops.
+      stopReviewer.resolve();
+      finishSurvivor.resolve();
+    }
+    expect(await run).toMatchObject({ state: 'succeeded', finalOutput: binding });
+    const reopened = (await h.readReview(binding.reviewId))?.rounds[0];
+    expect(reopened).toMatchObject({ state: 'partial', reviewerOutcomes: [
+      { reviewerId: 'step-1-reviewer-1', outcome: 'cancelled', reason: { run: 'cancelled' } },
+      { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
+    ] });
+    expect(reopened?.reviewerOutcomes?.[0]?.reason).not.toHaveProperty('errorCode');
+    await expect(h.executeAction('review.get', { reviewId: binding.reviewId }, { surface: 'ui' })).resolves.toMatchObject({
+      ok: true, result: { review: { state: 'partial', counts: { total: 1 } } },
+    });
+    await expect(h.executeAction('reviews.comments.list', { reviewId: binding.reviewId }, { surface: 'ui' })).resolves.toMatchObject({
+      ok: true, result: { items: [{ id: 'surviving-finding', body: expect.stringContaining('Validate before reading.'),
+        sessionId: 'reporting-reviewer' }] },
+    });
+  });
+  it('skips Fix when every reviewer stops despite a retained accepted finding', async () => {
+    const acceptedFinding = ReviewCommentV1Schema.parse({ v: 1, id: 'accepted', accountId: 'account', reviewId: 'review',
+      findingIdentity: 'a'.repeat(64),
+      workspace: { machineId: 'machine', path: '/repo' }, body: 'Accepted defect from the previous round', bodyVersion: 1,
+      edits: [], flags: {}, dispositions: {}, threadId: 'accepted', transitions: [],
+      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'previous-run' }, state: 'open', reviewTriageStatus: 'accept',
+      serverRevision: 3, createdAt: 1, updatedAt: 1 });
+    const h = harness({
+      reviewCounts: { total: 1, needsDecision: 0 }, comments: () => [acceptedFinding],
+      reply: () => ({ kind: 'cancelled' }),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        approvalWaivedSurfaces: { 'review.apply': ['agent'], 'session.message.send': ['agent'] } }),
+    });
+    const reviewInput = ReviewStartInputSchema.parse({ reviewers: [
+      { kind: 'session', session: { serverId: 'home', sessionId: 'first-reviewer' } },
+      { kind: 'session', session: { serverId: 'home', sessionId: 'second-reviewer' } },
+    ], sessionId: 'origin', instructions: 'Check the previous round', then: 'fix' });
+    const binding = await h.admitReview(reviewInput);
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+    expect(await h.run(composed.definition, composed.inputs)).toMatchObject({ state: 'succeeded',
+      finalOutput: { review: { state: 'cancelled', counts: { total: 1, needsDecision: 0 } } } });
+    expect((await h.readReview(binding.reviewId))?.rounds[0]?.state).toBe('cancelled');
+    expect(h.sentMessages).toEqual([]);
+  });
   it('returns the current human verdict from the canonical aggregate without another review pass', async () => {
     const principal = { kind: 'account' as const, accountId: 'account' };
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, reviewRequests: [
@@ -1979,12 +2085,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const binding = await h.admitReview(reviewInput);
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     expect(await h.run(composed.definition, composed.inputs)).toMatchObject({ state: 'succeeded', finalOutput: binding });
-    expect((await h.readReview(binding.reviewId))?.rounds[0]?.state).toBe('partial');
-    expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject([
+    expect((await h.readReview(binding.reviewId))?.rounds[0]).toMatchObject({ state: 'partial', reviewerOutcomes: [
       { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { errorCode: 'session_input_failed',
         runtimeIssue: { source: 'agent_session_error', code: 'agent_cli_not_ready' } } },
       { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
-    ]);
+    ] });
   });
   it.each([false, true])('sends one explicit Fix request from persisted acceptance (one reviewer refused: %s)', async (reviewerRefused) => {
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'accepted', accountId: 'account', reviewId: 'review',

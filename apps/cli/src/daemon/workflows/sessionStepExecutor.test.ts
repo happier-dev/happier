@@ -30,6 +30,7 @@ import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schem
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -3495,6 +3496,31 @@ describe('workflow Session step executor', () => {
       runId: 'run-1', step: {}, signal: controller.signal,
       invocation: { logicalInvocationRecordId: 'inv-1', execution: { kind: 'session', sessionId: 'session-1', localInputId: 'local-1' } },
       input: { text: 'work', references: [], attachments: [], values: [] }, execution: {},
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      beforeInputAdmission: async () => {}, onInputAccepted: vi.fn(),
+    } as never)).resolves.toEqual({ kind: 'cancelled', code: 'session_input_cancelled' });
+  });
+
+  it('preserves whole-Review cancellation when the admitted reviewer turn reports cancelled', async () => {
+    const controller = new AbortController();
+    const observe = vi.fn(async () => {
+      controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      return { ok: true as const, sessionId: 'session-1', localId: 'local-1',
+        result: { kind: 'cancelled' as const, message: 'Reviewer stopped' } };
+    });
+    const execute = createWorkflowSessionStepExecutor({
+      credentials: { token: 'token', encryption: null },
+      prepareConversation: vi.fn(), materializeConversation: vi.fn(),
+      sessionInput: { enqueue: vi.fn(), observe },
+    });
+    await expect(execute({
+      runId: 'run-1', step: {}, signal: controller.signal,
+      invocation: { logicalInvocationRecordId: 'inv-1', execution: { kind: 'session', sessionId: 'session-1', localInputId: 'local-1' } },
+      input: { text: 'Review', references: [], attachments: [], values: [
+        ReviewPreparedRoundV1Schema.parse({ reviewRound: { reviewId: 'review-1', roundOrdinal: 1 } }),
+        ReviewSessionInputV1Schema.parse({ kind: 'review_session.v1', reviewerId: 'step-1-reviewer-1' }),
+      ] }, execution: {},
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       beforeInputAdmission: async () => {}, onInputAccepted: vi.fn(),

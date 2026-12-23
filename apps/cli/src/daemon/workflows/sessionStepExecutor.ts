@@ -886,7 +886,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'needs_attention': return observed;
         case 'failed': return projectWorkflowSessionReviewResult(params, observed);
         case 'pending': return { kind: 'needs_attention', code: 'workflow_step_timeout' };
-        case 'cancelled': return { ...observed, code: 'session_input_cancelled' };
+        case 'cancelled': return projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };
     if (params.invocation.execution && !(params.invocation.execution.kind === 'action'
