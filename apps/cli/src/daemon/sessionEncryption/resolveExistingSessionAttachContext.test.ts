@@ -27,6 +27,10 @@ import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/extern
 import axios from '@/api/client/credentialAxios';
 
 import type { Credentials } from '@/persistence';
+import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach';
+import type { SessionAttachSecret } from '@/agent/runtime/sessionAttach';
+import { SessionAttachPayloadSchema } from '@/agent/runtime/sessionAttachPayload';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { resolveExistingSessionAttachContext } from './resolveExistingSessionAttachContext';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -133,6 +137,22 @@ describe('resolveExistingSessionAttachContext', () => {
       sessionId: 'sess_plain',
       reason: 'manual-recovery',
     });
+  });
+
+  it('hands the runner how deep in delegated work its Session was started', async () => {
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: 'sess_member', encryptionMode: 'plain', metadata: JSON.stringify({ flavor: 'codex', path: '/tmp' }),
+      dataEncryptionKey: null, workDepth: 2,
+    }));
+    const out = await resolveExistingSessionAttachContext({ token: 't', sessionId: 'sess_member', credentials: null });
+    if (!out.ok || out.attachPayload.encryptionMode !== 'plain') throw new Error('The plain Session did not attach');
+    const attach = SessionAttachPayloadSchema.parse(JSON.parse(JSON.stringify(out.attachPayload)));
+    if (attach.v !== 2 || attach.encryptionMode !== 'plain') throw new Error('The attach handoff did not survive its file');
+    const session = await createBaseSessionForAttach({
+      existingSessionId: 'sess_member', metadata: createTestMetadata({ flavor: 'codex' }), state: { controlledByUser: false },
+      sessionAttachSecret: attach as SessionAttachSecret,
+    });
+    expect(session.workDepth).toBe(2);
   });
 
   it('does not project a nested customAcp flavor placeholder as a configured backend target', async () => {

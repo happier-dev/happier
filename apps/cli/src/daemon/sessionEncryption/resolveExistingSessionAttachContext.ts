@@ -162,6 +162,7 @@ function buildAttachSnapshot(params: Readonly<{
     acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
     manager?: SessionManagerV1;
     origin?: SessionAwarenessOriginV1;
+    workDepth?: number;
     metadata?: unknown;
     metadataVersion?: unknown;
     agentState?: unknown;
@@ -200,6 +201,7 @@ function buildAttachSnapshot(params: Readonly<{
     ...(projectKey !== undefined ? { projectKey } : {}),
     ...(params.rawSession.manager ? { manager: params.rawSession.manager } : {}),
     ...(params.rawSession.origin ? { origin: params.rawSession.origin } : {}),
+    ...(params.rawSession.workDepth !== undefined ? { workDepth: params.rawSession.workDepth } : {}),
     metadata: params.metadataRecord as Metadata,
     metadataVersion,
     agentState,

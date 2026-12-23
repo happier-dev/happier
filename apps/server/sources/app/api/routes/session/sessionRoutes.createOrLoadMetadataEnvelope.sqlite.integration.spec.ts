@@ -495,7 +495,7 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
         });
     });
 
-    it("returns the stored origin and current manager relation for a role-less fresh child and rejoin", async () => {
+    it("returns the stored origin, work depth and current manager relation for a role-less fresh child and rejoin", async () => {
         const owner = await createAccount("pk-create-worker-organization");
         const createLead = (tag: string) => db.session.create({ data: {
             accountId: owner.id, tag, encryptionMode: "plain", metadataLayoutVersion: 1,
@@ -516,7 +516,8 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             const fresh = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload });
             expect(fresh.statusCode, fresh.body).toBe(200);
             const child = V2SessionByIdResponseSchema.parse(fresh.json()).session;
-            expect(child).toMatchObject({ manager: { sessionId: originalLead.id }, origin: { kind: "session" } });
+            // The daemon launches the child from this response, so its later starts count from this depth.
+            expect(child).toMatchObject({ manager: { sessionId: originalLead.id }, origin: { kind: "session" }, workDepth: 1 });
             expect(child.ownerMetadata).toEqual(PLAIN_OWNER_METADATA);
 
             const reattach = await app.inject({
@@ -530,7 +531,7 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             expect(rejoined.statusCode, rejoined.body).toBe(200);
             expect(rejoined.json().created).toBe(false);
             expect(V2SessionByIdResponseSchema.parse(rejoined.json()).session).toMatchObject({
-                id: child.id, manager: { sessionId: currentLead.id }, origin: { kind: "session" },
+                id: child.id, manager: { sessionId: currentLead.id }, origin: { kind: "session" }, workDepth: 1,
             });
         });
     });

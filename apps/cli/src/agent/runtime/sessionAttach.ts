@@ -23,6 +23,7 @@ export type SessionAttachSnapshot = Readonly<{
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   origin?: import('@happier-dev/protocol').SessionAwarenessOriginV1;
+  workDepth?: number;
   metadata: Metadata;
   metadataVersion: number;
   agentState: AgentState | null;

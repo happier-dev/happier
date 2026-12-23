@@ -100,6 +100,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
       ? { acceptedTeamCredentialBinding: attach.snapshot.acceptedTeamCredentialBinding } : {}),
     ...(attach.snapshot?.manager ? { manager: attach.snapshot.manager } : {}),
     ...(attach.snapshot?.origin ? { origin: attach.snapshot.origin } : {}),
+    ...(attach.snapshot?.workDepth !== undefined ? { workDepth: attach.snapshot.workDepth } : {}),
   };
 
   if (attach.encryptionMode === 'plain') {

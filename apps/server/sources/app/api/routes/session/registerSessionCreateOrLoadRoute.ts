@@ -546,6 +546,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
             meaningfulActivityAt: (resolvedSession.meaningfulActivityAt ?? resolvedSession.createdAt).getTime(),
             lastMessage: null,
             ...(origin ? { origin } : {}),
+            workDepth: resolvedSession.workDepth,
         });
         // The relation can change independently of creation metadata. Reuse
         // the authorized current-row projector on rejoins and whenever a
