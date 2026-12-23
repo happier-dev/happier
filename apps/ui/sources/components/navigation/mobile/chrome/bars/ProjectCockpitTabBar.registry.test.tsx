@@ -24,6 +24,14 @@ const { resolveProjectPageCatalog } = await import('@/components/projects/detail
 const { resolveReasonCopy } = await import('@/sync/domains/surfaces/copy');
 const pages = resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'project', serverId: 'home' } });
 
+/** Press the bar's More: its rows exist only while it is open. */
+async function openMore(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await act(async () => { screen.pressByTestId('project-cockpit-tab-more'); });
+    // The menu opens after the press that asked for it has settled.
+    await vi.waitFor(() => expect(screen.root.findByType(DropdownMenu).props.open).toBe(true));
+    return screen.root.findByType(DropdownMenu);
+}
+
 describe('Project phone registry launchers', () => {
     let initialState: ReturnType<typeof storage.getState>;
     beforeEach(() => {
@@ -50,7 +58,7 @@ describe('Project phone registry launchers', () => {
         await act(async () => { storage.setState({ localSettings: { ...storage.getState().localSettings,
             navigationSurfacePlacementsV1: { detailPages: { project: { phone: { items: { orderedIds: [], placements: { [page.id]: 'overflow' } } } } } } } }); });
         await screen.update(view);
-        expect(screen.root.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === page.id)?.subtitle)
+        expect((await openMore(screen)).props.items.find((item: { id: string }) => item.id === page.id)?.subtitle)
             .toBe(counted.count);
         // Open from More, the page rides the bar just before More and still announces its counts (owner 11-10).
         expect(screen.findHostByTestId(`project-cockpit-tab-${page.id}`)?.props.accessibilityLabel).toContain(counted.count);
@@ -70,7 +78,7 @@ describe('Project phone registry launchers', () => {
         await act(async () => { storage.setState({ localSettings: { ...storage.getState().localSettings,
             navigationSurfacePlacementsV1: { detailPages: { project: { phone: { items: { orderedIds: [], placements: { [external.id]: 'overflow' } } } } } } } }); });
         await screen.update(view);
-        const item = screen.root.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === external.id);
+        const item = (await openMore(screen)).props.items.find((item: { id: string }) => item.id === external.id);
         expect(item).toMatchObject({ disabled: true, subtitle: external.disabledReason });
     });
 
@@ -79,6 +87,7 @@ describe('Project phone registry launchers', () => {
             activeSurface="overview" terminalTabAvailable terminalsOpen={terminalsOpen} onSurfacePress={() => {}} />;
         const screen = await renderScreen(bar(false));
         // Behind More: the bar's own items come back under Pinned, which this check leaves out.
+        await openMore(screen);
         const menuIds = () => screen.root.findByType(DropdownMenu).props.items
             .filter((item: { category?: string }) => item.category !== 'pinned').map((item: { id: string }) => item.id);
         expect(screen.findHostByTestId('project-cockpit-tab-terminal')).toBeFalsy();
@@ -102,7 +111,7 @@ describe('Project phone registry launchers', () => {
         const bar = (available: boolean) => <ProjectCockpitTabBar pages={pages} workspaceRefId="project" activePage="overview"
             activeSurface="terminal" terminalTabAvailable={available} onSurfacePress={() => {}} />;
         const screen = await renderScreen(bar(true));
-        expect(screen.root.findByType(DropdownMenu).props.items.map((item: { id: string }) => item.id)).toContain('terminal');
+        expect((await openMore(screen)).props.items.map((item: { id: string }) => item.id)).toContain('terminal');
         await screen.update(bar(false));
         const menu = screen.root.findByType(DropdownMenu);
         expect(menu.props.items.map((item: { id: string }) => item.id)).not.toContain('terminal');
@@ -116,7 +125,7 @@ describe('Project phone registry launchers', () => {
     it('suppresses Files on Code while keeping its selection and each canonical page reachable once', async () => {
         const screen = await renderScreen(<ProjectCockpitTabBar pages={pages} workspaceRefId="project" activePage="code"
             activeSurface="browse" terminalTabAvailable={false} onSurfacePress={() => {}} />);
-        const ids: string[] = screen.root.findByType(DropdownMenu).props.items
+        const ids: string[] = (await openMore(screen)).props.items
             .filter((item: { category?: string }) => item.category !== 'pinned').map((item: { id: string }) => item.id);
         expect(ids).not.toContain('browse');
         expect(ids).toContain('tabs');
@@ -141,7 +150,7 @@ describe('Project phone registry launchers', () => {
         const screen = await renderScreen(<ProjectCockpitTabBar pages={descriptors}
             workspaceRefId="project" activeSurface="overview" activePageId={plugin.id}
             onPagePress={id => selected.push(id)} onSurfacePress={() => {}} />);
-        const menu = screen.root.findByType(DropdownMenu);
+        const menu = await openMore(screen);
         expect(menu.props.selectedId).toBe(plugin.id);
         expect(menu.props.items.find((item: { id: string }) => item.id === plugin.id)).toMatchObject({ checked: true });
         expect(menu.props.items.find((item: { id: string }) => item.id === disabled.id)).toMatchObject({ disabled: true });
