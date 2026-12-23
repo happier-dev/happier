@@ -2,7 +2,7 @@ import type { PluginDiagnosticRecordV1 } from '@happier-dev/protocol';
 
 import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import type { PluginFinalPolicyCurrentRuntime } from '@/plugins/runtime/policy/facts';
-import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
+import { isWriterClaimLayoutRefusal, type PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { collectManifestContributionIntrospectionCandidates } from './manifest';
 import {
   buildPluginContributionIntrospectionQualifiedId,
@@ -191,6 +191,7 @@ function projectAttributedCatalogDiagnostics(params: Readonly<{
     const diagnostics = (params.diagnosticsByPluginId[pluginId] ?? []).filter((diagnostic) => (
       diagnostic.contribution !== undefined
       || isPluginAdmissionExclusion(diagnostic)
+      || isWriterClaimLayoutRefusal(diagnostic.code)
     ));
     if (diagnostics.length === 0) continue;
     const entry = entriesByPluginId.get(pluginId);

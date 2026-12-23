@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Recharger",
   "plugins.channels.surface.bindingUpdated": "Liaison mise à jour",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Impossible de sauvegarder cette liaison",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "La mise à jour de la collection a dépassé le délai. Ton brouillon est toujours là. Réessaie de l’enregistrer.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "La limite de quota de la collection de comptes est incompatible. Demande à un administrateur de rendre la limite de quota de la collection de comptes compatible, puis recharge cette liaison et essaie à nouveau.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "La connexion du fournisseur a changé",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Conserve ce brouillon, recharge la connexion, puis re-résous la conversation et les expéditeurs avant de le sauvegarder.",

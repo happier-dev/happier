@@ -537,7 +537,7 @@ import {
 import { createExplicitManagedProviderOperationClaimId, resolveExplicitManagedProviderOperationClaimId, createManagedProviderBrokerOperationClaimId, qualifyManagedProviderRequestAuthUses, isSharedProviderAdmission } from './providerBindings/operationClaims';
 import type { PluginRuntimeGenerationAuthority, PluginContributionRuntimeLifecycle, ResolvedExecutablePluginRuntimeRegistry, PluginRuntimeMachineAdmissionTransport } from './composition/executableTypes';
 import type { ResolvedManagedProviderRuntimeInvocationServices, ManagedProviderSessionCustodyBinding, ManagedProviderSessionBootstrapPreparation, ManagedProviderRuntimeOperationClaim, ManagedProviderExplicitStartJoinResult, ManagedProviderExplicitStartJoinInput, RetainedManagedProviderRuntimeInvocationScope, ManagedProviderAdoptedPublicOutcome, ManagedProviderInvocationAccountAuthority } from './providerBindings/runtimeTypes';
-import { projectActivatedAgentContributions, mergeActivatedContributes } from './composition/activatedContributions';
+import { projectActivatedAgentContributions, mergeActivatedContributes, mergePluginDiagnostics } from './composition/activatedContributions';
 import { createRuntimeDiagnostics } from './composition/runtimeDiagnostics';
 import { assertCommittedResourceActivationIdentity } from './lifecycle/activation/committedResourceIdentity';
 import { loadDaemonPluginActivationModule, resolveActivationSource } from './lifecycle/activation/source';
@@ -7874,7 +7874,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
         filesystemReadAllowedPathsByPluginId: activatedRegistry.filesystemReadAllowedPathsByPluginId,
         runtimeCapabilitiesByPluginId: activatedRegistry.runtimeCapabilitiesByPluginId,
         eventDeclarationsByPluginId: activatedRegistry.eventDeclarationsByPluginId,
-        pluginDiagnosticsByPluginId,
+        get pluginDiagnosticsByPluginId() {
+            const writerDiagnostics = accountStorageHost.readWriterClaimDiagnostics(
+                releaseLessDeclarationsByPluginId.keys(),
+                (pluginId, occurrenceId) => {
+                    const binding = resolveReleaseLessDeclarationBinding(pluginId);
+                    return binding !== null && binding.occurrenceId === occurrenceId && binding.isOccurrenceCurrent() === true;
+                },
+            );
+            return Object.keys(writerDiagnostics).length === 0 ? pluginDiagnosticsByPluginId
+                : mergePluginDiagnostics(pluginDiagnosticsByPluginId, writerDiagnostics);
+        },
         get pluginFinalPolicyCurrentRuntimesById() {
             return resolveCurrentPluginFinalPolicyRuntimes();
         },

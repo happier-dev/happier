@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "重新加载",
   "plugins.channels.surface.bindingUpdated": "绑定已更新",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "无法保存此绑定",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "集合更新逾時。草稿仍在，請再次嘗試儲存。",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "账户集合配额不兼容。请管理员使账户集合配额兼容，然后重新加载此绑定并重试。",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "提供者连接已更改",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "请保存此草稿，重新加载连接，重新解析对话和发送者，然后再保存。",

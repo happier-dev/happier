@@ -93,6 +93,7 @@ import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import type { AccountPluginWriterClaim, AccountPluginWriterClaims, PendingAccountPluginWriterClaim } from './accountWriterClaims';
+import { isWriterClaimLayoutRefusal, type PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { runTracedExternalActionInnerStage, traceExternalActionInnerStage, type ExternalActionInnerDiagnostic } from '@/daemon/externalActions/externalActionPhase';
 
 import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -235,6 +236,10 @@ type DeclarationClaimPublication = Readonly<{
 }>;
 
 export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Readonly<{
+    readWriterClaimDiagnostics(
+        pluginIds: Iterable<string>,
+        isOccurrenceCurrent: (pluginId: string, occurrenceId: string | undefined) => boolean,
+    ): Readonly<Record<string, readonly PluginCompatibilityDiagnostic[]>>;
     /** Host-only physical demand read. It neither binds plugin services nor claims a writer. */
     readCollectionPresence(
         request: PluginCollectionPresenceRequestV1,
@@ -394,10 +399,6 @@ function writerClaimRefusal(code: string, collectionId?: string, retryable = fal
     return dataError(code,
         `${subject} contract changed without a schemaVersion bump. Update the plugin schemaVersion and migration, then reload the corrected plugin.`,
         false, collectionId === undefined ? undefined : { collectionId });
-}
-
-function isWriterClaimLayoutRefusal(code: string): boolean {
-    return code === 'collection_quota_incompatible' || code === 'database_transaction_timeout';
 }
 
 function accountKvOutcomeUnknown(message: string): PluginError {
@@ -835,6 +836,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
     const subscribeChanges = params.subscribeChanges ?? subscribePluginAccountCollectionWatchInvalidation;
     const resolveReleaseLessDeclaration = params.resolveReleaseLessDeclaration ?? (() => null);
     const writerClaimsByScope: AccountPluginWriterClaims = params.writerClaims ?? new Map();
+    const writerClaimKey = (baseUrl: string, scopeKey: string, pluginId: string) => JSON.stringify([baseUrl, scopeKey, pluginId]);
 
     let kvReadStatesByTransport = new WeakMap<object, Map<string, AccountKvReadState>>();
     if (params.retirementSignal && !params.retirementSignal.aborted) {
@@ -1298,7 +1300,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const manifest = resolveReleaseLessDeclaration(lifecycle.pluginId);
             const scopeKey = accountScopeKey();
             if (!manifest || scopeKey === null) return null;
-            const key = JSON.stringify([accountBaseUrl(), scopeKey, lifecycle.pluginId]);
+            const key = writerClaimKey(accountBaseUrl(), scopeKey, lifecycle.pluginId);
             const availabilityChangeKey = readPluginAccountAvailabilityChangeKey(scopeKey, lifecycle.pluginId);
             const realDemand = trigger !== 'declaration-publication';
             const triggerKind = realDemand ? 'collection-operation' : trigger;
@@ -1445,10 +1447,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
         };
         const captureWriterClaimBeforeDelete = () => {
             const scopeKey = accountScopeKey();
-            const key = JSON.stringify([accountBaseUrl(), scopeKey, lifecycle.pluginId]);
-            const claim = scopeKey === null ? undefined : writerClaimsByScope.get(key);
+            const key = scopeKey === null ? null : writerClaimKey(accountBaseUrl(), scopeKey, lifecycle.pluginId);
+            const claim = key === null ? undefined : writerClaimsByScope.get(key);
             return () => {
-                if (!claim || writerClaimsByScope.get(key) !== claim || claim.accountLifetimeToken !== lifecycle.accountLifetimeToken
+                if (!claim || key === null || writerClaimsByScope.get(key) !== claim || claim.accountLifetimeToken !== lifecycle.accountLifetimeToken
                     || claim.occurrenceId !== lifecycle.occurrenceId || !isPluginError(claim.result)
                     || claim.result.code !== 'collection_quota_incompatible') return;
                 // The committed delete changed the quota input of this exact claim.
@@ -1537,6 +1539,34 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
     };
 
     const host: AccountPluginDataStorageHost = Object.freeze({
+        readWriterClaimDiagnostics(pluginIds, isOccurrenceCurrent) {
+            const scopeKey = currentAccountScopeKey();
+            if (scopeKey === null || params.retirementSignal?.aborted) return {};
+            const baseUrl = resolveBaseUrl();
+            const accountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+            const diagnostics: Record<string, readonly PluginCompatibilityDiagnostic[]> = {};
+            for (const pluginId of pluginIds) {
+                const claim = writerClaimsByScope.get(writerClaimKey(baseUrl, scopeKey, pluginId));
+                if (!claim || claim.accountLifetimeToken !== accountLifetimeToken
+                    || claim.manifest !== resolveReleaseLessDeclaration(pluginId)
+                    || !isOccurrenceCurrent(pluginId, claim.occurrenceId)
+                    || claim.availabilityChangeKey !== readPluginAccountAvailabilityChangeKey(scopeKey, pluginId)
+                    || !isPluginError(claim.result) || !isWriterClaimLayoutRefusal(claim.result.code)) continue;
+                const code = claim.result.code;
+                const quota = PluginCollectionQuotaIncompatibleErrorV1Schema.safeParse({
+                    ...asJsonObject(claim.result.details ?? null), error: code,
+                });
+                diagnostics[pluginId] = [{
+                    code,
+                    stage: 'recovery',
+                    message: code === 'database_transaction_timeout'
+                        ? 'The plugin data update timed out. Try saving again.'
+                        : 'The plugin data update exceeds the Account collection quota. Delete data you no longer need, then try saving again.',
+                    ...(quota.success ? { details: { dimension: quota.data.dimension, effectiveMaximum: quota.data.effectiveMaximum } } : {}),
+                }];
+            }
+            return diagnostics;
+        },
         async readCollectionPresence(requestInput, binding) {
             const request = PluginCollectionPresenceRequestV1Schema.parse(requestInput);
             const lifecycle: BoundAccountDataLifecycle = { ...binding,

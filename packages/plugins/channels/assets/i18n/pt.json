@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Recarregar",
   "plugins.channels.surface.bindingUpdated": "Associação atualizada",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Não foi possível salvar esta associação",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "A atualização da coleção excedeu o tempo limite. Seu rascunho continua aqui. Tente salvá-lo novamente.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "A cotação da coleção de Conta é incompatível. Peça ao administrador que faça a cotação da coleção de Conta compatível, em seguida, recarregue esta associação e tente novamente.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "A conexão do provedor mudou",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Manter este rascunho, recarregar a conexão e re-resolver a conversa e os remetentes antes de salvar.",

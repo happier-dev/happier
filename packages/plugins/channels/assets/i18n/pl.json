@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Odśwież",
   "plugins.channels.surface.bindingUpdated": "Powiązanie zaktualizowane",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Nie można zapisać tego powiązania",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Przekroczono limit czasu aktualizacji kolekcji. Wersja robocza została zachowana. Spróbuj zapisać ponownie.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "Kwota kolekcji konta jest niezgodna. Poproś administratora o wprowadzenie zgodności kwoty kolekcji konta, a następnie odśwież to powiązanie i spróbuj ponownie.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "Połączenie dostawcy uległo zmianie",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Zachowaj tymczasowy fragment, odśwież połączenie i ponownie rozwiąż rozmowę i nadawców przed zapisaniem.",

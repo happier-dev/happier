@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Neu laden",
   "plugins.channels.surface.bindingUpdated": "Verknüpfung aktualisiert",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Diese Verknüpfung konnte nicht gespeichert werden",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Die Sammlungsaktualisierung hat zu lange gedauert. Dein Entwurf ist noch da. Versuche erneut zu speichern.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "Das Sammlungskontingent des Accounts ist inkompatibel. Bitte einen Administrator, das Sammlungskontingent des Accounts kompatibel zu machen. Lade anschließend diese Verknüpfung neu und versuche es erneut.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "Die Anbieterverbindung hat sich geändert",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Behalte diesen Entwurf bei, lade die Verbindung neu und bestimme Konversation und Absender erneut, bevor du speicherst.",

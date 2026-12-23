@@ -9,6 +9,10 @@ const HostPluginContributionIdentityV1Schema = asHostProtocolZod(
   PluginContributionIdentityV1Schema,
 );
 
+export function isWriterClaimLayoutRefusal(code: string): code is 'collection_quota_incompatible' | 'database_transaction_timeout' {
+  return code === 'collection_quota_incompatible' || code === 'database_transaction_timeout';
+}
+
 export const PluginDiagnosticCodeSchema = z.enum([
   'plugin_source_missing',
   'plugin_source_kind_unsupported',
@@ -32,6 +36,8 @@ export const PluginDiagnosticCodeSchema = z.enum([
   // One Agent's provider leaf refused its configured External Sessions source.
   // This is author-actionable without making the entire plugin unavailable.
   'plugin_external_session_source_refused',
+  'collection_quota_incompatible',
+  'database_transaction_timeout',
   'plugin_agent_runtime_duplicate_agent_id',
   'plugin_daemon_auth_bridge_invalid_service_id',
   'plugin_daemon_auth_bridge_duplicate_service_id',

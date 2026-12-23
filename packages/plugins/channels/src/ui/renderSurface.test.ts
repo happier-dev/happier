@@ -9853,6 +9853,39 @@ describe('Channels offline Account-local binding policy', () => {
     }
   });
 
+  it.each([
+    ['database_transaction_timeout', /timed out/i],
+    ['collection_quota_incompatible', /quota/i],
+  ] as const)('shows the cause of an offline binding save refusal (%s)', async (code, cause) => {
+    const account = createOfflineChannelStateFixture();
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'refused-offline-save', mountNonce: 'refused-offline-save' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: 'binding-1',
+      adapter: createChannelsSemanticAdapter(account.dataClient, undefined, { overlays: true }),
+      handlers: {
+        admitAction: async () => true,
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+      },
+    });
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Edit binding' }));
+      account.collection.failNextBatchWith = new PluginError({ code });
+      await chooseFieldOption('Incoming messages', 'Direct mentions only');
+      await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="channels-account-local-binding-feedback"]')?.textContent)
+          .toMatch(cause);
+      });
+      expectFieldValue('Incoming messages', 'Direct mentions only');
+      expect(account.collection.rows.get('binding-1')?.revision).toBe(5);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('keeps an ambiguous offline binding write locked until an explicit reread reconciles it', async () => {
     const account = createOfflineChannelStateFixture();
     const fixture = await createPluginUiTestkit({

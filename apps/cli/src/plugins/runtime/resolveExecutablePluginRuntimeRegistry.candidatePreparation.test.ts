@@ -39,6 +39,8 @@ import {
     findGeneratedReactNativeCollectionMigrationsModule,
 } from '../projection/registry/ui/generatedUiArtifactOwners';
 import { resolveLocalPathPluginSource } from '@/plugins/discovery/sources/localPath';
+import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
+import { joinInstalledCatalogRuntimeIntrospection } from '@/plugins/projection/introspection/catalogSnapshot';
 import { evaluateManifestPluginDevelopmentCandidate } from '@/plugins/authoring/sourceModule';
 import { compactActionSchemas } from '../../../scripts/build-owned/bundledPlugins/actionSchemas';
 import { bindPluginRuntimeSourceAuthority } from './sourceAuthority';
@@ -423,6 +425,7 @@ describe('Collection candidate preparation runtime owner', () => {
         const ref = (contract: NonNullable<typeof source>) => ({ pluginId, collectionId, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest });
         let staged = false;
         let promoted = false;
+        let acceptsPromotion = false;
         const requests: string[] = [];
         try {
             await seedCandidateFixture({ happyHomeDir, pluginRoot, readCollection: true });
@@ -452,6 +455,9 @@ describe('Collection candidate preparation runtime owner', () => {
                                 const intent = { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', writableCollections: [ref(source!)], revision: '0' };
                                 if (request.prepare) return { status: 200, data: { intent, preparation: [{ source: sourceCollection, binding: { source: ref(source!), target: ref(target!), candidate: { releaseVersion: targetVersion, artifactDigest: currentArtifactDigest, releaseLessManifest: request.manifest } } }] } };
                                 if (!staged) return { status: 409, data: { error: 'plugin_intent_writable_collections_not_ready' } };
+                                if (!acceptsPromotion) return { status: 503, data: {
+                                    error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back',
+                                } };
                                 promoted = true;
                                 return { status: 200, data: { intent: { ...intent, writableCollections: [ref(target!)], revision: '1' } } };
                             }
@@ -473,10 +479,29 @@ describe('Collection candidate preparation runtime owner', () => {
                 return await registry.targetActionInvocations?.invoke({ pluginId, localId: 'candidate-action', input: {}, surface: 'cli' });
             };
             runtime = await openActionRuntime();
+            await runAction(runtime);
+            const entries = await readInstalledPluginCatalog({ happyHomeDir });
+            const catalogEntry = (registry: ResolvedExecutablePluginRuntimeRegistry) =>
+                joinInstalledCatalogRuntimeIntrospection(entries, registry).find(entry => entry.pluginId === pluginId);
+            expect(catalogEntry(runtime)).toMatchObject({
+                enabled: true,
+                contributionIntrospection: {
+                    diagnostics: expect.arrayContaining([expect.objectContaining({
+                        data: expect.objectContaining({ code: 'database_transaction_timeout' }),
+                    })]),
+                },
+            });
+            await runtime.dispose();
+            acceptsPromotion = true;
+            runtime = await openActionRuntime();
             const result = await runAction(runtime);
             expect(staged, JSON.stringify(requests)).toBe(true);
             expect(result).toEqual({ status: 'executed', value: { status: 'open' } });
             expect(promoted).toBe(true);
+            expect(catalogEntry(runtime)?.contributionIntrospection.diagnostics)
+                .not.toEqual(expect.arrayContaining([expect.objectContaining({
+                    data: expect.objectContaining({ code: 'database_transaction_timeout' }),
+                })]));
 
             await runtime.dispose();
             runtime = await openActionRuntime();

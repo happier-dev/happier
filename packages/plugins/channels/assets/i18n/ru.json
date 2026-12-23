@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Перезагрузить",
   "plugins.channels.surface.bindingUpdated": "Привязка обновлена",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Не удалось сохранить эту привязку",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Время ожидания обновления коллекции истекло. Черновик сохранён. Попробуйте сохранить ещё раз.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "Коллекция аккаунтов не совместима. Спросите администратора сделать коллекцию аккаунтов совместимой, затем перезагрузите привязку и попробуйте снова.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "Изменение подключения к поставщику",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Сохраните этот черновик, перезагрузите подключение, а затем переразрешите разговор и отправителей перед сохранением.",

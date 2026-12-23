@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Recargar",
   "plugins.channels.surface.bindingUpdated": "Vinculación actualizada",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "No se pudo guardar esta vinculación",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "Se agotó el tiempo de espera al actualizar la colección. Tu borrador sigue aquí. Intenta guardarlo de nuevo.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "La cuota de colección de Cuentas es incompatible. Pregunte a un administrador que haga la cuota de colección de Cuentas compatible, luego recargue esta vinculación e intente de nuevo.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "La conexión del proveedor cambió",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Manten este borrador, recargue la conexión e intente resolver de nuevo la conversación y los remitentes antes de guardar.",

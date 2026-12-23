@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "再読み込み",
   "plugins.channels.surface.bindingUpdated": "バインディングが更新されました",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "このバインディングを保存できません",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "コレクションの更新がタイムアウトしました。下書きは残っています。もう一度保存してください。",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "アカウントコレクションのクォotaが互換性がありません。アカウントコレクションのクォotaを互換にし、このバインディングを再読み込みしてから再度お試しください。",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "プロバイダー接続が変更されました",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "この下書きを保存する前に、接続を再読み込みして会話と送信者を再解決し、保存してください。",

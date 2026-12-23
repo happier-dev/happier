@@ -3785,6 +3785,25 @@ type BindingEditorDetail = Extract<
 >;
 type BindingEditorStage = 'policies' | 'endpoint' | 'principal' | 'target' | 'review';
 type BindingEditorAudienceResolution = 'none' | 'endpoint' | 'principal';
+type BindingSaveLayoutRefusal = 'quotaIncompatible' | 'layoutUpdateTimedOut';
+
+function bindingSaveLayoutRefusal(code: string | undefined): BindingSaveLayoutRefusal | undefined {
+  if (code === 'collection_quota_incompatible') return 'quotaIncompatible';
+  if (code === 'database_transaction_timeout') return 'layoutUpdateTimedOut';
+}
+
+function bindingSaveLayoutRefusalDescription(refusal: BindingSaveLayoutRefusal, t: Translate): string {
+  return refusal === 'quotaIncompatible'
+    ? t(
+      'plugins.channels.surface.bindingEditQuotaIncompatibleDescription',
+      'The Account collection quota is incompatible. Ask an administrator to make the Account collection quota compatible, then reload this binding and try again.',
+    )
+    : t(
+      'plugins.channels.surface.bindingEditLayoutTimeoutDescription',
+      'The collection update timed out. Your draft is still here. Try saving again.',
+    );
+}
+
 type BindingEditorFeedback =
   | 'readUnavailable'
   | 'notFound'
@@ -3798,7 +3817,7 @@ type BindingEditorFeedback =
   | 'targetNotVerified'
   | 'targetResultDeliveryUnavailable'
   | 'updateUnavailable'
-  | 'quotaIncompatible'
+  | BindingSaveLayoutRefusal
   | 'updated';
 type BindingEditorAudienceSelection = Readonly<{
   expectedConnectionRevision: number;
@@ -8180,9 +8199,8 @@ function BindingEditJourney(props: Readonly<{
         return;
       }
       if (settled.status !== 'success') {
-        setFeedback(settled.status === 'error' && settled.code === 'collection_quota_incompatible'
-          ? 'quotaIncompatible'
-          : 'updateUnavailable');
+        setFeedback(settled.status === 'error'
+          ? bindingSaveLayoutRefusal(settled.code) ?? 'updateUnavailable' : 'updateUnavailable');
         return;
       }
       const result = ConversationBindingMutationResultV1Schema.safeParse(settled.result);
@@ -8249,16 +8267,15 @@ function BindingEditJourney(props: Readonly<{
     if (feedback === 'updated') {
       return <Status tone="secondary" label={props.t('plugins.channels.surface.bindingUpdated', 'Binding updated')} focusTarget={feedbackFocusTarget} />;
     }
-    if (feedback === 'quotaIncompatible') {
+    if (feedback === 'quotaIncompatible' || feedback === 'layoutUpdateTimedOut') {
       return (
         <Banner
           tone="danger"
           title={props.t('plugins.channels.surface.bindingEditQuotaIncompatibleTitle', 'Could not save this binding')}
-          description={props.t(
-            'plugins.channels.surface.bindingEditQuotaIncompatibleDescription',
-            'The Account collection quota is incompatible. Ask an administrator to make the Account collection quota compatible, then reload this binding and try again.',
-          )}
-          action={<Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={requestReload} />}
+          description={bindingSaveLayoutRefusalDescription(feedback, props.t)}
+          action={feedback === 'quotaIncompatible'
+            ? <Action.Refresh title={props.t('plugins.channels.surface.reload', 'Reload')} onRefresh={requestReload} />
+            : undefined}
         />
       );
     }
@@ -8280,7 +8297,7 @@ function BindingEditJourney(props: Readonly<{
       const [refusedTitle, refusedDescription] = resolverRefusalCopy(resolverRefusal, props.t);
       return <Banner tone="warning" title={refusedTitle} description={refusedDescription} />;
     }
-    const copy: Readonly<Record<Exclude<BindingEditorFeedback, 'updated' | 'quotaIncompatible' | 'resolverStale' | 'resolverRefused'>, readonly [string, string]>> = {
+    const copy: Readonly<Record<Exclude<BindingEditorFeedback, BindingSaveLayoutRefusal | 'updated' | 'resolverStale' | 'resolverRefused'>, readonly [string, string]>> = {
       readUnavailable: [
         props.t('plugins.channels.surface.bindingEditReadUnavailableTitle', 'Binding detail is unavailable'),
         props.t('plugins.channels.surface.bindingEditReadUnavailableDescription', 'Reload to read the current private binding policy before editing it.'),
@@ -9334,6 +9351,7 @@ type AccountLocalBindingEditorFeedback =
   | 'notFound'
   | 'newSessionUnavailable'
   | 'saveUnavailable'
+  | BindingSaveLayoutRefusal
   | 'updated';
 
 /**
@@ -9537,7 +9555,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       setFeedback('updated');
       return;
     }
-    if (settled.status === 'error') setFeedback('saveUnavailable');
+    if (settled.status === 'error') setFeedback(bindingSaveLayoutRefusal(settled.code) ?? 'saveUnavailable');
   }, [debounceMs, detail, draft, operation, props.bindingId, saveLocked]);
 
   const feedbackContent = (() => {
@@ -9566,7 +9584,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         />
       );
     }
-    const copy: Readonly<Record<Exclude<AccountLocalBindingEditorFeedback, 'updated'>, readonly [string, string]>> = {
+    const copy: Readonly<Record<Exclude<AccountLocalBindingEditorFeedback, BindingSaveLayoutRefusal | 'updated'>, readonly [string, string]>> = {
       readUnavailable: [
         props.t('plugins.channels.surface.bindingEditReadUnavailableTitle', 'Binding detail is unavailable'),
         props.t('plugins.channels.surface.bindingEditReadUnavailableDescription', 'Reload to read the current private binding policy before editing it.'),
@@ -9584,7 +9602,10 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         props.t('plugins.channels.surface.bindingEditUnavailableDescription', 'Your draft is still here. Reload current details before trying again.'),
       ],
     };
-    const [title, description] = copy[feedback];
+    const [title, description] = feedback === 'quotaIncompatible' || feedback === 'layoutUpdateTimedOut'
+      ? [props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Could not save the binding'),
+        bindingSaveLayoutRefusalDescription(feedback, props.t)]
+      : copy[feedback];
     return (
       <Status
         testID="channels-account-local-binding-feedback"

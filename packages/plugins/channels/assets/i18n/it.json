@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Ricarica",
   "plugins.channels.surface.bindingUpdated": "Bind aggiornata",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Impossibile salvare questa bind",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’aggiornamento della raccolta ha superato il tempo limite. La bozza è ancora qui. Riprova a salvarla.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "La cota di raccolta dell'Account non è compatibile. Chiedi all'amministratore di rendere la cota di raccolta dell'Account compatibile, quindi ricarica questa bind e riprova.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "La connessione del fornitore è cambiata",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Mantieni questo bozza, ricarica la connessione e rorso la conversazione e gli inviati prima di salvare.",

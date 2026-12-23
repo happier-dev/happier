@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Actualitza",
   "plugins.channels.surface.bindingUpdated": "Vinculació actualitzada",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "No s'ha pogut desar aquesta vinculació",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "L’actualització de la col·lecció ha excedit el temps d’espera. L’esborrany s’ha conservat. Torna a provar de desar-lo.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "La quota de la recopilació d' Accounts no és compatible. Demana a un administrador que faci que la quota de la recopilació d' Accounts sigui compatible, després actualitza aquesta vinculació i intenta-ho de nou.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "La connexió del proveïdor ha canviat",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Mantén aquest esborrany, recarrega la connexió i torna a resoldre la conversa i els remitents abans de desar.",

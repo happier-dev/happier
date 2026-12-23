@@ -195,6 +195,7 @@
   "plugins.channels.surface.reload": "Reload",
   "plugins.channels.surface.bindingUpdated": "Binding updated",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle": "Could not save this binding",
+  "plugins.channels.surface.bindingEditLayoutTimeoutDescription": "The collection update timed out. Your draft is still here. Try saving again.",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription": "The Account collection quota is incompatible. Ask an administrator to make the Account collection quota compatible, then reload this binding and try again.",
   "plugins.channels.surface.bindingEditResolverStaleTitle": "The provider connection changed",
   "plugins.channels.surface.bindingEditResolverStaleDescription": "Keep this draft, reload the connection, and re-resolve the conversation and senders before saving.",
