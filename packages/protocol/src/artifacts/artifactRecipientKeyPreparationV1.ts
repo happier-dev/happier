@@ -1,4 +1,5 @@
 import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { AccountRecipientKeyUnavailableError, resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
@@ -13,12 +14,13 @@ import type {
 const ARTIFACT_KEY_REFUSAL_CODES: ReadonlySet<unknown> = new Set(['recipient_key_unavailable', 'artifact_data_key_changed',
   'artifact_encryption_material_unavailable']);
 
-/** The grant is already committed. A share whose key could not be prepared reports that refusal, because the person
- * can't open the item; sharing again retries it. Any other failure keeps the receipt and an ordinary fresh read
- * retries preparation. A removal always keeps its receipt. */
+/** The grant is already committed. When its key could not be prepared, the caller chooses: a share fails with the
+ * key's cause, because the person can't open the item, and sharing again retries it; a removal, or a grant that is
+ * only a side effect, keeps its receipt with preparation pending. Any other failure keeps the receipt, and an
+ * ordinary fresh read retries preparation. */
 export async function completeArtifactAccessMutationPreparationV1(params: Readonly<{
   result: ArtifactAccessGrantMutationResponseV1;
-  operation: 'set' | 'remove';
+  onKeyRefusal: 'fail' | 'keep_receipt';
   prepare: () => Promise<unknown>;
 }>): Promise<ArtifactAccessGrantMutationResponseV1> {
   if (params.result.access === null) return params.result;
@@ -26,7 +28,11 @@ export async function completeArtifactAccessMutationPreparationV1(params: Readon
     await params.prepare();
     return params.result;
   } catch (error) {
-    if (params.operation === 'set' && error instanceof Error && 'code' in error && ARTIFACT_KEY_REFUSAL_CODES.has(error.code)) throw error;
+    if (params.onKeyRefusal === 'fail' && error instanceof Error && 'code' in error && ARTIFACT_KEY_REFUSAL_CODES.has(error.code)) {
+      const code = String(error.code);
+      throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: true,
+        ...('reason' in error ? { details: { reason: error.reason } } : {}) }), { cause: error });
+    }
     return { ...params.result, preparation: { status: 'pending' } };
   }
 }

@@ -400,7 +400,7 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
         const result = await createArtifactAccessApi(credentials, { request, serverId: homeId }).set({
             artifactId: id, principal: { kind: 'account', accountId: viewer.accountId }, accessLevel: 'view',
         });
-        expect(await completeArtifactAccessMutationPreparationV1({ result, operation: 'set', prepare: async () => {
+        expect(await completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal: 'fail', prepare: async () => {
             const opened = await fetchArtifactWithBodyFromApi({ ...artifactOwner, artifactId: id, artifactDataKeys: new Map(), fresh: true });
             expect(opened?.isDecrypted).toBe(true);
         } })).toMatchObject({ changed: true });

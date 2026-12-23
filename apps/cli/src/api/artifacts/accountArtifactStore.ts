@@ -1077,6 +1077,13 @@ export function createAccountArtifactStore(params: Readonly<{
     if (!stored) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     await prepare(stored, await openStored(stored, undefined, { signal, authorizationHeaders }), signal, authorizationHeaders);
   };
+  const setAccessGrant = async (input: ArtifactAccessGrantSetInputV1, onKeyRefusal: 'fail' | 'keep_receipt', signal?: AbortSignal,
+    options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
+    const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.put(accessUrl(input.artifactId, 'grants'), input,
+      await authorizedAccessConfig(input.artifactId, 'grants', 'PUT', signal, options?.authorizationHeaders, input))));
+    return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal,
+      prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders) });
+  };
   const sharedWriteContext = async (stored: StoredArtifact, currentHeader: Readonly<Record<string, unknown>>,
     candidateHeader: Readonly<Record<string, unknown>>, signal?: AbortSignal, candidateBody?: ArtifactBodyV1 | null,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
@@ -1987,7 +1994,7 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Host-only exact-request recipient. A View grant never supplies decision authority. */
     prepareApprovalRequesterRecipient: async (input: Readonly<{
       artifactId: string; requesterAccountId: string; sessionId: string; signal?: AbortSignal;
-    }>): Promise<void> => {
+    }>) => {
       input.signal?.throwIfAborted();
       const invalid = () => Object.assign(new Error('artifact_approval_requester_invalid'), { code: 'artifact_approval_requester_invalid' });
       const stored = await fetchStored(input.artifactId, input.signal);
@@ -2022,8 +2029,10 @@ export function createAccountArtifactStore(params: Readonly<{
         || access.data.recipientAccess.effectiveAccess?.capabilities.readTranscript !== true
         || access.data.recipientAccess.effectiveAccess.capabilities.submitAgentInput !== true) throw invalid();
       input.signal?.throwIfAborted();
-      await store.accessGrants.set({ artifactId: input.artifactId,
-        principal: { kind: 'account', accountId: subject.requesterAccountId }, accessLevel: 'view' }, input.signal);
+      // The person who decides can open the approval without the requester's key, so a missing one only stays pending.
+      const { preparation } = await setAccessGrant({ artifactId: input.artifactId,
+        principal: { kind: 'account', accountId: subject.requesterAccountId }, accessLevel: 'view' }, 'keep_receipt', input.signal);
+      return preparation ? { preparation } : {};
     },
     createHeaderReader,
     readHeaders,
@@ -2128,16 +2137,12 @@ export function createAccountArtifactStore(params: Readonly<{
         signal?.throwIfAborted();
         return result;
       },
-      set: async (input: ArtifactAccessGrantSetInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
-        const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.put(accessUrl(input.artifactId, 'grants'), input,
-          await authorizedAccessConfig(input.artifactId, 'grants', 'PUT', signal, options?.authorizationHeaders, input))));
-        return completeArtifactAccessMutationPreparationV1({ result, operation: 'set',
-          prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders) });
-      },
+      set: (input: ArtifactAccessGrantSetInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) =>
+        setAccessGrant(input, 'fail', signal, options),
       remove: async (input: ArtifactAccessGrantRemoveInputV1, signal?: AbortSignal, options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>) => {
         const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.delete(accessUrl(input.artifactId, 'grants'), {
           ...await authorizedAccessConfig(input.artifactId, 'grants', 'DELETE', signal, options?.authorizationHeaders, input), data: input })));
-        return completeArtifactAccessMutationPreparationV1({ result, operation: 'remove',
+        return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal: 'keep_receipt',
           prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders) });
       },
     },

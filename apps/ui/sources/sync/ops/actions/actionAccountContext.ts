@@ -926,7 +926,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readableArtifactHeader(artifact);
             assertCurrent();
         };
-        const withArtifactPreparation = async (operation: 'set' | 'remove', artifactId: string, mutate: () => Promise<ArtifactAccessGrantMutationResponseV1>, operationSignal?: AbortSignal) => {
+        const withArtifactPreparation = async (onKeyRefusal: 'fail' | 'keep_receipt', artifactId: string, mutate: () => Promise<ArtifactAccessGrantMutationResponseV1>, operationSignal?: AbortSignal) => {
             assertCurrent();
             throwIfAborted(operationSignal);
             const result = await mutate();
@@ -937,7 +937,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 if (canPublish()) storage.getState().deleteArtifact(artifactId, 'unavailable');
                 return result;
             }
-            return completeArtifactAccessMutationPreparationV1({ result, operation, prepare: () => prepareArtifact(artifactId, operationSignal) });
+            return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal, prepare: () => prepareArtifact(artifactId, operationSignal) });
         };
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
             list: async (input, operationSignal) => {
@@ -948,8 +948,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return result;
             },
-            set: (input, operationSignal) => withArtifactPreparation('set', input.artifactId, () => accessApi.set(input, operationSignal), operationSignal),
-            remove: (input, operationSignal) => withArtifactPreparation('remove', input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal),
+            set: (input, operationSignal) => withArtifactPreparation('fail', input.artifactId, () => accessApi.set(input, operationSignal), operationSignal),
+            remove: (input, operationSignal) => withArtifactPreparation('keep_receipt', input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal),
         };
         const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes' | 'hasBinaryBody'>,
             opened: DecryptedArtifact | null | undefined, includeBody?: boolean, availability?: ArtifactLockedListItem['availability']) => ({

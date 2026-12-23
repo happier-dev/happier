@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
+import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 
@@ -18,6 +18,10 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { createAccountArtifactStore } from './accountArtifactStore';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { StrictJsonValueSchema } from '@happier-dev/protocol';
 
@@ -30,6 +34,10 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+const homeId = 'srv_approval_home';
+/** e2ee custody as a signed-in device holds it. */
+const custody = (machineKey: Uint8Array) => ({ type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey),
+  contentRoot: deriveAccountContentRootV2(machineKey) });
 const token = (accountId: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
 
 async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string | null = 'bob') {
@@ -40,9 +48,13 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
   const signingPublicKey = ed25519.getPublicKey(signingSeed);
   const signingSecretKey = new Uint8Array([...signingSeed, ...signingPublicKey]);
   const binding = signAccountContentKeyBindingV1({ accountSigningSecretKey: signingSecretKey, contentPublicKey: publicKey });
-  const credentials: StoredCredentials = { token: token('alice'), encryption: mode === 'plain' ? null : {
-    type: 'dataKey', machineKey: ownerKey, publicKey: libsodiumPublicKeyFromSecretKey(ownerKey),
-  } };
+  const credentials: StoredCredentials = { token: token('alice'), encryption: mode === 'plain' ? null : custody(ownerKey) };
+  const ownerCurrentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+  const requesterCurrentness = await createAccountSealCurrentnessFixture({ token: token('bob'), encryption: custody(requesterKey) }, homeId);
+  const { signedXWingRecipient, recipientEd25519Pk } = requesterCurrentness;
+  const requesterRecipient = await resolveVerifiedResourceRecipientV1({ signedXWingRecipient, recipientEd25519Pk, homeId, accountId: 'bob' });
+  if (!requesterRecipient) throw new Error('Expected the signed requester');
+  let requesterKeyReady = true;
   const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
@@ -97,24 +109,27 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
   get.mockImplementation(async (url: string, config: { headers: { Authorization: string } }) => {
     const accountId = config.headers.Authorization === `Bearer ${token('alice')}` ? 'alice'
       : config.headers.Authorization === `Bearer ${token('bob')}` ? 'bob' : 'carol';
+    if (new URL(url).pathname === '/v1/account/encryption/currentness') return { status: 200, data: accountId === 'alice' ? ownerCurrentness : requesterCurrentness };
     if (url.endsWith('/recipients')) return { status: 200, data: { artifactId: stored.id, ownerAccountId: 'alice', access: accountId === 'alice' ? 'owner' : 'view',
       encryptionMode: mode, dataEncryptionKey: resource.mode === 'plain' ? null : stored.dataEncryptionKey,
       callerDataEncryptionKey: resource.mode === 'plain' ? null : accountId === 'alice' ? stored.dataEncryptionKey : envelope?.encryptedDataKey,
       recipients: grants.map(recipientAccountId => ({ recipientAccountId,
         contentKey: { status: 'available', accountSigningPublicKey: Buffer.from(signingPublicKey).toString('hex'),
           contentPublicKey: encodeBase64(publicKey), contentPublicKeySignature: encodeBase64(binding) },
-        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey), encryptedDataKey: envelope?.encryptedDataKey ?? null,
+        ...(requesterKeyReady ? { signedXWingRecipient, recipientEd25519Pk } : {}),
+        contentPublicKeyFingerprint: requesterKeyReady ? requesterRecipient.bindingFingerprint : computeContentPublicKeyFingerprint(publicKey), encryptedDataKey: envelope?.encryptedDataKey ?? null,
         recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null })) } };
     if (!url.endsWith(`/v1/artifacts/${encodeURIComponent(stored.id)}`)) {
       return { status: 404, data: { error: 'artifact_not_found' } };
     }
     if (accountId !== 'alice' && !grants.includes(accountId)) return { status: 404, data: { error: 'artifact_not_found' } };
+    if (accountId !== 'alice' && resource.mode === 'e2ee' && !envelope) return { status: 409, data: { error: 'artifact_content_unavailable' } };
     return { status: 200, data: { ...stored, access: accountId === 'alice' ? stored.access : 'view',
       ...(accountId !== 'alice' && resource.mode === 'e2ee' ? { dataEncryptionKey: envelope?.encryptedDataKey } : {}) } };
   });
   put.mockImplementation(async (_url: string, input: { principal: { accountId: string }; accessLevel: string }) => {
     expect(input.accessLevel).toBe('view');
-    grants.push(input.principal.accountId);
+    if (!grants.includes(input.principal.accountId)) grants.push(input.principal.accountId);
     return { status: 200, data: { artifactId: stored.id, ownerAccountId: 'alice', access: 'owner', changed: true,
       grants: [{ principal: input.principal, accessLevel: input.accessLevel, createdByAccountId: 'alice', createdAt: 100, display: { name: null } }] } };
   });
@@ -137,12 +152,14 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
       stored.dataEncryptionKey = String(Reflect.get(input, 'dataEncryptionKey'));
       return { status: 200, data: { id: stored.id, headerVersion: 1, bodyVersion: 1 } };
     }
+    if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(input, id => id === stored.id ? stored : null);
     expect(input.recipientKeyEnvelopes.map(item => item.recipientAccountId)).toEqual(['bob']);
     envelope = input.recipientKeyEnvelopes[0];
     return { status: 200, data: { appliedRecipientAccountIds: ['bob'], skippedRecipientAccountIds: [] } };
   });
-  const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+  const store = createAccountArtifactStore({ credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => mode });
   return { store, stored, request, encode, grants, requesterKey, credentials, signedOrigin,
+    setRequesterKeyReady: (ready: boolean) => { requesterKeyReady = ready; }, envelope: () => envelope,
     setRecipientAccess: (level: typeof recipientAccessLevel) => { recipientAccessLevel = level; } };
 }
 
@@ -161,14 +178,14 @@ describe('approval requester Artifact recipient', () => {
   it.each(['plain', 'e2ee'] as const)('refuses a revoked or View-only requester before granting a %s preview', async mode => {
     const f = await fixture(mode);
     const approvals = createCliApprovalsArtifactStore({ credentials: f.credentials,
-      serverId: 'home', getAccountEncryptionMode: async () => mode });
+      serverId: 'home', serverIdentityId: homeId, getAccountEncryptionMode: async () => mode });
     for (const level of [null, 'view'] as const) {
       f.setRecipientAccess(level);
       await expect(approvals.approvalsCreate({ request: f.request, serverId: 'home' }))
         .rejects.toMatchObject({ code: 'artifact_approval_requester_invalid' });
       expect(f.grants).toEqual([]);
       expect(put).not.toHaveBeenCalled();
-      expect(post.mock.calls.filter(([url]) => !String(url).endsWith('/v1/artifacts')
+      expect(post.mock.calls.filter(([url]) => !String(url).endsWith('/v1/artifacts') && !String(url).endsWith('/v1/artifacts/read')
         && !String(url).endsWith('/v2/sessions/access-grants/list'))).toEqual([]);
     }
   });
@@ -200,14 +217,33 @@ describe('approval requester Artifact recipient', () => {
     const f = await fixture(mode);
     await f.store.prepareApprovalRequesterRecipient({ artifactId: 'approval', requesterAccountId: 'bob', sessionId: 'bot-session' });
     expect(f.grants).toEqual(['bob']);
-    const bob = createAccountArtifactStore({ credentials: { token: token('bob'), encryption: mode === 'plain' ? null : {
-      type: 'dataKey', machineKey: f.requesterKey, publicKey: libsodiumPublicKeyFromSecretKey(f.requesterKey),
-    } }, getAccountEncryptionMode: async () => mode });
+    const bob = createAccountArtifactStore({ credentials: { token: token('bob'), encryption: mode === 'plain' ? null : custody(f.requesterKey) }, getAccountEncryptionMode: async () => mode });
     const preview = await bob.read('approval', { includeSharedAudience: false });
     expect(preview).toMatchObject({ ownerAccountId: 'alice', access: 'view', body: JSON.stringify(f.request) });
     const carol = createAccountArtifactStore({ credentials: { token: token('carol'), encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     expect(await carol.read('approval')).toBeNull();
     expect(ApprovalRequestV2Schema.parse(JSON.parse(String(preview?.body))).requesterConfirmation).toEqual(f.request.requesterConfirmation);
+  });
+
+  it('keeps an approval whose requester has no usable key yet, and opens it for them once the key arrives', async () => {
+    const f = await fixture('e2ee');
+    f.setRequesterKeyReady(false);
+    const approvals = createCliApprovalsArtifactStore({ credentials: f.credentials,
+      serverId: 'home', serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    const { artifactId } = await approvals.approvalsCreate({ request: f.request, serverId: 'home' });
+    expect(f.grants).toEqual(['bob']);
+    expect(f.envelope()).toBeUndefined();
+    expect(await approvals.approvalsGet({ artifactId })).toEqual(f.request);
+    await expect(f.store.prepareApprovalRequesterRecipient({ artifactId, requesterAccountId: 'bob', sessionId: 'bot-session' }))
+      .resolves.toEqual({ preparation: { status: 'pending' } });
+    const bob = createAccountArtifactStore({ credentials: { token: token('bob'), encryption: custody(f.requesterKey) },
+      serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    await expect(bob.read(artifactId, { includeSharedAudience: false })).rejects.toBeDefined();
+    // The owner's ordinary key delivery, once the requester has a key.
+    f.setRequesterKeyReady(true);
+    await f.store.prepareRecipients([artifactId]);
+    const opened = await bob.read(artifactId, { includeSharedAudience: false });
+    expect(JSON.parse(String(opened?.body))).toEqual(f.request);
   });
 
   it('prepares the same requester recipient for the existing plugin target-action carrier', async () => {

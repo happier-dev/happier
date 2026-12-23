@@ -164,8 +164,12 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     ...(params.approvalAuthorizationHeaders ? { authorizationHeaders: params.approvalAuthorizationHeaders } : {}) });
   const prepareRequesterRecipient = async (artifactId: string,
     subject: import('@happier-dev/protocol/approvals/approvalRequestV1').ApprovalRequesterConfirmationV1 | undefined): Promise<void> => {
-    if (subject) await accountArtifactStore.prepareApprovalRequesterRecipient({ artifactId,
+    if (!subject) return;
+    const { preparation } = await accountArtifactStore.prepareApprovalRequesterRecipient({ artifactId,
       requesterAccountId: subject.requesterAccountId, sessionId: subject.personaSessionRef.sessionId });
+    if (preparation) void import('@/ui/logger').then(({ logger }) => {
+      logger.warnLocalFile('[Approval requester key pending]', { artifactId });
+    }).catch(() => undefined);
   };
   const creation = createCliApprovalCreation({ accountArtifactStore: {
     read: (artifactId, options) => accountArtifactStore.read(artifactId, { ...options,

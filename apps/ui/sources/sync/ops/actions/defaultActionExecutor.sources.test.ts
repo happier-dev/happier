@@ -728,7 +728,9 @@ describe('Source admission through the default Account Action host', () => {
         expect(JSON.stringify(result)).not.toContain('move-secret-sentinel');
     });
 
-    it('records the applied binding and exact candidate but keeps Account ownership when Team preparation cannot finish', async () => {
+    it.each([{ cause: 'transient', refusal: { status: 503, body: { error: 'unavailable' } } },
+        { cause: 'refused key', refusal: { status: 409, body: { error: 'recipient_key_unavailable', reason: 'plain_account' } } },
+    ])('records the applied binding and exact candidate but keeps Account ownership when Team preparation cannot finish ($cause)', async ({ refusal }) => {
         const scenario = await openMoveScenario();
         const artifacts = homes.artifacts(scenario.serverId);
         const afterReview = async () => { artifacts.afterNextCreate(async () => {
@@ -740,7 +742,7 @@ describe('Source admission through the default Account Action host', () => {
                 if (!response) throw new Error('Expected existing Artifact grant boundary');
                 // Semantic grant ACK is retained; its required fresh content read
                 // fails at the network boundary below the real preparation owner.
-                homes.answer(scenario.serverId, `GET /v1/artifacts/${candidate.id}`, { status: 503, body: { error: 'unavailable' } });
+                homes.answer(scenario.serverId, `GET /v1/artifacts/${candidate.id}`, refusal);
                 return { status: response.status, body: await response.json() };
             } });
         }); return true; };

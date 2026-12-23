@@ -6440,7 +6440,8 @@ item's key fails with that cause (`artifact_encryption_material_unavailable`,
 already committed, and sharing again retries the key.
 For any other preparation failure, and for every removal, an acknowledged grant
 set/remove keeps its committed receipt, including cancellation
-after acknowledgement. The canonical mutation result then includes
+after acknowledgement. An approval shown to its requester also stays: the person
+who decides can open it, and the requester's key remains pending. The canonical mutation result then includes
 `preparation: { status: 'pending' }`. This does not certify current content or
 recipient key readiness. An ordinary fresh Artifact read retries preparation
 under the existing access, Account-mode and envelope checks; failed reads remain
