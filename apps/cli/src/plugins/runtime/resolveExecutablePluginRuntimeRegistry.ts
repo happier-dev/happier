@@ -4624,7 +4624,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         const immutableGenerationId = immutableGenerationIdsByPluginId.get(ref.pluginId);
                         const sourceCustody = readCurrentPluginSourceCustody(ref.pluginId);
                         const approvalContext = actionContext ?? callerSeed?.approvalContext;
-                        const requesterAccount = actionContext?.requesterSessionBootstrap?.savedSecretOperationContext ?? callerSeed?.requesterAccount;
+                        const { requesterAccount, requesterSavedSecretCustodyWithheld } = (actionContext
+                            ? resolvePluginInvocationSecretCustody(actionContext)
+                            : callerSeed) ?? {};
                         const initiatingActionCaller = actionContext?.actionCaller ?? callerSeed?.initiatingActionCaller;
                         const channelSeed = Object.freeze({
                             plugin: Object.freeze({ id: ref.pluginId, version: pluginVersion }),
@@ -4636,7 +4638,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             ...(sourceCustody ? { sourceCustody } : {}),
                             ...(approvalContext ? { approvalContext } : {}),
                             ...(requesterAccount ? { requesterAccount } : {}),
-                            ...(callerSeed?.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
+                            ...(requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld } : {}),
                             ...(initiatingActionCaller ? { initiatingActionCaller } : {}),
                             ...(callerSeed?.admittedRequesterAccountId === undefined ? {} : { admittedRequesterAccountId: callerSeed.admittedRequesterAccountId }),
                             ...(callerSeed?.externalActionContext ? { externalActionContext: callerSeed.externalActionContext } : {}),

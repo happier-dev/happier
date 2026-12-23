@@ -14130,6 +14130,10 @@ Notification channel authors must account for the development sender signature's
 when upgrading a category-dependent sender; the plugin send service and host
 Activity path have distinct category contracts.
 
+When a host notification carries an admitted Action requester, the channel
+uses that requester's Account Secret custody. A request from another Account
+without its own custody cannot read Account Secrets.
+
 In 0.3 development source, `services.notifications.send` accepts `type` without
 `itemId`. The existing attention policy evaluates that type; the sender retains
 the supplied routing data, but creates no Account notice. Both parsed admission

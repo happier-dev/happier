@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import fastify from 'fastify';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
+import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { listActivityNotificationChannels } from '@/notifications/activity/dispatchActivityNotification';
 import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -12,11 +17,130 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { notificationChannelSettingFieldId } from '@/plugins/settings/notificationChannelSettings';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
 const PLUGIN_ID = 'acme.notification-availability';
 const CHANNEL_ID = `${PLUGIN_ID}/external`;
+
+it('delivers with the admitted requester’s Account secret and refuses delivery without their custody', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-notification-requester-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-notification-requester-plugin-'));
+    const secretId = notificationChannelSettingFieldId('external', 'token');
+    const savedSecretId = 'notification-token';
+    const snapshotFor = (value: string, scopeKey: string) => ({
+        source: 'network' as const, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey,
+        settings: accountSettingsParse({
+            secrets: [{
+                id: savedSecretId, name: 'Test channel token', kind: 'other', createdAt: 1, updatedAt: 1,
+                encryptedValue: { _isSecretValue: true, value },
+            }],
+            pluginSecretBindingsV1: {
+                [JSON.stringify([PLUGIN_ID, 'account', secretId])]: {
+                    pluginId: PLUGIN_ID, custody: 'account', localId: secretId, savedSecretId, createdForBinding: true,
+                },
+            },
+        }),
+    });
+    const accountId = 'notification-requester';
+    const serverIdentityId = 'notification-home';
+    const serverHttpBaseUrl = 'http://notification.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const isCurrent = async () => true;
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+    const app = fastify();
+    app.get('/v1/account/encryption/currentness', async () => currentness);
+    const restoreTransport = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+    let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
+    try {
+        await app.ready();
+        await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+        await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), JSON.stringify({
+            schemaVersion: 2, id: PLUGIN_ID, version: '1.0.0', displayName: 'Notification custody fixture',
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
+            entrypoints: { daemon: './daemon.mjs' }, hostAccess: { required: [], optional: [] },
+            contributes: { notificationChannels: [{
+                id: 'external', kind: 'plugin', title: 'External', configurable: true, defaultEnabled: true,
+                settings: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
+            }] },
+        }));
+        await writeFile(join(pluginRoot, 'daemon.mjs'), `
+            export function activate(api) {
+                api.notifications.registerChannel('external', async (request, context) => {
+                    const delivery = { deliveryId: request.deliveryId, channelId: request.channelId };
+                    try {
+                        const value = await context.services.secrets.get(${JSON.stringify(secretId)}, { reason: 'Deliver notification' });
+                        return value === request.destination
+                            ? { ...delivery, status: 'accepted', evidence: 'provider' }
+                            : { ...delivery, status: 'failed', code: 'wrong_channel_credential' };
+                    } catch (error) {
+                        return { ...delivery, status: 'failed', code: error.code ?? 'credential_unavailable' };
+                    }
+                });
+            }
+        `);
+        await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId: PLUGIN_ID, manifestVersion: '1.0.0' });
+        const generationAuthority = await readCurrentCommittedPluginGenerations(resolvePluginStorePaths({ happyHomeDir }),
+            { isolateInvalidInstalledGenerations: false });
+        if (!generationAuthority?.generations.has(PLUGIN_ID)) throw new Error('Expected the admitted fixture generation');
+        const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external', existingAgentIds: new Set(),
+        }));
+        setActiveAccountSettingsSnapshot(snapshotFor('installed-credential', 'notification-installed'));
+        runtime = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes, generationAuthority });
+        const owner = runtime.pluginNotifications;
+        if (!owner) throw new Error('Expected the real notification owner');
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'fixture-admission', binding: {
+                serverIdentityId, accountId, custodianAccountId: 'installed-account',
+                authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+                machineId: 'machine', installationId: 'installation', actionId: 'notifications.notify_me',
+                requestId: 'notification-request', requestEnvelopeDigest: 'A'.repeat(43),
+                target: { kind: 'machine', machineId: 'machine' },
+            },
+        });
+        const projected = await projectRequesterAccountActionAuthorization({
+            authorization, serverIdentityId, bootstrap: {
+                credentials, serverHttpBaseUrl, isCurrent,
+                attribution: { serverId: serverIdentityId, accountId, machineId: 'machine', installationId: 'installation' },
+            },
+        });
+        if (!projected) throw new Error('Expected admitted notification requester custody');
+        const snapshot = snapshotFor('requester-credential', resolveAccountSettingsScopeKeyForToken(token));
+        const requesterAuthorization = rebindRequesterAccountActionContext(projected, projected, {
+            authorization: projected, credentials, serverHttpBaseUrl, isCurrent,
+            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent }),
+            accountSettingsContext: { ...snapshot, whenRefreshed: null },
+            accountEncryptionCurrentness: currentness,
+            resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+            subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+        });
+        const request = { channelId: CHANNEL_ID, title: 'Notification custody' };
+        await expect(owner.sendHostNotification({ ...request, destination: 'installed-credential' })).resolves.toBe(true);
+        await expect.soft(owner.sendHostNotification({
+            ...request, destination: 'requester-credential',
+            actionContext: { surface: 'cli', externalActionExecutionAuthorization: requesterAuthorization },
+        })).resolves.toBe(true);
+        await expect.soft(owner.sendHostNotification({
+            ...request, destination: 'installed-credential',
+            actionContext: { surface: 'cli', externalActionExecutionAuthorization: authorization },
+        })).rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+    } finally {
+        await runtime?.dispose();
+        restoreTransport();
+        await app.close();
+        resetActiveAccountSettingsSnapshotForTests();
+        await rm(happyHomeDir, { recursive: true, force: true });
+        await rm(pluginRoot, { recursive: true, force: true });
+    }
+});
 
 describe('notification discovery after plugin activation failure', () => {
     it.each(['activation', 'readiness'] as const)('omits a sender after %s failure while retaining cold discovery', async (failure) => {
