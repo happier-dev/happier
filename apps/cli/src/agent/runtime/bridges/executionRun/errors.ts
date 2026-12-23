@@ -195,6 +195,9 @@ export function projectExecutionRunError(error: unknown, context?: Readonly<{ ru
     ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) };
 }
 
+/** The send answer and the turn settlement can both project one failure; it is one request in the log. */
+const recordedHttpFailures = new WeakSet<object>();
+
 /** Both native failures and host publication failures retain request identity before projection. */
 function recordExecutionRunHttpFailure(
   error: unknown,
@@ -203,7 +206,8 @@ function recordExecutionRunHttpFailure(
 ): void {
   // Record request identity before deliberately discarding Axios's private
   // config, headers and bodies. This serves installed Agents as well as bundled ones.
-  if (axios.isAxiosError<unknown>(error)) {
+  if (axios.isAxiosError<unknown>(error) && !recordedHttpFailures.has(error)) {
+    recordedHttpFailures.add(error);
     // Query values are never diagnostic. Do not re-run a plugin's serializer
     // while projecting its failure: it can itself throw and replace the cause.
     const url = redactDiagnosticsUrl(axios.getUri({ ...error.config, params: null }));
