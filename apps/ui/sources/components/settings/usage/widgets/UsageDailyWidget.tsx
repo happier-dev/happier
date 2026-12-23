@@ -280,7 +280,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   }, null);
   if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
-    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
+    return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh}
+      {...(presentation && presentation.size !== 'small' ? { scene: 'noNotes' as const } : {})} />;
   const chart = (
     <UsageDailyChart theme={chartTheme} gap={theme.space.s10} testID={props.testID} chart={{
         ...details,

@@ -21,6 +21,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageDailyWidget } from './UsageDailyWidget';
+import { UsageWidgetPageHeaderContext } from './usageWidgetPageContext';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageWidgetBody } from './UsageWidgetBody';
 import { ScrubLens } from '../UsageScrubLens';
@@ -664,6 +665,20 @@ describe('Daily keeps its shape: declared plot height and a chart-shaped first r
     const unknown = await renderScreen(<WidgetPresentationProvider value={room}><UsageDailyWidget {...empty(['incomplete_history'])} /></WidgetPresentationProvider>);
     expect(unknown.findAllByType(StackedSeriesChart)).toHaveLength(0);
   });
+  // VISUAL-E round 13: Home's Daily card said its empty period as a caption over blank room, beside Your Home's scene.
+  it.each([['wide', false, true], ['medium', false, true], ['small', false, false], ['wide', true, false]] as const)(
+    'draws the shared empty scene for its own empty period (size %s, Usage page %s: %s)', async (size, page, scene) => {
+      vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
+      const props = fixture([], start + 3 * day, false);
+      const accounting = props.slice.accounting!;
+      const slice = { ...props.slice, accounting: { ...accounting, coverage: { ...accounting.coverage!, status: 'partial' as const,
+        reasons: ['incomplete_history'] as never, range: { startMs: start, endMs: start + 3 * day, complete: false } } } };
+      const body = <WidgetPresentationProvider value={{ ...medium, size }}><UsageDailyWidget {...props} slice={slice} model={{ ...props.model, slice }} /></WidgetPresentationProvider>;
+      const screen = await renderScreen(<UsageWidgetPageHeaderContext.Provider value={page}>{body}</UsageWidgetPageHeaderContext.Provider>);
+      expect(screen.findByTestId('daily.empty')).not.toBeNull();
+      expect(screen.findByTestId('daily.empty-scene') !== null).toBe(scene);
+      expect(screen.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
+    });
   it('asks its frame to measure spare room only while it draws its chart, a flat zero week included (ui-refinements r13 P3)', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(start + 20 * day);
     const empty = (reasons: readonly string[]) => {

@@ -527,24 +527,34 @@ export function UsageBodyNoUsage(props: Readonly<{
   onRetry: UsageRetryRead;
   /** The shape the body will take, so its first read holds that room. */
   readingShape?: React.ComponentProps<typeof UsageBodyReading>['shape'];
+  /** The scene a card with room draws for its own empty period; the Usage page keeps every empty card to one line. */
+  scene?: React.ComponentProps<typeof SurfaceStateCard>['scene'];
 }>) {
   if (isUsageReadOutstanding(props.slice, ['accounting']))
     return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: USAGE_ACCOUNTING_SOURCES }} {...(props.readingShape ? { shape: props.readingShape } : {})} />;
   if (!props.slice.accounting)
     return <UsageBodyReadFailed slice={props.slice} sources={USAGE_ACCOUNTING_SOURCES} testID={props.testID} onRetry={props.onRetry} />;
-  return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} />;
+  return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} scene={props.scene} />;
 }
 
 /**
  * The settled "nothing recorded" line of an answered usage read. A body that keeps its drawing (the wide Daily chart's
  * flat days) lays it over that drawing (`replacesContent={false}`), so the card never stands wordless.
  */
-export function UsageBodyNoUsageLine(props: Readonly<{ slice: UsageQueryResultSlice; testID: string; replacesContent?: boolean }>) {
+export function UsageBodyNoUsageLine(props: Readonly<{
+  slice: UsageQueryResultSlice;
+  testID: string;
+  replacesContent?: boolean;
+  scene?: React.ComponentProps<typeof SurfaceStateCard>['scene'];
+}>) {
+  const onUsagePage = useUsageWidgetPageHasCoverageDetail();
   const reasonKey: TranslationKeyNoParams = readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null
     ? 'usage.board.page.noAppCallsReason'
     : 'usage.board.page.noUsageReason';
   // The page already said "No usage in this period" and its next step: this card only holds its quiet line.
   if (useUsageWidgetPageNothingRecorded()) return <UsageBodyNothingYet testID={props.testID} />;
+  if (props.scene && !onUsagePage) return <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" replacesContent scene={props.scene}
+    title={t('usage.board.page.noUsageTitle')} reason={t(reasonKey)} />;
   return (
     <UsageBodyInsufficient
       testID={`${props.testID}.empty`}
