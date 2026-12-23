@@ -1,3 +1,4 @@
+import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import assert from 'node:assert/strict';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -124,11 +125,16 @@ function workflowRoleOverridesResponse() {
   }) };
 }
 
-function installWorkflowRoleAccount(credentials: Readonly<{ token: string; encryption: null }>, settings = accountSettingsParse({})) {
+/** A profile the person stored. The Home serves it; it is not bundled. */
+const STORED_APPROVAL_PROFILE: ReadableApprovalProfileV1 = { id: 'stored-approval-profile', access: 'owner',
+  profile: { id: 'stored-approval-profile', name: 'Stored approvals' }, revision: { headerVersion: 1, bodyVersion: 1 } };
+
+function installWorkflowRoleAccount(credentials: Readonly<{ token: string; encryption: null }>, settings = accountSettingsParse({}),
+  approvalProfileCatalog: readonly ReadableApprovalProfileV1[] = []) {
   resetActiveAccountSettingsSnapshotForTests();
   setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
     settings, rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(),
-    approvalProfileCatalog: [],
+    approvalProfileCatalog,
     promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
 }
 
@@ -1049,6 +1055,7 @@ describe('workflow Session step executor', () => {
       observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
         ...(options.waitForTerminal ? { waitForTerminal: true } : {}) }),
       cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
     } satisfies Parameters<typeof runObservedWorkflowSessionStartup>[1];
     const baseline = readCurrentContributionRegistry();
     onTestFinished(async () => {
@@ -1643,31 +1650,10 @@ describe('workflow Session step executor', () => {
           };
           const before = { launches: launches.length, artifacts: artifacts.size };
           const execute = () => replayExecutor.execute(actionId, input, context);
-          const result = caller === 'board' ? await (async () => {
-            const [{ act, renderHook }, { useSessionBoardHostActionBindings }] = await Promise.all([
-              import('../../../../ui/sources/dev/testkit/hooks/renderHook'),
-              import('../../../../ui/sources/components/sessions/board/useSessionBoardHostActionBindings'),
-            ]);
-            let admission: ReturnType<typeof execute> | undefined;
-            const board = await renderHook(() => useSessionBoardHostActionBindings({
-              serverId: 'server-1', sessionId: 'origin-session', enabled: true,
-              // Exercise the refusal where the Board's host context reaches the owner.
-              // The App's private Machine invocation currently drops this stamp.
-              execute: (buttonAction, buttonInput, buttonContext) => {
-                admission = replayExecutor.execute(buttonAction, buttonInput, { ...context, ...buttonContext,
-                  externalActionExecutionAuthorization: undefined });
-                return admission;
-              },
-            }));
-            try {
-              await act(async () => {
-                board.getCurrent()('run-again').invoke({ actionId, input });
-                await admission;
-              });
-              if (!admission) throw new Error('The Board button did not reach Run admission');
-              return await admission;
-            } finally { await board.unmount(); }
-          })() : await execute();
+          // `useSessionBoardHostActionBindings` stamps a Board press with this context; its App test covers that.
+          const result = caller === 'board' ? await replayExecutor.execute(actionId, input, { ...context,
+            serverId: 'server-1', defaultSessionId: 'origin-session', surface: 'ui', agentAuthoredContent: true,
+            externalActionExecutionAuthorization: undefined }) : await execute();
           const explanation = `${caller}, ${mode}, source ${sourceId}: ${result.ok ? 'ok' : result.errorCode}`;
           if ((caller === 'agent' || caller === 'board') && !startCause) {
             expect.soft(result, explanation).toMatchObject({ ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false });
@@ -3842,7 +3828,7 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => { throw new Error('No accepted input'); },
       onSessionReady: async () => { throw new Error('No ready Session'); },
     });
-    expect(result).toMatchObject({ kind: 'failed', code: 'resume_failed',
+    expect(result).toMatchObject({ kind: 'failed', code,
       runtimeIssueV1: { code, failureCause: { phase, code } } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_PROSE');
   });
@@ -4261,12 +4247,9 @@ describe('workflow Session step executor', () => {
           environmentVariables: { TMUX_SESSION_NAME: 'profile-terminal' } })).toEqual({ requested: 'plain' });
       }
     }
-    const { approvalProfileId: ordinaryApproval, ...ordinaryRecipe } = ordinary!.sessionCreationCorrespondence!.recipe;
-    const { approvalProfileId: workflowApproval, ...workflowRecipe } = workflow!.sessionCreationCorrespondence!.recipe;
-    // The Workflow Action host explicitly selects full trust; ordinary present-user admission resolves its own policy.
-    expect(ordinaryApproval).toBeNull();
-    expect(workflowApproval).toBe('builtin:full-trust');
-    expect(workflowRecipe).toEqual(ordinaryRecipe);
+    // Only the ordinary start writes out that it has no prompt overrides.
+    expect({ codingPromptBehaviorOverrides: {}, ...workflow!.sessionCreationCorrespondence!.recipe })
+      .toEqual(ordinary!.sessionCreationCorrespondence!.recipe);
   });
 
   it.each([false, true])('preserves the model recipe and applies the accepted read-only step restriction (%s)', async restricted => {
@@ -4338,7 +4321,10 @@ describe('workflow Session step executor', () => {
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'memory-upkeep-in-session');
     if (!starter) throw new Error('Memory upkeep Workflow is unavailable');
-    const afterTurn = SessionInitialTriggerV1Schema.parse({ target: { kind: 'inline', definition: starter.definition },
+    // The trigger is authored under the parent Workflow's read-only ceiling.
+    const afterTurn = SessionInitialTriggerV1Schema.parse({
+      target: { kind: 'inline', definition: { ...starter.definition,
+        defaults: { ...starter.definition.defaults, permissionMode: 'read-only' } } },
       executionTarget: { kind: 'session' },
       trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
     });
@@ -4376,7 +4362,7 @@ describe('workflow Session step executor', () => {
     if (!replay.ok) throw new Error(`Workflow replay refused: ${replay.error.code}`);
     const selected = resolveWorkflowAcceptedStepSelectionV1(replay.snapshot.materializedLeaves[0]!,
       undefined, replay.snapshot.inputs);
-    const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
+    const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', serverIdentityId: 'server-1',
       machineId: workspace.machineId, workDepth: 0, originRunId: 'run-preset', machineAdmissionTransport: vi.fn() });
     await expect(create({ selection: selected.selection, workspace,
       admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1, initialTriggers: selected.initialTriggers,
@@ -4426,6 +4412,7 @@ describe('workflow Session step executor', () => {
       createdAt: 1, updatedAt: 1,
     }) : undefined;
     if (profile) installWorkflowLaunchProfileAccount(credentials, profile);
+    else installWorkflowRoleAccount(credentials, accountSettingsParse({}), [STORED_APPROVAL_PROFILE]);
     const frozenRole = policy === 'waive' && !denied && boundSessionId === 'new-session'
       ? { ...resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }).builder!,
         roleId: 'plugin:external.roles/frozen-reviewer', instructions: roleInstructionsFromTextV1('Frozen Discussion review instructions'), workspaceWrites: 'deny' as const }
@@ -4458,7 +4445,7 @@ describe('workflow Session step executor', () => {
         ? { pluginId: 'external.review-agent', localId: 'reviewer' }
         : { pluginId: 'happier.agent.claude', localId: 'claude' } },
       connectedServices: { v: 2 as const, bindingsByServiceId: {} },
-      ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: 'builtin:full-trust' } : {}),
+      ...(frozenRole ? { roleId: frozenRole.roleId, permissionMode: 'read-only' as const, approvalProfileId: STORED_APPROVAL_PROFILE.id } : {}),
       ...(profile ? { profileId: profile.id } : {}) };
     const mixed = policy === 'composed-mixed';
     let creationKey = 'workflow:discussion-run:invocation-1';
@@ -4610,7 +4597,7 @@ describe('workflow Session step executor', () => {
         // frozen model leaf, whose original selection had no profile reference.
         const previous = accepted.snapshot;
         const origin = { ...previous.origin!, actionPolicy: { ...previous.origin?.actionPolicy,
-          authority: 'present_user' as const, approvalProfileId: 'builtin:full-trust' } };
+          authority: 'present_user' as const, approvalProfileId: STORED_APPROVAL_PROFILE.id } };
         const replaySource = { ...previous, origin };
         accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: replaySource.authoredDefinition,
           replay: { snapshot: replaySource }, context: { source: replaySource.source, inputs: replaySource.inputs,
@@ -4620,7 +4607,7 @@ describe('workflow Session step executor', () => {
           admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
         if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
         expect(accepted.snapshot.materializedLeaves[0]?.selection.approvalProfileId).toBeUndefined();
-        expect(accepted.snapshot.origin?.actionPolicy?.approvalProfileId).toBe('builtin:full-trust');
+        expect(accepted.snapshot.origin?.actionPolicy?.approvalProfileId).toBe(STORED_APPROVAL_PROFILE.id);
       }
       const inputs: unknown[] = [];
       const conversations = createProductionWorkflowConversationOwner({ credentials, serverId: 'server-1', machineId: workspace.machineId,
@@ -4754,7 +4741,7 @@ describe('workflow Session step executor', () => {
         expect(reservations).toHaveLength(1); expect(launches).toHaveLength(1); expect(births).toHaveLength(1);
         if (profile) expect(launches[0]).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
         if (policy === 'composed-replay-profile') expect(births[0]).toMatchObject({ ownerMetadata: {
-          v: { runtime: { approvalProfileId: 'builtin:full-trust' } },
+          v: { runtime: { approvalProfileId: STORED_APPROVAL_PROFILE.id } },
         } });
         expect(inputs).toEqual(mixed ? [addressed(existing.sessionId), addressed('new-session')] : [addressed('new-session')]);
         expect(invitationCards).toBe(1);
@@ -4771,7 +4758,7 @@ describe('workflow Session step executor', () => {
     }
     const invoke = () => create({ selection: {}, launch, creationKey, ...(frozenRole ? { frozenRole } : {}),
       origin: { kind: 'direct', actionPolicy: { surface, authority: policy === 'require' ? 'present_user' : 'account_automation',
-        actionsSettings: settings, ...(frozenRole ? { approvalProfileId: 'builtin:full-trust' } : {}) }, authenticatedStarterV1: {
+        actionsSettings: settings, ...(frozenRole ? { approvalProfileId: STORED_APPROVAL_PROFILE.id } : {}) }, authenticatedStarterV1: {
           requestRef: 'authenticated-start', requester: { serverId: 'srv_home', accountId: 'account-1' },
         } },
       ...(retainedInvitationApproval ? { retainedInvitationApproval } : {}),
