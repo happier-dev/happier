@@ -95,6 +95,7 @@ import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrai
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../machine/bootstrapMachineSyncRuntime';
 import { createPurposeTargetResolver } from '../connectedServices/purposeBindings/resolveTarget';
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { MUSE_ACCOUNT_SERVICE, museAccountDescriptor } from '../../../../../packages/plugins/muse/src/connectedAccounts/declarations';
@@ -613,6 +614,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       const params = { ...createBaseRuntimeParams({ api: await ApiClient.create(credentials), credentials,
         workspaceSyncHandoffAdapter: undefined, getServerFeaturesSnapshot: () => ({ status: 'ready',
           features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }) }),
+        teamCredentialShareAdmission: plainShareAdmission(),
         observeConnectedAccountTargetAvailability: async (target: Parameters<typeof resolveTarget>[0], signal: AbortSignal) =>
           (await resolveTarget(target, signal, true)) !== null };
       const bootstrap = createDaemonMachineBootstrapRuntime(params);
