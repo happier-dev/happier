@@ -27,6 +27,7 @@ import { delay } from '@/utils/time';
 import { abandonSpawnedSessionBestEffort, awaitSpawnedSessionId, readSpawnSessionNonceResolution, type SpawnSessionNonceResolver } from './awaitSpawnedSessionId';
 import { requestSessionStop } from './requestSessionStop';
 import { archiveSessionByIdBestEffort } from './setSessionArchivedState';
+import { recoverInitialSessionTitle } from './setSessionTitle';
 import {
   createConnectedServiceChildLaunchContext,
   type ConnectedServiceChildLaunchContext,
@@ -381,7 +382,7 @@ async function createReplaySeededSpawnedSession(args: Readonly<{
   // always carries the recipe it just encoded, so it always proves its own
   // lineage. Consumption keeps these fields (it blanks `seedText` and spreads
   // the rest), so an exact retry after the child has already run still rejoins.
-  const ownerMetadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: created.session });
+  let ownerMetadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: created.session });
   const persistedSourceRecipe = readPersistedReplaySeedSourceRecipe(
     ownerMetadata as Readonly<Record<string, unknown>> | null,
   );
@@ -401,6 +402,16 @@ async function createReplaySeededSpawnedSession(args: Readonly<{
       'creation_conflict',
       { sessionId },
     );
+  }
+
+  if (!created.created && args.initialTitle) {
+    const recovered = await recoverInitialSessionTitle({
+      credentials: params.credentials,
+      session: created.session,
+      title: args.initialTitle,
+    });
+    ownerMetadata = recovered.metadata;
+    throwIfActionOperationAborted(params.signal);
   }
 
   // A row can be rejoined from an earlier attempt, and a throw or timeout after
@@ -449,7 +460,7 @@ async function createReplaySeededSpawnedSession(args: Readonly<{
   return {
     created: true,
     sessionId,
-    session: summarizeSessionRecord({ credentials: params.credentials, session: created.session }),
+    session: summarizeSessionRecord({ credentials: params.credentials, session: created.session, metadata: ownerMetadata }),
   };
 }
 

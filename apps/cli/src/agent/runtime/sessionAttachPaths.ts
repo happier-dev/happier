@@ -2,6 +2,8 @@ import { join, resolve, sep } from 'node:path';
 
 import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
+export const HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY = 'HAPPIER_DAEMON_INITIAL_TITLE_FILE';
+
 function resolvePublicReleaseRingSuffix(ring: PublicReleaseRingId): 'stable' | 'preview' | 'dev' {
   return getReleaseRingPublicLabel(ring);
 }

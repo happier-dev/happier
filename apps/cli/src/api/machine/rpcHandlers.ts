@@ -58,6 +58,7 @@ import {
 } from '@/session/agentTransition/sessionContinuationInspection';
 import { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
 import { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
+import { recoverInitialSessionTitle } from '@/session/services/setSessionTitle';
 import { readReplaySeededCreationFailure } from '@/session/replay/replaySeededCreationFailure';
 import {
   createSpawnedSession,
@@ -518,6 +519,7 @@ export function registerMachineRpcHandlers(params: Readonly<{
       };
     }
     const agentId = args.backendTarget.agentId;
+    const { initialTitle, ...attachSpawnOptions } = args.baseSpawnOptions;
 
     const credentials = await readCredentials().catch(() => null);
     if (!credentials) {
@@ -568,7 +570,10 @@ export function registerMachineRpcHandlers(params: Readonly<{
           errorMessage: 'Existing Session was created from a different source recipe',
         };
       }
-      return { type: 'success', sessionId };
+      if (initialTitle) {
+        await recoverInitialSessionTitle({ credentials, session: child, title: initialTitle });
+      }
+      return { type: 'success', sessionId, ...(initialTitle ? { initialTitleAccepted: true } : {}) };
     };
 
     // The caller-owned nonce is the existing creation identity. Resolve it
@@ -649,7 +654,6 @@ export function registerMachineRpcHandlers(params: Readonly<{
     // `existingSessionId`, so it — not this ingress — owns the fresh materialization identity
     // a connected-service binding needs on a brand-new row. Hand it the bindings this spawn
     // actually carries so it can make that decision.
-    const { initialTitle, ...attachSpawnOptions } = args.baseSpawnOptions;
     const connectedServices = ConnectedServiceBindingsV1Schema.safeParse(attachSpawnOptions.connectedServices);
 
     try {

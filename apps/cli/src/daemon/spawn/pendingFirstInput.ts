@@ -8,26 +8,10 @@ import {
 
 import type { Metadata } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { readInitialSessionTitleFromEnv } from '@/agent/runtime/sessionAttach';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 
 export const HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY = 'HAPPIER_DAEMON_PENDING_FIRST_INPUT';
-export const HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY = 'HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON';
-
-function consumeInitialTitleFromEnv(env: NodeJS.ProcessEnv): string | null {
-  const raw = env[HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY];
-  if (raw === undefined) return null;
-  delete env[HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY];
-  let title: unknown;
-  try {
-    title = JSON.parse(raw);
-  } catch {
-    throw new Error('Initial session title handoff is malformed');
-  }
-  if (typeof title !== 'string' || !title.trim()) {
-    throw new Error('Initial session title handoff is malformed');
-  }
-  return title;
-}
 
 export type PendingFirstInput = Readonly<PendingFirstInputV1>;
 
@@ -83,11 +67,11 @@ export type PendingFirstInputCommitter = Readonly<{
   commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>, signal?: AbortSignal): Promise<void>;
 }>;
 
-export function createPendingFirstInputCommitter(
+export async function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
   options?: Readonly<{ existingSession?: boolean }>,
-): PendingFirstInputCommitter {
-  const initialTitle = consumeInitialTitleFromEnv(env);
+): Promise<PendingFirstInputCommitter> {
+  const initialTitle = await readInitialSessionTitleFromEnv(env);
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
   const directive = pendingFirstInput && !options?.existingSession ? readFirstMessageTitle(pendingFirstInput.text) : null;
   const title = options?.existingSession ? null : initialTitle ?? directive?.title;

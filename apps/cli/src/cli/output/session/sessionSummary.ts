@@ -22,6 +22,7 @@ function readShare(value: unknown): { accessLevel: string; canApprovePermissions
 export function summarizeSessionRow(params: Readonly<{
   credentials: Credentials;
   row: RawSessionListRow;
+  metadata?: Record<string, unknown> | null;
 }>): SessionSummary {
   const id = params.row.id.trim();
   let encryption: SessionSummary['encryption'];
@@ -31,7 +32,9 @@ export function summarizeSessionRow(params: Readonly<{
     requireEncryptionCredentials(params.credentials);
     encryption = { type: params.credentials.encryption.type };
   }
-  const metadata = tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: params.row });
+  const metadata = params.metadata !== undefined
+    ? params.metadata
+    : tryDecryptSessionMetadata({ credentials: params.credentials, rawSession: params.row });
   const tag = typeof (metadata as any)?.tag === 'string' ? String((metadata as any).tag) : undefined;
   const title = typeof (metadata as any)?.summary?.text === 'string' ? String((metadata as any).summary.text).trim() : undefined;
   const path = typeof (metadata as any)?.path === 'string' ? String((metadata as any).path) : undefined;
@@ -68,7 +71,8 @@ export function summarizeSessionRow(params: Readonly<{
 export function summarizeSessionRecord(params: Readonly<{
   credentials: Credentials;
   session: RawSessionRecord;
+  metadata?: Record<string, unknown> | null;
 }>): SessionSummary {
   // The /v2/sessions/:id response includes similar shape, so reuse the same summarization logic.
-  return summarizeSessionRow({ credentials: params.credentials, row: params.session });
+  return summarizeSessionRow({ credentials: params.credentials, row: params.session, metadata: params.metadata });
 }

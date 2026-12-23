@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
 import axios from 'axios';
 
 import type { Credentials } from '@/persistence';
@@ -695,7 +696,11 @@ describe('runClaude startup metadata ordering', () => {
             localId: 'spawn-first:claude-direct',
             meta: { model: 'opus' },
         }));
-        vi.stubEnv('HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON', JSON.stringify('Claude startup'));
+        const startupFileDir = resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
+        const startupFile = join(startupFileDir, 'initial-title.json');
+        await mkdir(startupFileDir, { recursive: true, mode: 0o700 });
+        await writeFile(startupFile, JSON.stringify('Claude startup'), { mode: 0o600 });
+        vi.stubEnv('HAPPIER_DAEMON_INITIAL_TITLE_FILE', startupFile);
         initializeRuntimeOverridesSynchronizerMock.mockImplementationOnce(async (params: RuntimeOverridesSynchronizerParams) => {
             lastRuntimeOverridesSynchronizerParams = params;
             return createRuntimeOverridesSynchronizer({
@@ -712,7 +717,8 @@ describe('runClaude startup metadata ordering', () => {
         });
         const startProvider = vi.fn();
         vi.mocked(loop).mockImplementationOnce(async (params) => {
-            expect(process.env.HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON).toBeUndefined();
+            expect(process.env.HAPPIER_DAEMON_INITIAL_TITLE_FILE).toBeUndefined();
+            await expect(access(startupFile)).rejects.toMatchObject({ code: 'ENOENT' });
             const { Session } = await import('./session');
             await params.onSessionReady?.(new Session({
                 client: params.session,

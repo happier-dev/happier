@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Credentials } from '@/persistence';
@@ -10,7 +11,7 @@ const resolveDaemonSpawnSessionByNonce = vi.hoisted(() => vi.fn());
 const fetchSessionById = vi.hoisted(() => vi.fn());
 const getOrCreateSessionByTag = vi.hoisted(() => vi.fn());
 const archiveSessionByIdBestEffort = vi.hoisted(() => vi.fn(async () => {}));
-const updateSessionMetadataWithRetry = vi.hoisted(() => vi.fn(async () => {}));
+const patchSessionMetadata = vi.hoisted(() => vi.fn());
 
 vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/controlClient')>(),
@@ -22,6 +23,7 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById,
   getOrCreateSessionByTag,
+  patchSessionMetadata,
 }));
 
 vi.mock('@/session/services/setSessionArchivedState', async (importOriginal) => ({
@@ -29,8 +31,18 @@ vi.mock('@/session/services/setSessionArchivedState', async (importOriginal) => 
   archiveSessionByIdBestEffort,
 }));
 
-vi.mock('@/session/metadata/updateSessionMetadataWithRetry', () => ({
-  updateSessionMetadataWithRetry,
+// Exercise the real metadata updater through its HTTP fallback.
+vi.mock('@/api/session/sockets', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/session/sockets')>(),
+  createSessionScopedSocket: () => {
+    const events = new EventEmitter();
+    return {
+      on: events.on.bind(events),
+      off: events.off.bind(events),
+      connect: () => events.emit('connect_error', new Error('Socket transport unavailable')),
+      disconnect: () => {},
+    };
+  },
 }));
 
 import { createSpawnedSession, type CreateSpawnedSessionParams } from './createSpawnedSession';
@@ -100,7 +112,7 @@ describe('createSpawnedSession — Replay-seeded creation', () => {
     fetchSessionById.mockReset();
     getOrCreateSessionByTag.mockReset();
     archiveSessionByIdBestEffort.mockClear();
-    updateSessionMetadataWithRetry.mockClear();
+    patchSessionMetadata.mockReset();
   });
 
   it('commits the row from the caller tag and attaches the launched runner to it', async () => {
@@ -133,7 +145,7 @@ describe('createSpawnedSession — Replay-seeded creation', () => {
 
     // The row is already known and its tag was written at creation.
     expect(fetchSessionById).not.toHaveBeenCalled();
-    expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+    expect(patchSessionMetadata).not.toHaveBeenCalled();
     expect(archiveSessionByIdBestEffort).not.toHaveBeenCalled();
   });
 
@@ -164,7 +176,39 @@ describe('createSpawnedSession — Replay-seeded creation', () => {
       pendingFirstInput: { text: 'First prompt for the child' },
     });
     expect(spawnDaemonSession.mock.calls[0]?.[0]).not.toHaveProperty('initialTitle');
-    expect(updateSessionMetadataWithRetry).not.toHaveBeenCalled();
+    expect(patchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('fills a missing title on an authenticated replay row before attaching its runner', async () => {
+    let persistedMetadata = CANONICAL_METADATA;
+    getOrCreateSessionByTag.mockResolvedValue({ session: rawSession(persistedMetadata), created: false });
+    patchSessionMetadata.mockImplementation(async ({ ciphertext }) => {
+      persistedMetadata = JSON.parse(ciphertext);
+      return { success: true, version: 1 };
+    });
+    spawnDaemonSession.mockImplementation(async () => {
+      expect(persistedMetadata.summary).toMatchObject({ text: 'Recovered title' });
+      return { success: true, sessionId: 'sess_child' };
+    });
+
+    const result = await createSpawnedSession(replaySeededParams({ title: 'Recovered title' }));
+
+    expect(result.session.title).toBe('Recovered title');
+    expect(patchSessionMetadata).toHaveBeenCalledOnce();
+    expect(fetchSessionById).not.toHaveBeenCalled();
+  });
+
+  it('preserves a title authored after the original replay launch', async () => {
+    getOrCreateSessionByTag.mockResolvedValue({
+      session: rawSession({ ...CANONICAL_METADATA, summary: { text: 'Renamed child', updatedAt: 2_000 } }),
+      created: false,
+    });
+    spawnDaemonSession.mockResolvedValue({ success: true, sessionId: 'sess_child' });
+
+    const result = await createSpawnedSession(replaySeededParams({ title: 'Original title' }));
+
+    expect(result.session.title).toBe('Renamed child');
+    expect(patchSessionMetadata).not.toHaveBeenCalled();
   });
 
   it('settles the orphaned row exactly once when the launch is rejected', async () => {

@@ -97,7 +97,8 @@ import {
 import type { Credentials } from '@/persistence';
 import { abandonSpawnedSessionUntilCompleted } from '@/session/services/awaitSpawnedSessionId';
 import { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import { createSessionAttachFile } from './sessionAttachFile';
+import { HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY } from '@/agent/runtime/sessionAttachPaths';
+import { createInitialSessionTitleFile, createSessionAttachFile } from './sessionAttachFile';
 import { getDaemonShutdownExitCode, getDaemonShutdownWatchdogTimeoutMs } from './shutdownPolicy';
 import { shouldRetryMachineRegistrationError } from './machineRegistrationRetryPolicy';
 import { computeRestartDelayMs } from '@/subprocess/supervision/backoff';
@@ -252,7 +253,6 @@ import {
   writeSessionMarker,
 } from './sessionRegistry';
 import {
-  HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY,
   HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
   serializePendingFirstInputForEnv,
 } from './spawn/pendingFirstInput';
@@ -4051,6 +4051,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 });
 
             let sessionAttachFilePath: string | null = null;
+            let initialTitleFilePath: string | null = null;
             if (normalizedExistingSessionId) {
               if (!sessionAttachPayload) {
                 throw new Error('Missing session attach payload for existing session');
@@ -4061,6 +4062,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               });
               sessionAttachFilePath = attach.filePath;
               sessionAttachCleanup = attach.cleanup;
+            } else if (freshInitialTitle) {
+              const titleFile = await createInitialSessionTitleFile(freshInitialTitle);
+              initialTitleFilePath = titleFile.filePath;
+              sessionAttachCleanup = titleFile.cleanup;
             }
 
             const stackProcessKindOverride = resolveStackProcessKindOverrideForSessionSpawn(process.env);
@@ -4072,8 +4077,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               ...(pendingFirstInput
                 ? { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(pendingFirstInput) }
                 : {}),
-              ...(freshInitialTitle
-                ? { [HAPPIER_DAEMON_INITIAL_TITLE_ENV_KEY]: JSON.stringify(freshInitialTitle) }
+              ...(initialTitleFilePath
+                ? { [HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]: initialTitleFilePath }
                 : {}),
               ...(initialGoal
                 ? { [HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY]: serializeDaemonInitialGoalForEnv(initialGoal) }
@@ -4196,7 +4201,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 pid: webhookCompletion.getCurrentPid(),
                 spawnNonce: trackedSpawnOptions.spawnNonce,
                 fallbackSessionId: normalizedExistingSessionId,
-                ...(freshInitialTitle ? { initialTitleAccepted: true } : {}),
+                ...(initialTitleFilePath ? { initialTitleAccepted: true } : {}),
               });
               daemonSpawnAttemptRegistry.rememberAccepted({
                 spawnNonce: trackedSpawnOptions.spawnNonce,

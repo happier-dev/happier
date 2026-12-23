@@ -1060,6 +1060,10 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
 }));
 
 vi.mock('./sessionAttachFile', () => ({
+  createInitialSessionTitleFile: vi.fn(async () => ({
+    filePath: '/tmp/initial-title.json',
+    cleanup: vi.fn(async () => {}),
+  })),
   createSessionAttachFile: vi.fn(async () => ({
     filePath: '/tmp/attach.json',
     cleanup: vi.fn(async () => {}),
@@ -1622,7 +1626,10 @@ describe('startDaemon spawn resume wiring (integration)', () => {
       expect(sessionRegistryCapture.writeSessionMarker).toHaveBeenCalledTimes(1);
       const launchedChildEnv = (spawnHappyCLI.mock.calls[0]?.[1] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
       expect(readPendingFirstInputFromEnv(launchedChildEnv)).toEqual(spawnOptions.pendingFirstInput);
-      expect(JSON.parse(launchedChildEnv?.HAPPIER_DAEMON_INITIAL_TITLE_V1_JSON ?? 'null')).toBe(spawnOptions.initialTitle);
+      expect(launchedChildEnv?.HAPPIER_DAEMON_INITIAL_TITLE_FILE).toBe('/tmp/initial-title.json');
+      expect(Object.values(launchedChildEnv ?? {})).not.toContain(JSON.stringify(spawnOptions.initialTitle));
+      const { createInitialSessionTitleFile } = await import('./sessionAttachFile');
+      expect(createInitialSessionTitleFile).toHaveBeenCalledExactlyOnceWith(spawnOptions.initialTitle);
 
       const childExitError = {
         type: 'error' as const,
