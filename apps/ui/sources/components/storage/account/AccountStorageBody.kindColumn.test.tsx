@@ -122,6 +122,23 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
     }
   });
 
+  it('names that Account notice the same way on the Map', async () => {
+    const notice = { ...VIEW_ONLY_HEADER, title: 'Welcome to Happier', rawHeader: { kind: 'account_notice.v1' } };
+    const screen = await renderTable('all', notice);
+    try {
+      await screen.pressByTestIdAsync('storage:shape:map');
+      const findMap = () => screen.findHostByTestId('storage:map');
+      await vi.waitFor(() => expect(findMap()).not.toBeNull());
+      const mapStage = findMap()!.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0];
+      await act(async () => {
+        invokeTestInstanceHandler(mapStage, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 320 } } });
+      });
+      await vi.waitFor(() => expect(textOf(findMap())).toContain('Welcome to Happier'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the authored title of a document whose name matches its kind label', async () => {
     const screen = await renderTable('all', { ...VIEW_ONLY_HEADER, title: DOCUMENT_KIND, rawHeader: {} });
     try {

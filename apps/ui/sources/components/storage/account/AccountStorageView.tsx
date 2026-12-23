@@ -800,7 +800,7 @@ function AccountStorageItems(
   // Kind tells rows apart only where they can differ: All, and Artifacts (a document, a board, a video). A filter to one
   // single-item kind (Old versions, Attachments) would say the same word on every row.
   const kindVaries = props.filter === 'all' || props.filter === 'artifacts';
-  // One name per row, on the table and the phone list alike.
+  // One name per item, on the table, the phone list and the Map alike.
   const rowTitle = React.useCallback((item: AccountStorageItem) =>
     kindVaries && item.artifactFallback ? artifactFallbackTitle(item.artifactFallback) : itemTitle(item, false),
   [kindVaries]);
@@ -974,7 +974,7 @@ function AccountStorageItems(
         ) : null}
         {props.shape === 'map' && page.length > 0 ? (
           <React.Suspense fallback={<View style={{ height: MAP_HEIGHT }} />}>
-            <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={mapItemTitle} kindSegment={kindSegment} />
+            <LazyAccountStorageTreemap items={page} onOpen={open} itemTitle={rowTitle} kindSegment={kindSegment} />
           </React.Suspense>
         ) : null}
           <CoreCollectionScope>
@@ -1248,10 +1248,6 @@ function itemKindLabel(item: AccountStorageItem): string {
 }
 
 /** A row whose displayed title is already its kind says that kind once. */
-function mapItemTitle(item: AccountStorageItem): string {
-  return itemTitle(item, false);
-}
-
 function itemKindSaid(item: AccountStorageItem, title = itemTitle(item)): boolean {
   return !item.pending && title === itemKindLabel(item);
 }
