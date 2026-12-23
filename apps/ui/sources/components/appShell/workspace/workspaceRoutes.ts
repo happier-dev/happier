@@ -150,6 +150,11 @@ export function matchWorkspaceDestinationRoute(pathname: string) {
     return matchDestinationRoute(pathname);
 }
 
+/** Home itself: the root (the Session list on a phone) and Home's own tab. */
+export function isHomePathname(pathname: string): boolean {
+    return pathname === '/' || pathname === '/home';
+}
+
 /** Home and these Settings destinations acquire Account inventories through their presented consumers. */
 export function isHomeInventoryDemandOnlyDestination(pathname: string): boolean {
     if (pathname === '/') return true;

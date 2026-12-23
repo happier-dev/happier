@@ -8,6 +8,9 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { Modal } from '@/modal';
+import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { clearPendingTerminalConnect, getPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { clearDeclinedPushPermissionPriming } from './pushPermissionPrimingRecord';
 import { PushNotificationPermissionPrimingRuntime } from './PushNotificationPermissionPrimingRuntime';
 
@@ -17,21 +20,45 @@ vi.mock('expo-notifications', () => ({
     getPermissionsAsync: vi.fn(async () => ({ status: 'undetermined', granted: false, canAskAgain: true })),
 }));
 
+const person = vi.hoisted(() => ({ dialogs: 0, field: null as object | null }));
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ pathname: '/' }).module;
+});
+
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'ios' } });
+    return createReactNativeWebMock({
+        Platform: { OS: 'ios' },
+        TextInput: Object.assign(() => null, { State: { currentlyFocusedInput: () => person.field } }),
+    });
 });
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock().module;
+    return {
+        ...createModalModuleMock().module,
+        useOptionalModal: () => ({ state: { modals: Array.from({ length: person.dialogs }, (_, id) => ({ id: `dialog-${id}` })) } }),
+    };
 });
+
+/** The mounted workspace says which page the person is on; the runtime sits beside it, as in the App. */
+const at = (pathname: string) => (
+    <>
+        <CurrentRouteLocationProvider value={{ pathname, params: {} }} />
+        <PushNotificationPermissionPrimingRuntime />
+    </>
+);
 
 describe('PushNotificationPermissionPrimingRuntime', () => {
     beforeEach(async () => {
         getPersistenceStorage().clearAll();
         clearDeclinedPushPermissionPriming();
         vi.mocked(Modal.confirm).mockClear();
+        person.dialogs = 0;
+        person.field = null;
+        clearPendingTerminalConnect();
         await storage.getState().activateSettingsScope({ serverId: 'push-home', accountId: 'push-account' });
         storage.getState().applySettings(settingsDefaults, 1);
         storage.setState({ isDataReady: true });
@@ -108,5 +135,54 @@ describe('PushNotificationPermissionPrimingRuntime', () => {
         await flushHookEffects({ cycles: 10 });
         expect(commits.mock.calls.length).toBe(baseline);
         expect(Modal.confirm).not.toHaveBeenCalled();
+    });
+
+    it('leaves a page opened from a link alone and asks once on Home, not again after Not now', async () => {
+        // The Account's data arrives while the person already reads the page the link opened.
+        storage.setState({ isDataReady: false });
+        const screen = await renderScreen(at('/session/s1/info'));
+        await act(async () => { storage.getState().applyReady(); });
+        await flushHookEffects({ cycles: 10 });
+        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        await screen.update(at('/'));
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+        await screen.update(at('/inbox'));
+        await screen.update(at('/home'));
+        await flushHookEffects({ cycles: 10 });
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        // The next start on this device, straight on Home.
+        await renderScreen(at('/home'));
+        await flushHookEffects({ cycles: 10 });
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits on Home for a pairing, a dialog and a field in use', async () => {
+        const serverUrl = 'https://home.example.test';
+        await upsertAndActivateServer({ serverUrl });
+        setPendingTerminalConnect({ publicKeyB64Url: 'abc123', serverUrl, serverIdentityId: 'srv_push_home' });
+        expect(getPendingTerminalConnect()).not.toBeNull();
+        const screen = await renderScreen(at('/'));
+        await flushHookEffects({ cycles: 10 });
+        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        clearPendingTerminalConnect();
+        person.dialogs = 1;
+        await screen.update(at('/'));
+        await flushHookEffects({ cycles: 10 });
+        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        person.dialogs = 0;
+        person.field = {};
+        await screen.update(at('/'));
+        await flushHookEffects({ cycles: 10 });
+        expect(Modal.confirm).not.toHaveBeenCalled();
+
+        person.field = null;
+        await screen.update(at('/inbox'));
+        await screen.update(at('/'));
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
     });
 });

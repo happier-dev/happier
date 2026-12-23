@@ -3,6 +3,7 @@ import { Animated, Platform, StyleSheet, View } from 'react-native';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { isHomePathname } from '@/components/appShell/workspace/workspaceRoutes';
 import {
     beginHomeArrival,
     cancelHomeArrival,
@@ -32,7 +33,6 @@ const PAGE_DISSOLVE = {
     ...HOME_ARRIVAL_PAGE_DISSOLVE,
     holdMs: HOME_ARRIVAL_MOVE_MS - HOME_ARRIVAL_PAGE_DISSOLVE.delayMs - HOME_ARRIVAL_PAGE_DISSOLVE.durationMs,
 };
-const HOME_PATHNAMES: ReadonlySet<string> = new Set(['/', '/home']);
 
 type Welcome = Readonly<{
     /** Its route is the one on screen. A route opened over it hides Welcome and keeps what was typed. */
@@ -97,7 +97,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
     const moving = arrival.phase === 'moving' ? arrival : null;
 
     // An address that is not Home owns its own page: Welcome dissolves into it.
-    const elsewhere = isAuthenticated && !HOME_PATHNAMES.has(pathname);
+    const elsewhere = isAuthenticated && !isHomePathname(pathname);
     useArrivalWithoutHome(elsewhere);
     const visible = arriving || page?.shown === true;
     // A phone slides the next screen in beneath: Welcome cross-fades into it instead of leaving a bare page there.

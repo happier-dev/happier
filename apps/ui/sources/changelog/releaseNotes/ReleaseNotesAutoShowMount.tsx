@@ -1,10 +1,8 @@
 import * as React from 'react';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
-import { useOptionalModal } from '@/modal';
+import { useStepOpenOverApp } from '@/components/appShell/runtime/useStepOpenOverApp';
 import { useOnboardingShowcaseState } from '@/onboarding/showcase/useOnboardingShowcaseState';
-import { getPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 
 import { isReleaseNotesStoryCardsEnabled } from './featureGate';
 import { getCurrentReleaseId } from './manifestRuntime';
@@ -12,11 +10,6 @@ import { runReleaseNotesMigrationSeeding } from './migration';
 import { revalidateRemoteManifest } from './remoteManifest';
 import { getLastSeenReleaseId, setLastSeenReleaseId } from './storage';
 import { useReleaseNotesLauncher } from './useReleaseNotesLauncher';
-
-function hasActiveSetupIntent(): boolean {
-    const intent = getPendingSetupIntent();
-    return Boolean(intent && intent.phase !== 'dismissed');
-}
 
 /**
  * Headless mount that runs once per cold launch:
@@ -27,7 +20,7 @@ function hasActiveSetupIntent(): boolean {
  *
  * Auto-show gates (per plan §1.3 #11):
  *   - User is authenticated (no auth/setup redirect pending).
- *   - Home has arrived from Welcome (`homeArrival`).
+ *   - Nothing else is in front of the person (`useStepOpenOverApp`).
  *   - The person has used this device before: on a new one nothing is new yet, so the installed
  *     release counts as seen and the next one is the first to show.
  *   - There is a current release with curated cards.
@@ -45,10 +38,7 @@ function ReleaseNotesLaunchObserver({ setCompleted }: Readonly<{ setCompleted: (
     const { credentials } = useAuth();
     const { open, preload } = useReleaseNotesLauncher();
     const onboarding = useOnboardingShowcaseState();
-    const arriving = useHomeArrivalPhase(phase => phase !== 'none');
-    const modal = useOptionalModal();
-    const setupIntentActive = hasActiveSetupIntent();
-    const modalStackActive = (modal?.state.modals.length ?? 0) > 0;
+    const stepOpen = useStepOpenOverApp();
     const ranRef = React.useRef(false);
 
     React.useEffect(() => {
@@ -57,9 +47,7 @@ function ReleaseNotesLaunchObserver({ setCompleted }: Readonly<{ setCompleted: (
             return;
         }
         if (!credentials) return; // wait for auth/setup to resolve.
-        if (arriving) return;
-        if (setupIntentActive) return;
-        if (modalStackActive) return;
+        if (stepOpen) return;
         ranRef.current = true;
         if (onboarding.hasUnread && getLastSeenReleaseId() === null) {
             const releaseId = getCurrentReleaseId();
@@ -97,14 +85,12 @@ function ReleaseNotesLaunchObserver({ setCompleted }: Readonly<{ setCompleted: (
             clearTimeout(timer);
         };
     }, [
-        arriving,
         credentials,
         open,
-        modalStackActive,
         onboarding.hasUnread,
         preload,
         setCompleted,
-        setupIntentActive,
+        stepOpen,
     ]);
 
     return null;
