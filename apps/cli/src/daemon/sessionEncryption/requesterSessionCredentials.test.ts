@@ -578,7 +578,8 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
     if (access) grantRowsReturned += options.machineGrantCount ?? 0;
     return access ? {
     machineId: 'machine', custodian: { accountId: custodianAccountId, displayName: 'Custodian' },
-    access: { custodian: { accountId: custodianAccountId, displayName: 'Custodian' }, role: machineRole, resourceMode: 'plain', accessState: 'ready' },
+    access: { custodian: { accountId: custodianAccountId, displayName: 'Custodian' }, role: machineRole, resourceMode: 'plain', accessState: 'ready',
+      effectiveAccessClass: 'full' },
     canManage: machineRole === 'manage', grants: Array.from({ length: options.machineGrantCount ?? 0 }, (_, index) => ({
       machineId: 'machine', principal: { kind: 'account', accountId: `recipient-${index}` }, level: 'view',
       display: { name: `Recipient ${index}` }, readiness: 'ready',
@@ -2946,7 +2947,10 @@ describe('requester Session lifecycle custody', () => {
     const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home' };
     const transport = createWorkflowRunMachineTransport({ runId: 'manage-agent-run', credentials,
-      requesterWorkAttributionV1: attribution, machineAdmissionBoundary: host.boundary, boundary,
+      requesterWorkAttributionV1: attribution, boundary,
+      // The signed Run claim carries the role admitted for this installation.
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: attribution.machineId,
+        installationId: attribution.installationId, role: 'manage', encryptionMode: 'plain' },
       isCurrent: async () => true,
       transport: { machineId: attribution.machineId, invoke: async () => { throw new Error('Unexpected Machine transport'); } } });
     let prepared: Awaited<ReturnType<typeof prepareWorkflowSessionRequester>> = null;
