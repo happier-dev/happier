@@ -174,7 +174,7 @@ describe('createCodexAppServerTurnFailure', () => {
     }
   });
 
-  it('publishes the correlated RPC code without private text in runtime and launch failures', () => {
+  it('keeps the correlated thread refusal and removes credentials, paths and response data', () => {
     const rejection = createJsonRpcApplicationError({
       method: 'thread/start',
       code: -32603,
@@ -190,9 +190,9 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(failureCause).toMatchObject({
       phase: 'thread_open',
       providerErrorCode: -32603,
-      providerErrorMessage: expect.stringContaining('JSON-RPC -32603'),
+      providerErrorMessage: expect.stringContaining('Thread creation failed'),
     });
-    expect(readCodexAppServerFailureCause(rejection)).toHaveProperty('providerErrorMessage', failureCause.providerErrorMessage);
+    expect(readCodexAppServerFailureCause(rejection)).toHaveProperty('providerErrorMessage', 'Codex rejected the request (JSON-RPC -32603).');
     const issue = sanitizeSessionRuntimeIssueV1({
       v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
       code: 'agent_startup_rpc_rejected', source: 'agent_session_error', agentId: 'codex', failureCause,
@@ -209,7 +209,7 @@ describe('createCodexAppServerTurnFailure', () => {
     });
     const serialized = JSON.stringify({ failure, issue, action });
     for (const privateValue of ['private-provider-token', 'private-api-key', 'PRIVATE_RESPONSE_DATA', 'PRIVATE_NATIVE_PATH',
-      'PRIVATE_SOCKET', 'PRIVATE_REQUEST_PATH', 'Thread creation failed']) {
+      'PRIVATE_SOCKET', 'PRIVATE_REQUEST_PATH']) {
       expect(serialized).not.toContain(privateValue);
     }
     expect(readCodexAppServerFailureCause(new Error('PRIVATE_NATIVE_MESSAGE'))).not.toHaveProperty('providerErrorMessage');

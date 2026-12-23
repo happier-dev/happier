@@ -1,4 +1,4 @@
-import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { projectPluginFailureText, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { readAgentStartupFailureCode, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
@@ -254,17 +254,17 @@ function projectCodexAppServerFailureCause(
   cause: CodexFailureCause,
   applicationRejection: JsonRpcApplicationRejectionDetails | null,
   startupDetails: AgentStartupFailureDetails | null,
-  completedTurnMessage?: string | null,
+  vendorMessage?: string | null,
   structuredTurnResponse = false,
 ): CodexFailureCause {
   const httpTurnResponse = cause.phase === 'turn' && cause.httpStatus !== undefined;
+  const vendorPreview = vendorMessage
+    ? redactBugReportSensitiveText(vendorMessage).trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
+    : undefined;
   if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !httpTurnResponse && !structuredTurnResponse) {
-    const preview = completedTurnMessage
-      ? redactBugReportSensitiveText(completedTurnMessage).trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
-      : undefined;
-    return preview ? { ...cause, providerErrorMessage: preview } : cause;
+    return vendorPreview ? { ...cause, providerErrorMessage: vendorPreview } : cause;
   }
-  // Structured responses and startup/RPC refusals render only typed evidence.
+  // Keep the admitted thread/start message separate from structured response data and raw diagnostics.
   const { providerErrorMessage: _message, requestId, providerErrorCode, ...facts } = cause;
   const reportedCode = applicationRejection?.providerErrorCode ?? providerErrorCode;
   const safeCode =
@@ -280,7 +280,8 @@ function projectCodexAppServerFailureCause(
   const rpcCode = typeof safeCode === 'number' ? safeCode : undefined;
   const request = applicationRejection?.method === 'turn/start' ? 'turn/start' : 'the request';
   const preview = startupDetails ? STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview
-    : rpcRefusal ? `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
+    : rpcRefusal ? (isCodexAppServerStartupPhase(cause.phase) && vendorPreview)
+      || `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
       : undefined;
   return {
     ...facts,
@@ -827,8 +828,9 @@ export function createCodexAppServerTurnFailure(
     : undefined;
   const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);
-  const completedTurnMessage =
-    phase === 'turn' && payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)
+  const vendorMessage = startRejection?.method === 'thread/start'
+    ? projectPluginFailureText(params.value)
+    : phase === 'turn' && payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)
       ? payload.message : undefined;
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
@@ -910,7 +912,7 @@ export function createCodexAppServerTurnFailure(
         ...retainedCause,
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
-      }, applicationRejection, startupDetails, completedTurnMessage, structuredTurnResponse),
+      }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse),
       ...(providerError ? { providerError } : {}),
     },
   });

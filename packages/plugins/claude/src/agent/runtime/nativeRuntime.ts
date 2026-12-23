@@ -342,6 +342,9 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         target: { agentId: 'claude' }, error: event.issue, normalizedDetails: event.issue,
         ...(issuedIdentity ? {selection: issuedIdentity} : runtimeAuthServiceId ? { selection: { serviceId: runtimeAuthServiceId } } : {}),
       });
+      const { providerErrorMessage, ...failureFacts } = event.issue.failureCause ?? {};
+      const phase = event.issue.failureCause?.phase;
+      const startupReason = phase === 'client_start' || phase === 'turn_start' ? providerErrorMessage : undefined;
       return {
         kind: event.kind,
         turnId: event.turnId,
@@ -351,9 +354,9 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
           details: {
             v: 1,
             source: event.issue.source,
-            ...(event.issue.failureCause ? { failureCause: jsonValue(
-              (({ providerErrorMessage: _privateMessage, ...safe }) => safe)(event.issue.failureCause),
-            ) } : {}),
+            ...(event.issue.failureCause ? { failureCause: jsonValue({ ...failureFacts,
+              ...(startupReason ? { providerErrorMessage: startupReason } : {}),
+            }) } : {}),
             ...(runtimeAuthClassification ? { runtimeAuthClassification: jsonValue(runtimeAuthClassification) } : {}),
             ...(event.issue.usageLimit ? { usageLimit: jsonValue(event.issue.usageLimit) } : {}),
             ...(event.issue.temporaryThrottle ? { temporaryThrottle: jsonValue(event.issue.temporaryThrottle) } : {}),

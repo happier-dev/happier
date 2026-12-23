@@ -5,7 +5,7 @@ export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
 import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
-import { isPluginError, PluginError, redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, projectPluginFailureText, redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createClaudeManagedMcpPolicyConflictError, createClaudeMcpConfigUnavailableError } from '../mcp/managedPolicy.js';
 
 import type {
@@ -299,7 +299,10 @@ export function isClaudeResumeStateMissing(error: unknown): error is PluginError
     return isPluginError(error) && error.code === CLAUDE_RESUME_STATE_MISSING_CODE;
 }
 
-export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null | undefined, initializing = false): Error {
+export function createClaudeSdkNoResultError(
+    result: ClaudeSdkExecResult | null | undefined,
+    phase: 'client_start' | 'turn_start' | 'turn' = 'turn',
+): Error {
     if (result?.stderr.includes('You cannot use --strict-mcp-config when an enterprise MCP config is present')
         || result?.stderr.includes('You cannot dynamically configure MCP servers when an enterprise MCP config is present')) {
         // Managed policy can retain its own servers and exceptions, so it cannot replace
@@ -310,18 +313,21 @@ export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null 
         return createClaudeMcpConfigUnavailableError();
     }
     const status = result ? ` (${formatExitStatus(result)})` : '';
-    if (initializing && result) {
+    if (phase !== 'turn' && result) {
         const tail = trimBugReportTextToMaxBytes(redactStderr(result.stderr), STDERR_PREVIEW_MAX_LENGTH).trim();
         if (tail) {
             const cause = {
-                code: 'agent_startup_transport_failed',
-                phase: 'client_start',
+                ...(phase === 'client_start' ? { code: 'agent_startup_transport_failed' } : {}),
+                phase,
                 failureReason: 'unclassified_provider_error',
                 providerErrorCode: result.exitCode ?? result.signal ?? undefined,
-                providerErrorMessage: tail,
+                providerErrorMessage: projectPluginFailureText(new Error(tail)),
             } as const;
-            return Object.assign(new Error(`Claude Agent SDK process exited during initialization${status}`), {
-                failureCause: projectProviderSessionFailureCause({ failureCause: cause }, cause.phase, { authenticationEvidence: tail }) ?? cause,
+            const stage = phase === 'client_start' ? 'during initialization' : 'before acknowledging the prompt';
+            return Object.assign(new Error(`Claude Agent SDK process exited ${stage}${status}`), {
+                failureCause: phase === 'client_start'
+                    ? projectProviderSessionFailureCause({ failureCause: cause }, phase, { authenticationEvidence: tail }) ?? cause
+                    : cause,
             });
         }
     }
@@ -330,7 +336,7 @@ export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null 
     return new Error(`Claude Agent SDK process exited before emitting a result${status}${detail}`);
 }
 
-function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boolean, resuming: boolean): Error | null {
+function formatProcessExitFailure(result: ClaudeSdkExecResult, phase: Parameters<typeof createClaudeSdkNoResultError>[1], resuming: boolean): Error | null {
     if (resuming && result.exitCode === 1 && !result.signal
         && /^No conversation found with session ID:/mu.test(result.stderr)) {
         return new PluginError({ code: CLAUDE_RESUME_STATE_MISSING_CODE, retryable: false,
@@ -339,7 +345,7 @@ function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boo
     if (result.exitCode === 0 && !result.signal) {
         return null;
     }
-    return createClaudeSdkNoResultError(result, initializing);
+    return createClaudeSdkNoResultError(result, phase);
 }
 
 class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
@@ -418,6 +424,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private promptSubmissionClosed: Error | null = null;
     private promptTransportAttempted = false;
     private promptTransportSettled = false;
+    private receivedSessionInit = false;
     private removePromptTransportAbortListener: (() => void) | null = null;
     private cleanupSpawnArtifacts: (() => Promise<void>) | null = null;
     private resolvePromptTransportOutcome!: (outcome: ClaudeSdkPromptTransportOutcome) => void;
@@ -716,8 +723,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 // Observable before cleanup settles: a retained idle query is never reused once its process exited.
                 this.exitResult = result;
                 const startupFailure = initializing;
+                const phase = startupFailure ? 'client_start'
+                    : this.receivedSessionInit ? 'turn' : 'turn_start';
                 await cleanup().catch(() => undefined);
-                const failure = formatProcessExitFailure(result, startupFailure, Boolean(options.resume));
+                const failure = formatProcessExitFailure(result, phase, Boolean(options.resume));
                 this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
                 this.config.onProcessExited?.(result);
                 this.rejectPendingControlResponses(
@@ -850,6 +859,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return;
         }
         if (!isSdkMessage(record)) return;
+        if (record.type === 'system' && record.subtype === 'init') this.receivedSessionInit = true;
         this.promptSettlement.observeMessage(record);
         // Preserve protocol observations; runtime projection owns visibility and distinguishes
         // stdout acknowledgments from ordered native transcript facts.

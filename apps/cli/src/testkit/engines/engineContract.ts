@@ -31,8 +31,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Claude, background Run: adds a message': 'A11: the message waits although Claude can take it now',
   'Codex, background Run: adds a message': 'A11: the message waits although Codex can take it now',
   'Claude, Session: says why the vendor refused': 'A6: the person reads "Provider stream failed"',
-  'Claude, background Run: says why the vendor refused': 'A6: the person reads "Provider stream failed"',
-  'Codex, background Run: says why the vendor refused': 'A6, N18: the person reads "Provider session failed"',
   'Codex, Session: says why the vendor refused': 'N18: the person reads "Agent startup was rejected by its native API"',
   'Claude, Session: shows no effort': 'B1c: the App names the catalog\'s "Medium" although nobody chose or reported it',
   'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
@@ -169,17 +167,22 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine) =
       await expect(sent).rejects.toThrow(/limit/i);
     });
 
-    check('says why the vendor refused to start', async engine => {
-      const reason = 'Your plan does not include this model.';
-      engine.vendor.refuseStart(reason);
-      const conversation = await start(engine, 'First message').catch((error: unknown) => error as Error);
-      if (conversation instanceof Error) expect(conversation.message).toContain(reason);
-      else {
-        try {
-          expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining(reason) });
-        } finally { await conversation.dispose(); }
-      }
-    });
+    for (const reason of ['Your plan does not include this model.', 'Requests for this workspace are under review.']) {
+      check(`says why the vendor refused to start (${reason})`, async engine => {
+        const secret = 'fake-vendor-secret-token';
+        engine.vendor.refuseStart(`${reason} Bearer ${secret}`);
+        const conversation = await start(engine, 'First message').catch((error: unknown) => error as Error);
+        if (conversation instanceof Error) {
+          expect(conversation.message).toContain(reason);
+          expect(conversation.message).not.toContain(secret);
+        } else {
+          try {
+            expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining(reason) });
+            expect(conversation.shown()).not.toContain(secret);
+          } finally { await conversation.dispose(); }
+        }
+      });
+    }
 
     check('keeps the reason of a failed turn when closing the engine fails too', async engine => {
       const conversation = await start(withFailingClose(engine), 'First message');
