@@ -714,6 +714,21 @@ describe('Work and Coach widget bodies', () => {
     await screen.pressByTestIdAsync('ledger.project.project-0.toggle');
     expect(screen.findByTestId('ledger.project.project-0.detail')).toBeTruthy();
   });
+  it('says $0 when nothing is left unlinked, and keeps unpriced unlinked usage without a price', async () => {
+    const unlinkedMoney = async (rows: readonly UsageWorkContribution[]) => {
+      const work = allocateFixtureWork({ contributions: [...rows], evidence: [evidence('s1', 't1', 2493)] });
+      const hook = await renderHook(() => useUsageWork(withFixtureWorkAccounting({ ...slice, work }), query, 'home'));
+      try {
+        const { summary, format } = hook.getCurrent();
+        expect(summary!.allocated).toBe(3);
+        return format(summary!.unallocated, summary!.unallocatedBasis);
+      } finally { await hook.unmount(); }
+    };
+    const linked = contribution('linked', 's1', 't1');
+    const unpriced = { ...contribution('unpriced', 's2', 't2'), cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const } };
+    expect(await unlinkedMoney([linked])).toBe(formatUsageCost(0, 'USD'));
+    expect(await unlinkedMoney([linked, unpriced])).toBe(t('usage.board.recap.money_unpriced'));
+  });
   it('says an unread token amount is not measured, never that it has no API price (acceptance 1122 Session page)', async () => {
     const tokensQuery = normalizeUsageQuery({ ...query, metric: 'tokens' });
     const hook = await renderHook(() => useUsageWork(slice, tokensQuery, 'home'));
