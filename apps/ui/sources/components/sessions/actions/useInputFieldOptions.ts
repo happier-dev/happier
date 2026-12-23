@@ -237,7 +237,9 @@ export function useInputFieldOptions(params: Readonly<{
                 ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
                 draftInput: { ...projectInputOptionsDependencies(request.draftInput ?? {}, request.consumer, request.actionId, request.field.optionsDraftDependencies),
                     ...(requestMachineId ? { machineId: requestMachineId } : {}),
-                    ...(requestSessionId === undefined ? {} : { sessionId: requestSessionId }) },
+                    // No ambient Session (null) never erases the Session the person chose in the form.
+                    ...(requestSessionId === undefined || (requestSessionId === null && typeof request.draftInput?.sessionId === 'string')
+                        ? {} : { sessionId: requestSessionId }) },
             };
             if (request.field.inputType && 'pluginId' in request.field.inputType) fieldTargets[request.field.path] = {
                 machineId: requestMachineId ?? pickerRelays[index] ?? null, ...(serverId ? { serverId } : {}),

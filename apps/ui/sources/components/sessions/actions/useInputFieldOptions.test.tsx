@@ -291,6 +291,30 @@ describe('qualified input field options scope', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('reads a walkthrough Narrator through the Session the person chose on a Home form with no ambient Session', async () => {
+        const origin = 'https://chosen-session-narrator.example';
+        const serverId = await harness.addHome({ name: 'Chosen Session', serverUrl: origin,
+            serverIdentityId: 'srv_chosen_session_narrator', accountId: 'viewer', currentAccount: true });
+        const narratorField = InputFieldHintSchema.parse(
+            getActionSpec('review.walkthrough').inputHints?.fields.find(field => field.path === 'narrator.engineId'),
+        );
+        let observed: InputFieldOptionsState | undefined;
+        function NarratorOptions() {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            // The command palette on Home passes no ambient Session (null); the draft names the person's choice.
+            const options = useInputFieldOptions({ serverId, sessionId: null, enabled: !!binding, accountLifetime: binding,
+                requests: [{ actionId: 'review.walkthrough', field: narratorField, draftInput: { sessionId: 'chosen-session' } }] });
+            observed = options.resolveOptions.state?.(narratorField);
+            return <View testID="narrator.options" accessibilityLabel={observed?.status} accessibilityHint={observed?.errorCode} />;
+        }
+        const screen = await renderScreen(<NarratorOptions />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('narrator.options')?.props.accessibilityLabel).not.toBe('loading'));
+            // The chosen Session reaches the Narrator source: it is never refused as if no Session were chosen.
+            expect(observed?.errorCode).not.toBe('session_not_selected');
+        } finally { await screen.unmount(); }
+    });
+
     it('selects a real capture participant in an unsaved composer and starts without inventing an inventory', async () => {
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
         await loadSyncSingletonForTests();
