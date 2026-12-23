@@ -193,4 +193,79 @@ describe('provider limit evidence classification', () => {
       category: 'capacity',
     });
   });
+
+  it('reads structured provider codes from the [error, data] evidence pair the ACP boundary passes', () => {
+    const error = Object.assign(new Error('Internal error'), { code: -32603 });
+    expect(classifyProviderLimitEvidence([error, { code: 'insufficient_quota' }])).toMatchObject({
+      category: 'usage_limit', confidence: 'high', provenance: { kind: 'structured', providerCode: 'insufficient_quota' },
+    });
+  });
+
+  it('lets explicit usage-limit wording beat a bare 429 and rate-limit wording, but never a rate-limit sentence', () => {
+    // A 429 whose body says usage limit is an allowance, not a throttle; scope stays unknown, so it never rotates alone.
+    expect(classifyProviderLimitEvidence({ status: 429, message: "You've reached your 5-hour usage limit." }))
+      .toMatchObject({ category: 'usage_limit', quotaScope: 'unknown' });
+    expect(classifyProviderLimitEvidence({ message: 'Rate limit: You have hit your ChatGPT usage limit (plus plan).' }))
+      .toMatchObject({ category: 'usage_limit' });
+    expect(classifyProviderLimitEvidence({ status: 429, message: 'Rate limit reached for gpt-5 in organization org-x on tokens per min.' }))
+      .toMatchObject({ category: 'rate_limit' });
+    expect(classifyProviderLimitEvidence({ status: 429, message: 'Too many requests' })).toMatchObject({ category: 'rate_limit' });
+  });
+
+  it('reads the code of a standard nested error envelope ahead of the HTTP status', () => {
+    expect(classifyProviderLimitEvidence({ status: 429, error: { code: 'insufficient_quota', message: 'balance depleted' } }))
+      .toMatchObject({ category: 'usage_limit', confidence: 'high', provenance: { kind: 'structured', providerCode: 'insufficient_quota' } });
+    // Anthropic API body: the top-level type is the envelope marker, the nested type is the error.
+    expect(classifyProviderLimitEvidence({ status: 529, type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }))
+      .toMatchObject({ category: 'capacity', provenance: { kind: 'structured', providerCode: 'overloaded_error' } });
+  });
+
+  it('keeps a broad provider type when the specific code is one it does not know, and reads documented specific codes', () => {
+    // https://developers.openai.com/api/docs/guides/error-codes
+    expect(classifyProviderLimitEvidence({ status: 429, code: 'some_future_quota_code', type: 'insufficient_quota', message: 'balance unavailable' }))
+      .toMatchObject({ category: 'usage_limit', quotaScope: 'unknown' });
+    for (const [code, quotaScope] of [
+      ['credit_balance_exhausted', 'organization'],
+      ['api_key_spend_limit_exceeded', 'unknown'],
+      ['organization_usage_limit_exceeded', 'organization'],
+      ['organization_spend_limit_exceeded', 'organization'],
+      ['project_spend_limit_exceeded', 'project'],
+    ] as const) {
+      expect(classifyProviderLimitEvidence({ status: 429, error: { code, type: 'insufficient_quota', message: 'x' } }))
+        .toMatchObject({ category: 'usage_limit', confidence: 'high', quotaScope });
+    }
+    // Kimi platform error reference (https://platform.kimi.ai/docs/api/errors).
+    for (const [type, category] of [
+      ['exceeded_current_quota_error', 'usage_limit'],
+      ['engine_overloaded_error', 'capacity'],
+      ['rate_limit_reached_error', 'rate_limit'],
+    ] as const) {
+      expect(classifyProviderLimitEvidence({ status: 429, error: { type, message: 'x' } }))
+        .toMatchObject({ category, confidence: 'high', quotaScope: 'unknown' });
+    }
+  });
+
+  it('does not call a 403 permission or policy refusal an invalid credential', () => {
+    expect(classifyProviderLimitEvidence({ status: 403, message: 'permission denied for this model' }))
+      .not.toMatchObject({ category: 'auth_invalid' });
+    expect(classifyProviderLimitEvidence({ status: 403, message: 'Forbidden' }))
+      .not.toMatchObject({ category: 'auth_invalid' });
+    expect(classifyProviderLimitEvidence({ status: 403, message: 'The OAuth token has expired' }))
+      .toMatchObject({ category: 'auth_invalid' });
+    expect(classifyProviderLimitEvidence({ status: 403, message: 'insufficient scope for this token' }))
+      .toMatchObject({ category: 'auth_invalid' });
+  });
+
+  it('recognizes rate-limited spellings as rate limits', () => {
+    for (const message of ['rate limited: retrying in 5s', 'cause: rate_limited', 'Rate-limited by upstream']) {
+      expect(classifyProviderLimitEvidence({ message })).toMatchObject({ category: 'rate_limit' });
+    }
+  });
+
+  it('treats the capped Go allowance as a usage limit, as the upstream classifier does', () => {
+    // https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/to-session-error.ts
+    for (const code of ['GoUsageLimitError', 'go_usage_limit']) {
+      expect(classifyProviderLimitEvidence({ code })).toMatchObject({ category: 'usage_limit', confidence: 'high' });
+    }
+  });
 });
