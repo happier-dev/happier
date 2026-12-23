@@ -245,6 +245,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 canOpenProject={Boolean(headerViewState.workspaceRefId)}
                 workspaceFaviconsEnabled={props.workspaceFaviconsEnabled === true}
                 newSessionEnabled={props.newSessionEnabled !== false}
+                newSessionTarget={headerViewState.newSessionTarget}
                 onOpenProject={headerActionHandlers.onOpenProject}
                 onCreateSession={headerActionHandlers.onCreateSession}
                 onAddFolder={() => props.onAddFolderToWorkspace(props.item)}
@@ -275,7 +276,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 {projectHeader}
             </SessionListHeaderFrame>
         ) : projectHeader;
-        if (!props.item.workspaceScopeHint || !props.overlayShared || !props.resolveDropResult || !props.onFolderDropResult) {
+        if (!headerViewState.scopeHint || !props.overlayShared || !props.resolveDropResult || !props.onFolderDropResult) {
             return framedProjectHeader;
         }
         return (

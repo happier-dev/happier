@@ -169,4 +169,36 @@ describe('SessionListHeaderItem Organize source', () => {
         expect(screen.root.find(matchesComponent(ProjectGroupHeader)).props.machineDetail).toEqual({ name: 'Studio', end: 'a1b2' });
     });
 
+    // The list index is built before the Home's Projects arrive, so its header can lack the checkout the view model knows.
+    it('starts a Session in and moves a Project whose checkout only its view model knows', async () => {
+        headerPlatform.os = 'android';
+        const scope = { serverId: 'srv_header', machineId: 'machine_a', rootPath: '/repo' };
+        const onCreateSession = vi.fn();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: 'test-token' }}>
+            <SessionListOrganizeModeProvider>
+                <EnterOrganize />
+                <SessionListHeaderItem
+                    item={{ type: 'header', title: 'Loading', headerKind: 'project', groupKey: 'project:planning',
+                        serverId: scope.serverId, projectKey: { serverId: scope.serverId, projectKey: 'planning' },
+                        workspaceScopeHint: null }}
+                    collapsedKeys={{}}
+                    projectHeaderViewModel={{ collapseKey: 'project:planning', displayTitle: 'Planning', hasCustomLabel: false,
+                        workspaceRefId: 'workspace_a', legacyWorkspaceKey: 'workspace_a', scopeHint: scope, seedSessionId: null,
+                        serverId: scope.serverId }}
+                    onOpenProject={() => {}} onCreateSessionFromWorkspaceScope={onCreateSession}
+                    onAddFolderToWorkspace={() => {}} onRenameWorkspace={() => {}} onResetWorkspaceName={() => {}}
+                    onToggleCollapse={() => {}}
+                    overlayShared={{ overlayVisible: { value: 0 }, overlayKind: { value: 0 }, overlayTop: { value: 0 },
+                        overlayHeight: { value: 0 }, overlayLeft: { value: 0 }, overlayRight: { value: 0 }, overlayDepth: { value: 0 } }}
+                    resolveDropResult={() => ({ result: { instruction: { kind: 'idle' }, visual: { kind: 'none' } }, geometry: { kind: 'none' } })}
+                    onFolderDropResult={vi.fn()}
+                />
+            </SessionListOrganizeModeProvider>
+        </InjectedAuthProvider>);
+        const start = screen.root.findAll(node => node.props.accessibilityLabel === 'machine.launchNewSessionInDirectory'
+            && typeof node.props.onPress === 'function')[0];
+        await act(async () => start?.props.onPress({ stopPropagation() {} }));
+        expect(onCreateSession).toHaveBeenCalledWith(scope, { seedSessionId: null });
+        expect(screen.root.findAllByType(EntityDragGrip)).toHaveLength(1);
+    });
 });

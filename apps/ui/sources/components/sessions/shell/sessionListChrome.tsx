@@ -38,7 +38,7 @@ import {
 } from '@/components/sessions/organization/sessionAppearanceColorMenu';
 
 const PROJECT_COLOR_MENU_ID = 'workspace-color';
-import { resolveNewSessionGroupTarget } from './resolveSessionListHeaderActionHandlers';
+import { resolveNewSessionGroupTarget, type NewSessionGroupTarget } from './resolveSessionListHeaderActionHandlers';
 import {
     resolveSessionListDensityItems,
     resolveSessionListViewOptionsPresentation,
@@ -368,6 +368,8 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     canOpenProject: boolean;
     workspaceFaviconsEnabled?: boolean;
     newSessionEnabled?: boolean;
+    /** The header's resolved start place; only a header drawn without a view state falls back to the item's own scope. */
+    newSessionTarget?: NewSessionGroupTarget | null;
     onOpenProject: () => void;
     onCreateSession: () => void;
     onAddFolder: () => void;
@@ -400,7 +402,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
     const { theme } = useUnistyles();
     const { item, displayTitle, hasCustomLabel, canOpenProject, workspaceFaviconsEnabled = false, newSessionEnabled = true, onOpenProject, onCreateSession, onAddFolder, onRename, onReset, collapsed, onToggleCollapse } = props;
     const [menuOpen, setMenuOpen] = React.useState(false);
-    const newSessionTarget = resolveNewSessionGroupTarget(item);
+    const newSessionTarget = props.newSessionTarget !== undefined ? props.newSessionTarget : resolveNewSessionGroupTarget(item);
     const projectServerId = newSessionTarget?.serverId ?? item.serverId ?? item.projectKey?.serverId ?? null;
     const sessionFoldersFeatureEnabled = useFeatureEnabled('sessions.folders', projectServerId
         ? { scopeKind: 'spawn', serverId: projectServerId }
