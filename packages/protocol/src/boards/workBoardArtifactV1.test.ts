@@ -34,6 +34,9 @@ describe('one Artifact per Board', () => {
         // The saved layout's counts reach the summary, so an index row can say what a board holds without its body.
         expect(readWorkBoardArtifactSummaryV1('one', { ...header, previewLayout: { ...preview, source: { ...preview.source, pickedCount: 2 } } })?.counts)
             .toEqual({ widgets: preview.widgets.length, picked: 2, filtered: preview.source.hasFilter });
+        // A section fills the Board as a filter does: such a Board is never taken for an empty one.
+        expect(readWorkBoardArtifactSummaryV1('one', { ...header, previewLayout: { ...preview, source: { ...preview.source, sections: ['my_machines'] } } })?.counts)
+            .toEqual({ widgets: 0, picked: 0, filtered: true });
         const { title: _title, ...missingTitle } = header;
         expect(readWorkBoardArtifactSummaryV1('one', missingTitle)).toBeNull();
     });
@@ -276,7 +279,7 @@ describe('one Artifact per Board', () => {
         const port = createWorkBoardArtifactPortV1({ ...b.transport, list: async options => options.cursor
             ? { items: [items[1]!] } : { items: [items[0]!], nextCursor: 'next' } });
         expect(await port.list()).toEqual([
-            { id: 'one', name: 'Pinned', pinnedInSessions: true, source: { sections: ['needs_you'] }, counts: { widgets: 0, picked: 0, filtered: false } },
+            { id: 'one', name: 'Pinned', pinnedInSessions: true, source: { sections: ['needs_you'] }, counts: { widgets: 0, picked: 0, filtered: true } },
             { id: 'two', name: 'Two', pinnedInSessions: false, source: { sections: [] }, counts: { widgets: 0, picked: 0, filtered: false } },
         ]);
         expect(b.reads).toEqual([]);

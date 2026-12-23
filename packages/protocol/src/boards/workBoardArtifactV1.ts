@@ -52,7 +52,7 @@ export type WorkBoardArtifactSummaryV1 = Readonly<{
     source: Readonly<{ sections: readonly ('needs_you')[] }>;
     /**
      * What the saved layout holds, from the header's `previewLayout` (no body read): widgets placed, items picked by
-     * hand, and whether a filter adds more. `null` when the header carries no readable layout.
+     * hand, and whether a filter or a section adds more. `null` when the header carries no readable layout.
      */
     counts: Readonly<{ widgets: number; picked: number; filtered: boolean }> | null;
 }>;
@@ -92,7 +92,7 @@ export function readWorkBoardArtifactSummaryV1(artifactId: string, header: Reado
     return { id: artifactId, name: header.title, pinnedInSessions: header.pinnedInSessions,
         source: { sections: header.readsNeedsYou ? ['needs_you'] : [] },
         counts: layout.success
-            ? { widgets: layout.data.widgets.length, picked: layout.data.source.pickedCount, filtered: layout.data.source.hasFilter }
+            ? { widgets: layout.data.widgets.length, picked: layout.data.source.pickedCount, filtered: layout.data.source.hasFilter || layout.data.source.sections.length > 0 }
             : null };
 }
 
