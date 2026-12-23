@@ -1588,7 +1588,7 @@ describe('connected-service configuration Action owner', () => {
             const { secrets, credential } = promotions[0]!;
             expect(secrets).toEqual([{ resourceId: 'cred-key-1', displayName: 'Anthropic API key', kind: 'apiKey', value: 'sk-ant-one-record' }]);
             expect(credential).toMatchObject({ ref: account, authenticationModeId: 'api-key', expectedCredentialRevision: null,
-                savedSecretResourceIds: ['cred-key-1'], metadata: { accessMode: 'apiKey' } });
+                savedSecretResourceIds: ['cred-key-1'], metadata: { accessMode: 'apiKey', kind: 'token' } });
             // Double custody: the credential row holds the reference, never the key bytes.
             expect(JSON.stringify(credential)).not.toContain('sk-ant-one-record');
             const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: account, authenticationModeId: 'api-key',

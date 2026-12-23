@@ -315,7 +315,7 @@ export async function executeConnectedServiceConfigurationActionV1(
         values: Object.fromEntries(entered.filter(([key]) => !secretKeys.has(key))),
         ...(references.length ? { secretRefs: Object.fromEntries(references) } : {}) });
       const metadata = { scopes: [], ...(args.displayName ? { displayName: args.displayName } : {}),
-        ...(isConnectedAccountApiKeyModeV1(mode) ? { accessMode: 'apiKey' as const } : {}) };
+        ...(isConnectedAccountApiKeyModeV1(mode) ? { accessMode: 'apiKey' as const, kind: 'token' as const } : {}) };
       const content = await host.sealAccountCredential(projectQualifiedConnectedAccountCredentialPlaintextV1({ ref: args.account,
         authenticationModeId: mode.id, payload, metadata, now: Date.now() }));
       host.assertCurrent();
