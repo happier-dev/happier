@@ -673,6 +673,13 @@
   "plugins.database.time.justNow": "just now",
   "plugins.database.time.minutesAgo": "{n} min ago",
   "plugins.database.console.explainCostValue": "cost {cost}",
+  "plugins.database.console.billedBytes": "Billed bytes: {count}",
+  "plugins.database.console.billedCost": "Billed cost: {amount}",
+  "plugins.database.console.ceilingBytes": "Maximum billed bytes: {count}",
+  "plugins.database.console.estimate": "Estimate bytes",
+  "plugins.database.console.estimatedBytes": "Estimated bytes: {count}",
+  "plugins.database.console.estimatedCost": "Estimated cost: {amount}",
+  "plugins.database.console.nextPage": "Next page",
   "plugins.database.actions.read-access.attach": "Attach read-only database login",
   "plugins.database.actions.read-access.create": "Create read-only database login",
   "plugins.database.actions.ui.open": "Open database",
@@ -692,6 +699,7 @@
   "plugins.database.savedQuery.viewParametersUnavailable": "Couldn’t open query parameters",
   "plugins.database.savedQuery.viewUpdated": "Data View updated",
   "plugins.database.savedQuery.openViewToEdit": "Open a saved chart to edit it",
+  "plugins.database.savedQuery.editViewChart": "Edit chart",
   "plugins.database.readSetup.providerReadRefusal": "The saved login could not be verified as read-only.",
   "plugins.database.readSetup.providerReadNext": "Switch to provider read-only access to run queries. This removes the login binding from this Environment. Structure and Rows require a verified login."
 }
