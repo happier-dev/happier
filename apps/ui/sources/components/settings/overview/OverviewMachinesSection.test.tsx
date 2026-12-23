@@ -11,6 +11,8 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 
 vi.mock('react-native', async () => {
     const { createReactNativeAppStateEmitter, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -113,7 +115,10 @@ describe('Machine fleet without managed inventory', () => {
             await act(async () => { model.getCurrent().refresh(); });
             await vi.waitFor(() => expect(censusRequests().slice(beforeRefresh)
                 .map(request => request.serverId)).toEqual([homeA]));
-            screen = await renderScreen(<MachineFleetWidget serverId={homeA} input={{ metrics: ['cpu'] }} testID="fleet-a" />);
+            // A Small widget names its machines in one strip and reads no vitals; Medium draws their meters.
+            screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')! }}>
+                <MachineFleetWidget serverId={homeA} input={{ metrics: ['cpu'] }} testID="fleet-a" />
+            </WidgetPresentationProvider>);
             const readA = { serverId: homeA, expectedAccountId: 'account-a', machineId: 'a-one', view: 'summary' as const };
             const readB = { serverId: homeB, expectedAccountId: 'account-b', machineId: 'b-one', view: 'summary' as const };
             await vi.waitFor(() => expect(machineResourceStore.isRefreshing(readA)
@@ -251,8 +256,11 @@ describe('Machine fleet without managed inventory', () => {
 
     it('shows that it is reading, never "no machines", until the list has arrived', async () => {
         const home = getActiveServerSnapshot().serverId;
-        storage.setState({ machines: {}, machineListByServerId: {}, machineListStatusByServerId: { [home]: 'loading' } });
         const screen = await renderScreen(<OverviewMachinesSection testID="overview" />);
+        // Mounting admits the Account's boot census, which was asked before this list was cleared.
+        await act(async () => {
+            storage.setState({ machines: {}, machineListByServerId: {}, machineListStatusByServerId: { [home]: 'loading' } });
+        });
         expect(screen.getTextContent()).not.toContain('machines.widgets.body.fleet.noMachines');
         expect(screen.findByTestId('overview.loading')).not.toBeNull();
         await act(async () => {
