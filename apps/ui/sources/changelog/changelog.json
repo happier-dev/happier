@@ -1,6 +1,12 @@
 {
   "entries": [
     {
+      "id": "2026-12-23.1",
+      "title": "Release 2026-12-23.1",
+      "date": "2026-12-23",
+      "markdown": "Two fixes: the app keeps you signed in through a temporary server problem, and `hstack` starts its daemon with the right settings.\n\n### Fixes\n\n- **Your sign-in survives a temporary problem:** the app removed your saved sign-in, including its encryption key, whenever a request came back as unauthorized. A server can answer that way for a moment when something inside it fails, and so can a proxy in front of it. The app now keeps your sign-in in those cases. It still signs you out when the server itself says the sign-in is not valid or the account no longer exists.\n- **`hstack` keeps server settings with the server:** the daemon was also started with settings meant only for the server. It now gets only the settings it uses.\n\n### Updating and compatibility\n\n- **Versions:** app 0.2.30 and Stack 0.2.29. The CLI stays at 0.2.28 and the server at 0.2.29.\n- **Action needed with `hstack`:** after updating Stack, run `hstack daemon restart` once (`hstack stack daemon <name> restart` for a named stack). A daemon that is already running keeps its old settings until then.\n- **App:** reload the web app or install the updated desktop build. Phones on the 0.2.29 build receive this update over the air.\n- If the app already signed you out, sign in again as usual. This update cannot bring back a sign-in that was removed."
+    },
+    {
       "id": "2026-12-16.1",
       "title": "Release 2026-12-16.1",
       "date": "2026-12-16",
@@ -139,5 +145,5 @@
       "markdown": "Welcome to Happier - your secure, encrypted mobile companion for Claude Code. This inaugural release establishes the foundation for private, powerful AI interactions on the go.\n\n- Implemented end-to-end encrypted session management ensuring complete privacy\n- Integrated intelligent voice assistant with natural conversation capabilities\n- Added experimental file manager with syntax highlighting and tree navigation\n- Built seamless real-time synchronization across all your devices\n- Established native support for iOS, Android, and responsive web interfaces"
     }
   ],
-  "latestReleaseId": "2026-12-16.1"
+  "latestReleaseId": "2026-12-23.1"
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## Release 2026-12-23.1 - 2026-12-23
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Happier no longer signs you out when your server has a temporary problem or something in between gives a misleading answer. Your saved sign-in stays on the device unless the server itself says it is no longer valid." }
+}
+-->
+
+Two fixes: the app keeps you signed in through a temporary server problem, and `hstack` starts its daemon with the right settings.
+
+### Fixes
+
+- **Your sign-in survives a temporary problem:** the app removed your saved sign-in, including its encryption key, whenever a request came back as unauthorized. A server can answer that way for a moment when something inside it fails, and so can a proxy in front of it. The app now keeps your sign-in in those cases. It still signs you out when the server itself says the sign-in is not valid or the account no longer exists.
+- **`hstack` keeps server settings with the server:** the daemon was also started with settings meant only for the server. It now gets only the settings it uses.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.30 and Stack 0.2.29. The CLI stays at 0.2.28 and the server at 0.2.29.
+- **Action needed with `hstack`:** after updating Stack, run `hstack daemon restart` once (`hstack stack daemon <name> restart` for a named stack). A daemon that is already running keeps its old settings until then.
+- **App:** reload the web app or install the updated desktop build. Phones on the 0.2.29 build receive this update over the air.
+- If the app already signed you out, sign in again as usual. This update cannot bring back a sign-in that was removed.
+
 ## Release 2026-12-16.1 - 2026-12-16
 
 <!-- happier-release-note-projections:v1
