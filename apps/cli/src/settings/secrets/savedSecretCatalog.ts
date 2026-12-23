@@ -4,7 +4,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 
 import { readAccountSettingsSecretValue, type AccountSettingsSecretReadCustody } from './settingsSecretsKey';
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
-import type { SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SavedSecretImportSourceV1, SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSavedSecretCatalogFingerprintV1, parseSavedSecretCatalogReferenceV1, projectSavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -39,6 +39,8 @@ export type SavedSecretCatalogState = 'ready' | 'temporarily_unavailable' | 'dis
 /** Transient migration outcome, independent of usable resource material. */
 export type SavedSecretLegacyImportResultV1 =
   | Readonly<{ status: 'complete'; sourceSettingsVersion?: number;
+      /** Older secrets this Account can't open. They hold up nothing else, and their old copy is untouched. */
+      unreadable?: readonly SavedSecretUnreadableImportV1[];
       verifiedReferences?: readonly Readonly<{ source: SavedSecretImportSourceV1; resourceRef: string; revision: number }>[] }>
   | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'conflict' | 'outcome-unknown' | 'history-pending' }>;
 

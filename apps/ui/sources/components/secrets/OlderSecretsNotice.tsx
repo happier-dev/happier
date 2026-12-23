@@ -1,3 +1,4 @@
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import * as React from 'react';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -14,6 +15,12 @@ export function readOlderSecretsState(legacyImport: SavedSecretLegacyImportState
     if (legacyImport?.status === 'running') return 'importing';
     // The secrets themselves arrived; only their old history entries still wait to be cleaned.
     return legacyImport?.status === 'pending' && legacyImport.reason !== 'history-pending' ? 'failed' : null;
+}
+
+export const NO_UNREADABLE_OLDER_SECRETS: readonly SavedSecretUnreadableImportV1[] = Object.freeze([]);
+
+export function readUnreadableOlderSecrets(legacyImport: SavedSecretLegacyImportState | null | undefined): readonly SavedSecretUnreadableImportV1[] {
+    return legacyImport?.status === 'complete' && legacyImport.unreadable ? legacyImport.unreadable : NO_UNREADABLE_OLDER_SECRETS;
 }
 
 export function OlderSecretsNotice(props: Readonly<{ state: OlderSecretsState; onRetry?: () => void }>): React.ReactElement {

@@ -4,7 +4,7 @@ import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/prot
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { hasLegacySavedSecretSourceV1, listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PluginSecretSourceStoreResultV1Schema, type PluginSecretSourceListResultV1, type PluginSecretSourceStoreResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -320,6 +320,17 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 }
             },
             sources: () => params.operationContext?.secretSources?.list() ?? [],
+            importOlder: async () => {
+                await assertCurrent();
+                const settings = (params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot())?.rawSettings;
+                if (!settings || !hasLegacySavedSecretSourceV1(settings)) return [];
+                const { importLegacySavedSecretsForOperation } = await import('./hydrateSavedSecretCatalog');
+                const imported = await importLegacySavedSecretsForOperation({ expectedScopeKey: scopeKey, refreshCatalog: true,
+                    operationContext: params.operationContext, signal: context.signal });
+                // The secrets themselves arrived; only their old history entries still wait to be cleaned.
+                if (imported.status === 'pending') return imported.reason === 'history-pending' ? [] : null;
+                return imported.unreadable ?? [];
+            },
             list: async () => {
                 const resources = await read();
                 const reader = materializer();

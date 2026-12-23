@@ -3,14 +3,13 @@ import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprin
 import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImportSourceReferencesV1, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference,
     promoteLegacyInferenceSavedSecretReferenceV1, promoteLegacyVoiceSavedSecretReferenceV1,
     type SavedSecretLegacyInferenceCredentialV1, type SavedSecretLegacyChatCredentialV1, type SavedSecretLegacyVoiceCredentialV1,
-    deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+    deriveSavedSecretImportResourceIdV1, hasLegacySavedSecretSourceV1, readSavedSecretTransferSourceV1, type SavedSecretUnreadableImportV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { hasLegacySavedSecretSource } from '@/sync/domains/settings/legacySavedSecretSource';
 import type { SavedSecretLegacyImportResult, SavedSecretVerifiedImportReference } from '@/sync/domains/settings/savedSecretTypes';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
@@ -1676,15 +1675,38 @@ export async function verifyRetainedLegacySavedSecretReferenceInContext(context:
     }
 }
 
-/** The incumbent material-demand loader owns the one final catalog publication. */
-export async function importLegacySavedSecretsInContext(context: ProfileAccountContext, mode: 'plain' | 'e2ee',
+type SavedSecretLegacyImportParams = [context: ProfileAccountContext, mode: 'plain' | 'e2ee',
     scope: ServerAccountScope,
     approval?: SavedSecretPrivateCreationApprovalOptions,
     sourceExpectation?: Readonly<{ mode: 'plain' | 'e2ee'; raw: Readonly<Record<string, unknown>>; version: number }>,
-    historyIntent: 'maintenance' | 'current-read' = 'maintenance',
+    historyIntent?: 'maintenance' | 'current-read',
     /** An acknowledged or uncertain resource write requires the demand owner's material readback. */
     onMaterialEffect?: () => void,
-    execution?: SavedSecretImportExecution,
+    execution?: SavedSecretImportExecution];
+const legacyImportQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Secrets, profiles, MCP servers and Providers can all find the same old secrets at once. Their imports take turns per
+ * Account, so the first brings the secrets over and the others find them there. One that shows its own approval may
+ * wait on a person, so it neither waits for the others nor holds them up.
+ */
+export async function importLegacySavedSecretsInContext(...params: SavedSecretLegacyImportParams): Promise<SavedSecretLegacyImportResult> {
+    const [, , scope, approval, , , , execution] = params;
+    const importNow = async (): Promise<SavedSecretLegacyImportResult> => {
+        const unreadable: SavedSecretUnreadableImportV1[] = [];
+        const result = await importLegacySavedSecretsOnce(unreadable, ...params);
+        return result.status === 'complete' && unreadable.length > 0 ? { ...result, unreadable } : result;
+    };
+    if (approval || execution) return importNow();
+    const key = serverAccountScopeKeySuffix(scope);
+    const turn = (legacyImportQueues.get(key) ?? Promise.resolve()).catch(() => undefined).then(importNow);
+    legacyImportQueues.set(key, turn);
+    try { return await turn; }
+    finally { if (legacyImportQueues.get(key) === turn) legacyImportQueues.delete(key); }
+}
+
+async function importLegacySavedSecretsOnce(unreadable: SavedSecretUnreadableImportV1[],
+    ...[context, mode, scope, approval, sourceExpectation, historyIntent = 'maintenance', onMaterialEffect, execution]: SavedSecretLegacyImportParams
 ): Promise<SavedSecretLegacyImportResult> {
     const transfers: AccountSettingsHistorySavedSecretTransferV1[] = [];
     const verifiedReferences: SavedSecretVerifiedImportReference[] = [];
@@ -1758,7 +1780,7 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
         // A material refresh discovers current legacy candidates; it is not a
         // request to recover independently retained history. Explicit migration
         // callers keep that maintenance, including after the source was removed.
-        if (historyIntent === 'current-read' && !hasLegacySavedSecretSource(initial.source.raw)) {
+        if (historyIntent === 'current-read' && !hasLegacySavedSecretSourceV1(initial.source.raw)) {
             return pending ?? { status: 'complete' };
         }
         for (const secret of source.secrets) {
@@ -1770,6 +1792,11 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
             if (!matchesSourceFrontier(before)) return { status: 'pending', reason: 'changed' };
             const current = readSavedSecretTransferSourceV1(before.source.raw).secrets.find(candidate => candidate.id === secret.id);
             if (!current) continue;
+            // Without the Account's key nothing opens yet, which says nothing about this secret.
+            if ((mode === 'plain' || before.material) && openSettingsSourceSecret(current.encryptedValue, before.material) === null) {
+                unreadable.push({ secretId: current.id, name: current.name, updatedAt: current.updatedAt });
+                continue;
+            }
             const result = await promoteSavedSecretSourceResourceInContext(context, mode, { scope,
                 expectedSettingsVersion: before.source.version, secret: current, accountGrants: [], teamGrants: [], groupGrants: [] }, capturedControlRevision, approval, onMaterialEffect, execution);
             if (!result.ok) {
@@ -1898,6 +1925,8 @@ export async function importLegacySavedSecretsInContext(context: ProfileAccountC
         }
         if (transfers.length === 0 && verifiedReferences.length > 0) return pending ?? (retainedProofsNeedRevalidation || sourceFrontier
             ? await verifyRetainedReceipts() : { status: 'complete', verifiedReferences });
+        // Only secrets that can't be opened were found, so nothing was moved and no history entry is owed.
+        if (historyIntent === 'current-read' && transfers.length === 0 && unreadable.length > 0) return pending ?? { status: 'complete' };
         const catalog = await readSavedSecretCatalogInContext(context);
         if (!catalog.ok) return pending ?? { status: 'pending', reason: 'history-pending' };
         const { encryption } = await context.resolveAccountEncryption();

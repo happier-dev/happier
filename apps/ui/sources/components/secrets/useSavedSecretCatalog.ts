@@ -16,7 +16,8 @@ import { Modal } from '@/modal';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HappyError } from '@/utils/errors/errors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readOlderSecretsState, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
+import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { NO_UNREADABLE_OLDER_SECRETS, readOlderSecretsState, readUnreadableOlderSecrets, type OlderSecretsState } from '@/components/secrets/OlderSecretsNotice';
 import { alertSavedSecretDeleteRefusal } from '@/components/secrets/savedSecretFailureAlerts';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
@@ -127,6 +128,8 @@ export type SavedSecretCatalogProjection = Readonly<{
   errorCause: ScopedSnapshotError | null;
   /** Secrets an earlier version kept in Account Settings are still being brought over, or could not be. */
   olderSecrets: OlderSecretsState | null;
+  /** Older secrets this Account can't open. Their old copy is untouched. */
+  unreadableOlderSecrets: readonly SavedSecretUnreadableImportV1[];
   reload: () => Promise<void>;
 }>;
 
@@ -735,6 +738,7 @@ export function useSavedSecretCatalog(
       snapshot?.error !== undefined,
     errorCause: catalogEnabled ? snapshot?.error ?? null : null,
     olderSecrets: catalogEnabled ? readOlderSecretsState(snapshot?.legacyImport) : null,
+    unreadableOlderSecrets: catalogEnabled ? readUnreadableOlderSecrets(snapshot?.legacyImport) : NO_UNREADABLE_OLDER_SECRETS,
     reload,
   });
 }

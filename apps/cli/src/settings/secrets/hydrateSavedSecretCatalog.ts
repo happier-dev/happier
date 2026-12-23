@@ -2,7 +2,7 @@ import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
-import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { captureInvocationSecretMaterial, type SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import {
@@ -22,7 +22,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, type SavedSecretResourceSourceV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, type SavedSecretResourceSourceV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { deriveSavedSecretImportResourceIdV1, promoteProfileEnvironmentVariableSavedSecretReferenceV1, promotePersonalSavedSecretReference,
   promoteLegacyInferenceSavedSecretReferenceV1,
   promoteLegacyVoiceSavedSecretReferenceV1,
@@ -33,7 +33,7 @@ import { deriveSavedSecretImportResourceIdV1, promoteProfileEnvironmentVariableS
   type SavedSecretReferenceRewriteResultV1,
   type SavedSecretLegacyChatCredentialV1,
   type SavedSecretLegacyVoiceCredentialV1,
-  type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+  type SavedSecretImportSourceV1, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, openMcpServerCatalogContentV1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, openAcpCatalogContentV1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { openProviderConnectionsContentV1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -657,6 +657,24 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
   } finally { resourceDataKey.fill(0); }
 }
 
+/**
+ * The Home removes the old copy in the same request, so nothing is sent before this Account has opened its own new copy
+ * and found the original value in it.
+ */
+async function assertPromotedSecretReopens(input: Pick<SavedSecretPromotionPreparationV1, 'accountId' | 'credentials'>,
+  prepared: SharedSavedSecretCreateInputV1, value: string): Promise<void> {
+  const { resourceId, storedContent } = prepared;
+  const envelope = prepared.keyEnvelopes?.find(candidate => candidate.recipientAccountId === input.accountId);
+  const resourceDataKey = prepared.encryptionMode === 'e2ee' && envelope ? await openResourceDataKeyEnvelope({
+    credentials: input.credentials, dataEncryptionKey: envelope.encryptedDataKey, purpose: 'saved-secret' }) : null;
+  try {
+    const reopened = prepared.encryptionMode === 'plain'
+      ? openSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', storedContent })
+      : resourceDataKey ? openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', storedContent, resourceDataKey }) : null;
+    if (reopened?.v !== 1 || reopened.value !== value) throw new Error('saved_secret_reopen_mismatch');
+  } finally { resourceDataKey?.fill(0); }
+}
+
 async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparationV1, resourceId: string, promoted: Readonly<{
   settings: Readonly<Record<string, unknown>>;
   value: string;
@@ -689,6 +707,7 @@ async function prepareSavedSecretPromotion(input: SavedSecretPromotionPreparatio
     displayName: input.displayName, kind: input.kind, randomBytes,
     resourceId, value: promoted.value,
   });
+  await assertPromotedSecretReopens(input, preparedResource, promoted.value);
   const artifactsById = input.artifactsById ?? new Map();
   const profileMutations = (promoted.profileRows ?? []).flatMap((row, index) => {
       if (row.record === catalog.records[index]?.record) return [];
@@ -807,6 +826,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
   }>> = [];
   let capturedControlRevision: number | 'absent' | undefined;
   const transfers: AccountSettingsHistorySavedSecretTransferV1[] = [];
+  const unreadable: SavedSecretUnreadableImportV1[] = [];
   const verifiedReferences: Array<Readonly<{ source: SavedSecretImportSourceV1; resourceRef: string; revision: number; value: string }>> = [];
   try {
     const credentials = context?.credentials ?? await readStoredCredentials();
@@ -918,6 +938,11 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (!await isCurrent()) return { status: 'pending', reason: 'source-unavailable' };
       const material = legacy ? (await acquireSavedSecretMaterializerForOperation({ snapshot: sourceSnapshot, references: [],
         operationContext: context, signal: input.signal })).resolve(legacy.id) : null;
+      // Without the Account's key nothing opens yet, which says nothing about this secret.
+      if (candidate.kind === 'personal' && legacy && material?.status !== 'ready' && (source.mode === 'plain'
+        || readAccountSettingsSecretReadCustody(credentials).settingsSecretsReadKeys.length > 0)) {
+        unreadable.push({ secretId: legacy.id, name: legacy.name, updatedAt: legacy.updatedAt }); continue;
+      }
       if (legacy && (material?.status !== 'ready' || material.source !== 'personal')) {
         pending = { status: 'pending', reason: 'source-uncharacterized' }; continue;
       }
@@ -1055,7 +1080,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (cleanup.status !== 'complete') pending ??= { status: 'pending', reason: 'history-pending' };
     }
     const retained = readSnapshot()?.rawSettings?.secrets;
-    const result: SavedSecretLegacyImportResultV1 = pending ?? (retained === undefined || Array.isArray(retained) && retained.length === 0 ? { status: 'complete' }
+    const result: SavedSecretLegacyImportResultV1 = pending ?? (retained === undefined || Array.isArray(retained) && retained.length === unreadable.length ? { status: 'complete', ...(unreadable.length ? { unreadable } : {}) }
       : { status: 'pending', reason: 'source-uncharacterized' });
     if (result.status === 'complete' && readOnlyReceiptChecks.length > 0) {
       const checkRefs = [...new Set(readOnlyReceiptChecks.map(check => check.ref))];
@@ -1087,7 +1112,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (!current || current.settingsVersion !== sourceFrontier.version || !sameStrictJsonValue(current.rawSettings, sourceFrontier.raw)) {
         return { status: 'pending', reason: 'conflict' };
       }
-      return { status: 'complete', sourceSettingsVersion: sourceFrontier.version,
+      return { status: 'complete', ...(unreadable.length ? { unreadable } : {}), sourceSettingsVersion: sourceFrontier.version,
         ...(verifiedReferences.length ? { verifiedReferences: verifiedReferences.map(({ source, resourceRef, revision }) =>
           ({ source, resourceRef, revision })) } : {}) };
     }

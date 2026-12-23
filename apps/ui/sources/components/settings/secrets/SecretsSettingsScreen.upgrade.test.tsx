@@ -189,3 +189,49 @@ it('offers the old secret in the New Session secret dialog when that opens first
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(OLD_SECRET.name));
     await expectOneImportedCopy('e2ee');
 });
+
+/** Built by the same 0.2 code, for the same recovery secret; the first value was sealed by a key this Account no longer has. */
+const LOST_SECRET = { id: 'lost', name: 'Key from a lost device', kind: 'apiKey', createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000,
+    encryptedValue: { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: 'Di7Lr2PejSGtkLmsqbV6IJapO/Z5F43iNuyL0ktWEhSRqFjbwdAcDbtCoIY=' } } };
+const READABLE = [{ ...OLD_SECRET, id: 'second', name: 'Second key', encryptedValue: { _isSecretValue: true, value: 'made-up-second' } },
+    { ...OLD_SECRET, id: 'third', name: 'Third key', encryptedValue: { _isSecretValue: true, value: 'made-up-third' } }];
+const THREE_STORED_BY_0_2 = {
+    plain: { t: 'plain', v: { schemaVersion: 8, viewInline: false, secrets: [LOST_SECRET, ...READABLE] } },
+    e2ee: { t: 'encrypted', c: [
+        'oQHLPtB4uyfSkU04mntG6CupoFKJ6LZh31p8BFBoBPgx1GcVYYIKXv5645CMqWP7ox6I68aGzivshbPoBk1s80PGjhaSBS/LEbGRxH57Sa+E1e',
+        'TCtq9+lTjbKxzml8fCY5MlYNBfAlney5+Gp0Ifkeh2F4+zaIoI86wNlospr3P2Wbq14E4MzdZ9iAwxG4rWV70H1G6OnlaVezOnWhmtp0lq1kaU',
+        'D9tyUZKcvIuWAmDCYLR+l5FT6497x2uJDtvmR4SsJSXbBfZsWbYkEI1HCUcFHgNJvK0NUVetiWH/oF7Z/ehPe3FksH8hInAsy7aLonACj2c8eg',
+        'puBzYUfF80HNNrcdCVXfn7dAse9DmrqhA0BspfDpEM03pUAB4HUjUSsocyDkA+YE+ybYn6pkeSvdQHik5FxicADAcTI4qHI0Q7w1j7T9R2nsiF',
+        '0y8zLUqKmzaRrxrlsCBwsk6qFlfSMdMgPnh/L4Q0ig1iB+E3zj0LhkKNmcQXG5afl6YkPWWkgCwk7TLZL+kux2WKu5y2b035HW8g0p1F3IsH6E',
+        'i+VhUC+Tf9fJ96zdD9j9RgjSZqDBH4aE8KXh+/0BDMmRUf/hJSx0OzxCeXrh18wvsbTWG1Ao0gC2divEpyo0rXVVNozXMFfQC2iJvJA20Pk+vk',
+        '0n7QBBQV8lwBG9xcsU2cVFnFZQFUUt+9P9wDeYfokLzQa63INPJDeN6pnKpBqQNwVwteOYVWPgodLGQqbGPtHb4guAfxRYyZl48VcBTXJzXb1J',
+        'NiNZWngYgzhOhzjPLseHAAMVr3Q+pHo7WK+LfSrOQ8HirajhUpURbmNFHcBqzEghVxcOVlBLy4G16twP7kvccOtP+hQOO/rcILDdER6/fop/76',
+        'dnJY1eekVklL17w7YnFfjWT9bzWn97Ff6x6L3tcV9E5Pq5Dm1CsXKm4muuAHHSbT/x0b8BNlVr55sZVoocxWjD81NDM8+liyFXq/eoTT0JMIAz',
+        '0/fxher/Sk7/+RnPtMZfAYZpVr/H0SqQTUbljOmXGeJhOjhC+hrmzkhh8soy8b/mWNh+VulZTjsLUQVQDKNFqjzVYVKUJFDCM5RTkJAJGFZgRJ',
+        'OpXcpNQX8w5xrOWAJOn0mtSyDfePeHTzQ+mal+oKAg==',
+    ].join('') },
+} as const;
+
+it.each(['plain', 'e2ee'] as const)('brings the others over and names the one it cannot open (%s)', async mode => {
+    home = await createSecretSettingsTestHarness({ mode, settings: settingsParse({}), storedSettings: THREE_STORED_BY_0_2[mode] });
+    const screen = await openSecrets();
+    await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain('Second key');
+        expect(screen.getTextContent()).toContain('Third key');
+        expect(screen.findByTestId('saved-secret-older-unreadable:lost')).not.toBeNull();
+    });
+    expect(screen.getTextContent()).toContain(LOST_SECRET.name);
+    expect(screen.getTextContent()).toContain('secrets.catalog.status.resource_corrupt');
+    expect(screen.findByTestId('saved-secret-older-failed')).toBeNull();
+    expect(screen.findByTestId('saved-secret-older-importing')).toBeNull();
+    expect(home.resources).toHaveLength(2);
+    expect(home.persistedRawSettings).toMatchObject({ secrets: [LOST_SECRET] });
+
+    // The one left behind is known: opening the list again starts nothing.
+    const before = home.request.mock.calls.length;
+    await refreshSavedSecretCatalog(home.scope, { includeMaterial: false });
+    expect(requests(PROMOTE)).toBe(2);
+    expect(requests(MATERIALS)).toBe(home.request.mock.calls.slice(0, before)
+        .filter(([url]) => new URL(String(url)).pathname === MATERIALS).length);
+    expect(screen.findByTestId('saved-secret-older-unreadable:lost')).not.toBeNull();
+});

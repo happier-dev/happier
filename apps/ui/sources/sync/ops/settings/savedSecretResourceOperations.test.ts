@@ -1172,6 +1172,29 @@ describe('Saved Secret operations through their real Account and Action owners',
         } finally { context.dispose(); }
     });
 
+    it.each([false, true])('an agent in the App lists older secrets, or is refused while they cannot be brought over (refused: %s)', async refused => {
+        const older = { id: 'agent-old-key', name: 'Old key', kind: 'token' as const,
+            encryptedValue: { _isSecretValue: true as const, value: 'made-up-old-value' }, createdAt: 1, updatedAt: 2 };
+        const account = await openAccount('plain', { raw: { secrets: [older] } });
+        account.setEffect((path, body) => {
+            if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) throw new Error('Unexpected fixture mutation');
+            if (refused) return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+            const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+            if (input.nextSettings?.t !== 'plain') throw new Error('Expected Plain importer content');
+            account.raw = input.nextSettings.v;
+            account.settingsVersion += 1;
+            account.materialRow(input.resourceId, 'plain', input.storedContent, 1);
+            return Response.json({ resourceId: input.resourceId, settingsVersion: account.settingsVersion });
+        });
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const execute = createUiPersonalSavedSecretActionExecute(context, createHomeDomainActionExecutorForScope(account.scope));
+            const result = await execute({ actionId: 'secrets.list', input: {}, context: { surface: 'agent' } });
+            expect(result).toMatchObject(refused ? { ok: false, errorCode: 'saved_secret_import_pending' } : { secrets: [{ name: older.name }] });
+            expect(account.raw.secrets).toEqual(refused ? [older] : []);
+        } finally { context.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('personal list reads external descriptors in one ordered parallel wave: %s', async mode => {
         const account = await openAccount(mode);
         const source = { kind: 'external' as const, contribution: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' },
@@ -3076,6 +3099,43 @@ describe('Saved Secret operations through their real Account and Action owners',
                 referencedSavedSecretIds: [`happier:shared-secret:v1:${importedId}`],
                 savedSecretRevisions: [{ resourceId: importedId, expectedRevision: 1 }] });
         }
+    });
+    it('secrets, MCP servers and connected accounts opened together bring an old secret over once', async () => {
+        const legacy = { id: 'shared-old-key', name: 'Old key', kind: 'token' as const,
+            encryptedValue: { _isSecretValue: true as const, value: 'made-up-old-value' }, createdAt: 1, updatedAt: 2 };
+        const account = await openAccount('plain', { raw: { secrets: [legacy],
+            mcpServersSettingsV1: { v: 1, strictMode: false, bindings: [], servers: [{ id: 'old-server', name: 'old-server', transport: 'stdio',
+                stdio: { command: 'server', args: [] }, env: { TOKEN: { t: 'savedSecret', secretId: legacy.id } }, createdAt: 1, updatedAt: 1 }] },
+            connectedAccountServiceConfigurationsV1: { v: 1, entries: [{ service: { pluginId: 'happier.provider.openai', localId: 'openai' },
+                modeId: 'api-key', revision: '1', values: {}, secretRefs: { apiKey: legacy.id } }] } } });
+        account.setEffect((path, body) => {
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
+                const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+                if (input.expectedSettingsVersion !== account.settingsVersion) return Response.json({ error: 'settings_conflict' }, { status: 409 });
+                if (input.nextSettings?.t !== 'plain') throw new Error('Expected Plain importer content');
+                account.raw = input.nextSettings.v;
+                account.settingsVersion += 1;
+                account.materialRow(input.resourceId, 'plain', input.storedContent, 1);
+                return Response.json({ resourceId: input.resourceId, settingsVersion: account.settingsVersion });
+            }
+            const { content } = (path === '/v1/account/entity-rows/mcp' ? McpServerCatalogRowMutationV1Schema
+                : ConnectedAccountCatalogRowMutationV1Schema).parse(body);
+            account.catalogRows.set(path, { status: 'present', revision: 1, content });
+            return Response.json({ status: 'updated', revision: 1, cursor: 1 });
+        });
+        const { readMcpServerCatalogInContext } = await import('@/sync/api/account/apiMcpServerCatalog');
+        const [, servers, connected] = await Promise.all([
+            refreshSavedSecretCatalog(account.scope, { includeMaterial: false }),
+            withProfileAccount(account.scope, undefined, context => readMcpServerCatalogInContext(context)),
+            withProfileAccount(account.scope, undefined, context => readConnectedAccountCatalogInContext(context, 'configurations')),
+        ]);
+        const reference = `happier:shared-secret:v1:${deriveSavedSecretImportResourceIdV1({ accountId: account.scope.accountId,
+            source: { kind: 'personal-saved-secret', secretId: legacy.id } })}`;
+        expect(servers).toMatchObject({ status: 'ready', catalog: { servers: [{ env: { TOKEN: { secretId: reference } } }] } });
+        expect(connected).toMatchObject({ status: 'ready', record: { value: { entries: [{ secretRefs: { apiKey: reference } }] } } });
+        expect(account.writes.filter(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote'])).toHaveLength(1);
+        expect(account.resources.size).toBe(1);
+        expect(account.raw.secrets).toEqual([]);
     });
     it.each(['present_user', 'account_automation'] as const)('legacy importer retains the Session caller and caps claimed %s authority at its credential ceiling', async authority => {
         const legacy = { id: 'actor-legacy-key', name: 'Legacy credential', kind: 'apiKey' as const,

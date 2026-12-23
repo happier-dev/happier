@@ -600,6 +600,7 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                             resolveSharedReference={savedSecretCatalog.resolveReference}
                             sharedCatalogError={savedSecretCatalog.errorCause}
                             olderSecrets={savedSecretCatalog.olderSecrets}
+                            unreadableOlderSecrets={savedSecretCatalog.unreadableOlderSecrets}
                             sharedCatalogStale={savedSecretCatalog.status === 'error' || (savedSecretCatalog.status === 'ready' && savedSecretCatalog.stale)}
                             onRetrySharedCatalog={() => { void savedSecretCatalog.reload().catch(() => undefined); }}
                             onCreatePersonal={canManage ? savedSecretCatalog.personalMutations.create : undefined}

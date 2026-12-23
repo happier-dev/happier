@@ -1,6 +1,6 @@
 import { SavedSecretSchema as ProtocolSavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { z } from 'zod/mini';
-import type { SavedSecretImportSourceV1, SavedSecretLegacyChatCredentialV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SavedSecretImportSourceV1, SavedSecretLegacyChatCredentialV1, SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 
 export const SavedSecretSchema = ProtocolSavedSecretSchema;
 
@@ -16,7 +16,8 @@ export type SavedSecretVerifiedImportReference = Readonly<{
 export type SavedSecretLegacyImportResult =
     | Readonly<{ status: 'complete'; verifiedReferences?: readonly SavedSecretVerifiedImportReference[];
         /** Present for a caller-pinned source only after exact own ACK/readback. */
-        sourceSettingsVersion?: number }>
+        sourceSettingsVersion?: number;
+        unreadable?: readonly SavedSecretUnreadableImportV1[] }>
     | Readonly<{ status: 'pending'; reason: 'source-unavailable' | 'source-uncharacterized' | 'changed' | 'outcome_unknown' | 'history-pending' | 'approval-declined' }>;
 
 /** What a list may say about secrets an earlier version kept in Account Settings. */

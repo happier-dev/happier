@@ -1,4 +1,5 @@
 import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1, VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from './personalSavedSecretActionIdsV1.js';
+import type { SavedSecretUnreadableImportV1 } from './savedSecretMutationOwner.js';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, SharedSavedSecretReferenceSelectionV1Schema } from './savedSecretReferenceV1.js';
 export { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from './personalSavedSecretActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -103,7 +104,9 @@ export const PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
       capabilities: PluginSecretSourceContributionV1Schema.shape.capabilities,
     }))), fields: z.optional(z.array(PluginSecretSourceFieldV1Schema)),
     vaults: z.optional(z.array(PluginSecretSourceFieldV1Schema.shape.vault)),
-    usedBy: z.optional(z.nullable(z.array(AccountSettingsSavedSecretReferenceSchema))) })),
+    usedBy: z.optional(z.nullable(z.array(AccountSettingsSavedSecretReferenceSchema))),
+    /** Secrets saved in an earlier version that this Account can't open; their old copy is untouched. */
+    unreadable: z.optional(z.array(z.strictObject({ secretId: identity(), name: z.string() }))) })),
   'secrets.create': lazyZodSchema(() => z.strictObject({ secretId: identity(), secretRef: identity() })),
   'secrets.update': lazyZodSchema(() => z.strictObject({ secretId: identity(), updatedAt: revision() })),
   'secrets.delete': lazyZodSchema(() => z.strictObject({ deleted: z.literal(true) })),
@@ -118,6 +121,11 @@ export type PersonalSavedSecretMetadataV1 = Readonly<{ secretId: string; name: s
 /** Hosts adapt the incumbent private-resource writer, never a Settings writer. */
 export type PersonalSavedSecretActionPortV1 = Readonly<{
   list(secretId?: string): Promise<readonly PersonalSavedSecretMetadataV1[]>;
+  /**
+   * Bring over secrets an earlier version kept in Account Settings, before a list says what the Account holds. Null means
+   * some are still there and could not be brought over: the list is then refused, never answered without them.
+   */
+  importOlder?(): Promise<readonly SavedSecretUnreadableImportV1[] | null>;
   /** One selected secret; null means the host does not hold complete census coverage. */
   usedBy?(secretId: string): Promise<readonly AccountSettingsSavedSecretReference[] | null>;
   sources?(): readonly Readonly<{ contribution: PluginContributionIdentityV1; title: string; capabilities?: PluginSecretSourceContributionV1['capabilities'] }>[];
@@ -146,10 +154,13 @@ export function createPersonalSavedSecretActionExecuteV1(port: PersonalSavedSecr
       case 'secrets.list': {
         const input = PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[actionId].parse(raw);
         if (input.source && !port.browse) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', effectAttempted: false });
+        const unreadable = input.secretId === undefined && input.source === undefined ? await port.importOlder?.() : undefined;
+        if (unreadable === null) throw createActionExecuteFailureError({ ok: false, errorCode: 'saved_secret_import_pending', error: 'saved_secret_import_pending' });
         return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse({ secrets: (await port.list(input.secretId))
           .filter(secret => input.secretId === undefined || secret.secretId === input.secretId)
           .map(({ revision, ...secret }) => ({ ...secret, secretRef: formatSharedSavedSecretRefV1(secret.secretId), updatedAt: revision })),
           ...(input.secretId ? { usedBy: await port.usedBy?.(input.secretId) ?? null } : {}),
+          ...(unreadable?.length ? { unreadable: unreadable.map(({ secretId, name: label }) => ({ secretId, name: label })) } : {}),
           ...(port.sources ? { sources: port.sources() } : {}), ...(input.source ? await port.browse!(input.source) : {}) });
       }
       case 'secrets.link':
