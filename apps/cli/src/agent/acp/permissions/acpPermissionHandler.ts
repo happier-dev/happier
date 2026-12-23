@@ -78,15 +78,9 @@ export type AcpElicitationCallContext = AcpPermissionCallContext & Readonly<{
  * requests through the host.
  */
 export interface AcpPermissionHandler {
-  resolvePrePromptDecision?(
-    toolCallId: string,
-    toolName: string,
-    input: unknown
-  ): Promise<AcpPermissionDecisionResult | null>;
-
   /**
-   * Side-effect-free synchronous decision used both to suppress redundant prompts and
-   * to revalidate host-mediated effects immediately before dispatch.
+   * Side-effect-free synchronous decision used to revalidate host-mediated effects
+   * immediately before dispatch.
    */
   getImmediateDecision?(
     toolCallId: string,

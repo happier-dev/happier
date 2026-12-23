@@ -374,15 +374,6 @@ export function composeAcpTier2PermissionHandler(params: Readonly<{
 
   const fallbackHandler = params.permissionHandler;
   return {
-    async resolvePrePromptDecision(toolCallId, toolName, input) {
-      const decision = await evaluateDecision(toolCallId, toolName, input);
-      const callbackResult = mapPermissionDecisionToHandlerResult(decision);
-      if (callbackResult) {
-        cachedDecisions.delete(toolCallId);
-        return callbackResult;
-      }
-      return null;
-    },
     getImmediateDecision(toolCallId, toolName, input, context) {
       if (context?.origin === 'host_acp_fs_write' || context?.origin === 'host_acp_terminal') {
         return fallbackHandler?.getImmediateDecision?.(toolCallId, toolName, input, context) ?? null;

@@ -149,17 +149,17 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     let held = false;
-    const realpath = fs.realpath.bind(fs);
-    const mkdir = fs.mkdir.bind(fs);
-    const spy = boundary === 'realpath'
-      ? vi.spyOn(fs, 'realpath').mockImplementation(async (...args: Parameters<typeof fs.realpath>) => {
-          if (!held && String(args[0]) === path) { held = true; entered(); await gate; }
-          return realpath(...args);
-        })
-      : vi.spyOn(fs, 'mkdir').mockImplementation(async (...args: Parameters<typeof fs.mkdir>) => {
-          if (!held && String(args[0]) === directory) { held = true; entered(); await gate; }
-          return mkdir(...args);
-        });
+    // The workspace source is the disk boundary every ACP file write goes through.
+    const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
+    const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+    const hold = async (operation: typeof boundary, target: string): Promise<void> => {
+      if (held || operation !== boundary || target !== (boundary === 'realpath' ? path : directory)) return;
+      held = true; entered(); await gate;
+    };
+    const disk = { ...localWorkspaceSource,
+      realpath: async (target: string) => { await hold('realpath', target); return await localWorkspaceSource.realpath(target); },
+      mkdir: async (...args: Parameters<typeof localWorkspaceSource.mkdir>) => { await hold('mkdir', args[0]); await localWorkspaceSource.mkdir(...args); },
+    };
     const permissions = vi.fn(async () => ({ decision: 'approved' as const }));
     const backend = createAcpBackend({ agentName: 'fixture', cwd: directory, command: process.execPath,
       args: [writeProviderTurnAgent(directory)], permissionHandler: { handleToolCall: permissions },
@@ -168,7 +168,7 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
         releaseToolCalls() {}, dispose() {} },
     });
     try {
-      await backend.startSession();
+      await runWithWorkspaceSource(disk, () => backend.startSession());
       await backend.sendPrompt('owned', 'parent');
       await backend.waitForResponseComplete();
       expect(host!.beginContinuation({ id: 'task', turnId: '1' })).not.toBeNull();
@@ -181,7 +181,7 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
       expect(await writing).toHaveProperty('error');
       expect(permissions).toHaveBeenCalledTimes(permissionCount);
       expect(await fs.readFile(path, 'utf8')).toBe('ORIGINAL');
-    } finally { release(); spy.mockRestore(); await backend.dispose(); }
+    } finally { release(); await backend.dispose(); }
   });
 });
 

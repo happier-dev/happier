@@ -5,6 +5,7 @@ vi.mock('@/ui/logger', () => ({
     debug: vi.fn(),
     warn: vi.fn(),
     info: vi.fn(),
+    infoFile: vi.fn(),
     error: vi.fn(),
   },
 }));

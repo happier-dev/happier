@@ -9,6 +9,16 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAcpTransportHandlerFromDefinition } from '../runtime/definition/transport';
 import { createWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
+import type { AcpPermissionCallContext } from '../permissions/acpPermissionHandler';
+
+/** Every real permission handler answers with the exact choice the Agent offered. */
+function answer(choiceId: 'allow' | 'reject', context: AcpPermissionCallContext | undefined) {
+  if (!context?.nativeChoices) throw new Error('Expected the Agent choices');
+  return {
+    decision: choiceId === 'allow' ? 'approved' as const : 'denied' as const,
+    nativeChoice: { requirementId: context.nativeChoices.requirementId, choiceId },
+  };
+}
 
 function backgroundPermissionAgent(dir: string): string {
   // Grok's shared native permission handle sends child requests through the root ACP session.
@@ -197,7 +207,7 @@ describe('ACP permission cancellation ownership', () => {
     });
   });
 
-  it.each(['pre_prompt', 'decision'] as const)('records %s policy withdrawal at the default session log level', async (phase) => {
+  it('records a policy withdrawal at the default session log level', async () => {
     await withTempDir('happier-acp-permission-log-', async (dir) => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_LOG_LEVEL', 'DEBUG', 'DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING']);
       env.patch({ HAPPIER_HOME_DIR: dir, HAPPIER_LOG_LEVEL: undefined, DEBUG: undefined, DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: undefined });
@@ -208,7 +218,7 @@ describe('ACP permission cancellation ownership', () => {
       const backend = new LoggedAcpBackend({
         agentName: 'test', cwd: dir, command: process.execPath,
         args: [permissionAgent(dir, 'owned-session')],
-        permissionHandler: { handleToolCall: fail, ...(phase === 'pre_prompt' ? { resolvePrePromptDecision: fail } : {}) },
+        permissionHandler: { handleToolCall: fail },
         transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
       });
       try {
@@ -218,9 +228,9 @@ describe('ACP permission cancellation ownership', () => {
         await expect.poll(() => readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain('cancelled');
         logger.flushSync();
         const log = existsSync(logger.getLogPath()) ? readFileSync(logger.getLogPath(), 'utf8') : '';
-        const diagnostics = log.split('\n').filter((line) => line.includes('"phase":"' + phase + '"'))
+        const diagnostics = log.split('\n').filter((line) => line.includes('"phase":"decision"'))
           .map((line) => JSON.parse(line.slice(line.indexOf('{'))));
-        expect(diagnostics).toContainEqual(expect.objectContaining({ phase, errorType: 'Error' }));
+        expect(diagnostics).toContainEqual(expect.objectContaining({ phase: 'decision', errorType: 'Error' }));
         expect(log).not.toContain('private-provider-payload');
       } finally {
         await backend.dispose();
@@ -230,7 +240,7 @@ describe('ACP permission cancellation ownership', () => {
     });
   });
 
-  it('preserves the active Grok query permission default without a handler', async () => {
+  it('withdraws a Session-scoped Agent permission when nobody can answer it', async () => {
     await withTempDir('happier-grok-default-permission-', async (dir) => {
       const backend = new AcpBackend({
         agentName: 'grok', cwd: dir, command: process.execPath,
@@ -241,7 +251,7 @@ describe('ACP permission cancellation ownership', () => {
         const started = await backend.startSession();
         await backend.sendPrompt(started.sessionId, 'permission');
         await backend.waitForResponseComplete();
-        await expect.poll(() => readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain('reject');
+        await expect.poll(() => readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain('cancelled');
         expect(await cancellations(dir)).toEqual([]);
       } finally {
         await backend.dispose();
@@ -256,9 +266,9 @@ describe('ACP permission cancellation ownership', () => {
       const backend = new AcpBackend({
         agentName: 'grok', cwd: dir, command: process.execPath,
         args: [backgroundPermissionAgent(dir)],
-        permissionHandler: { handleToolCall: async () => {
+        permissionHandler: { handleToolCall: async (_id, _name, _input, context) => {
           requests++;
-          return { decision: phase === 'idle' ? 'approved' : 'denied' };
+          return answer(phase === 'idle' ? 'allow' : 'reject', context);
         } },
         transportHandler: createAcpTransportHandlerFromDefinition({ backendId: 'grok', permissions: { scope: 'session' } }),
       });
@@ -291,7 +301,7 @@ describe('ACP permission cancellation ownership', () => {
       const backend = new AcpBackend({
         agentName: 'test', cwd: dir, command: process.execPath,
         args: [permissionAgent(dir, requestSessionId)],
-        permissionHandler: { handleToolCall: async () => ({ decision: 'denied' }) },
+        permissionHandler: { handleToolCall: async (_id, _name, _input, context) => answer('reject', context) },
         transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
       });
       try {
@@ -351,11 +361,11 @@ describe('ACP permission cancellation ownership', () => {
       const backend = new AcpBackend({
         agentName: 'test', cwd: dir, command: process.execPath,
         args: [permissionAgent(dir, 'owned-session')],
-        permissionHandler: { handleToolCall: async () => {
+        permissionHandler: { handleToolCall: async (_id, _name, _input, context) => {
           requested();
           await decision;
           if (outcome === 'capacity') throw createWorkflowInteractionCapacityError();
-          return { decision: 'denied' };
+          return answer('reject', context);
         } },
         transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
       });
@@ -389,12 +399,12 @@ describe('ACP permission cancellation ownership', () => {
       const backend = new AcpBackend({
         agentName: 'test', cwd: dir, command: process.execPath,
         args: [permissionAgent(dir, 'owned-session', true)],
-        permissionHandler: { handleToolCall: async () => {
+        permissionHandler: { handleToolCall: async (_id, _name, _input, context) => {
           requests++;
-          if (requests !== 1) return { decision: 'denied' };
+          if (requests !== 1) return answer('reject', context);
           requested();
           await decision;
-          return { decision: 'approved' };
+          return answer('allow', context);
         } },
         transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
       });
