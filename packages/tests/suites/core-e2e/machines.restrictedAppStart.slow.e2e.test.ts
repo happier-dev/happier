@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
@@ -18,15 +18,19 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
-import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, createIsolatedFakeClaudeControlShim, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { fetchJson } from '../../src/testkit/http';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
+import { extractAssistantCandidateTextsFromDecryptedRecord } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { rotateTestAccountRecoveryKey } from '../../src/testkit/rotateTestAccountRecoveryKey';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -73,7 +77,10 @@ async function isOperationReadTransportKey(message: string, machines: readonly E
 }
 
 /** A Team member and the Machine another member shares with them, on one real Home. */
-async function shareMachineWithMember(onStartMint: () => void = () => {}) {
+async function shareMachineWithMember(onStartMint: () => void = () => {}, options: Readonly<{
+  plain?: boolean;
+  permissionPrompt?: boolean;
+}> = {}) {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
   onTestFinished(() => workspace.cleanup());
@@ -81,12 +88,16 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}) {
   const database = suppliedDatabaseUrl ? undefined : await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   if (database) onTestFinished(() => database.stop());
   const fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
-    serverEnv: { ...AUTOMATIONS, DATABASE_URL: suppliedDatabaseUrl ?? database!.homeDatabaseUrl },
+    serverEnv: { ...AUTOMATIONS, DATABASE_URL: suppliedDatabaseUrl ?? database!.homeDatabaseUrl,
+      ...(options.plain ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}) },
     observeActionRequests: true, advertiseRequestObservationEndpoint: true, captureUpgradedMessages: true, captureRequestBody: request => request.method === 'POST' && ACTION_PATH.test(request.path),
     captureResponseBody: request => request.path === START_MINT,
     beforeHttpRequest: request => { if (request.path === START_MINT) onStartMint(); } });
   onTestFinished(() => fixture.stop());
-  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true });
+  const permissionPath = join(workspace.path, 'approved.txt');
+  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true,
+    ...(options.permissionPrompt ? { scenario: 'permission-redirect-write', permissionWritePath: permissionPath } : {}) });
 
   type Person = Awaited<ReturnType<typeof fixture.createAccount>>;
   const accountIdOf = (person: Person) => {
@@ -100,9 +111,10 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}) {
     return settled.result;
   };
 
-  const owner = await fixture.createAccount('owner');
-  const member = await fixture.createAccount('member', { encryption: 'predecessor' });
-  await enrollAtAppSignIn(fixture.server.baseUrl, member);
+  const plainAccount = options.plain ? { encryptionMode: 'plain' as const } : undefined;
+  const owner = await fixture.createAccount('owner', plainAccount);
+  const member = await fixture.createAccount('member', plainAccount ?? { encryption: 'predecessor' });
+  if (!options.plain) await enrollAtAppSignIn(fixture.server.baseUrl, member);
   onTestFinished(installPersonFirstUseAnswerBoundary());
   await fixture.claimHomeOwner(owner);
   const team = TeamSummaryV1Schema.parse(await accept(owner.executeAsPerson('teams.create', { v: 1, name: 'Restricted start',
@@ -115,18 +127,19 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}) {
   const grantAs = async (accessClass: 'full' | 'restricted') => {
     await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
       principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view', accessClass }), `${accessClass} share`);
-    await accept(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
+    if (!options.plain) await accept(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
   };
   const shareAs = async (accessClass: 'full' | 'restricted') => {
     await grantAs(accessClass);
     expect(MachineAccessGrantsListResponseV1Schema.parse(
       await accept(member.executeAsPerson('machines.access.grants.list', { ...machine.target, includeAccessClass: true }), `${accessClass} access`)).access)
-      .toMatchObject({ accessState: 'ready', resourceMode: 'e2ee', effectiveAccessClass: accessClass });
+      .toMatchObject({ accessState: 'ready', resourceMode: options.plain ? 'plain' : 'e2ee', effectiveAccessClass: accessClass });
   };
   // That Machine never lends its own sign-in, so the member selects a key of theirs.
   let ownKey: ReturnType<typeof selectOwnAgentKey> | undefined;
   const start = async (transport: 'app' | 'cli' = 'app') => {
-    const selectedKey = await (ownKey ??= selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}member`));
+    const selectedKey = options.plain ? undefined : await (ownKey ??= selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}member`));
+    const permissionMode = options.permissionPrompt ? 'default' : 'read-only';
     const updatedAtMs = Date.now();
     // The person's app, or a CLI signed in with their own Account.
     const execute = transport === 'cli' ? (await member.actionsFromAccountCli()).execute : member.executeAsPerson;
@@ -134,9 +147,9 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}) {
       ...selectedKey,
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-      permissionMode: 'read-only', approvalProfileId: null,
+      permissionMode, approvalProfileId: null,
       configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
-        permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
+        permissionIntent: { value: permissionMode, updatedAtMs }, options: {} },
       connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
     });
     return joinSessionStart(member, machine.target.serverId, started);
@@ -162,8 +175,95 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}) {
   /** Every socket message the Home delivered to a Machine or an app so far. */
   const socketMessages = () => fixture.requestProxy!.upgradedMessages();
   return { fixture, owner, member, machine, accept, grantAs, shareAs, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
-    operationReads: () => operationReads };
+    vendor, permissionPath, operationReads: () => operationReads };
 }
+
+it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Session as its guest (%s)', async (mode) => {
+  const { accept, fixture, member, owner, permissionPath, shareAs, start, vendor } =
+    await shareMachineWithMember(undefined, { plain: mode === 'plain', permissionPrompt: true });
+  await shareAs('full');
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
+  if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
+  const { sessionId } = started;
+  const { baseUrl } = fixture.server;
+  const assertAssistantText = async (requiredText: string) => {
+    if (mode === 'encrypted') return fixture.assertSessionAgentOutput(member, sessionId, requiredText);
+    const path = buildSessionMessagesPath({ sessionId, scope: 'main', afterSeq: 0 });
+    await waitFor(async () => {
+      const response = await fetchJson<unknown>(baseUrl + path, { headers: { Authorization: `Bearer ${member.auth.token}` } });
+      expect(response.status).toBe(200);
+      return SessionMessagesPageV1Schema.parse(response.data).messages.some(({ content }) =>
+        content.t === 'plain' && content.v !== null && typeof content.v === 'object' && !Array.isArray(content.v)
+        && extractAssistantCandidateTextsFromDecryptedRecord(content.v).some(text => text.includes(requiredText)));
+    }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: `guest reads Agent reply containing ${requiredText}` });
+  };
+  const send = async (execute: typeof member.executeAsPerson, message: string) => {
+    const result = await accept(execute('session.message.send', { sessionId, message, reply: 'none' }), message);
+    expect(SessionMessageSendResultV1Schema.parse(result)).toMatchObject({ status: 'accepted' });
+  };
+
+  const { original, nativeConversationId } = await member.withPersonActionClient(async execute => {
+    await send(execute, 'First message: write the agreed file');
+
+    let ask: Readonly<{ requestId: string; turnId: string }> | undefined;
+    await waitFor(async () => {
+      const { agentState } = await member.readSessionCrypto(sessionId, { includeAgentState: true });
+      const requests = agentState && typeof agentState === 'object' && 'requests' in agentState ? agentState.requests : null;
+      if (!requests || typeof requests !== 'object') return false;
+      for (const [requestId, request] of Object.entries(requests)) {
+        if (request && typeof request === 'object' && 'tool' in request && request.tool === 'Write'
+            && 'turnId' in request && typeof request.turnId === 'string') {
+          ask = { requestId, turnId: request.turnId };
+          return true;
+        }
+      }
+      return false;
+    }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest sees an Agent Write Ask with its turn' });
+    if (!ask) throw new Error('Agent Write Ask did not identify its turn');
+    expect(existsSync(permissionPath)).toBe(false);
+    // The installation's owner cannot read the guest's pending Ask or Session.
+    // Use their own Home request without replacing the mounted guest App.
+    const ownerRead = await fetchJson<unknown>(`${baseUrl}/v2/sessions/${sessionId}`,
+      { headers: { Authorization: `Bearer ${owner.auth.token}` } });
+    expect(ownerRead.status).toBe(404);
+    const answer = { sessionId, ...ask, decision: 'allow' };
+    expect(await accept(execute('session.permission.respond', answer), 'Guest Allow')).toMatchObject({ ok: true });
+    await waitFor(() => existsSync(permissionPath), { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'approved Write reaches the Agent' });
+    expect(await readFile(permissionPath, 'utf8')).toBe('hello from ui e2e 1');
+    await assertAssistantText('Attempting to write');
+
+    await send(execute, 'Second message: reply after the Write');
+    await assertAssistantText('FAKE_CLAUDE_OK_2');
+
+    const original = await waitForFakeClaudeInvocation(vendor.logPath, invocation => invocation.mode === 'sdk');
+    const transcripts = (await readdir(join(vendor.configDir, 'projects'), { recursive: true }))
+      .filter(path => path.endsWith('.jsonl'));
+    expect(transcripts).toHaveLength(1);
+    const nativeConversationId = transcripts[0].split(/[\\/]/u).at(-1)?.slice(0, -'.jsonl'.length);
+    expect(nativeConversationId).toBeTruthy();
+
+    await accept(execute('session.stop', { sessionId }), 'Guest Stop');
+    await waitFor(async () => !(await fetchSessionV2(baseUrl, member.auth.token, sessionId)).active,
+      { context: 'Guest Session stops at Home' });
+    return { original, nativeConversationId };
+  });
+
+  // An encrypted guest's stopped Session can't be reopened on that Machine yet: it holds no sign-in of theirs.
+  if (mode === 'encrypted') return;
+
+  // Open the conversation from a new App connection, after the first one closed.
+  await member.withPersonActionClient(async execute => {
+    await accept(execute('session.open', { sessionId, intent: 'resume' }), 'Guest Resume');
+    // A reopened Agent starts its process with the next input.
+    const message = 'Third message: continue after reopening';
+    await send(execute, message);
+    const resumed = await waitForFakeClaudeInvocation(vendor.logPath,
+      invocation => invocation.mode === 'sdk' && invocation.invocationId !== original.invocationId);
+    expect(resumed.argv).toContain('--resume');
+    expect(resumed.argv[resumed.argv.indexOf('--resume') + 1]).toBe(nativeConversationId);
+    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: resumed.invocationId });
+  });
+});
 
 async function startScopedMemberSession() {
   const shared = await shareMachineWithMember();

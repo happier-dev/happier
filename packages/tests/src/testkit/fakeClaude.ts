@@ -48,6 +48,8 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   logFullStdin: boolean;
   scenario?: string;
   mcpAskTool?: string;
+  /** File an allowed Write creates. Set here because a scoped Agent does not inherit the daemon's environment. */
+  permissionWritePath?: string;
   /** Tokens per turn, by text its prompt contains (first match), so a total identifies who took how many turns. */
   turnUsage?: ReadonlyArray<Readonly<{ prompt: string; input_tokens: number; output_tokens: number; omitCacheFields?: boolean }>>;
   runtimeContinuityReleaseFile?: string;
@@ -72,6 +74,7 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
     ...(params.scenario === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: params.scenario }),
     ...(params.turnUsage === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE: JSON.stringify(params.turnUsage) }),
     ...(params.mcpAskTool === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL: params.mcpAskTool }),
+    ...(params.permissionWritePath === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_PERMISSION_PATH: params.permissionWritePath }),
     ...(params.runtimeContinuityReleaseFile === undefined ? {} : {
       HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE: params.runtimeContinuityReleaseFile,
     }),
