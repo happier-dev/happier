@@ -15,9 +15,9 @@ vi.mock("@/app/net/outboundIdentityFetch", () => ({
     createOutboundIdentityFetch: vi.fn(() => transport),
 }));
 vi.mock("octokit", () => ({
-    App: vi.fn(() => ({ octokit: { request: github.appRequest } })),
-    Octokit: Object.assign(vi.fn(() => ({ request: github.installationRequest })), {
-        defaults: vi.fn(() => vi.fn(() => ({ request: github.installationRequest }))),
+    App: vi.fn(function App() { return { octokit: { request: github.appRequest } }; }),
+    Octokit: Object.assign(vi.fn(function Octokit() { return { request: github.installationRequest }; }), {
+        defaults: vi.fn(() => vi.fn(function Octokit() { return { request: github.installationRequest }; })),
     }),
 }));
 
@@ -633,6 +633,8 @@ describe("OAuth callback GitHub App installation verification", () => {
         expect(response.statusCode).toBe(302);
         const redirect = new URL(response.headers.location as string);
         expect(redirect.searchParams.get("error")).toBeNull();
+        // The App finds the sign-in it started by the provider it started it with.
+        expect(`${redirect.origin}${redirect.pathname}`).toBe(`https://app.example.test/oauth/${instance.id}`);
         const pendingKey = redirect.searchParams.get("pending");
         expect(pendingKey).toBeTruthy();
         const pending = JSON.parse(

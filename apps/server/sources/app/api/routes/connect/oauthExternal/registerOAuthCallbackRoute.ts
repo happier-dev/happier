@@ -284,7 +284,9 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             typeof attemptParsed.data.webAppOAuthReturnUrl === "string" && attemptParsed.data.webAppOAuthReturnUrl.trim()
                 ? attemptParsed.data.webAppOAuthReturnUrl.trim()
                 : undefined;
-        const webAppUrl = selectedReturnUrl ?? fallbackWebAppUrl;
+        // Providers can share one callback address (a Home's GitHub Apps do), so the return names the
+        // provider this sign-in started with: that is how the App finds the sign-in again.
+        const webAppUrl = selectedReturnUrl ?? resolveWebAppOAuthReturnUrlFromEnv(requestHomeEnv, providerId);
 
         const flow = oauthState.flow;
         const authMode = flow === "auth" && oauthState.publicKey ? "keyed" : flow === "auth" ? "keyless" : null;
