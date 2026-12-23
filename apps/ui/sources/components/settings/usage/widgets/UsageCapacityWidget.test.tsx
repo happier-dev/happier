@@ -1214,6 +1214,21 @@ it('fits equal Limits rows in severity and remaining-quota order and unfolds all
   }
 });
 
+it('says a limit already reset instead of a bare time that reads as still to come', async () => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const fixture = pooledLimitsSlice({ max: { used: 39, limit: 100, resetAfterMs: -3_600_000 }, pro: { used: 45, limit: 100, resetAfterMs: 3_600_000 } });
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetFrameBodyRowsContext.Provider value={4}>
+      <UsageCapacityWidget id="usage_capacity" {...fixture} serverId="home" testID="capacity" />
+    </WidgetFrameBodyRowsContext.Provider>
+  </InjectedAuthProvider>);
+  const passed = t('usage.board.plans.resetPassed');
+  const reset = (id: string) => screen.findHostByTestId(`capacity.account.${id}.reset`)?.props.children;
+  expect([reset('max'), reset('pro') === passed]).toEqual([passed, false]);
+  expect(screen.findHostByTestId('capacity.account.max')?.props.accessibilityLabel).toContain(passed);
+});
+
 it('says a failed Limits card with its failure and retry alone, and tints a row at risk from one tone (U7b D-3, D-4)', async () => {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});

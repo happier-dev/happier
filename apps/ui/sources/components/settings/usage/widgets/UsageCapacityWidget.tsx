@@ -856,6 +856,9 @@ function LimitsAccountRows(props: Readonly<{
         const risk = tone === 'danger' || tone === 'warning';
         const name = props.nameOf(account);
         const resetAtMs = account.headline?.resetAtMs ?? null;
+        // A passed reset waits for a new reading: its clock time alone would read as still to come.
+        const passed = resetAtMs !== null && resetAtMs <= props.nowMs;
+        const resetAt = resetAtMs === null ? '' : passed ? t('usage.board.plans.resetPassed') : formatMoment(resetAtMs, props.nowMs);
         const left = remaining == null ? t('usage.board.plans.cellUnknown') : formatPlanPercent(remaining);
         // One line per account, columns shared down the list: identity, meter, what is left, when it starts over. Without
         // room for two readable columns (a phone) the meter moves under its line, which keeps the name whole.
@@ -864,13 +867,13 @@ function LimitsAccountRows(props: Readonly<{
         // An account with no reported allowance says so once across both columns, quietly: it is not a figure.
         const figures = remaining == null ? <Text style={[text.detail, styles.limitsCell, styles.limitsReset, { width: figureWidth + theme.space.s12 + resetWidth }]} numberOfLines={1}>{left}</Text> : <>
           <Text style={[text.title, styles.limitsCell, styles.limitsFigure, { width: figureWidth }, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
-          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset, { width: resetWidth }]} numberOfLines={1}>
-            {resetAtMs === null ? '' : formatMoment(resetAtMs, props.nowMs)}
+          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset, { width: resetWidth }]} numberOfLines={passed ? 2 : 1}>
+            {resetAt}
           </Text>
         </>;
         return <View key={account.key} testID={`${props.instanceTestID}.account.${account.accountId}`} role="listitem" accessible
           accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
-            resetAtMs === null ? null : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, props.nowMs) })]
+            passed ? resetAt : resetAt && t('usage.board.plans.capacityResets', { time: resetAt })]
             .filter(Boolean).join(' · ')}
           style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
             : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: theme.space.s8 }}>
