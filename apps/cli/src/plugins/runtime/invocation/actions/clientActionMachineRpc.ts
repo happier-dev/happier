@@ -5,7 +5,7 @@ import { UiContributedActionExecuteResponseV1Schema, type UiContributedActionExe
 import { clientActionAmbiguous } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { SocketRpcAnsweringClientV1, SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
 import type { MountedAccountPluginExecutionSelectionResolver } from '../mountedPluginInvocationCaller';
-import type { ClientContributedActionExecutor } from './executeContributedAction';
+import type { ClientContributedActionExecutor, PluginActionExecutorResult } from './executeContributedAction';
 
 type ClientActionMachineRpc = Readonly<{
   resolveAccountPluginExecutionSelection?(pluginId: string, signal: AbortSignal | undefined, principalAccountId: string):
@@ -56,37 +56,38 @@ export function createClientActionMachineRpcExecutor(
       const accountAction = selection?.kind === 'available'
         ? selection.manifest.contributes.actions.find(action => action.id === request.action.localId && action.execution.target === 'client')
         : undefined;
-      const approvalRefusal = options.checkOriginApproval?.(accountAction);
-      if (approvalRefusal) return approvalRefusal;
       const outbound = selection?.kind === 'available' && accountAction
         ? { ...request, expectedContributorOccurrenceId: selection.custodyId }
         : request;
-      const response = await client.callConnectedClientRpc(
-        RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE, outbound,
-        { timeoutMs: null, ...(options.signal ? { signal: options.signal } : {}),
-          answeringClient: { requireSingle: true, ...(options.clientId ? { clientId: options.clientId } : {}) },
-          principalAccountId: options.principalAccountId,
-          onIssued: () => { issued = true; } },
-      );
-      if (!response.ok) {
-        if (response.errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS) {
-          const refusal = clientActionAmbiguous(response.answeringClients);
-          return {
-            ok: false, errorCode: refusal.errorCode, error: refusal.error,
-            data: refusal.details,
-            actionHandlerInvocation: 'notStarted',
-          };
+      const dispatch = async (): Promise<PluginActionExecutorResult> => {
+        const response = await client.callConnectedClientRpc(
+          RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE, outbound,
+          { timeoutMs: null, ...(options.signal ? { signal: options.signal } : {}),
+            answeringClient: { requireSingle: true, ...(options.clientId ? { clientId: options.clientId } : {}) },
+            principalAccountId: options.principalAccountId,
+            onIssued: () => { issued = true; } },
+        );
+        if (!response.ok) {
+          if (response.errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS) {
+            const refusal = clientActionAmbiguous(response.answeringClients);
+            return {
+              ok: false, errorCode: refusal.errorCode, error: refusal.error,
+              data: refusal.details,
+              actionHandlerInvocation: 'notStarted',
+            };
+          }
+          // Canonical method refusal proves the server routed no handler even
+          // when the outbound request had already been issued.
+          return !issued || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+            || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
+            || response.errorCode === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
+            ? unavailable(options.clientId, { code: response.errorCode }) : unknownOutcome({ code: response.errorCode });
         }
-        // Canonical method refusal proves the server routed no handler even
-        // when the outbound request had already been issued.
-        return !issued || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
-          || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
-          || response.errorCode === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
-          ? unavailable(options.clientId, { code: response.errorCode }) : unknownOutcome({ code: response.errorCode });
-      }
-      if (isRpcMethodNotFoundResult(response.result)) return unavailable(options.clientId, response.result);
-      const parsed = UiContributedActionExecuteResponseV1Schema.safeParse(response.result);
-      return parsed.success ? parsed.data : unknownOutcome();
+        if (isRpcMethodNotFoundResult(response.result)) return unavailable(options.clientId, response.result);
+        const parsed = UiContributedActionExecuteResponseV1Schema.safeParse(response.result);
+        return parsed.success ? parsed.data : unknownOutcome();
+      };
+      return await (options.admitDispatch ? options.admitDispatch(accountAction, dispatch) : dispatch());
     } catch (error) {
       return issued ? unknownOutcome(error) : unavailable(options.clientId, error);
     }

@@ -3,6 +3,10 @@ import { afterEach, expect, it } from 'vitest';
 
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveDefaultSessionApprovalProfileIdForSource,
@@ -13,10 +17,12 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows';
+import { configuration } from '@/configuration';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createClientActionMachineRpcExecutor } from './clientActionMachineRpc';
 import { createCommittedContributedActionInvoker } from './createCommittedContributedActionDeps';
@@ -24,6 +30,7 @@ import { executeContributedAction } from './executeContributedAction';
 
 let provider: Server | undefined;
 afterEach(async () => {
+  getSharedBlockingApprovalCoordinator().dispose();
   await new Promise<void>((resolve, reject) => provider ? provider.close(error => error ? reject(error) : resolve()) : resolve());
   provider = undefined;
 });
@@ -273,3 +280,72 @@ it.each([
     } finally { await fixture.dispose(); }
   },
 );
+
+it.each(['approve', 'reject'] as const)('asks the person when the Session profile asks for an App Action, then honours %s', async decision => {
+  const action = { pluginId: 'example.profile-open', localId: 'open' };
+  const settings = normalizeActionsSettingsV1(undefined);
+  const delivered: unknown[] = [];
+  // The answering App is across the Machine socket; its Account settings do not ask for this Action.
+  const executeClientAction = createClientActionMachineRpcExecutor(() => ({
+    callConnectedClientRpc: async (_method, raw, options) => {
+      delivered.push(UiContributedActionExecuteRequestV1Schema.parse(raw).action);
+      options.onIssued();
+      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse({ ok: true, result: { opened: true } }) };
+    },
+  }));
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: createPluginManifestV2Fixture({ id: action.pluginId,
+    contributes: { actions: [{ id: action.localId, title: 'Open', readOnly: true, scopes: ['global'], surfaces: ['ui', 'agent'], placementBindings: [], dangerLevel: 'safe',
+      execution: { target: 'client', client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } }] } }),
+    files: { 'daemon.mjs': 'export function activate() {}' } }],
+    runtimeOptions: { executeClientAction, resolveCurrentMachineId: () => 'machine',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }) } });
+  // Only the Artifact store is substituted. The waiter, the decision and the claim are the real owners.
+  let stored: TargetActionApprovalRequestV1 | undefined;
+  let ready!: () => void;
+  const asked = new Promise<void>(resolve => { ready = resolve; });
+  const read = async () => stored ?? null;
+  const cancellation = new AbortController();
+  const update = async ({ request }: { request: TargetActionApprovalRequestV1 }) => {
+    if (!stored) throw new Error('Missing approval Artifact');
+    const transition = admitTargetActionApprovalTransition(stored, request);
+    if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
+    return transition;
+  };
+  try {
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => settings,
+      readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:ask', profile: { id: 'profile:ask', name: 'Ask first',
+        actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } }, access: 'owner',
+        revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
+      invokeContributedAction: createCommittedContributedActionInvoker({ daemonHoldsApprovalWaiter: true,
+        acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+        requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
+          create: async request => { stored = request; return { artifactId: 'open-ask', request }; },
+          subscribeChanges: () => { ready(); return { dispose() {} }; } }),
+      }),
+    });
+    const pending = executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input: {} }, {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'owner-session', approvalProfileId: 'profile:ask',
+      actionCaller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
+      runtimeAccountId: 'owner', serverId: configuration.activeServerId, serverIdentityId: 'home', actionRequestId: 'open-request', signal: cancellation.signal,
+      actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId: 'home', accountId: 'owner' },
+        persona: { serverId: 'home', sessionId: 'owner-session' }, origin: null },
+    });
+    await Promise.race([asked, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+    expect(stored).toMatchObject({ status: 'open', approvalInputCustody: 'live_only', summary: 'Open',
+      executionOriginV1: { caller: { kind: 'session', sessionId: 'owner-session' }, approvalProfileId: 'profile:ask' } });
+    expect(delivered).toEqual([]);
+    const decided = await createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) })
+      .execute('approval.request.decide', { artifactId: 'open-ask', decision },
+        { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    if (decision === 'approve') {
+      expect(await pending).toEqual({ ok: true, result: { opened: true } });
+      expect(delivered).toEqual([action]);
+      expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+    } else {
+      expect(await pending).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });
+      expect(delivered).toEqual([]);
+    }
+  } finally { cancellation.abort(); await fixture.dispose(); }
+});

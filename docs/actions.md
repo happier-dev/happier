@@ -7800,6 +7800,9 @@ requester. When someone else in a shared Session sent the message, or the turn n
 requester, the daemon answers `client_not_available` before it reaches an App. Built-in
 current-context Actions use the same rule. A Workflow or schedule that the Account's own
 person started carries that person as the requester.
+When only the Session's or Workflow's approval profile asks, the App cannot know it. The
+daemon then raises the ordinary live approval, holds the call while the person decides, and
+sends it to the App after they approve. An Ask from the Account's own settings stays with the App.
 The root invocation's approval-origin record does not make it a daemon replay:
 the answering app rechecks the declared caller surface, current plugin occurrence,
 Action settings and required approval before running the client handler. Plugin

@@ -20,7 +20,7 @@ import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConf
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionsSettingsV1, ApprovalExecutionOriginV1, JsonValue, MessageActionAvailableSnapshotV1, MessageActionReferenceV1, PluginMachineExecutionOriginV1, RehydratedPluginContributionPointOperationV1, TargetActionApprovalReplayPlacementV1, UiContributedActionExecuteRequestV1 } from '@happier-dev/protocol';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
-import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginActionSurfaceV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -49,7 +49,8 @@ import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNA
 import type { PluginActionSurface } from '@/plugins/runtime/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
-import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
+import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
+import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -103,7 +104,8 @@ export type ClientContributedActionExecutor = (
   request: UiContributedActionExecuteRequestV1,
   options: Readonly<{ signal?: AbortSignal; clientId?: string; principalAccountId?: string; selectAccountClientCustody?: true;
     /** Origin policy runs after the existing Account/client occurrence selection, before sending. */
-    checkOriginApproval?: (accountDeclaration: PluginActionContributionV2 | undefined) => Extract<PluginActionExecutorResult, { ok: false }> | null }>,
+    admitDispatch?: (accountDeclaration: PluginActionContributionV2 | undefined,
+      dispatch: () => Promise<PluginActionExecutorResult>) => Promise<PluginActionExecutorResult> }>,
 ) => Promise<PluginActionExecutorResult>;
 
 type PluginActionExecutionRegistry = ResolvedContributionRegistry | ResolvedExecutablePluginRuntimeRegistry;
@@ -738,6 +740,183 @@ export async function executeContributedAction(params: Readonly<{
   ) {
     return { matched: true, result: admittedTargetedOperationInvalid() };
   }
+  const replayPlacement = params.expectedApprovalReplayPlacement;
+  // Agent and MCP callers get the operation receipt at admission. A live-only Ask
+  // then waits inside that operation, held by this daemon (F10, ruling B).
+  const admissionResponse = actionSurface !== 'plugin' && (invocationSurface === 'agent' || invocationSurface === 'mcp')
+    && !params.approvalContext?.approvedActionReplay && !params.expectedApprovalReplayPlacement;
+  let announceLiveAsk: ((artifactId: string) => void) | undefined;
+  const liveAsk = observeOperation && trackedOperation && admissionResponse && params.daemonHoldsApprovalWaiter
+    ? new Promise<string>(resolve => { announceLiveAsk = resolve; }) : undefined;
+  const retainedApprovalProgress = params.daemonHoldsApprovalWaiter && actionSurface !== 'plugin'
+    && (invocationSurface === 'cli' || invocationSurface === 'api')
+    ? params.approvalContext?.operationOwnerUpdate : undefined;
+  let waitedForApproval = false;
+  let approvalProfileSource: ReturnType<typeof resolveActionApprovalRouting>['approvalProfileSource'];
+  // The pressing person reviews in their own UI: the parent carries its review
+  // back for a digest-bound re-press. Never a self-approval Artifact.
+  const requestCurrentIntent = ownPressChild
+    ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'action_interactive_review_required' })
+    // Durable replay already acquired placement and holds the confirmed Ask.
+    : params.requestCurrentIntent && !replayPlacement
+    ? async (request: TargetActionCurrentIntentRequest): Promise<TargetActionCurrentIntentResult> => {
+        if (!runtimeRegistry) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
+        if (params.daemonHoldsApprovalWaiter && actionSurface === 'ui' && presentsOwnUiReview
+          && request.automaticChecks?.humanApprovalRequired !== false) {
+          return { status: 'unavailable', code: 'action_interactive_review_required' };
+        }
+        const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
+        // Declared live custody, confidential input, an open App and Account hosts
+        // without a replay-placement producer belong to the existing live waiter.
+        const liveOnly = clientTarget || params.context.approvalInputCustody === 'live_only'
+          || action.definition.approvalInputCustody === 'live_only'
+          || (projectedInput?.confidentialPaths.length ?? 0) > 0
+          || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement);
+        const currentIntentRequest = accountTarget || (liveOnly && (announceLiveAsk || retainedApprovalProgress)) ? {
+          ...request,
+          onLiveApprovalRequested: (artifactId: string) => {
+            waitedForApproval = true;
+            request.onLiveApprovalRequested?.(artifactId);
+            if (liveOnly) {
+              announceLiveAsk?.(artifactId);
+              // Report the persisted approval while this daemon holds the private input.
+              retainedApprovalProgress?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
+                approval: { kind: 'approval_request_created', artifactId, actionId: ACTION_INVOKE_ACTION_ID_V1 } } });
+            }
+          },
+        } : request;
+        const requestedSurface = request.invocationSurface ?? request.surface;
+        const deferredSurface = requestedSurface === 'api' || requestedSurface === 'cli'
+          || requestedSurface === 'agent' || requestedSurface === 'mcp' ? requestedSurface : null;
+        const needsApprovalPlacement = (deferredSurface !== null || sharedRequester)
+          && pluginActionRequiresPresentUserIntent(request.action, requestedSurface, request.action.input);
+        if (!liveOnly && !needsApprovalPlacement) return await params.requestCurrentIntent!(currentIntentRequest);
+        const retainedInput = { action: { pluginId: request.action.pluginId, localId: request.action.localId },
+          input: projectedInput?.input ?? request.action.input };
+        const requesterAdmission = resolveApprovalRequesterConfirmationV1({ context: params.approvalContext,
+          actionId: 'action.invoke', input: retainedInput, required: sharedRequester });
+        if (!requesterAdmission.ok) return { status: 'unavailable', code: requesterAdmission.errorCode };
+        const { requesterConfirmation } = requesterAdmission;
+        let placement: TargetActionApprovalReplayPlacementV1 | undefined;
+        let placementServerIdentityId: string | undefined;
+        // Standalone live custody needs no Machine. A daemon-held waiter must
+        // retain its host's own placement so another client can deliver consent.
+        if (!liveOnly || params.daemonHoldsApprovalWaiter) {
+          const currentPlacement = await resolveCurrentTargetApprovalReplayPlacement(
+            runtimeRegistry,
+            pluginId,
+            request.signal,
+          );
+          if (currentPlacement.status === 'aborted' || (!liveOnly && currentPlacement.status !== 'resolved')) {
+            return {
+              status: 'unavailable',
+              code: currentPlacement.status === 'aborted'
+                ? 'plugin_action_aborted'
+                : 'plugin_action_execution_origin_unavailable',
+            };
+          }
+          if (currentPlacement.status === 'resolved') {
+            placementServerIdentityId = currentPlacement.placement.serverIdentityId;
+            placement = Object.freeze({
+              serverId: currentPlacement.placement.serverId,
+              machineId: currentPlacement.placement.machineId,
+              ...(params.context.defaultSessionId === undefined
+                ? {}
+                : { defaultSessionId: params.context.defaultSessionId }),
+            });
+          }
+        }
+        const originSurface = deferredSurface ?? (requestedSurface === 'plugin' || placement ? parseActionSurfaceKey(requestedSurface) : null);
+        // The source holds the live read operand. Its Ask returns to this
+        // Session host with the ordinary local origin. The collector proof
+        // stays in the admitted effect closure.
+        let originContext = params.executeAdmittedSessionCollectorRead ? {
+          ...params.approvalContext, externalActionExecutionAuthorization: undefined,
+          externalActionCredential: undefined, externalActionTarget: undefined,
+          originalActionEnvelope: undefined, executionRunTargetMachineId: params.approvalContext?.defaultSessionMachineId,
+        } : params.approvalContext;
+        let resealedRequester = false;
+        const retainedAuthorization = params.executeAdmittedSessionCollectorRead ? undefined
+          : params.approvalExecutionOrigin?.externalActionExecutionAuthorization;
+        const admittedAuthorization = originContext?.externalActionExecutionAuthorization;
+        if (retainedAuthorization?.requesterAccountContext && admittedAuthorization) {
+          if (retainedAuthorization.token !== admittedAuthorization.token
+            || !sameStrictJsonValue(retainedAuthorization.binding, admittedAuthorization.binding)) {
+            return { status: 'unavailable', code: 'approval_context_unavailable' };
+          }
+          // Re-entry signs the already retained proof, not a newly randomized
+          // box. Actual execution continues to use the reopened private ports.
+          originContext = { ...originContext, externalActionExecutionAuthorization: retainedAuthorization };
+        }
+        const authorization = originContext?.externalActionExecutionAuthorization;
+        const binding = authorization?.binding;
+        if (!liveOnly && authorization && binding && 'authentication' in binding
+          && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+          && !binding.sessionActionOrigin && !binding.workflowActionOrigin
+          && !isOriginalOwnAccountActionCustody(binding) && !authorization.requesterAccountContext) {
+          // Live admission deliberately strips the incoming credential box.
+          // Durable replay must retain the same admitted source, not borrow
+          // the later approval decider's Account. Its private owner alone can
+          // reseal that exact root for this installation.
+          const installation = readInstallationIdentityIfExistsSync();
+          const seal = authorization.requesterAccountProjection?.sealRequesterAccountContext;
+          if (!installation || installation.installationId !== binding.installationId || !seal) {
+            return { status: 'unavailable', code: 'approval_context_unavailable' };
+          }
+          const sealed = await seal({ authorization, purpose: { kind: 'external_action' },
+            installationPublicKey: decodeBase64(installation.publicKey, 'base64url') });
+          if (!sealed?.requesterAccountContext || sealed.token !== authorization.token
+            || !sameStrictJsonValue(sealed.binding, binding)) {
+            return { status: 'unavailable', code: 'approval_context_unavailable' };
+          }
+          originContext = { ...originContext, externalActionExecutionAuthorization: sealed };
+          resealedRequester = true;
+        }
+        // The outer Action captures caller authority before this target's
+        // placement is known. Fill only its absent Machine from the admitted
+        // host; existing routing, caller, credential and input proof stay exact.
+        const capturedOrigin = !requesterConfirmation && !resealedRequester && !params.executeAdmittedSessionCollectorRead
+          ? params.approvalExecutionOrigin : undefined;
+        const executionOriginV1 = (capturedOrigin && placement && capturedOrigin.machineId === undefined
+          ? { ...capturedOrigin, machineId: placement.machineId }
+          : capturedOrigin) ?? (originSurface === null ? null : buildApprovalExecutionOriginV1({
+          actionId: 'action.invoke',
+          input: requesterConfirmation ? retainedInput : { action: { pluginId: request.action.pluginId, localId: request.action.localId }, input: request.action.input },
+          ...(requesterConfirmation ? { requesterConfirmation } : {}),
+          context: {
+            ...originContext,
+            serverIdentityId: originContext?.serverIdentityId ?? placementServerIdentityId,
+            surface: originSurface,
+            actionCaller: params.approvalContext?.actionCaller ?? params.context.initiatingActionCaller ?? { kind: 'host' },
+            ...(placement ? { serverId: placement.serverId, executionRunTargetMachineId: placement.machineId } : {}),
+            actionRequestId: params.approvalContext?.actionRequestId ?? params.approvalExecutionOrigin?.requestId ?? randomUUID(),
+          },
+          targetSessionId: placement?.defaultSessionId ?? params.context.defaultSessionId ?? null,
+        }));
+        // A portable Account registry has no Machine resolver. Signed API consent
+        // returns to the daemon already bound into its immutable execution origin.
+        if (liveOnly && requestedSurface === 'api' && !placement
+          && executionOriginV1?.externalActionExecutionAuthorization && executionOriginV1.machineId) {
+          placement = Object.freeze({
+            serverId: executionOriginV1.serverId,
+            machineId: executionOriginV1.machineId,
+            ...(executionOriginV1.sessionId ? { defaultSessionId: executionOriginV1.sessionId } : {}),
+          });
+        }
+        if (requesterConfirmation && (!executionOriginV1?.externalActionExecutionAuthorization || !executionOriginV1.externalActionInputSignature)) {
+          return { status: 'unavailable', code: 'approval_requester_unavailable' };
+        }
+        const result = await params.requestCurrentIntent!({
+          ...currentIntentRequest,
+          ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
+          ...(placement ? { replayPlacement: placement } : {}),
+          ...(executionOriginV1 ? { executionOriginV1: approvalProfileSource
+            ? { ...executionOriginV1, approvalProfileSource } : executionOriginV1 } : {}),
+          ...(requesterConfirmation ? { requesterConfirmation } : {}),
+        });
+        return result;
+      }
+    : params.requestCurrentIntent;
   if (clientTarget) {
     const requesterRefusal = readClientActionRequesterRefusal(params.approvalContext);
     if (requesterRefusal) return { matched: true, result: actionHandlerNotStartedFailure(requesterRefusal.errorCode, requesterRefusal.error) };
@@ -780,13 +959,14 @@ export async function executeContributedAction(params: Readonly<{
     // reaches only its own Account's Apps, whichever host route invoked this Action.
     const principalAccountId = readActionPrincipalAccountId(params.approvalContext);
     // The answering app applies its ordinary Account policy. This request carries
-    // no origin profile, and the reverse route cannot replay a required approval.
+    // no origin profile, so an Ask that only the profile requires is asked here,
+    // while the live call waits.
     const hasOriginProfile = params.approvalContext?.approvalProfileId != null
       || params.approvalContext?.approvalProfile?.profile != null
       || params.approvalContext?.newSessionApprovalProfileId !== undefined;
     return { matched: true, result: await runtimeRegistry.executeClientAction(request.data, {
       ...(hasOriginProfile && resolveContributedApproval ? {
-        checkOriginApproval: (accountDeclaration: PluginActionContributionV2 | undefined) => {
+        admitDispatch: async (accountDeclaration, dispatch) => {
           const definition = accountDeclaration ? toActionDefinition(accountDeclaration) : action.definition;
           const actionInput = request.data.input;
           // The App's executable parser runs after dispatch. Only a declaration
@@ -794,13 +974,45 @@ export async function executeContributedAction(params: Readonly<{
           const writes = projectPluginActionReadOnlySideEffectClass(definition.readOnly) !== 'read';
           const manifestDefault = pluginActionRequiresPresentUserIntent(definition, invocationSurface, actionInput, declarationAuthority);
           const approval = resolveContributedApproval(definition, manifestDefault, actionInput, writes);
-          if (!approval.required || approval.routing.profile?.status !== 'available') return null;
+          if (!approval.required || approval.routing.profile?.status !== 'available') return await dispatch();
           // A conditional confirmation can change after the App parses the input.
           const appManifestConfirmation = definition.confirmationWhen === undefined && manifestDefault;
-          const appApproval = resolveContributedApproval(definition, appManifestConfirmation, actionInput, writes, undefined, false);
-          return !appApproval.required
-            ? actionHandlerNotStartedFailure('plugin_action_current_intent_unavailable', 'Client Action requires approval on its invoking host')
-            : null;
+          if (resolveContributedApproval(definition, appManifestConfirmation, actionInput, writes, undefined, false).required) return await dispatch();
+          const sourceCustody = runtimeRegistry.readPluginSourceCustody?.(pluginId);
+          if (!requestCurrentIntent || !sourceCustody) return actionHandlerNotStartedFailure(
+            'plugin_action_current_intent_unavailable', 'Client Action requires approval on its invoking host');
+          approvalProfileSource = approval.routing.approvalProfileSource;
+          let settled: PluginActionExecutorResult | undefined;
+          const asked = await createTargetActionExecutor({
+            resolve: () => ({
+              qualifiedId: `${pluginId}/actions/${definition.id}`, pluginId, localId: definition.id, occurrenceId: contributorOccurrenceId,
+              title: definition.title, dangerLevel: definition.dangerLevel ?? 'safe', scopes: definition.scopes ?? [],
+              surfaces: PluginActionSurfaceV2Schema.options.filter(surface => definition.surfaces?.[surface] === true),
+              ...(definition.confirmation === undefined ? {} : { confirmation: definition.confirmation }),
+              ...(definition.confirmationWhen === undefined ? {} : { confirmationWhen: definition.confirmationWhen }),
+              ...(definition.secretInputPaths === undefined ? {} : { secretInputPaths: definition.secretInputPaths }),
+              approvalRequiredByActionSettings: true, hostAccess: [], input: actionInput, sourceCustody, policyFingerprint: '',
+              ...(approval.routing.deciderRequirement ? { deciderRequirement: approval.routing.deciderRequirement } : {}),
+            }),
+            resolveAuthorizationFacts: () => ({ generation: { targetGeneration: contributorOccurrenceId,
+              desiredGeneration: contributorOccurrenceId, appliedGeneration: contributorOccurrenceId },
+              resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
+            resolveHostBinding: async resolved => ({ action: resolved,
+              serviceBinding: createUnavailablePluginInvocationServiceBinding(contributorOccurrenceId, contributorOccurrenceId) }),
+            requestCurrentIntent,
+            invoke: async () => {
+              settled = await dispatch();
+              return settled.ok ? { status: 'executed', value: (settled.result ?? null) as JsonValue }
+                : { status: 'failed', code: settled.errorCode, message: settled.error };
+            },
+          }).execute({ pluginId, localId: definition.id, input: actionInput, surface: invocationSurface,
+            invocationAuthority: declarationAuthority,
+            ...(params.context.signal ? { signal: params.context.signal } : {}) });
+          // The App's own answer stays the result, whatever happened to the approval's receipt.
+          if (settled) return settled;
+          return asked.status === 'failed' || asked.status === 'unavailable'
+            ? actionHandlerNotStartedFailure(asked.code, asked.message)
+            : actionHandlerNotStartedFailure('plugin_action_current_intent_unavailable', 'Client Action requires approval on its invoking host');
         },
       } : {}),
       ...(expectedContributorOccurrenceId === undefined ? { selectAccountClientCustody: true } : {}),
@@ -980,182 +1192,6 @@ export async function executeContributedAction(params: Readonly<{
             : {}),
         })
       : params.context.caller;
-    const replayPlacement = params.expectedApprovalReplayPlacement;
-    // Agent and MCP callers get the operation receipt at admission. A live-only Ask
-    // then waits inside that operation, held by this daemon (F10, ruling B).
-    const admissionResponse = actionSurface !== 'plugin' && (invocationSurface === 'agent' || invocationSurface === 'mcp')
-      && !params.approvalContext?.approvedActionReplay && !params.expectedApprovalReplayPlacement;
-    let announceLiveAsk: ((artifactId: string) => void) | undefined;
-    const liveAsk = observeOperation && trackedOperation && admissionResponse && params.daemonHoldsApprovalWaiter
-      ? new Promise<string>(resolve => { announceLiveAsk = resolve; }) : undefined;
-    const retainedApprovalProgress = params.daemonHoldsApprovalWaiter && actionSurface !== 'plugin'
-      && (invocationSurface === 'cli' || invocationSurface === 'api')
-      ? params.approvalContext?.operationOwnerUpdate : undefined;
-    let waitedForApproval = false;
-    let approvalProfileSource: ReturnType<typeof resolveActionApprovalRouting>['approvalProfileSource'];
-    // The pressing person reviews in their own UI: the parent carries its review
-    // back for a digest-bound re-press. Never a self-approval Artifact.
-    const requestCurrentIntent = ownPressChild
-      ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'action_interactive_review_required' })
-      // Durable replay already acquired placement and holds the confirmed Ask.
-      : params.requestCurrentIntent && !replayPlacement
-      ? async (request: TargetActionCurrentIntentRequest): Promise<TargetActionCurrentIntentResult> => {
-          if (params.daemonHoldsApprovalWaiter && actionSurface === 'ui' && presentsOwnUiReview
-            && request.automaticChecks?.humanApprovalRequired !== false) {
-            return { status: 'unavailable', code: 'action_interactive_review_required' };
-          }
-          const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
-          // Declared live custody, confidential input and Account hosts without
-          // a replay-placement producer belong to the existing live waiter.
-          const liveOnly = params.context.approvalInputCustody === 'live_only'
-            || action.definition.approvalInputCustody === 'live_only'
-            || (projectedInput?.confidentialPaths.length ?? 0) > 0
-            || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement);
-          const currentIntentRequest = accountTarget || (liveOnly && (announceLiveAsk || retainedApprovalProgress)) ? {
-            ...request,
-            onLiveApprovalRequested: (artifactId: string) => {
-              waitedForApproval = true;
-              request.onLiveApprovalRequested?.(artifactId);
-              if (liveOnly) {
-                announceLiveAsk?.(artifactId);
-                // Report the persisted approval while this daemon holds the private input.
-                retainedApprovalProgress?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
-                  approval: { kind: 'approval_request_created', artifactId, actionId: ACTION_INVOKE_ACTION_ID_V1 } } });
-              }
-            },
-          } : request;
-          const requestedSurface = request.invocationSurface ?? request.surface;
-          const deferredSurface = requestedSurface === 'api' || requestedSurface === 'cli'
-            || requestedSurface === 'agent' || requestedSurface === 'mcp' ? requestedSurface : null;
-          const needsApprovalPlacement = (deferredSurface !== null || sharedRequester)
-            && pluginActionRequiresPresentUserIntent(request.action, requestedSurface, request.action.input);
-          if (!liveOnly && !needsApprovalPlacement) return await params.requestCurrentIntent!(currentIntentRequest);
-          const retainedInput = { action: { pluginId: request.action.pluginId, localId: request.action.localId },
-            input: projectedInput?.input ?? request.action.input };
-          const requesterAdmission = resolveApprovalRequesterConfirmationV1({ context: params.approvalContext,
-            actionId: 'action.invoke', input: retainedInput, required: sharedRequester });
-          if (!requesterAdmission.ok) return { status: 'unavailable', code: requesterAdmission.errorCode };
-          const { requesterConfirmation } = requesterAdmission;
-          let placement: TargetActionApprovalReplayPlacementV1 | undefined;
-          let placementServerIdentityId: string | undefined;
-          // Standalone live custody needs no Machine. A daemon-held waiter must
-          // retain its host's own placement so another client can deliver consent.
-          if (!liveOnly || params.daemonHoldsApprovalWaiter) {
-            const currentPlacement = await resolveCurrentTargetApprovalReplayPlacement(
-              runtimeRegistry,
-              pluginId,
-              request.signal,
-            );
-            if (currentPlacement.status === 'aborted' || (!liveOnly && currentPlacement.status !== 'resolved')) {
-              return {
-                status: 'unavailable',
-                code: currentPlacement.status === 'aborted'
-                  ? 'plugin_action_aborted'
-                  : 'plugin_action_execution_origin_unavailable',
-              };
-            }
-            if (currentPlacement.status === 'resolved') {
-              placementServerIdentityId = currentPlacement.placement.serverIdentityId;
-              placement = Object.freeze({
-                serverId: currentPlacement.placement.serverId,
-                machineId: currentPlacement.placement.machineId,
-                ...(params.context.defaultSessionId === undefined
-                  ? {}
-                  : { defaultSessionId: params.context.defaultSessionId }),
-              });
-            }
-          }
-          const originSurface = deferredSurface ?? (requestedSurface === 'plugin' || placement ? parseActionSurfaceKey(requestedSurface) : null);
-          // The source holds the live read operand. Its Ask returns to this
-          // Session host with the ordinary local origin. The collector proof
-          // stays in the admitted effect closure.
-          let originContext = params.executeAdmittedSessionCollectorRead ? {
-            ...params.approvalContext, externalActionExecutionAuthorization: undefined,
-            externalActionCredential: undefined, externalActionTarget: undefined,
-            originalActionEnvelope: undefined, executionRunTargetMachineId: params.approvalContext?.defaultSessionMachineId,
-          } : params.approvalContext;
-          let resealedRequester = false;
-          const retainedAuthorization = params.executeAdmittedSessionCollectorRead ? undefined
-            : params.approvalExecutionOrigin?.externalActionExecutionAuthorization;
-          const admittedAuthorization = originContext?.externalActionExecutionAuthorization;
-          if (retainedAuthorization?.requesterAccountContext && admittedAuthorization) {
-            if (retainedAuthorization.token !== admittedAuthorization.token
-              || !sameStrictJsonValue(retainedAuthorization.binding, admittedAuthorization.binding)) {
-              return { status: 'unavailable', code: 'approval_context_unavailable' };
-            }
-            // Re-entry signs the already retained proof, not a newly randomized
-            // box. Actual execution continues to use the reopened private ports.
-            originContext = { ...originContext, externalActionExecutionAuthorization: retainedAuthorization };
-          }
-          const authorization = originContext?.externalActionExecutionAuthorization;
-          const binding = authorization?.binding;
-          if (!liveOnly && authorization && binding && 'authentication' in binding
-            && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
-            && !binding.sessionActionOrigin && !binding.workflowActionOrigin
-            && !isOriginalOwnAccountActionCustody(binding) && !authorization.requesterAccountContext) {
-            // Live admission deliberately strips the incoming credential box.
-            // Durable replay must retain the same admitted source, not borrow
-            // the later approval decider's Account. Its private owner alone can
-            // reseal that exact root for this installation.
-            const installation = readInstallationIdentityIfExistsSync();
-            const seal = authorization.requesterAccountProjection?.sealRequesterAccountContext;
-            if (!installation || installation.installationId !== binding.installationId || !seal) {
-              return { status: 'unavailable', code: 'approval_context_unavailable' };
-            }
-            const sealed = await seal({ authorization, purpose: { kind: 'external_action' },
-              installationPublicKey: decodeBase64(installation.publicKey, 'base64url') });
-            if (!sealed?.requesterAccountContext || sealed.token !== authorization.token
-              || !sameStrictJsonValue(sealed.binding, binding)) {
-              return { status: 'unavailable', code: 'approval_context_unavailable' };
-            }
-            originContext = { ...originContext, externalActionExecutionAuthorization: sealed };
-            resealedRequester = true;
-          }
-          // The outer Action captures caller authority before this target's
-          // placement is known. Fill only its absent Machine from the admitted
-          // host; existing routing, caller, credential and input proof stay exact.
-          const capturedOrigin = !requesterConfirmation && !resealedRequester && !params.executeAdmittedSessionCollectorRead
-            ? params.approvalExecutionOrigin : undefined;
-          const executionOriginV1 = (capturedOrigin && placement && capturedOrigin.machineId === undefined
-            ? { ...capturedOrigin, machineId: placement.machineId }
-            : capturedOrigin) ?? (originSurface === null ? null : buildApprovalExecutionOriginV1({
-            actionId: 'action.invoke',
-            input: requesterConfirmation ? retainedInput : { action: { pluginId: request.action.pluginId, localId: request.action.localId }, input: request.action.input },
-            ...(requesterConfirmation ? { requesterConfirmation } : {}),
-            context: {
-              ...originContext,
-              serverIdentityId: originContext?.serverIdentityId ?? placementServerIdentityId,
-              surface: originSurface,
-              actionCaller: params.approvalContext?.actionCaller ?? params.context.initiatingActionCaller ?? { kind: 'host' },
-              ...(placement ? { serverId: placement.serverId, executionRunTargetMachineId: placement.machineId } : {}),
-              actionRequestId: params.approvalContext?.actionRequestId ?? params.approvalExecutionOrigin?.requestId ?? randomUUID(),
-            },
-            targetSessionId: placement?.defaultSessionId ?? params.context.defaultSessionId ?? null,
-          }));
-          // A portable Account registry has no Machine resolver. Signed API consent
-          // returns to the daemon already bound into its immutable execution origin.
-          if (liveOnly && requestedSurface === 'api' && !placement
-            && executionOriginV1?.externalActionExecutionAuthorization && executionOriginV1.machineId) {
-            placement = Object.freeze({
-              serverId: executionOriginV1.serverId,
-              machineId: executionOriginV1.machineId,
-              ...(executionOriginV1.sessionId ? { defaultSessionId: executionOriginV1.sessionId } : {}),
-            });
-          }
-          if (requesterConfirmation && (!executionOriginV1?.externalActionExecutionAuthorization || !executionOriginV1.externalActionInputSignature)) {
-            return { status: 'unavailable', code: 'approval_requester_unavailable' };
-          }
-          const result = await params.requestCurrentIntent!({
-            ...currentIntentRequest,
-            ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
-            ...(placement ? { replayPlacement: placement } : {}),
-            ...(executionOriginV1 ? { executionOriginV1: approvalProfileSource
-              ? { ...executionOriginV1, approvalProfileSource } : executionOriginV1 } : {}),
-            ...(requesterConfirmation ? { requesterConfirmation } : {}),
-          });
-          return result;
-        }
-      : params.requestCurrentIntent;
     const exactPurposeBindingSubjectId = params.admittedManagedProviderOperation?.exactPurposeBindingSubjectId
       ?? params.admittedConnectedAccountPurposeBinding?.exactPurposeBindingSubjectId;
     const executeBrokeredAction = params.executeAdmittedSessionCollectorRead
