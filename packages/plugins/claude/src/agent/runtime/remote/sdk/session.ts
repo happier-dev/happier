@@ -2637,11 +2637,12 @@ export function createClaudeAgentSdkTurnOperations(
             runtimeAuthIdentity.observeQuotaEvidence(message);
             return;
         }
-        const primaryFailure = readProviderFailureEvidence(message)
+        const usesConfiguredProvider = currentProviderModel !== undefined;
+        const primaryFailure = readProviderFailureEvidence(message, null, usesConfiguredProvider)
             ?? (isSdkResultMessage(message)
                 && readClaudeAgentSdkResultFailureCode(message) !== null
                 && shouldSurfaceClaudeAgentSdkRuntimeFailure(message)
-                ? buildResultFailureEvidence(message, null) : null);
+                ? buildResultFailureEvidence(message, null, usesConfiguredProvider) : null);
         void recordClaudeRuntimeProviderAccountUsageSnapshot({
             ctx: sessionContext,
             runtimeAuthIdentity,
