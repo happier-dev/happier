@@ -17,7 +17,7 @@ import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutput
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
-import { readOrCreateVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
   createDurableVoiceTextTurnError,
@@ -242,7 +242,7 @@ async function dispatchVoiceTextTurn(
     const canonicalOutputTurnIds = new Set<string>();
     let streamingPlaybackError: unknown = null;
     let disposeStreamingSpeech = async () => {};
-    const decisionLedger = readOrCreateVoiceSpokenDecisionLedger(params.voiceAgentSessions);
+    const decisionLedger = readLocalVoiceSpokenDecisionLedger(params.voiceAgentSessions)!;
     try {
       throwIfAborted();
       let currentOutputTurnId: string | null = null;

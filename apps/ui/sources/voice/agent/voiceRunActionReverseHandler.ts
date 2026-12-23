@@ -10,7 +10,7 @@ import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBind
 import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
 import { createVoiceToolHandlers } from '@/voice/tools/handlers';
 import { announceVoiceApprovalTap } from '@/voice/tools/executeSpokenAction';
-import { readOrCreateVoiceSpokenDecisionLedger, readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readLocalVoiceSpokenDecisionLedger, readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { projectVoiceActionExecutionResult } from '@/voice/tools/voiceActionResult';
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
@@ -48,7 +48,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
       currentExecutionTarget: binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
         controlSessionId: binding.controlSessionId, serverId }) : null,
       readVoiceAgentHandle: () => handle,
-      decisionLedger: readOrCreateVoiceSpokenDecisionLedger(handle),
+      decisionLedger: readLocalVoiceSpokenDecisionLedger(handle)!,
       ...(turn?.playHostText ? { playHostText: turn.playHostText } : {}),
       resolveSessionId: explicitSessionId => resolveToolSessionId({ explicitSessionId,
         currentSessionId: target?.sessionId ?? null, currentServerId: target?.serverId ?? serverId }),

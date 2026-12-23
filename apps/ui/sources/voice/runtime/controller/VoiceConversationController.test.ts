@@ -2747,8 +2747,8 @@ describe('VoiceConversationController', () => {
     const controller = createVoiceConversationController({
       adapter: {
         id: 'test-readout',
-        turnControls: { cancelResponse: true, clearInput: false, commitInput: false, truncatePlayback: false },
-        prepare: async () => ({ kind: 'prepared', session: { providerSessionId: 'p1', inputCommitRequired: false } }),
+        turnControls: { cancelResponse: 'immediate', clearInput: false, commitInput: false, truncatePlayback: 'unsupported' },
+        prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: {}, inputCommitRequired: false } }),
         decodeControl: (raw) => [raw as any],
         encodeTurnControl: (action) => ({ action }),
       },

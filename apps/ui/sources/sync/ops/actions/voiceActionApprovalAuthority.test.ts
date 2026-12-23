@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  beginLocalVoiceSpokenDecisionLedger,
   createVoiceSpokenDecisionLedger,
   isVoiceSpokenDecisionAction,
+  readLocalVoiceSpokenDecisionLedger,
   recordActiveVoiceSpokenRequestObserved,
   recordVoiceSpokenDecisionRequestsFromResult,
   registerActiveVoiceDecisionLedger,
@@ -143,5 +145,30 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.canDecide('approval:ask-early', 'person', turn2)).toBe(true);
     expect(ledger.canDecide('approval:ask-late', 'person', turn2)).toBe(false);
     expect(ledger.consumeDecision('approval:ask-early', 'person', turn2)).toBe(true);
+  });
+
+  it('starts a fresh ledger per local Voice conversation so an earlier read-out never carries into a later conversation', () => {
+    const conv1 = beginLocalVoiceSpokenDecisionLedger();
+    try {
+      expect(readLocalVoiceSpokenDecisionLedger()).toBe(conv1.ledger);
+      conv1.ledger.beginPersonTurn();
+      recordActiveVoiceSpokenRequestObserved('approval:ask-conv1');
+      conv1.ledger.markObservedRequestsReadOut(conv1.ledger.snapshotPendingReadout());
+      const conv1Turn2 = conv1.ledger.beginPersonTurn();
+      expect(conv1.ledger.canDecide('approval:ask-conv1', 'person', conv1Turn2)).toBe(true);
+    } finally {
+      conv1.dispose();
+    }
+    expect(readLocalVoiceSpokenDecisionLedger()).toBeUndefined();
+
+    const conv2 = beginLocalVoiceSpokenDecisionLedger();
+    try {
+      expect(readLocalVoiceSpokenDecisionLedger()).toBe(conv2.ledger);
+      expect(conv2.ledger).not.toBe(conv1.ledger);
+      const conv2Turn1 = conv2.ledger.beginPersonTurn();
+      expect(conv2.ledger.canDecide('approval:ask-conv1', 'person', conv2Turn1)).toBe(false);
+    } finally {
+      conv2.dispose();
+    }
   });
 });

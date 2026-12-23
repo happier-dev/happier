@@ -99,6 +99,7 @@ export function readOrCreateVoiceSpokenDecisionLedger(owner: object): VoiceSpoke
 }
 
 const activeVoiceDecisionLedgers = new Map<VoiceSpokenDecisionLedger, number>();
+let currentLocalVoiceDecisionLedger: VoiceSpokenDecisionLedger | null = null;
 
 export function registerActiveVoiceDecisionLedger(ledger: VoiceSpokenDecisionLedger): () => void {
   activeVoiceDecisionLedgers.set(ledger, (activeVoiceDecisionLedgers.get(ledger) ?? 0) + 1);
@@ -110,6 +111,31 @@ export function registerActiveVoiceDecisionLedger(ledger: VoiceSpokenDecisionLed
     if (next <= 0) activeVoiceDecisionLedgers.delete(ledger);
     else activeVoiceDecisionLedgers.set(ledger, next);
   };
+}
+
+/** Starts a fresh decision ledger for a new local Voice conversation and registers it until disposed. */
+export function beginLocalVoiceSpokenDecisionLedger(): Readonly<{
+  ledger: VoiceSpokenDecisionLedger;
+  dispose: () => void;
+}> {
+  const ledger = createVoiceSpokenDecisionLedger();
+  currentLocalVoiceDecisionLedger = ledger;
+  const unregister = registerActiveVoiceDecisionLedger(ledger);
+  return Object.freeze({
+    ledger,
+    dispose: () => {
+      unregister();
+      if (currentLocalVoiceDecisionLedger === ledger) {
+        currentLocalVoiceDecisionLedger = null;
+      }
+    },
+  });
+}
+
+/** Resolves the active local Voice conversation's ledger (shared across engine, turns, reverse handler, and tools). */
+export function readLocalVoiceSpokenDecisionLedger(fallbackOwner?: object): VoiceSpokenDecisionLedger | undefined {
+  if (currentLocalVoiceDecisionLedger) return currentLocalVoiceDecisionLedger;
+  return fallbackOwner ? readOrCreateVoiceSpokenDecisionLedger(fallbackOwner) : undefined;
 }
 
 export function recordActiveVoiceSpokenRequestObserved(requestKey: string): void {

@@ -4,7 +4,7 @@ import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
-import { readOrCreateVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   createVoiceToolHandlers,
@@ -182,7 +182,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const currentExecutionTarget = binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
     controlSessionId: binding.controlSessionId, serverId }) : null;
   const effectiveTurnOrigin: SpokenActionTurnOrigin = params.turnOrigin ?? 'person';
-  const decisionLedger = readOrCreateVoiceSpokenDecisionLedger(params.voiceAgentSessions);
+  const decisionLedger = readLocalVoiceSpokenDecisionLedger(params.voiceAgentSessions)!;
   const personTurnSeq = effectiveTurnOrigin === 'person' ? decisionLedger.beginPersonTurn() : undefined;
   let tools: ReturnType<typeof createVoiceToolHandlers> | undefined;
   const getTools = () => tools ??= createVoiceToolHandlers({

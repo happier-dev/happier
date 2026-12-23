@@ -1318,6 +1318,76 @@ describe('Voice Action reference catalog', () => {
       storage.getState().applySettingsLocal({ voice });
     }
   });
+  it('shares the active local Voice conversation ledger through createVoiceRunActionReverseHandler: read out, yes next turn, approved', async () => {
+    const serverId = await home.addHome({ name: 'Local Reverse Ledger Home', serverUrl: 'https://local-reverse-ledger.test', accountId: 'alice', currentAccount: true });
+    const artifacts = createArtifactActionsClient({ serverId, accountId: 'alice' });
+    const created = await artifacts.createArtifact({ header: { kind: 'markdown', title: 'Reverse Ledger Fixture' }, body: 'Fixture' });
+    if (!('ok' in created) || !created.ok) throw new Error(`Expected fixture: ${JSON.stringify(created)}`);
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
+    const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
+    const { beginLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const mountedAccount = await captureLazyActionAccountContext(serverId);
+    const localConv = beginLocalVoiceSpokenDecisionLedger();
+    try {
+      const handle: import('@/voice/agent/types').VoiceAgentHandle = {
+        client: new DaemonVoiceAgentClient(mountedAccount.accountLifetime.scope),
+        accountLifetime: mountedAccount.accountLifetime, voiceAgentId: 'voice-run-local', rpcSessionId: 'voice-session-local',
+        backend: 'daemon', transcriptEpoch: 0, metadataSessionId: null, agentBackendId: 'codex',
+        actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+        toolTurnContext: {},
+      };
+      const receive = createVoiceRunActionReverseHandler(handle, 'voice-control');
+      // Create an open approval request (e.g. from Voice/Agent) before observing it through the reverse handler.
+      const seedHandlers = createVoiceToolHandlers({ resolveSessionId: () => null });
+      const pending = JSON.parse(await seedHandlers.action_execute!({
+        actionId: 'artifact.update',
+        input: {
+          artifactId: created.value.artifactId,
+          expectedRevision: created.value.revision,
+          header: { kind: 'markdown', title: 'Updated via Voice Reverse Handler' },
+          body: 'Updated body',
+        },
+      }, { serverId, effectId: 'reverse-ledger-seed' }));
+      expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const artifactId = pending.result.artifactId as string;
+
+      // Turn 1: reverse handler reads the open approval request (observes it on the shared local conversation ledger).
+      const turn1 = localConv.ledger.beginPersonTurn();
+      handle.toolTurnContext!.current = { turnOrigin: 'person', personTurnSeq: turn1 };
+      const read = await receive({
+        v: 1,
+        actionId: 'approval.request.get',
+        input: { artifactId },
+        voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'occ-1', turnId: 'turn-1', actionRequestId: 'req-read' },
+      }, { signal: new AbortController().signal });
+      expect(read.execution, JSON.stringify(read)).toMatchObject({ ok: true, result: { artifactId, request: { status: 'open' } } });
+
+      // Same-turn decide via reverse handler is refused.
+      const sameTurn = await receive({
+        v: 1,
+        actionId: 'approval.request.decide',
+        input: { artifactId, decision: 'approve' },
+        voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'occ-1', turnId: 'turn-1', actionRequestId: 'req-same-turn' },
+      }, { signal: new AbortController().signal });
+      expect(sameTurn.execution, JSON.stringify(sameTurn)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+
+      // Spoken read-out finishes on the shared local conversation ledger, then person says yes in turn 2.
+      localConv.ledger.markObservedRequestsReadOut(localConv.ledger.snapshotPendingReadout());
+      const turn2 = localConv.ledger.beginPersonTurn();
+      handle.toolTurnContext!.current = { turnOrigin: 'person', personTurnSeq: turn2 };
+      const approved = await receive({
+        v: 1,
+        actionId: 'approval.request.decide',
+        input: { artifactId, decision: 'approve' },
+        voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'occ-1', turnId: 'turn-2', actionRequestId: 'req-approve' },
+      }, { signal: new AbortController().signal });
+      expect(approved.execution, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    } finally {
+      localConv.dispose();
+      mountedAccount.dispose();
+    }
+  });
   it('reads and dismisses an owned notice through Voice and the existing approved Artifact CAS writer', async () => {
     const serverId = await home.addHome({ name: 'Notice Voice Home', serverUrl: 'https://notice-voice.test', accountId: 'alice', currentAccount: true });
     const artifacts = createArtifactActionsClient({ serverId, accountId: 'alice' });

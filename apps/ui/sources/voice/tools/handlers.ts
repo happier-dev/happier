@@ -55,7 +55,7 @@ import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EX
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
-import { createVoiceSpokenDecisionLedger, readOrCreateVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { createVoiceSpokenDecisionLedger, readLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -251,11 +251,11 @@ export function createVoiceToolHandlers(
   }>,
 ): Readonly<Record<string, VoiceToolHandler>> {
   const defaultDecisionLedger = deps.decisionLedger ?? createVoiceSpokenDecisionLedger();
-  const resolveDecisionLedger = (): VoiceSpokenDecisionLedger => {
-    if (deps.decisionLedger) return deps.decisionLedger;
-    const handle = deps.readVoiceAgentHandle?.();
-    return handle ? readOrCreateVoiceSpokenDecisionLedger(handle) : defaultDecisionLedger;
-  };
+  const resolveDecisionLedger = (): VoiceSpokenDecisionLedger => (
+    deps.decisionLedger
+    ?? readLocalVoiceSpokenDecisionLedger(deps.readVoiceAgentHandle?.())
+    ?? defaultDecisionLedger
+  );
   const conversationAddress = deps.voiceSessionBinding?.conversationSessionAddress;
   const carrierAddress = conversationAddress && isVoiceConversationSystemSessionMetadata(
     readVoiceSessionOwnerMetadataFromState(storage.getState(), conversationAddress),
