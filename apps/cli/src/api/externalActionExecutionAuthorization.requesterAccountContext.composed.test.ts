@@ -287,7 +287,8 @@ it('retains Home preset refusal through the friendly managed acquire command wit
     expect(output.json()).toMatchObject({ ok: false, error: { code: 'preset_not_found' } });
     expect(presetReads).toEqual([{ homeId: homeIdentityId, id: 'delegated-preset' }]);
   } finally { output.restore(); }
-});
+// The first command in this file loads the whole Action runtime (about 40 s on a busy host).
+}, 120_000);
 // Model discovery requires requester custody and exercises transport custody; settings.list
 // is Account-local declaration discovery and does not originate a Machine call.
 const ownMachineInput = AgentsModelsListInputSchema.parse({ agentId: 'codex', machineId: 'alice-machine' });
