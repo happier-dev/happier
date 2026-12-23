@@ -47,7 +47,7 @@ async function post(options: HttpOptions, body: object, signal: AbortSignal, rea
   if (!response.ok || !response.body) {
     const failure = await readFailure?.(response);
     if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
-    throw failure ?? new Error('voice_upstream_failed');
+    throw failure ?? new Error('voice_upstream_failed', { cause: `status ${response.status}` });
   }
   return response.body;
 }
@@ -328,7 +328,7 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
     else if (['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'MODEL_ARMOR', 'IMAGE_SAFETY'].includes(finishReason)) {
       yield { incomplete: 'content_filter' };
     } else if (finishReason !== 'STOP') {
-      throw new Error('voice_upstream_failed');
+      throw new Error('voice_upstream_failed', { cause: `finish ${finishReason}` });
     } else if (calls.length) {
       yield { calls, providerParts };
     }

@@ -528,12 +528,38 @@ it.each(['provider error', 'provider EOF', 'client disconnect'] as const)(
     await client.closed;
     await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
       inputTokens: 10, outputTokens: 2, cachedInputTokens: 1,
-      ...(partialUsageEnd === 'client disconnect'
-        ? { llmUsageIncomplete: false, interruptedOutputTokens: maxLlmOutputTokens - 2 }
-        : { llmUsageIncomplete: true }),
+      llmUsageIncomplete: false, interruptedOutputTokens: maxLlmOutputTokens - 2,
     }));
   },
 );
+
+it('keeps a budgeted call open after one failed reply and answers the next turn', async () => {
+  const maxLlmOutputTokens = 128;
+  const options: { partialUsageEnd?: 'provider error' } = { partialUsageEnd: 'provider error' };
+  const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, { maxTokens: 10_000 }, undefined, false, options);
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  const failed = await client.event('response.done');
+  expect(failed.response.status).toBe('failed');
+
+  delete options.partialUsageEnd;
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+  f.release();
+  const answered = await client.event('response.done', event => event.response.id !== failed.response.id);
+  expect(answered.response.status).toBe('completed');
+  expect(client.events.filter(event => event.type === 'error')).toEqual([]);
+  client.ws.close();
+  // The failed reply still counts against the budget at its authorized output.
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    llmUsageIncomplete: false, interruptedOutputTokens: maxLlmOutputTokens - 2,
+  }));
+});
 
 it('finalizes a requested text-only response without synthesis and keeps its text in model history', async () => {
   const f = await fixture();

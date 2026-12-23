@@ -443,14 +443,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       send('response.done', { response: { id, ...outcome, output: [
         ...(content ? [{ ...output, content: [content] }] : []), ...toolItems,
       ] } });
-    } catch {
-      const providerInterrupted = streaming;
-      streaming = false;
-      if (active === turn && (providerInterrupted || turn.awaitingUsage)) {
-        usage.llmUsageIncomplete = true;
-        if (requireUsage) stop('voice_provider_usage_unavailable');
-      }
+    } catch (error) {
       if (active?.id === id) {
+        // One failed reply is not a reason to end the call. Count it at its authorized size.
+        turn.reserveInterruptedUsage();
+        streaming = false;
+        if (error instanceof Error) console.warn('[voice-bridge] reply failed:', error.message, error.cause ?? '');
         abort.abort();
         send('response.done', { response: { id, status: 'failed', output: [], status_details: { error: { code: 'voice_upstream_failed' } } } });
       }

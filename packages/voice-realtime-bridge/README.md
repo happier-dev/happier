@@ -135,7 +135,9 @@ speech counts submitted UTF-16 code units. Usage reports carry cumulative raw
 input, output, and cached tokens, recognition bytes, and synthesis characters
 separately from connected seconds. An exhausted dollar budget stops with
 `voice_provider_dollar_limit`. Unexpectedly missing or invalid LLM usage stops
-with `voice_provider_usage_unavailable` when a budget is active.
+with `voice_provider_usage_unavailable` when a budget is active. A provider
+request that fails ends only that reply. The bridge budgets its estimated prompt
+and authorized output, and the call continues.
 
 Speaking over the assistant or cancelling a reply aborts the upstream request
 and clears playback. The same socket can serve the next turn. If the provider
