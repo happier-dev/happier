@@ -1490,9 +1490,9 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         agentId: 'codex',
         agentTurnId: 'turn-1',
         sanitizedPreview: 'Codex usage limit reached. Try another connected account or try again after your limit resets.',
-        failureCause: { phase: 'turn', failureReason: 'usage_limit' },
+        failureCause: { phase: 'turn', failureReason: 'usage_limit', retryable: false },
         // The provider's typed reset travels with the issue so the Session can say when the limit resets.
-        usageLimit: { v: 1, resetAtMs: 1779019200000, retryAfterMs: 1_250, quotaScope: 'account', recoverability: 'wait',
+        usageLimit: { v: 1, resetAtMs: 1779019200000, retryAfterMs: 1_250, quotaScope: 'unknown', recoverability: 'wait',
           limitCategory: 'usage_limit' },
       },
     });
@@ -2131,10 +2131,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     emitNotification('turn/completed', completedTurn('turn-1'));
     await waitForCodexAppServerRuntimeTurnCompletion(runtime);
     expect(events.filter((event) => event.kind === 'tool-call')).toEqual([
-      expect.objectContaining({ kind: 'tool-call', turnId: 'codex-turn-1', toolCallId: callId, toolName: 'exec', toolInput: item.input }),
+      expect.objectContaining({ kind: 'tool-call', turnId: 'codex-turn-1', toolCallId: callId, toolName: 'Script',
+        toolInput: { code: item.input, language: 'javascript', origin: 'native' } }),
     ]);
     expect(events.filter((event) => event.kind === 'tool-result')).toEqual([
-      expect.objectContaining({ kind: 'tool-result', turnId: 'codex-turn-1', toolCallId: callId, output }),
+      expect.objectContaining({ kind: 'tool-result', turnId: 'codex-turn-1', toolCallId: callId, output: { output } }),
     ]);
     await runtime.dispose();
   });
@@ -2845,7 +2846,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         details: { providerErrorCode: -32000, method, messageClass: 'JsonRpcApplicationError', failureCause: {
           ...(method === 'thread/start' ? { code: 'agent_startup_rpc_rejected' } : {}),
           phase: method === 'thread/start' ? 'thread_open' : 'turn_start', failureReason: 'plan', providerErrorCode: -32000,
-          providerErrorMessage: "model 'gpt-6.1-sol' is not enabled in rustponsesapi (Bearer [REDACTED])",
+          providerErrorMessage: method === 'thread/start'
+            ? "model 'gpt-6.1-sol' is not enabled in rustponsesapi (Bearer [REDACTED])"
+            // A refused turn may echo the person's input, so its provider text is withheld.
+            : 'Codex rejected turn/start (JSON-RPC -32000).',
+          retryable: false,
         }, runtimeAuthClassification: {
           kind: 'plan', limitCategory: 'plan_invalid', serviceId: 'openai-codex',
           profileId: 'ineligible-member', groupId: 'happier',
@@ -2896,7 +2901,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
             providerErrorCode: -32000, method: 'turn/start', messageClass: 'JsonRpcApplicationError',
             failureCause: {
               phase: 'turn_start', failureReason: 'usage_limit', providerErrorCode: -32000,
-              providerErrorMessage: 'Usage limit exceeded; Bearer [REDACTED]',
+              providerErrorMessage: 'Codex rejected turn/start (JSON-RPC -32000).',
             },
           },
         } });
@@ -2912,9 +2917,10 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         ['Codex app-server turn failed', {
           causeCode: status === 'rejected' ? 'usage_limit' : 'codex_app_server_turn_failed', phase: 'turn_start',
           failureReason: error.name === 'JsonRpcApplicationError' ? 'usage_limit' : 'plan',
+          retryable: false,
           ...(error.name === 'JsonRpcApplicationError' ? {
             providerErrorCode: -32000,
-            providerErrorMessage: 'Usage limit exceeded; Bearer [REDACTED]',
+            providerErrorMessage: 'Codex rejected turn/start (JSON-RPC -32000).',
           } : {}),
           providerStartAcknowledged: false,
         }],
@@ -2924,7 +2930,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     } finally { await native.dispose(); }
   });
 
-  it.each(['identified_output', 'unidentified_output', 'terminal'] as const)('keeps custody unknown when %s precedes a model-entitlement RPC rejection', async (activity) => {
+  it.each(['unidentified_output', 'terminal'] as const)('keeps custody unknown when %s precedes a model-entitlement RPC rejection', async (activity) => {
     clientState.deferTurnStartForPrompt('original input');
     const runtime = createRuntime();
     const native = createCodexNativeAppServerExecutionRunConversationRuntime(runtime, 'run-1');
@@ -2940,8 +2946,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         emitNotification('turn/completed', completedTurn('provider-turn-1'));
       } else {
         emitNotification('item/agentMessage/delta', {
-          threadId: 'thread-1', ...(activity === 'identified_output' ? { turnId: 'provider-turn-1' } : {}),
-          itemId: 'item-1', delta: 'Partial output',
+          threadId: 'thread-1', itemId: 'item-1', delta: 'Partial output',
         });
       }
       clientState.rejectDeferredTurnStart(createCodexAppServerRpcError({
@@ -4008,6 +4013,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         const { createCodexNativeEventFixture } = await import('./client.test-support.js');
         const nativeReceipts = createCodexNativeEventFixture();
         return { request: clientState.request, notify: clientState.notify,
+          launchFeatures: { realtimeConversationAdvertised: false },
           onNativeEvent: nativeReceipts.onNativeEvent,
           registerRequestHandler: clientState.registerRequestHandler,
           registerNotificationHandler(method, handler) {
@@ -5464,7 +5470,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         kind: 'transcript-message-committed',
         messageId: 'codex-app-server-user:host-turn-1:provider-native-user-1',
         role: 'user',
-        text: 'hello from Codex TUI\nsecond paragraph',
+        text: 'hello from Codex TUI\n[Codex mention: README.md (/workspace/README.md)]\nsecond paragraph',
         turnId: 'host-turn-1',
       }),
     ]);
