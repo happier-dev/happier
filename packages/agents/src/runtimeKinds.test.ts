@@ -19,7 +19,7 @@ describe('runtimeKinds', () => {
       events: true, manual: true, idle: { mode: 'host', defaultEnabled: true, defaultMinContextTokens: 200000 },
     });
     expect(resolveAgentRuntimeControlSurface('claude', 'unifiedTerminal')?.sessionCapabilities.compaction).toEqual({
-      events: true, idle: { mode: 'native', defaultEnabled: true, defaultMinContextTokens: 200000, nativeHonorsMinimum: true },
+      events: true, manual: true, idle: { mode: 'native', defaultEnabled: true, defaultMinContextTokens: 200000, nativeHonorsMinimum: true },
     });
     expect(resolveAgentRuntimeControlSurface('codex', 'mcp')?.sessionCapabilities.compaction).toBeNull();
     expect(resolveAgentRuntimeControlSurface('codex', 'acp')?.sessionCapabilities.compaction).toBeNull();
@@ -37,7 +37,7 @@ describe('runtimeKinds', () => {
     expect(resolveAgentRuntimeControlSurface('codex', 'appServer')).toMatchObject({
       resume: { vendorResume: 'experimental' },
       sessionCapabilities: {
-        sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
+        sessionFork: { conversation: 'supported', fromMessage: 'supported' },
         sessionRollback: { conversation: 'supported' },
         usageLimitRecovery: { checkNow: 'supported' },
         usageReporting: 'supported',
@@ -63,7 +63,7 @@ describe('runtimeKinds', () => {
     expect(resolveAgentRuntimeControlSurface('opencode', 'server')).toMatchObject({
       sessionStorage: { direct: true, persisted: true },
       sessionCapabilities: {
-        sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+        sessionFork: { conversation: 'supported', fromMessage: 'supported' },
         usageLimitRecovery: { checkNow: 'unsupported' },
       },
       localControl: { supported: true },
@@ -72,7 +72,7 @@ describe('runtimeKinds', () => {
     expect(resolveAgentRuntimeControlSurface('opencode', 'acp')).toMatchObject({
       sessionStorage: { direct: false, persisted: true },
       sessionCapabilities: {
-        sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+        sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
         usageLimitRecovery: { checkNow: 'unsupported' },
       },
       localControl: null,

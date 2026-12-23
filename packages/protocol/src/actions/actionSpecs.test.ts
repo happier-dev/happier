@@ -1,4 +1,5 @@
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
+import { isAppInvocationOnlyActionId } from './pluginActionSurface.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { SessionSpawnNewInputV2Schema as preObservationSpawnInput } from '../sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation.js';
 import { z } from 'zod/mini';
@@ -208,7 +209,7 @@ describe('Profile entity operation parity', () => {
     const edit = listActionSpecs().find((spec) => spec.id === 'launch_profiles.save');
     expect(edit).toBeDefined();
     expect(edit?.inputSchema.safeParse({ id: 'profile-a', expectedRevision: 4,
-      profile: { v: 2, id: 'profile-a', name: 'Edited', createdAt: 1, updatedAt: 2 } }).success).toBe(true);
+      profile: { v: 3, id: 'profile-a', name: 'Edited', createdAt: 1, updatedAt: 2 } }).success).toBe(true);
     expect(edit?.inputSchema.safeParse({ operation: 'save', payload: {} }).success).toBe(false);
     expect(listActionSpecs().find((spec) => spec.id === 'launch_profiles.delete')?.safety).toBe('danger');
     expect(listActionSpecs().find((spec) => spec.id === 'launch_profiles.secrets.select')?.safety).toBe('danger');
@@ -250,7 +251,7 @@ describe('authenticated Home continuation Action catalog', () => {
   it('publishes a human-decided client operation without bootstrap or secret material inputs', () => {
     const spec = getActionSpec('account.home_continuation.invoke');
     expect(spec).toMatchObject({ requiredAuthority: 'present_user', executionPlacement: 'client',
-      approval: { result: 'required' }, surfaces: { ui: true, agent: true, mcp: true, cli: false, api: false } });
+      approval: { result: 'required' }, surfaces: { ui: true, agent: true, mcp: true, cli: false, api: true } });
     expect(resolveActionSurfaceAvailability({ actionId: spec.id, surface: 'mcp', requireToolBinding: true }))
       .toMatchObject({ available: true });
     const schema = spec.agentInputSchema ?? spec.inputSchema;
@@ -472,6 +473,8 @@ const WORKFLOW_READ_ACTION_ID_SET = new Set([
   'workflow.run.invocations.list',
   'workflow.run.invocations.get',
   'workflow.trigger.list',
+  'workflow.store.version',
+  'workflow.store.updates.check',
 ] as const);
 
 const HOME_PUBLIC_PROFILE_DEFERRED_ACTION_IDS = [
@@ -481,6 +484,7 @@ const HOME_PUBLIC_PROFILE_DEFERRED_ACTION_IDS = [
 ] as const;
 
 const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
+  'secrets.shared.hostedCredentials.list',
   'reviews.comments.claimPublicationDispatch',
   'plugin.webhook.delivery.movePending',
   ...ROLE_ACTION_IDS_V1,
@@ -633,7 +637,7 @@ const RESULT_REQUIRED_DEFERRED_ACTION_IDS = [
   'session.checkpoint_code_rollback',
   'workspace.sync.relationship.create',
   ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter((id) => id !== 'secrets.shared.list' && id !== 'secrets.shared.reveal'
-    && !isSharedSavedSecretClientReadActionIdV1(id)),
+    && id !== 'secrets.shared.hostedCredentials.list' && !isSharedSavedSecretClientReadActionIdV1(id)),
 ];
 
 const RESULT_NONE_DEFERRED_ACTION_IDS = [
@@ -847,7 +851,7 @@ describe('Action Spec Registry', () => {
       expect(getActionSpec(actionId).originalExecution?.daemonIngressSurfaces, actionId).toEqual(['cli', 'ui']);
     }
     expect(getActionSpec('machines.services.exec').originalExecution?.daemonIngressSurfaces).toEqual(['ui']);
-    expect(getActionSpec('localServices.actions.restartManaged').originalExecution?.daemonIngressSurfaces).toEqual(['ui']);
+    expect(getActionSpec('localServices.actions.restartManaged').originalExecution?.daemonIngressSurfaces).toEqual(['cli', 'ui']);
     expect(getActionSpec('machines.reboot').originalExecution?.daemonIngressSurfaces).toEqual(['ui']);
     const terminal = getActionSpec('machines.terminal.list');
     expect(terminal.originalExecution?.daemonIngressSurfaces).toEqual(['cli']);
@@ -1310,13 +1314,9 @@ describe('Action Spec Registry', () => {
     expect(Object.hasOwn(PUBLIC_ACTION_OUTPUT_SCHEMAS, 'plugins.install')).toBe(true);
   });
 
-  it('exposes stable action specs', () => {
-    const all = listActionSpecs();
-    expect(all.length).toBeGreaterThan(0);
-    for (const spec of all) {
-      // Runtime safety: registry objects must validate against the schema.
-      expect.soft(ActionSpecSchema.safeParse(spec).error?.issues, spec.id).toBeUndefined();
-    }
+  // Runtime safety: registry objects must validate against the schema.
+  it.each(listActionSpecs())('exposes stable action spec $id', (spec) => {
+    expect(ActionSpecSchema.safeParse(spec).error?.issues).toBeUndefined();
   });
 
   it('keeps the workflow trigger patch editable for updates and reviewed legacy conversions', () => {
@@ -1533,7 +1533,10 @@ describe('Action Spec Registry', () => {
 
       expect(SignedRootActionIdSchema.safeParse(spec.id).success, spec.id).toBe(
         !isInternalActionId(spec.id)
-          && !isHumanSecretApiExcludedActionId(spec.id),
+          && !isHumanSecretApiExcludedActionId(spec.id)
+          && !isAppInvocationOnlyActionId(spec.id)
+          // Interactive sign-in on this device; it declares no result to return.
+          && spec.id !== SUPPORTER_GITHUB_LINK_ACTION_ID_V1,
       );
     }
 
@@ -1544,15 +1547,16 @@ describe('Action Spec Registry', () => {
     expect(PUBLIC_ACTION_IDS).toContain('approval.request.decide');
     expect(PUBLIC_ACTION_IDS).toContain('plugins.install');
 
-    for (const [actionId, requiredAuthority] of [
-      ['account.apiTokens.create', 'present_user'],
-      ['account.apiTokens.list', 'account_automation'],
-      ['account.apiTokens.update', 'present_user'],
-      ['account.apiTokens.revoke', 'present_user'],
-      ['account.apiTokens.revokeAll', 'present_user'],
+    // Listed in the API, and refused there for a token: admission requires the person.
+    for (const [actionId, requiredAuthority, api] of [
+      ['account.apiTokens.create', 'present_user', true],
+      ['account.apiTokens.list', 'account_automation', false],
+      ['account.apiTokens.update', 'present_user', true],
+      ['account.apiTokens.revoke', 'present_user', true],
+      ['account.apiTokens.revokeAll', 'present_user', true],
     ] as const) {
       const spec = getActionSpec(actionId);
-      expect(spec.surfaces.api).toBe(false);
+      expect(spec.surfaces.api, actionId).toBe(api);
       expect(spec.surfaces.plugin).toBe(true);
       expect(spec.requiredAuthority).toBe(requiredAuthority);
     }
@@ -1646,14 +1650,14 @@ describe('Action Spec Registry', () => {
     }
   });
 
-  it('keeps private Discussion read-position writes present-user gated on signed roots', () => {
+  it('publishes private Discussion read-position writes as present-user Actions', () => {
     const spec = getActionSpec('discussion.read_state.set');
     expect(spec.surfaces.ui).toBe(true);
     expect(spec.surfaces.cli).toBe(true);
     expect(spec.requiredAuthority).toBe('present_user');
-    expect(spec.surfaces.api).toBe(false);
-    expect(PUBLIC_ACTION_IDS).not.toContain('discussion.read_state.set');
-    expect(PublicActionIdSchema.safeParse('discussion.read_state.set').success).toBe(false);
+    expect(spec.surfaces.api).toBe(true);
+    expect(PUBLIC_ACTION_IDS).toContain('discussion.read_state.set');
+    expect(PublicActionIdSchema.safeParse('discussion.read_state.set').success).toBe(true);
     expect(SignedRootActionIdSchema.safeParse('discussion.read_state.set').success).toBe(true);
   });
 
@@ -3164,7 +3168,7 @@ describe('Action Spec Registry', () => {
         ...(id === 'projects.service.relocate' ? { cli: true } : {}),
         ...(domainRpc || (serviceFrontDoor && !answeringClient) ? { mcp: true } : {}),
         ...(publicProjection && spec.requiredAuthority === 'present_user' ? { agent: true, mcp: true } : {}),
-        api: publicProjection && spec.requiredAuthority === 'account_automation',
+        api: publicProjection,
         plugin: publicProjection,
       });
       if (serviceFrontDoor) {
@@ -3176,7 +3180,9 @@ describe('Action Spec Registry', () => {
         expect(spec.bindings?.mcpToolName).toBe('projects_service_relocate');
         expect(spec.bindings?.rpcMethod).toBeUndefined();
       } else {
-        expect(spec.bindings).toBeUndefined();
+        // Voice reaches mounted Browser and Computer Actions by their id, never through an RPC or a named tool.
+        expect(spec.bindings, id).toEqual(/^(browser|computer)\./.test(id) && spec.surfaces.voice
+          ? { voiceActionById: 'mounted_client' } : undefined);
       }
     }
 
@@ -4412,10 +4418,10 @@ describe('Action Spec Registry', () => {
     expect(spec.inputSchema.safeParse({ ...canonicalSessionSpawnInput, ...legacyField }).success).toBe(false);
   });
 
-  it('requires a canonical directory for Session creation', () => {
-    expect(getActionSpec('session.spawn_new').inputSchema.safeParse({
-      ...canonicalSessionSpawnInput, directory: undefined,
-    }).success).toBe(false);
+  it('leaves an omitted Session directory to the creation owner and refuses an unknown kind', () => {
+    const schema = getActionSpec('session.spawn_new').inputSchema;
+    expect(schema.safeParse({ ...canonicalSessionSpawnInput, directory: undefined }).success).toBe(true);
+    expect(schema.safeParse({ ...canonicalSessionSpawnInput, directory: { kind: 'path' } }).success).toBe(false);
   });
 
   it.each([
