@@ -8674,7 +8674,13 @@ describe('client Action declared SessionTarget admission', () => {
         const deniedSelection = picked === 'nonparticipant' || picked === 'otherAccount' || picked === 'unissued' || picked === 'wrongCaller' || picked === 'crossHomeConstrained'
             || picked === 'recentFabricated' || picked === 'recentWrongCaller' || picked === 'recentOtherLifetime' || picked === 'recentUnqualified';
         const expectConfirmation = !deniedSelection;
-        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { PLUGIN_MANIFEST: AUTHORED_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { compactPluginJsonSchemaV2 } = await import('@happier-dev/protocol/plugins/actions/compactPluginJsonSchema');
+        // The bundle publishes this Action's schema with its repeated parts shared. As authored it is six times as
+        // large and overflows the validator's stack, which no installed plugin does.
+        const PLUGIN_MANIFEST: typeof AUTHORED_MANIFEST = { ...AUTHORED_MANIFEST, contributes: { ...AUTHORED_MANIFEST.contributes,
+            actions: AUTHORED_MANIFEST.contributes?.actions?.map(action => action.id !== 'sessions/run-configured-v1' || !action.inputSchema ? action
+                : { ...action, inputSchema: compactPluginJsonSchemaV2(action.inputSchema) }) } };
         const { activate: activateTriageAccount } = await import('../../../../../../packages/plugins/triage/src/accountRuntime');
         const { resolveTriageActionInstructionV1 } = await import('../../../../../../packages/plugins/triage/src/sessions/actionResolution');
         const { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
