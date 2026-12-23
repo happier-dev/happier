@@ -1919,7 +1919,7 @@ describe('consumed workspace navigation owner', () => {
         }
     });
 
-    it.each(['web', 'ios'])('admits the initial URL before initializing %s workspace state and retains its editor through catalog publication', async (platform) => {
+    it.each(['web', 'ios'])('opens the initial URL in the first %s workspace and retains its editor through catalog publication', async (platform) => {
         boundary.platform = platform;
         if (platform === 'web') {
             installBrowserBoundary({ location: { pathname: '/session/A1', search: '?serverId=home-a', hash: '' },
@@ -1944,14 +1944,15 @@ describe('consumed workspace navigation owner', () => {
             pluginUiProjection: { ...value.pluginUiProjection, generation } }}>
             <WorkspaceAppShellProvider><Editor /></WorkspaceAppShellProvider>
         </AppShellPluginUiProjectionValueProvider>;
+        // The linked page opens before the plugin catalog is ready; catalog readiness only
+        // withdraws a workspace whose Account was replaced.
         const screen = await renderScreen(render(1, false));
-        expect(screen.tree.findAllByType('PublicationEditor' as never)).toHaveLength(0);
-        expect(mountedTargets).toEqual([]);
-        await screen.update(render(1));
         const editor = () => screen.tree.findByType('PublicationEditor' as never);
         expect(mountedTargets).toEqual([{ kind: 'session', params: { id: 'A1', serverId: 'home-a' } }]);
         const tabId = editor().props.tab.id;
         await act(async () => { editor().props.setDraft('unsaved draft'); });
+        await screen.update(render(1));
+        expect(editor().props.draft).toBe('unsaved draft');
         await screen.update(render(2));
         expect(editor().props.draft).toBe('unsaved draft');
         expect(editor().props.tab.id).toBe(tabId);
