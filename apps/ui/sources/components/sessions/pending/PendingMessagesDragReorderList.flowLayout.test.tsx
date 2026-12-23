@@ -11,7 +11,6 @@ import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDra
 import { PendingMessagesDragReorderList as PendingQueue } from './PendingMessagesDragReorderList';
 import { resolvePendingMessagesPresentation } from './pendingMessageVisualState';
 
-const paint = vi.hoisted((): { secondary?: string } => ({}));
 vi.mock('@legendapp/list/react-native', async () => {
     const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
     return createLegendListModuleMock({ renderItems: true, memoizeItems: true, renderItemLimit: 3, refHandle: {
@@ -24,15 +23,6 @@ vi.mock('@legendapp/list/react-native', async () => {
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeNativeMock({ platformOS: 'ios' });
-});
-vi.mock('react-native-unistyles', async () => {
-    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    const mock = await createUnistylesMock();
-    return { ...mock, useUnistyles: () => {
-        const current = mock.useUnistyles();
-        const { colors } = current.theme;
-        return { ...current, theme: { ...current.theme, colors: { ...colors, text: { ...colors.text, ...paint } } } };
-    } };
 });
 vi.mock('react-native-gesture-handler', async () => {
     const { createGestureHandlerMock } = await import('@/dev/testkit/mocks/gestureHandler');
@@ -71,22 +61,15 @@ function StatefulPendingRow(props: Readonly<{
 }
 
 describe('PendingMessagesDragReorderList · shared reorder and flow layout', () => {
-    it('redraws its unchanged rows when the theme changes', async () => {
-        const inPaint = (): React.ComponentProps<typeof PendingMessagesDragReorderList>['renderItem'] => {
-            const drawn = paint.secondary;
-            return args => <View testID={`row-${args.message.localId}`} accessibilityLabel={drawn} />;
-        };
-        const queue = () => <PendingMessagesDragReorderList scope={scope} sessionId="session"
-            recipient={recipient} messages={messages} renderItem={inPaint()} />;
-        try {
-            paint.secondary = 'light-ink';
-            const screen = await renderScreen(queue());
-            expect(screen.findHostByTestId('row-a')?.props.accessibilityLabel).toBe('light-ink');
-            paint.secondary = 'dark-ink';
-            await screen.update(queue());
-            for (const id of ['a', 'b', 'c']) expect(screen.findHostByTestId(`row-${id}`)?.props.accessibilityLabel).toBe('dark-ink');
-            await screen.unmount();
-        } finally { delete paint.secondary; }
+    it('redraws its unchanged rows when their drawing changes, such as a hovered row or a new theme', async () => {
+        const queue = (drawn: string) => <PendingMessagesDragReorderList scope={scope} sessionId="session"
+            recipient={recipient} messages={messages}
+            renderItem={args => <View testID={`row-${args.message.localId}`} accessibilityLabel={drawn} />} />;
+        const screen = await renderScreen(queue('at rest'));
+        expect(screen.findHostByTestId('row-a')?.props.accessibilityLabel).toBe('at rest');
+        await screen.update(queue('hovered'));
+        for (const id of ['a', 'b', 'c']) expect(screen.findHostByTestId(`row-${id}`)?.props.accessibilityLabel).toBe('hovered');
+        await screen.unmount();
     });
 
     it('mounts only viewport rows while keeping offscreen reorder destinations addressable', async () => {

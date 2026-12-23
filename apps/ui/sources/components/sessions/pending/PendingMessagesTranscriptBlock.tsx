@@ -1538,7 +1538,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         scrollEdge.onContentSizeChange(w, h);
                                     },
                                 }}
-                                renderItem={({ message, index, renderDragHandle }) => renderMessage({ message, index, renderDragHandle })}
+                                renderItem={renderMessage}
                                 footer={displayedDiscarded.length > 0 ? (
                                     <View style={{ marginTop: theme.space.s4 }}>
                                         {/* With no queued row above, the header already says it: the title is said once. */}
