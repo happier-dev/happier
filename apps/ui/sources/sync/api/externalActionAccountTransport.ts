@@ -73,7 +73,7 @@ import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happie
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretReferenceInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
@@ -804,10 +804,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
             },
             readLaunchProfile: profileId => readSelectedProfileCatalogProfileInContext(account, profileId, { signal: params.signal }),
-            readSavedSecretRevision: async ref => {
-                const secret = await readSavedSecretReferenceInContext(account, ref, params.signal);
-                return secret.ok ? secret.revision : null;
-            },
+            readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
         });
         account.assertCurrent();
         params.signal?.throwIfAborted();

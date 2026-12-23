@@ -1,3 +1,7 @@
+import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -602,6 +606,97 @@ describe('captured Account Action response decoding', () => {
         await vi.waitFor(() => expect(readPresentationNotice()?.key)
             .toBe(`machine-requester-use:${binding.serverIdentityId}:${machineId}`));
         expect(noticeWrites).toEqual([{ mutations: [{ key: requesterMachineNoticeKey(machineId), version: -1, value: expect.any(String) }] }]);
+    });
+
+    it.each([[2, 1], [400, 3]])('pins %i restricted Start Profile defaults in %i selected Home reads and names a withdrawn default', async (count, readsPerStart) => {
+        if (!account) throw new Error('Expected captured Account');
+        const machineId = 'machine-1';
+        const custodian = { accountId: 'distinct-custodian', displayName: 'Custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
+                accessClass: 'restricted', installationId: 'installation-1',
+                installationPublicKey: encodeBase64(installation.publicKey),
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+            } : null).json(),
+        }) });
+        const profileId = 'restricted-defaults';
+        const defaults = Array.from({ length: count }, (_, index) => {
+            const resourceId = `7ca9503c-838a-4a46-9228-${String(index).padStart(12, '0')}`;
+            return { name: `PROFILE_TOKEN_${index}`, resourceId, revision: index + 3,
+                ref: formatSharedSavedSecretRefV1(resourceId) };
+        });
+        const profile = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [],
+            secretBindings: Object.fromEntries(defaults.map(({ name, ref }) => [name, ref])),
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
+                name: 'Restricted fixture', createdAt: 1, updatedAt: 2,
+                envVarRequirements: defaults.map(({ name }) => ({ name, required: true })) } },
+        });
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
+            row: { status: 'present', revision: 4, content: { t: 'plain', v: profile } },
+            transferControl: { status: 'present', revision: 1, content: { t: 'plain', v: {
+                v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
+            } } },
+        } });
+        const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: defaults.map(({ resourceId, ref, revision }) => ({
+            resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            entry: { ref, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'other-owner', name: resourceId,
+                kind: 'token', revision, materialStatus: 'ready',
+                capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+            storedContent: { t: 'plain', v: { v: 1, name: resourceId, kind: 'token', value: `synthetic-value:${resourceId}` } },
+        })) });
+        let withdrawn: string | null = null;
+        let failResource: string | null = null;
+        const reads: string[][] = [];
+        homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { select: (_body, { url }) => {
+            const target = new URL(url);
+            const selected = [...target.searchParams.getAll('resourceId'), ...target.searchParams.getAll('resourceIds')];
+            expect(selected.length).toBeGreaterThan(0);
+            reads.push(selected);
+            if (`GET ${target.pathname}${target.search} HTTP/1.1`.length > 8190) return { status: 431 };
+            if (failResource && selected.includes(failResource)) return { status: 503 };
+            return { body: { resources: materials.resources.filter(row => 'resourceId' in row
+                && selected.includes(row.resourceId) && row.resourceId !== withdrawn) } };
+        } });
+        const actionId = 'session.spawn_new';
+        const authorizationPath = `/v1/actions/${actionId}/execution-authorization`;
+        homes.answer(serverId, authorizationPath, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope).toMatchObject({ input: { secretReferenceOverlay: { v: 1,
+                bindings: Object.fromEntries(defaults.map(({ name, ref, revision }) => [name, { ref, revision }])),
+            } } });
+            expect(JSON.stringify(envelope)).not.toContain('synthetic-value:');
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const start = (requestId: string) => executeOriginalAccountMachineAction({
+            account: account!, actionId, requestId, authority: 'present_user', machineId,
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: requestId, executionTarget: { serverId, machineId }, profileId,
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            })),
+        });
+
+        await expect(start('profile-start')).resolves.toMatchObject({ ok: false,
+            errorCode: 'credential_scope_denied', effectAttempted: false });
+        const last = defaults.at(-1)!;
+        withdrawn = last.resourceId;
+        await expect(start('profile-withdrawn')).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
+            effectAttempted: false, details: { name: last.name, reason: 'unavailable' } });
+        const selected = defaults.map(({ resourceId }) => resourceId);
+        expect(reads).toHaveLength(2 * readsPerStart);
+        expect(reads.slice(0, readsPerStart).flat()).toEqual(selected);
+        expect(reads.slice(readsPerStart).flat()).toEqual(selected);
+
+        if (count > 2) {
+            withdrawn = null;
+            failResource = last.resourceId;
+            await expect(start('profile-late-read-failed')).resolves.toMatchObject({ ok: false,
+                errorCode: 'saved_secret_unavailable', effectAttempted: false });
+            expect(reads.slice(2 * readsPerStart).flat()).toEqual(selected);
+        }
+        expect(homes.requestsFor(authorizationPath)).toHaveLength(1);
     });
 
     // The same journey against a real Home and daemon: machines.restrictedAppStart.

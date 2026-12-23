@@ -81,10 +81,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }>;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
   readLaunchProfile(profileId: string): Promise<AiLaunchProfile | null>;
-  /** The current revision of one of this Account's Saved Secret resources, or null when it can't be read. */
-  readSavedSecretRevision(ref: string): Promise<number | null>;
-  /** One fresh observation of the exact unresolved Profile defaults. Unavailable references are absent. */
-  readSavedSecretRevisions?(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
+  /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. */
+  readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
 }>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
@@ -96,17 +94,15 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     }
     bindings[name] = reference;
   }
-  const selectDefault = async (name: string, ref: string, revisions?: ReadonlyMap<string, number>): Promise<ActionExecuteFailure | null> => {
+  const defaults = new Map<string, { ref: string; resourceId: string }>();
+  const selectDefault = (name: string, ref: string): ActionExecuteFailure | null => {
     const parsed = parseSavedSecretRefV1(ref);
     if (parsed.kind !== 'shared_resource') return refuseSavedSecret(name, 'not_shareable');
-    // One resource reaches a Session at one revision, so a reviewed selection of it decides.
-    const revision = Object.values(bindings).find(selected => selected.ref === ref)?.revision
-      ?? (revisions ? revisions.get(parsed.resourceId) ?? null : await input.readSavedSecretRevision(ref));
-    if (revision === null) return refuseSavedSecret(name, 'unavailable');
-    bindings[name] = { ref, revision };
+    defaults.set(name, { ref, resourceId: parsed.resourceId });
     return null;
   };
 
+  let refusal: ActionExecuteFailure | null = null;
   let launchProfile: AiLaunchProfile | undefined;
   if (spawnInput.profileId) {
     const profileId = spawnInput.profileId;
@@ -119,59 +115,70 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     }
     const literal = listProfileEnvironmentVariables(selected).find(isLiteralSecret);
     if (literal) return refuseSavedSecret(literal.name, 'literal');
-    const defaults = new Map<string, { ref: string; resourceId: string }>();
-    let profileRefusal: ActionExecuteFailure | undefined;
     for (const requirement of selected.envVarRequirements ?? []) {
       const { name } = requirement;
       if ((requirement.kind ?? 'secret') !== 'secret' || Object.hasOwn(bindings, name) || defaults.has(name)) continue;
       const ref = selected.secretBindings?.[name];
       if (ref) {
-        const parsed = parseSavedSecretRefV1(ref);
-        if (parsed.kind !== 'shared_resource') {
-          profileRefusal = refuseSavedSecret(name, 'not_shareable');
-          break;
-        }
-        defaults.set(name, { ref, resourceId: parsed.resourceId });
+        refusal = selectDefault(name, ref);
       } else if (requirement.required && !spawnInput.environmentVariables?.[name]) {
-        profileRefusal = refuseSavedSecret(name, 'missing');
-        break;
+        refusal = refuseSavedSecret(name, 'missing');
       }
+      if (refusal) break;
     }
-    const reviewedRefs = new Set(Object.values(bindings).map(binding => binding.ref));
-    const unresolved = new Set([...defaults.values()].filter(({ ref }) => !reviewedRefs.has(ref)).map(({ resourceId }) => resourceId));
-    const revisions = unresolved.size > 1 ? await input.readSavedSecretRevisions?.([...unresolved]) : undefined;
-    // Report the first failing requirement in Profile order, including a withdrawal before a later missing selection.
-    for (const [name, { ref }] of defaults) {
-      const refusal = await selectDefault(name, ref, revisions);
-      if (refusal) return refusal;
-    }
-    if (profileRefusal) return profileRefusal;
     launchProfile = Object.fromEntries(Object.entries(selected).filter(([field]) =>
       !PROFILE_SOURCE_FIELDS.some(source => source === field))) as AiLaunchProfile;
   }
 
   let agent: AcpCatalogDefinitionV1 | undefined;
   const definitionId = spawnInput.agentTarget?.definitionId;
-  if (definitionId) {
-    const refuseAgent = (error: string) => refuse('ACP_CATALOG_UNAVAILABLE', error, { definitionId });
-    const definition = await input.readAgentDefinition(definitionId);
-    if (!definition || definition.id !== definitionId) return refuseAgent('The selected custom Agent is unavailable.');
-    const env: AcpCatalogDefinitionV1['env'] = {};
-    for (const [name, value] of Object.entries(definition.env)) {
-      if (isLiteralAgentSecret(name, value)) return refuseSavedSecret(name, 'literal');
-      const refs = listValueRefSecretIdsV1(value);
-      if (refs.length === 0) { env[name] = value; continue; }
-      // The grant arrives as the variable itself, so a secret inside a longer value has no carrier.
-      if (value.t !== 'savedSecret') return refuseSavedSecret(name, 'not_shareable');
-      if (Object.hasOwn(bindings, name)) {
-        if (bindings[name]!.ref !== value.secretId) return refuseSavedSecret(name, 'conflict');
-        continue;
+  // Read the selected Agent before the batch so a shared default is observed only once.
+  // Earlier Profile defaults retain their refusal precedence over the Agent lookup.
+  let agentReadFailure: { error: unknown } | undefined;
+  if (definitionId && !refusal) {
+    try {
+      const definition = await input.readAgentDefinition(definitionId);
+      if (!definition || definition.id !== definitionId) {
+        refusal = refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
+      } else {
+        const env: AcpCatalogDefinitionV1['env'] = {};
+        for (const [name, value] of Object.entries(definition.env)) {
+          if (isLiteralAgentSecret(name, value)) { refusal = refuseSavedSecret(name, 'literal'); break; }
+          if (listValueRefSecretIdsV1(value).length === 0) { env[name] = value; continue; }
+          // The grant arrives as the variable itself, so a secret inside a longer value has no carrier.
+          if (value.t !== 'savedSecret') { refusal = refuseSavedSecret(name, 'not_shareable'); break; }
+          const existingRef = Object.hasOwn(bindings, name) ? bindings[name]!.ref : defaults.get(name)?.ref;
+          if (existingRef) {
+            if (existingRef !== value.secretId) { refusal = refuseSavedSecret(name, 'conflict'); break; }
+            continue;
+          }
+          refusal = selectDefault(name, value.secretId);
+          if (refusal) break;
+        }
+        agent = { ...definition, env };
       }
-      const refusal = await selectDefault(name, value.secretId);
-      if (refusal) return refusal;
+    } catch (error) {
+      agentReadFailure = { error };
     }
-    agent = { ...definition, env };
   }
+
+  // A reviewed selection supplies the revision wherever the same resource is used.
+  const reviewedRevisions = new Map<string, number>();
+  for (const binding of Object.values(bindings)) {
+    if (!reviewedRevisions.has(binding.ref)) reviewedRevisions.set(binding.ref, binding.revision!);
+  }
+  const unresolved = new Set<string>();
+  for (const { ref, resourceId } of defaults.values()) {
+    if (!reviewedRevisions.has(ref)) unresolved.add(resourceId);
+  }
+  const revisions = unresolved.size > 0 ? await input.readSavedSecretRevisions([...unresolved]) : null;
+  for (const [name, { ref, resourceId }] of defaults) {
+    const revision = reviewedRevisions.get(ref) ?? revisions?.get(resourceId);
+    if (revision === undefined) return refuseSavedSecret(name, 'unavailable');
+    bindings[name] = { ref, revision };
+  }
+  if (refusal) return refusal;
+  if (agentReadFailure) throw agentReadFailure.error;
 
   return { ok: true,
     ...(agent || launchProfile ? { startValues: RestrictedSessionStartValuesV1Schema.parse({

@@ -8,7 +8,8 @@ import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport'
 import { PairingContentRelinkRequiredError } from "@happier-dev/protocol/crypto/pairingProvisioning";
 
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
+  SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
@@ -134,42 +135,41 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   const resources: SavedSecretCatalogResourceInputV1[] = [];
   let settled = false;
   try {
-    const response = await axios.get(
-      `${serverBaseUrl}/v1/account/saved-secrets/resources/materials`,
-      {
+    const parts = buildSavedSecretResourceMaterialReadPartsV1({
+      ...(input.includeReferenceCensus ? { includeReferenceCensus: true } : {}),
+      ...(selected ? { resourceIds: selected } : {}),
+    });
+    const selectedIds = selected ? new Set(selected) : null;
+    const materialRows: HealthySavedSecretResourceMaterialV1[] = [];
+    for (const { query, resourceIds } of parts) {
+      const response = await axios.get(`${serverBaseUrl}${SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1}`, {
         headers: {
           Authorization: `Bearer ${input.token}`,
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         },
         signal: input.signal,
-        ...(input.includeReferenceCensus || selected ? { params: {
+        ...(input.includeReferenceCensus || resourceIds ? { params: {
           ...(input.includeReferenceCensus ? { includeReferenceCensus: true } : {}),
-          ...(selected ? { resourceIds: selected } : {}),
-        }, paramsSerializer: { indexes: null } } : {}),
+          ...(resourceIds ? { resourceIds } : {}),
+        }, paramsSerializer: { serialize: () => query } } : {}),
         timeout: 15_000,
         validateStatus: () => true,
-      },
-    );
-    if (response.status === 404) {
-      const catalogResources = Object.freeze(withUnselectedRows([]));
-      if (!await commitCatalog({ resources: catalogResources, state: 'ready' })) {
-        throw new Error('saved_secret_account_lifetime_changed');
+      });
+      if (response.status === 404 && parts.length === 1) break;
+      if (response.status < 200 || response.status >= 300) {
+        const message = `saved_secret_catalog_http_${response.status}`;
+        throw isAuthenticationStatus(response.status)
+          ? createAuthenticationHttpStatusError(response.status, message, response.data)
+          : createHttpStatusError(response.status, message);
       }
-      settled = true;
-      return Object.freeze({ resources: catalogResources, state: 'ready' });
+      const parsed = SavedSecretResourceMaterialsResponseV1Schema.parse(response.data);
+      // Corrupt rows have repair metadata but no canonical reference or material envelope.
+      for (const row of parsed.resources) {
+        if (isHealthySavedSecretResourceMaterialV1(row) && (!selectedIds || selectedIds.has(row.resourceId))) {
+          materialRows.push(row);
+        }
+      }
     }
-    if (response.status < 200 || response.status >= 300) {
-      const message = `saved_secret_catalog_http_${response.status}`;
-      throw isAuthenticationStatus(response.status)
-        ? createAuthenticationHttpStatusError(response.status, message, response.data)
-        : createHttpStatusError(response.status, message);
-    }
-    const parsed = SavedSecretResourceMaterialsResponseV1Schema.parse(response.data);
-    // Corrupt rows intentionally expose only row-local repair metadata. They have
-    // no canonical resource reference or material envelope and therefore cannot
-    // participate in the CLI's materialization snapshot.
-    const materialRows = parsed.resources.filter(isHealthySavedSecretResourceMaterialV1)
-      .filter(row => !selected || selected.includes(row.resourceId));
     const credentials = materialRows.some(row => row.encryptionMode === 'e2ee')
       ? context?.credentials ?? input.credentials ?? await readStoredCredentials().catch(() => null)
       : null;

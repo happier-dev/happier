@@ -1,9 +1,8 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
-import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { SavedSecretResourceMaterialsResponseV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
@@ -12,22 +11,22 @@ import { prepareRestrictedSessionStart } from './restrictedSessionStart';
 
 afterEach(() => vi.restoreAllMocks());
 
-it('pins all selected Profile secret revisions with one exact requester Home read', async () => {
+it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected requester Home reads', async (count, readsPerStart) => {
   const serverHttpBaseUrl = 'https://requester-profile-cost.test';
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
   const profileId = 'restricted-profile';
-  const selections = [
-    { name: 'FIRST_TOKEN', resourceId: 'first-resource', revision: 3 },
-    { name: 'SECOND_TOKEN', resourceId: 'second-resource', revision: 9 },
-  ].map(item => ({ ...item, ref: formatSharedSavedSecretRefV1(item.resourceId) }));
+  const selections = Array.from({ length: count }, (_, index) => {
+    const resourceId = `7ca9503c-838a-4a46-9228-${String(index).padStart(12, '0')}`;
+    return { name: `PROFILE_TOKEN_${index}`, resourceId, revision: index + 3,
+      ref: formatSharedSavedSecretRefV1(resourceId) };
+  });
   const profile = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [],
     secretBindings: Object.fromEntries(selections.map(({ name, ref }) => [name, ref])),
     definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
       name: 'Restricted fixture', createdAt: 1, updatedAt: 2,
       envVarRequirements: selections.map(({ name }) => ({ name, required: true })) } },
   });
-  const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
-    mode: 'plain', material: null, record: profile });
+  const content = { t: 'plain', v: profile };
   const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
     content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 7, migratedLogicalRevision: 7,
       inventory: [{ kind: 'account_row', id: profileId, revision: 4 }] } },
@@ -44,6 +43,7 @@ it('pins all selected Profile secret revisions with one exact requester Home rea
   })) });
   const materialRequests: string[][] = [];
   let removedResourceId: string | null = null;
+  let failResourceId: string | null = null;
   vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
     const url = new URL(String(input));
     expect(url.origin).toBe(serverHttpBaseUrl);
@@ -58,12 +58,12 @@ it('pins all selected Profile secret revisions with one exact requester Home rea
     if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
     if (url.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: rows };
     if (url.pathname === '/v1/account/saved-secrets/resources/materials') {
-      const params: unknown = config?.params;
-      const selected = params && typeof params === 'object' && 'resourceIds' in params ? params.resourceIds : null;
-      if (!Array.isArray(selected) || !selected.every((id: unknown): id is string => typeof id === 'string')) {
-        throw new Error('Expected only the selected Saved Secret IDs');
-      }
-      materialRequests.push([...selected].sort());
+      const target = new URL(axios.getUri({ ...config, url: String(input) }));
+      const selected = target.searchParams.getAll('resourceIds');
+      expect(selected.length).toBeGreaterThan(0);
+      materialRequests.push(selected);
+      if (`GET ${target.pathname}${target.search} HTTP/1.1`.length > 8190) return { status: 431 };
+      if (failResourceId && selected.includes(failResourceId)) return { status: 503 };
       return { status: 200, data: { resources: materials.resources.filter(row => 'resourceId' in row
         && selected.includes(row.resourceId) && row.resourceId !== removedResourceId) } };
     }
@@ -75,8 +75,19 @@ it('pins all selected Profile secret revisions with one exact requester Home rea
   expect(prepared).toMatchObject({ ok: true, secretReferenceOverlay: { v: 1,
     bindings: Object.fromEntries(selections.map(({ name, ref, revision }) => [name, { ref, revision }])) } });
   expect(JSON.stringify(prepared)).not.toContain('synthetic-value:');
-  removedResourceId = 'second-resource';
+  const last = selections.at(-1)!;
+  removedResourceId = last.resourceId;
   await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
-    effectAttempted: false, details: { name: 'SECOND_TOKEN', reason: 'unavailable' } });
-  expect(materialRequests).toEqual([['first-resource', 'second-resource'], ['first-resource', 'second-resource']]);
+    effectAttempted: false, details: { name: last.name, reason: 'unavailable' } });
+  const selected = selections.map(({ resourceId }) => resourceId);
+  expect(materialRequests).toHaveLength(2 * readsPerStart);
+  expect(materialRequests.slice(0, readsPerStart).flat()).toEqual(selected);
+  expect(materialRequests.slice(readsPerStart).flat()).toEqual(selected);
+
+  if (count > 2) {
+    removedResourceId = null;
+    failResourceId = last.resourceId;
+    await expect(prepare()).rejects.toThrow('saved_secret_catalog_http_503');
+    expect(materialRequests.slice(2 * readsPerStart).flat()).toEqual(selected);
+  }
 });
