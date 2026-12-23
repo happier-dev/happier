@@ -61,6 +61,8 @@ details; this list is the overview.
   new access. What they could already open may have been copied.
 - **Items from before a key replacement keep their authorship.** They stay
   usable, so the older key still counts for them. It no longer signs in.
+  Somebody who holds the older key and also controls the Home could present
+  their own content as such an item.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.
