@@ -288,6 +288,25 @@ describe('HappierWidgetFrame', () => {
     expect(byId(fit.container, 'frame.source')!.textContent).toBe('private · Days with usage');
   });
 
+  it('moves a phone card’s wide controls beneath its title, and keeps short ones beside it', () => {
+    // PRs & Issues at 390: the Machine choice and the filter left the title one letter.
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    const metaPlace = (metaWidth: number, frameStyle: 'card' | 'plain' = 'card') => {
+      const { container } = mount({ frameStyle, title: 'PRs & Issues', source: undefined, sourcePlacement: 'fit', meta: <span data-testid="controls">NLDW3 · Needs you</span> });
+      const lay = (element: Element, width: number) => act(() => (element as Measured).__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width, height: 28 } } }));
+      lay(byId(container, 'frame')!, 358);
+      const slot = byId(container, 'controls')!.parentElement!;
+      const end = slot.parentElement!;
+      lay(slot, metaWidth);
+      lay(end.lastElementChild!, 28);
+      return byId(container, 'frame.header')!.lastElementChild!.contains(byId(container, 'controls')) && byId(container, 'frame.header')!.style.flexWrap === 'wrap' ? 'beneath' : 'beside';
+    };
+    expect(metaPlace(250)).toBe('beneath');
+    // Limits: "Plans and resets" leaves its title room enough.
+    expect(metaPlace(98)).toBe('beside');
+    expect(metaPlace(250, 'plain')).toBe('beside');
+  });
+
   it('keeps a plain header’s wrapped caption clear of the body beneath it, as a caption placed below is (USAGE-DESIGN-R4-1208)', () => {
     // Usage at 390: "what it bought" wrapped under "Project ledger" and sat on the ledger's first row, 0 px apart.
     type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };

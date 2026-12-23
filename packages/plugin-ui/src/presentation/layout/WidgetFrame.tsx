@@ -97,6 +97,8 @@ export const HAPPIER_WIDGET_FRAME_METRICS = Object.freeze({
   rowInsetYPx: 10,
   /** The room a row card keeps for its title beside its controls, at standard text size: a short name on one line. */
   rowTitleRoomPx: 200,
+  /** The same room for a phone card's title, which stands on one line ("PRs & Issues"). */
+  cardTitleRoomPx: 160,
   /** Controls that leave less room and pass this share of the card move beneath its title; a lone ⋯ or arrow stays. */
   rowControlsBelowShare: 0.25,
   /** How many lines a row card's title may take once it has the line to itself. */
@@ -472,17 +474,20 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const previewItem = !plain && props.anatomy === 'previewItem';
   const item = previewItem || (!plain && props.anatomy === 'item');
   const row = !plain && props.anatomy === 'row';
-  // A row's meta and controls are measured apart from the header's line, so moving the meta beneath never changes the
-  // answer. Only the meta moves: the ⋯ keeps its place at the end of the title line in every card (Visual Check p369).
-  const controlsWidthPx = rowMetaWidthPx === null || rowAccessoryWidthPx === null ? null
-    : rowMetaWidthPx + rowAccessoryWidthPx + (isEmptySlot(props.accessory) ? 0 : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx);
-  const metaBelow = row && widthPx !== null && controlsWidthPx !== null && !isEmptySlot(props.meta)
-    && widthPx - inset * 2 - controlsWidthPx < HAPPIER_WIDGET_FRAME_METRICS.rowTitleRoomPx * textScale
-    && controlsWidthPx > widthPx * HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowShare;
   // An item card stacks its description under its title; a widget's source stands beside the title (under it
   // on a phone, when asked), so a glance keeps one identity line.
   const below = item || row || props.sourcePlacement === 'below';
   const fit = !below && props.sourcePlacement === 'fit';
+  // On a phone a card's controls (a Machine choice, a filter) must leave its name readable, as a row's do.
+  const measuresControls = row || (fit && !plain);
+  // A row's meta and controls are measured apart from the header's line, so moving the meta beneath never changes the
+  // answer. Only the meta moves: the ⋯ keeps its place at the end of the title line in every card (Visual Check p369).
+  const controlsWidthPx = rowMetaWidthPx === null || rowAccessoryWidthPx === null ? null
+    : rowMetaWidthPx + rowAccessoryWidthPx + (isEmptySlot(props.accessory) ? 0 : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx);
+  const metaBelow = measuresControls && widthPx !== null && controlsWidthPx !== null && !isEmptySlot(props.meta)
+    && widthPx - inset * 2 - controlsWidthPx
+      < (row ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleRoomPx : HAPPIER_WIDGET_FRAME_METRICS.cardTitleRoomPx) * textScale
+    && controlsWidthPx > widthPx * HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowShare;
   // The header width has three readers: a row's controls, a fitting caption and an inline source or compact meta.
   // A caption below a non-row anatomy draws its full source and meta, so it measures nothing.
   const readsWidth = row || !below;
@@ -742,10 +747,10 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               ...(onTitleLine ? { marginVertical: -titleLineSlack } : {}) }}>
               <View pointerEvents="box-none"
                 style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
-                {meta && !metaBelow ? <View pointerEvents="auto" {...(row ? { onLayout: onRowMetaLayout } : {})} style={{ flexShrink: 0 }}>{meta}</View> : null}
+                {meta && !metaBelow ? <View pointerEvents="auto" {...(measuresControls ? { onLayout: onRowMetaLayout } : {})} style={{ flexShrink: 0 }}>{meta}</View> : null}
                 {/* The slot is a box around its controls, not a target: words in it (a card's reason) pass a press on.
                     A card keeps the box with no controls in it, so it takes no gap then: the meta ends on the content edge. */}
-                {!plain || props.accessory ? <View key="accessory" pointerEvents="box-none" {...(row ? { onLayout: onRowAccessoryLayout } : {})}
+                {!plain || props.accessory ? <View key="accessory" pointerEvents="box-none" {...(measuresControls ? { onLayout: onRowAccessoryLayout } : {})}
                   style={props.accessoryPlacement === 'overlay'
                   ? ACCESSORY_OVERLAY_STYLE : { flexShrink: 1, minWidth: 0,
                     ...(meta && !metaBelow && !isEmptySlot(props.accessory) ? { marginLeft: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>{props.accessory ?? null}</View> : null}

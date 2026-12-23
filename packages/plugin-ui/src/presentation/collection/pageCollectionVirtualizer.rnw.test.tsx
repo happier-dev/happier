@@ -137,6 +137,31 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
+  it('keeps a taller row its measured room when its columns learn their width afterwards', async () => {
+    // Home Machines at 390: a two-line machine row kept one line of room, so the next line was drawn over it.
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, subscribe: () => () => {},
+      getWindow: () => ({ top: 0, bottom: 400 }), getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {},
+    };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer tracker={tracker} tabStopKey={null}
+      geometry={{ width: null, defaultRowHeight: 30, headerHeight: 0, rowHeight: () => 30,
+        orderedColumns: { gap: 10, minColumnWidth: 100, stackedGap: 10 } }}
+      request={{ kind: 'flat', items: ['studio'], keyForItem: item => item, role: 'group', testID: 'rows', onHandle() {},
+        renderItem: item => <Text testID={item}>{item}</Text> }} />);
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    const lay = (element: Element, height: number) => act(async () => (element as Measured)
+      .__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 324, height } } }));
+    try {
+      await act(async () => {});
+      const room = () => (mount.container.querySelector('[data-testid="rows"] > [aria-hidden]') as HTMLElement).style.height;
+      expect(room()).toBe('30px');
+      await lay(mount.container.querySelector('[data-testid="studio"]')!.parentElement!, 54);
+      await lay(mount.container.querySelector('[data-testid="rows"]')!, 54);
+      expect(room()).toBe('54px');
+    } finally { mount.unmount(); }
+  });
+
   it('holds the reading inset after disclosure and a column breakpoint', async () => {
     const listeners = new Set<() => void>();
     let viewport = { top: 53, bottom: 173 };

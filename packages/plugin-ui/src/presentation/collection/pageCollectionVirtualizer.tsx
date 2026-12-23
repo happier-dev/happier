@@ -47,8 +47,9 @@ type Cell<Item> = Readonly<{
 const webKeyedAnchorStyle: ViewStyle & { overflowAnchor: 'none' } = { overflowAnchor: 'none' };
 const NO_MEASUREMENTS: ReadonlyMap<string, number> = new Map();
 const subscribeWhileHidden = () => () => {};
+/** A width learned after the first layout keeps the heights measured in it: a cell it resizes lays out, and is measured, again. */
 function sameMeasuredGeometry(left: PageCollectionGeometry, right: PageCollectionGeometry) {
-  return left.width === right.width && left.headerHeight === right.headerHeight && left.defaultRowHeight === right.defaultRowHeight
+  return (left.width === null || left.width === right.width) && left.headerHeight === right.headerHeight && left.defaultRowHeight === right.defaultRowHeight
     && left.directory?.columns === right.directory?.columns && left.rowGapPx === right.rowGapPx;
 }
 
@@ -488,10 +489,10 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   const recordHeight = useCallback((at: number, height: number, key?: string) => {
     if (!presented || height <= 0) return;
     if (!sameMeasuredGeometry(measurements.geometry, measurementGeometry)) {
-      measurements.geometry = measurementGeometry;
       measurements.heights = new Map();
       measurements.itemHeights = new Map();
     }
+    measurements.geometry = measurementGeometry;
     const cell = cells[at]!;
     if (key !== undefined) {
       measurements.itemHeights.set(key, height);
