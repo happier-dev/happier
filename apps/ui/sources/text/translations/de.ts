@@ -8871,7 +8871,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
     newSession: {
       composerAgentAndModel: "Agent und Modell",
-      composerSessionType: "Sitzungstyp",
+      composerSessionType: "Session-Typ",
       composerRunWorkflow: "Workflow ausführen",
       composerExecutionRunControls: "Review oder Lauf starten",
       crewStart: {
@@ -9451,7 +9451,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
         },
         resume: {
-            title: "Sitzung fortsetzen",
+            title: "Session fortsetzen",
             optional: 'Fortsetzen: optional',
             chipOptional: ({ agent }: { agent: string }) => `Fortsetzen ${agent} Session`,
             pickerTitle: 'Session fortsetzen',
