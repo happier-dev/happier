@@ -49,6 +49,7 @@ import { getForegroundCommandResult, redactFailureDiagnostic, runCaptureResult, 
 import { resolveReleasedSpawn } from '../../apps/stack/scripts/utils/proc/released_spawn.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
+import { groupDiagnosticCauses } from './rollingDiagnosticCauses.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, callerHoldsWorkspaceBundleLock,
   isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { BOARD_PATH, commitLane, commitLanesSince } from '../board/postBoardEntry.mjs';
@@ -5188,6 +5189,40 @@ function rollingBatchComparison({ repo, state, env, revision, verified, baseline
   return { revision, baseline, scopes, judgeScope };
 }
 
+function lastCompletedPackage(lines, dir, revision) {
+  for (const line of lines.toReversed()) {
+    const match = / ROLLING-PACKAGE-COMPLETE head=(\S+) packages=(\S+)$/u.exec(line);
+    if (match && match[1] !== revision && match[2].split(',').includes(dir)) return match[1];
+  }
+}
+
+const BOARD_CAUSES = 9;
+
+/** The board gets the causes and their lanes. The full list goes to a file. */
+function rollingCauseReport({ repo, git, scope, base, revision, items }) {
+  const { rows, cascades } = rollingBoardDiagnostics(items.map(({ row }) => row));
+  const causes = groupDiagnosticCauses(rows);
+  const file = `.project/tmp/rolling-types/${scope.replaceAll('/', '-')}-${revision.slice(0, 11)}.md`;
+  mkdirSync(dirname(join(repo, file)), { recursive: true });
+  writeFileSync(join(repo, file), [`# New type errors in ${scope} at ${revision}`, '', `Compared with ${base}.`, '',
+    ...causes.flatMap(cause => [`## ${cause.rows.length} × ${cause.label}`, '', ...cause.rows.map(row => `- ${formatRollingDiagnostic(row)}`), ''])].join('\n'));
+  const lanes = new Set();
+  const lines = causes.slice(0, BOARD_CAUSES).map(cause => {
+    const files = [...new Set(cause.rows.map(row => row.file))];
+    const commit = git(['--literal-pathspecs', 'log', '-1', '--first-parent', '--format=%H', `${base}..${revision}`, '--', ...files]).trim();
+    const lane = commit ? commitLane(git, commit) : undefined;
+    if (lane) lanes.add(lane);
+    const source = !commit ? 'none of these files changed, so a type they use did'
+      : `last change ${inlineCode(commit.slice(0, 11))}${lane ? ` (${lane})` : ''}`;
+    return `- **${cause.rows.length}** in ${files.length} file(s): ${cause.label.replace(/\s+/gu, ' ')} First at ${inlineCode(formatRollingDiagnostic({ ...cause.rows[0], text: '' }).trim())}; ${source}.`;
+  });
+  return { lanes: [...lanes], body: [
+    `Exact revision: ${revision}. Compared with ${base}. ${rows.length} new error(s) from ${causes.length} cause(s).${cascades ? ` ${cascades} declaration cascade row(s) not counted.` : ''}`,
+    ...lines,
+    `- ${causes.length > lines.length ? `${causes.length - lines.length} smaller cause(s) and the full list` : 'Full list'}: ${inlineCode(file)}`,
+  ].join('\n') };
+}
+
 /** Publish each exact batch from its own evidence while free scopes follow newer HEAD. */
 export async function runRollingHeadBatches({ repo, env = process.env, log = console.error,
   post = entry => postBoardEntry(repo, entry), remoteForScope, kickAttribution = () => {},
@@ -5253,6 +5288,17 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           for (const dir of reported.keys()) if (!dirs.includes(dir)) reported.delete(dir);
           for (const dir of clean) reported.delete(dir);
           if (verdict.compared) {
+            // A restarted follower continues from the last completed check. Comparing with the green
+            // baseline again would report every error since then as new.
+            if (!previous) {
+              const { rowsAtMany } = treeTypechecker({ repo, state, env, log });
+              for (const dir of verdict.red) {
+                const prior = lastCompletedPackage(readLedger(), dir, revision);
+                if (!prior) continue;
+                const [cached] = await rowsAtMany([{ treeId: git(['rev-parse', `${prior}^{tree}`]).trim(), packages: [dir], side: 'previous' }], { cachedOnly: true });
+                if (cached.get(dir)) reported.set(dir, { revision: prior, rows: cached.get(dir) });
+              }
+            }
             const newRows = [];
             for (const [prior, packages] of Map.groupBy(verdict.red, dir => reported.get(dir)?.revision)) {
               if (!prior) {
@@ -5263,16 +5309,16 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
               const { fresh } = freshBetween(git, prior, revision, packages, before, verdict.compared);
               for (const item of fresh) newRows.push(item);
             }
-            const details = [];
-            for (const [dir, items] of Map.groupBy(newRows, item => item.dir)) {
-              const { rows, cascades, unmatched } = rollingBoardDiagnostics(items.map(item => item.row));
-              for (const row of rows) details.push(`- ${inlineCode(dir)} — ${formatRollingDiagnostic(row)}`);
-              if (cascades) details.push(`- ${inlineCode(dir)} — ${cascades} declaration cascade row(s) omitted, ${unmatched} without a captured upstream diagnostic.`);
-            }
-            if (!newRows.length || announce('CLAIM', `Rolling new diagnostics for ${scope} at ${revision.slice(0, 11)}`,
-              [`Exact revision: ${revision}. Compared with ${baseline}. ${newRows.length} newly observed diagnostic(s).`,
-                ...details].join('\n'),
-              `${ROLLING_NOTICE_OWNER} (act)`, revision)) {
+            const priors = new Set(verdict.red.map(dir => reported.get(dir)?.revision ?? baseline));
+            const announceCauses = () => {
+              const { lanes, body } = rollingCauseReport({ repo, git, scope, revision, base: priors.size === 1 ? [...priors][0] : baseline, items: newRows });
+              const subject = `Rolling new diagnostics for ${scope} at ${revision.slice(0, 11)}`;
+              const owner = `${ROLLING_NOTICE_OWNER} (act)`;
+              // The board refuses an action for a lane that has ended.
+              return (lanes.length > 0 && announce('CLAIM', subject, body, lanes.map(lane => `${lane} (act)`).join(', '), revision))
+                || announce('CLAIM', subject, body, [owner, ...lanes].join(', '), revision);
+            };
+            if (!newRows.length || announceCauses()) {
               for (const [dir, rows] of verdict.compared) {
                 if (rows.length) reported.set(dir, { revision, rows });
                 else reported.delete(dir);

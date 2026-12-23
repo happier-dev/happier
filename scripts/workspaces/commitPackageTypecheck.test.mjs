@@ -4881,7 +4881,9 @@ test('a free rolling scope names a new diagnostic before an older sibling finish
     newest = await commit(file, [...inserted.map(() => 'acceptNumber("wrong");'), 'export const value: number = "wrong";'].join('\n'));
     cliRows.set(treeOf(newest), [{ ...inherited, line: inserted.length + 1 }, ...inserted]);
     const report = await reportWhileHeld(nextReport, newest);
-    assert.deepEqual([...report.matchAll(/:(\d+):14 TS(\d+)/gu)].map(match => [Number(match[1]), Number(match[2])]),
+    assert.match(report, /\*\*6\*\* in 1 file/u);
+    const list = await readFile(join(repo, `.project/tmp/rolling-types/apps-cli-${newest.slice(0, 11)}.md`), 'utf8');
+    assert.deepEqual([...list.matchAll(/:(\d+):14 TS(\d+)/gu)].map(match => [Number(match[1]), Number(match[2])]),
       inserted.map(row => [row.line, row.code]), 'name every new location and omit the unchanged error moved by the insertion');
   } finally {
     releaseOlderPackages.resolve();
@@ -5377,6 +5379,41 @@ test('rolling HEAD refuses to publish a verdict citing a file absent from the ba
   assert.ok(logs.some(log => log.includes('ROLLING-HEAD status=GREEN') && log.includes(head)));
 });
 
+test('a restarted rolling follower posts only the causes added since its last completed check', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') };
+  const file = 'apps/cli/src/index.ts';
+  const old = { file, line: 1, column: 1, code: 2322, text: 'an error reported before' };
+  const uses = Array.from({ length: 40 }, (_, index) => ({ file, line: 1, column: index + 2, code: 2353,
+    text: `Object literal may only specify known properties, and 'spare' does not exist in type 'Options${index}'.` }));
+  const others = Array.from({ length: 20 }, (_, index) => ({ file, line: 1, column: index + 50, code: 2339,
+    text: `Property 'missing${index}' does not exist on type 'Owner'.` }));
+  let posts = [];
+  const pass = rows => runRollingHeadBatches({ repo, env, log: () => {}, post: entry => {
+    if (entry.includes('→ LANE-ENDED (act)')) throw new Error('Refusing (act) for LANE-ENDED');
+    posts.push(entry);
+  }, remoteForScope: () => async (_tree, dirs) => new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? rows : []])) });
+  const reports = () => posts.filter(entry => entry.includes('Rolling new diagnostics for apps/cli'));
+  await pass([]);
+  await commit(file, 'export const value = 2;', 'fix: first\n\nLane: LANE-A');
+  await pass([old]);
+  assert.match(reports()[0], / → LANE-A \(act\) — CLAIM — /u);
+
+  posts = [];
+  const head = await commit(file, 'export const value = 3;', 'fix: second\n\nLane: LANE-ENDED');
+  await pass([old, ...uses, ...others]);
+  assert.equal(reports().length, 1);
+  const [report] = reports();
+  assert.ok(report.trimEnd().split('\n').length <= 15, report);
+  assert.match(report, / → P03 ORCH \(act\), LANE-ENDED — /u);
+  assert.match(report, /60 new error\(s\) from 21 cause\(s\)/u);
+  assert.match(report, /\*\*40\*\* in 1 file\(s\): unknown name 'spare'/u);
+  assert.doesNotMatch(report, /an error reported before/u);
+  const list = await readFile(join(repo, `.project/tmp/rolling-types/apps-cli-${head.slice(0, 11)}.md`), 'utf8');
+  assert.equal(list.match(/^- /gmu).length, 60);
+});
+
 test('rolling HEAD counts installed diagnostics only for the selected lockfile', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
@@ -5441,7 +5478,7 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   assert.deepEqual(calls, [{ tree: treeOf(head), compiler: undefined }]);
   assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=RED base=${baseline} head=${head}`, 'u'));
-  assert.ok(!posts.some(text => text.includes('LEAF-OWNER')));
+  assert.ok(posts.some(text => text.includes('→ LEAF-OWNER (act) — CLAIM')), 'the lane that last changed the file hears of it before attribution');
 
   // An incomplete probe cannot be cached to make progress on the next turn.
   const unavailable = await attributeRollingRange({ repo, env, post, log, oneProbe: true,
@@ -5454,7 +5491,7 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   await attributeRollingRange({ repo, env, post, log, remote });
   assert.deepEqual(new Set(calls.slice(1).map(call => call.tree)), new Set([baseline, first, culprit, head].map(treeOf)));
   assert.ok(calls.slice(1).every(call => call.compiler === 'microsoft'));
-  assert.match(posts.find(text => text.includes('LEAF-OWNER')) ?? '', /→ LEAF-OWNER — ASK — .*fix forward/iu);
+  assert.ok(posts.some(text => /→ LEAF-OWNER — ASK — .*fix forward/iu.test(text)));
 });
 
 test('rolling attribution names a commit only for diagnostics confirmed by Microsoft', async t => {
