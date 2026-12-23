@@ -53,12 +53,13 @@ const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { Animated } = await import('react-native');
 const { renderScreen } = await import('@/dev/testkit');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { AuthProvider, InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
 const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
 const { StepMotionStage } = await import('@/components/ui/motion/stepMotion/StepMotionStage');
 const { Icon } = await import('@/components/ui/icons/Icon');
 const { HomeAuthenticationFlow } = await import('./HomeAuthenticationFlow');
+const { AuthRouteStepFrame } = await import('@/components/onboarding/ui/AuthRouteStepFrame');
 const { HomeSignInPane } = await import('@/components/homes/journeys/alreadyUse/HomeSignInPane');
 const { JourneyPanePresentationContext } = await import('@/components/homes/journeys/alreadyUse/journeyPaneKit');
 const { getServerProfileById, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -69,6 +70,8 @@ function actionFromEntry(action: Extract<AuthEntryActionV1, { kind: 'authenticat
     }).authenticationActions[0]!;
 }
 const keyAction = actionFromEntry({ kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Secret key' } });
+const passwordAction = actionFromEntry({ kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'either', origin: 'home',
+    presentation: { displayName: 'Email and password' } });
 const oauthAction = actionFromEntry({ kind: 'authenticate', methodId: 'team-oidc', action: 'connect', mode: 'either', origin: 'home',
     presentation: { displayName: 'Acme SSO' } });
 const mtlsAction = actionFromEntry({ kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home',
@@ -212,6 +215,42 @@ describe('HomeAuthenticationFlow', () => {
             expect(dispatchEscapeToLayerStack({ key: 'Escape', target: { tagName: 'INPUT' } })).toBe(true);
         });
         expect(screen.findByTestId('home-auth-key_challenge-login-keyed')).toBeTruthy();
+        await screen.unmount();
+    });
+
+    it.each([
+        { signedIn: true, way: 'home-auth-key_challenge-login-keyed', ownBack: 'home-auth-key-back' },
+        { signedIn: true, way: 'home-auth-email_password-login-either', ownBack: 'email-password-back' },
+        { signedIn: false, way: 'home-auth-key_challenge-login-keyed', ownBack: 'home-auth-key-back' },
+        { signedIn: false, way: 'home-auth-email_password-login-either', ownBack: 'email-password-back' },
+    ])('uses the step\'s one Back, first to the ways in and then out: $way, signed in $signedIn', async ({ signedIn, way, ownBack }) => {
+        setReducedMotionPreferenceOverride(true);
+        const onBack = vi.fn();
+        const screen = await renderScreen(<StepMotionStage><InjectedAuthProvider credentials={signedIn ? { token: 'ended', secret: 'secret' } : null}>
+            <AuthRouteStepFrame testID="sign-in-again" title="Sign in again" onBack={onBack}>
+                <HomeAuthenticationFlow
+                    target={{ kind: 'descriptor', authority: 'account_directory', descriptor: {
+                        v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example.test', revision: 1,
+                        endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+                    } }}
+                    actions={[keyAction, passwordAction]}
+                    returnTo="/"
+                    onAuthenticated={vi.fn()}
+                    onBack={onBack}
+                    showBackAction={false}
+                    methodsLayout="doorAndWays"
+                />
+            </AuthRouteStepFrame>
+        </InjectedAuthProvider></StepMotionStage>);
+        await screen.pressByTestIdAsync(way);
+        expect(screen.findByTestId(ownBack)).toBeNull();
+
+        const stepBack = signedIn ? 'sign-in-again-back' : 'unauth-shell-back-chevron';
+        await screen.pressByTestIdAsync(stepBack);
+        expect(onBack).not.toHaveBeenCalled();
+        expect(screen.findByTestId(way)).not.toBeNull();
+        await screen.pressByTestIdAsync(stepBack);
+        expect(onBack).toHaveBeenCalledTimes(1);
         await screen.unmount();
     });
 

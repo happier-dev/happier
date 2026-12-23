@@ -23,7 +23,7 @@ import { WelcomeActionCard, WelcomeWays } from '@/components/onboarding/preAuth/
 import { CertificateAuthenticationProblem } from './CertificateAuthenticationProblem';
 import { useHomeAuthenticationCertificate } from './useHomeAuthenticationCertificate';
 import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
-import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
+import { UNAUTH_BACK_TEST_ID, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeArrival } from '@/components/account/auth/useExactHomeDestination';
@@ -178,8 +178,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         else backToMethods();
     };
     const backFromMethod = browserWait ? () => { void backFromBrowser(); } : backToMethods;
-    const methodHasBack = movesMethods && resolvedTarget !== null && arrival.state.kind === 'idle'
+    const openedMethod = chosenAction === null && resolvedTarget !== null && arrival.state.kind === 'idle'
         && (showKeyEntry || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
+    const methodHasBack = movesMethods && openedMethod;
+    // A hosting step's one Back leads from an opened method to the ways in, so the method draws none beside it.
+    const stepBack = useStepBackOverride(openedMethod ? backFromMethod : undefined);
     useEscapeLayer({
         enabled: methodHasBack,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
@@ -334,11 +337,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 onPrimaryChange: props.onPrimaryChange,
                 ...(props.primaryLabel ? { submitTitle: props.primaryLabel } : {}),
             } : {})} />
-            {chosenAction ? null : (
+            {chosenAction || stepBack ? null : (
                 <WelcomeActionCard testID="home-auth-key-back" title={t('common.back')} iconName="arrow-left" escape
                     onPress={backToMethods} />
             )}
-        </WelcomeActionList>, 'home-auth-key-back');
+        </WelcomeActionList>, stepBack ? UNAUTH_BACK_TEST_ID : 'home-auth-key-back');
     }
 
     if (passwordRequest && resolvedTarget && passwordRequest.execution.kind === 'email_password') {
@@ -392,13 +395,13 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 }}
                 onBack={chosenAction ? leave : backToMethods}
                 // The caller's step already carries the way back, so the form adds none of its own.
-                showBackAction={chosenAction === null}
+                showBackAction={chosenAction === null && !stepBack}
                 {...(props.onPrimaryChange ? {
                     onPrimaryChange: props.onPrimaryChange,
                     ...(props.primaryLabel ? { submitTitle: props.primaryLabel } : {}),
                 } : {})}
             />
-        </WelcomeActionList>, 'email-password-back');
+        </WelcomeActionList>, stepBack ? UNAUTH_BACK_TEST_ID : 'email-password-back');
     }
 
     const methodPresentation = (action: HomeAuthenticationAction) => methodPresentationOf(action, certificate);
