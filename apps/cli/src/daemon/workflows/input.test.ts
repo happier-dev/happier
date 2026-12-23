@@ -277,6 +277,16 @@ describe('workflow input materialization', () => {
     expect(result.text).not.toContain('**Workflow inputs**');
     expect(result.values).toEqual([context, { verdict: { passed: false }, text: 'analysis' }]);
   });
+  it('names a public link guest as a person, not as an Agent Session', async () => {
+    const context = { discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'question', throughSeq: 2,
+      messages: [{ id: 'guest', authorAccountId: null, producerV1: { v: 1, kind: 'public_share_guest', shareId: 'share' },
+        content: { v: 1, parts: [{ t: 'text', text: 'From the link' }] } }] };
+    const result = await materializeWorkflowStepInput({ document: { text: 'Review', references: [], attachments: [] },
+      references: [{ kind: 'discussion_context', scope: 'so_far' }],
+      runtime: { ...runtime, resolveDiscussionContext: async () => context } });
+    expect(result.text).toContain('"author":{"kind":"person","displayName":"Public link guest"}');
+    expect(result.text).not.toContain('"kind":"agent_session"');
+  });
   it('labels collected outcomes by their actual participant rather than the projection Action', async () => {
     const result = await materializeWorkflowStepInput({ document: { text: 'Synthesize', references: [], attachments: [] },
       references: [{ kind: 'result', producer: { blockId: 'outcomes', scope: { kind: 'current' } }, path: [] }],

@@ -52,7 +52,7 @@ export function projectWorkflowPromptContext(input: Readonly<{
       const row = isWorkflowJsonObject(message) ? message : {};
       const producer = isWorkflowJsonObject(row.producerV1) ? row.producerV1 : undefined;
       return { reference, ...(input.token ? { token: input.token } : {}),
-        author: { kind: producer ? 'agent_session' : 'person',
+        author: producer?.kind === 'public_share_guest' ? { kind: 'person', displayName: 'Public link guest' } : { kind: producer ? 'agent_session' : 'person',
           ...(typeof row.authorAccountId === 'string' ? { accountId: row.authorAccountId } : {}),
           ...(typeof producer?.sessionId === 'string' ? { sessionId: producer.sessionId } : {}) },
         source: { discussion: value.discussion!, messageId: row.id ?? null, throughSeq: value.throughSeq ?? null,
