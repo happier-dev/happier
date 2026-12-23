@@ -18,6 +18,18 @@ import { readSessionWorkStalled, readSessionWorkStatusFacts, sessionWorkStatusFa
 const NOW = 1_000_000;
 
 describe('readSessionWorkStatusFacts', () => {
+    it('says when a usage-limited Session can go on, only while that time is ahead', () => {
+        const session = createSessionFixture({ encryptionMode: 'plain', active: true, presence: 'online', activeAt: NOW,
+            latestTurnStatus: 'failed', metadata: { path: '/work', host: 'local' },
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit',
+                agentId: 'codex', agentTurnId: 'turn-a', occurredAt: NOW,
+                usageLimit: { v: 1, resetAtMs: NOW + 5_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } });
+        for (const source of [session, buildSessionListRenderableFromSession(session, undefined, [])]) {
+            expect(readSessionWorkStatusFacts(source, NOW).usageLimitWaitingUntilMs).toBe(NOW + 5_000);
+            expect(readSessionWorkStatusFacts(source, NOW + 5_000)).not.toHaveProperty('usageLimitWaitingUntilMs');
+        }
+    });
+
     it.each(['permission', 'user_action'] as const)('carries the exact %s address from a compact list row without Session hydration', kind => {
         const source = createSessionFixture({ id: 'list-request', serverId: 'home-a', active: true, activeAt: NOW,
             viewer: createSessionViewerFixture({ attention: { needsAttention: true,
