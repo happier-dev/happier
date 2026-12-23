@@ -196,6 +196,7 @@ export const ja = {
     plugins_reload: "プラグインを再読み込み",
     plugins_list: "プラグインの一覧を表示",
     plugins_change_status: "プラグインの変更状況を取得",
+    plugins_change_decline: "プラグインの変更を拒否",
     capture_view: "ホストのキャプチャを表示",
     plugins_settings_list: "プラグイン設定の一覧を表示",
     plugins_settings_get: "プラグイン設定を取得",

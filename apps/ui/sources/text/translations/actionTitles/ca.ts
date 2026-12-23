@@ -196,6 +196,7 @@ export const ca = {
     plugins_reload: "Torna a carregar el connector",
     plugins_list: "Llista els connectors",
     plugins_change_status: "Consulta l'estat dels canvis del connector",
+    plugins_change_decline: "Rebutja el canvi del connector",
     capture_view: "Mostra la captura de l'amfitrió",
     plugins_settings_list: "Llista els paràmetres del connector",
     plugins_settings_get: "Consulta un paràmetre del connector",

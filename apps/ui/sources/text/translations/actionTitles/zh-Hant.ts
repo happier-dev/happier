@@ -196,6 +196,7 @@ export const zhHant = {
     plugins_reload: "重新載入外掛程式",
     plugins_list: "列出外掛程式",
     plugins_change_status: "取得外掛程式變更狀態",
+    plugins_change_decline: "拒絕外掛程式變更",
     capture_view: "檢視主機擷取內容",
     plugins_settings_list: "列出外掛程式設定",
     plugins_settings_get: "取得外掛程式設定",

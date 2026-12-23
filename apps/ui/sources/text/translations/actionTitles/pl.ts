@@ -196,6 +196,7 @@ export const pl = {
     plugins_reload: "Przeładuj wtyczkę",
     plugins_list: "Wyświetl wtyczki",
     plugins_change_status: "Sprawdź stan zmian wtyczki",
+    plugins_change_decline: "Odrzuć zmianę wtyczki",
     capture_view: "Wyświetl przechwycone dane hosta",
     plugins_settings_list: "Wyświetl ustawienia wtyczki",
     plugins_settings_get: "Odczytaj ustawienie wtyczki",

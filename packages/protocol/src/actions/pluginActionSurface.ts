@@ -127,6 +127,8 @@ export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
   'sessions.external.transcript.page': 'Machine/source-scoped transcript seam; authors use SessionsService.external.readTranscript.',
   'sessions.external.transcript.readAfter': 'Machine/source-scoped transcript seam; authors use SessionsService.external.readTranscript.',
   'sessions.external.takeover.start': 'Raw durable takeover Start; SessionsService.external.takeover privately delegates to it and is the documented author workflow.',
+  'plugins.change.decline':
+    'Only the App that showed a plugin review answers it for the person.',
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 
 export type PluginSurfaceExcludedActionId = keyof typeof PLUGIN_SURFACE_EXCLUSION_REASONS;

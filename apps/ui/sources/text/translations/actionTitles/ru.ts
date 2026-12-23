@@ -196,6 +196,7 @@ export const ru = {
     plugins_reload: "Перезагрузить плагин",
     plugins_list: "Показать плагины",
     plugins_change_status: "Узнать статус изменений плагина",
+    plugins_change_decline: "Отклонить изменение плагина",
     capture_view: "Просмотреть снимок хоста",
     plugins_settings_list: "Показать настройки плагина",
     plugins_settings_get: "Прочитать настройку плагина",

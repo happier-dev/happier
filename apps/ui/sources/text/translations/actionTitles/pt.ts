@@ -196,6 +196,7 @@ export const pt = {
     plugins_reload: "Recarregar plugin",
     plugins_list: "Listar plugins",
     plugins_change_status: "Consultar status das alterações do plugin",
+    plugins_change_decline: "Recusar alteração do plugin",
     capture_view: "Ver captura do host",
     plugins_settings_list: "Listar configurações do plugin",
     plugins_settings_get: "Obter configuração do plugin",

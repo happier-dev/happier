@@ -196,6 +196,7 @@ export const de = {
     plugins_reload: "Plugin neu laden",
     plugins_list: "Plugins auflisten",
     plugins_change_status: "Änderungsstatus des Plugins abrufen",
+    plugins_change_decline: "Plugin-Änderung ablehnen",
     capture_view: "Host-Aufzeichnung ansehen",
     plugins_settings_list: "Plugin-Einstellungen auflisten",
     plugins_settings_get: "Plugin-Einstellung abrufen",

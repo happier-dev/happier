@@ -6270,8 +6270,21 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     return { ...context, actionRequestId };
   };
+  /** The daemon holds a prepared plugin change until its review is answered; a "no" answers it too. */
+  const declinePluginInstallReview = async (input: unknown, context: ActionExecutorContext, preview: unknown): Promise<void> => {
+    const pendingChangeId = readPluginInstallApprovalPendingReview(preview)?.pendingChangeId;
+    if (!pendingChangeId) return;
+    const machineId = readRecord(input).machineId;
+    try {
+      // The person's answer outlives the surface that asked, so it does not travel on that surface's signal.
+      await executeMachineAction('plugins.change.decline', { pendingChangeId, ...(typeof machineId === 'string' ? { machineId } : {}) },
+        { ...context, signal: undefined, actionRequestId: randomUUID() });
+    } catch {
+      // The canceled result stands. A change still held reports itself as busy on the next request.
+    }
+  };
   const executeMachineAction = async (actionId: ActionId, input: unknown,
-    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false) => {
+    context: ActionExecutorContext & Pick<UiActionExecutorContext, 'rollbackResponseRecovery'>, confirmInFlow = false): Promise<ActionExecuteResult> => {
     // Direct Machine ingress shares the canonical Home normalization used by the core executor,
     // before input-bound consent and the signed receiving request are created.
     if (isDeploymentActionIdV1(actionId)) {
@@ -6326,7 +6339,8 @@ function deferActionPort<T>(create: () => T): () => T {
         reviewDigest, reviewedDeploymentInput,
         ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
           originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });
-    }, deps.presentUserActionConfirmation, deps.buildApprovalPreview);
+    }, deps.presentUserActionConfirmation, deps.buildApprovalPreview,
+      actionId === 'plugins.install' ? preview => declinePluginInstallReview(input, context, preview) : undefined);
   };
 
   // Bind review and transport to the same portable Home before terminal approval is prepared.

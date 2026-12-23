@@ -169,6 +169,12 @@ export const PluginChangeStatusActionInputSchema = lazyZodSchema(() => z.strictO
   pendingChangeId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
+/** The person's "no" to one daemon-issued review; it can only release that prepared change. */
+export const PluginChangeDeclineActionInputSchema = lazyZodSchema(() => z.strictObject({
+  pendingChangeId: z.string().check(z.trim(), z.minLength(1)),
+  machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+
 /**
  * One bounded page of one plugin's structured invocation records on one exact
  * Machine. The query is the daemon log reader's own query; `cursor`/`logId`
@@ -205,6 +211,7 @@ export const PluginDevLoopActionInputSchemas = {
   'plugins.reload': PluginReloadActionInputSchema,
   'plugins.list': PluginListActionInputSchema,
   'plugins.change.status': PluginChangeStatusActionInputSchema,
+  'plugins.change.decline': PluginChangeDeclineActionInputSchema,
   'plugins.logs.read': PluginLogsReadActionInputSchema,
 } as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
 
@@ -228,6 +235,7 @@ export const PluginDevLoopActionResultKindSchema = lazyZodSchema(() => z.enum([
   'plugins_reload',
   'plugins_list',
   'plugins_change_status',
+  'plugins_change_decline',
   'plugins_logs_read',
 ]));
 
@@ -300,6 +308,7 @@ export const PluginDevLoopActionOutputSchemas = {
   'plugins.reload': PluginDevLoopActionOutputSchema,
   'plugins.list': PluginDevLoopActionOutputSchema,
   'plugins.change.status': PluginDevLoopActionOutputSchema,
+  'plugins.change.decline': PluginDevLoopActionOutputSchema,
   'plugins.logs.read': PluginDevLoopActionOutputSchema,
 } as const satisfies Readonly<Record<PluginDevLoopActionIdV1, z.ZodMiniType>>;
 
@@ -328,6 +337,7 @@ const PLUGIN_DEV_LOOP_ACTION_PRESENTATION: Readonly<Record<PluginDevLoopActionId
   'plugins.reload': { title: 'Reload plugin' },
   'plugins.list': { title: 'List plugins' },
   'plugins.change.status': { title: 'Get plugin change status' },
+  'plugins.change.decline': { title: 'Decline plugin change' },
   'plugins.logs.read': { title: 'Read plugin logs' },
 });
 
@@ -356,6 +366,7 @@ export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopA
   'plugins.reload': 'Load a plugin you are developing again, so your latest changes take effect.',
   'plugins.list': 'List installed plugins plus daemon-owned pending changes with the issued ids needed to rejoin them. Pass projection "summary" to omit each plugin\'s per-contribution detail.',
   'plugins.change.status': 'Read one daemon-issued pending plugin change without creating or deciding it.',
+  'plugins.change.decline': 'Answer no to one daemon-issued plugin review, releasing its prepared change without applying it.',
   'plugins.logs.read': 'Read one page of a plugin\'s structured invocation logs on one Machine, optionally narrowed to one invocation or correlation id. Pass the returned cursor and logId to read the next page.',
 });
 
@@ -392,6 +403,7 @@ export function readPluginDevLoopApprovalSubject(input: unknown): string | null 
 
 const personDescriptions: Partial<Record<PluginDevLoopActionIdV1, string>> = {
   'plugins.change.status': 'Check the current state of a pending plugin change.',
+  'plugins.change.decline': 'Turn down a plugin install or update you were asked to review.',
   'plugins.dev.build': 'Build the selected plugin’s source into its development output.',
   'plugins.dev.publication.inspect': 'See the plugin project’s registry choices and published version history.',
   'plugins.dev.publication.prepare': 'Prepare the reviewed plugin archive and its metadata for publishing.',
@@ -420,6 +432,8 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     || actionId === 'plugins.dev.publication.inspect' || actionId === 'plugins.dev.publication.status';
   const isPublication = actionId === 'plugins.dev.publish' || actionId.startsWith('plugins.dev.publication.');
   const isPreparation = actionId === 'plugins.dev.publication.prepare';
+  // Only the App that showed a review answers it: no Agent, MCP, CLI or API caller decides for the person.
+  const isDecline = actionId === 'plugins.change.decline';
   const isLifecycle = actionId === 'plugins.enable' || actionId === 'plugins.disable' || actionId === 'plugins.rollback'
     || actionId === 'plugins.trust.forget' || actionId === 'plugins.update_policy.set';
   const isInspectorUiAction = actionId === 'plugins.list'
@@ -430,6 +444,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     || actionId === 'plugins.git.preview'
     || actionId === 'plugins.reload'
     || actionId === 'plugins.change.status'
+    || isDecline
     || actionId === 'plugins.dev.submit'
     || actionId === 'plugins.dev.unregister'
     || actionId === 'plugins.dev.test'
@@ -457,7 +472,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       const subject = readPluginDevLoopApprovalSubject(input);
       return subject ? describeApproval(subject) : null;
     } } } : {}),
-    safety: isRead || isPreparation ? 'safe' : 'danger',
+    safety: isRead || isPreparation || isDecline ? 'safe' : 'danger',
     placements: [],
     bindings: {
       mcpToolName: actionId.replaceAll('.', '_'),
@@ -465,14 +480,15 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     surfaces: {
       ui: isInspectorUiAction,
       voice: false,
-      agent: true,
-      mcp: true,
-      cli: true,
+      agent: !isDecline,
+      mcp: !isDecline,
+      cli: !isDecline,
       rpc: false,
+      ...(isDecline ? { api: false as const } : {}),
     },
     returnsContent: actionId === 'plugins.dev.publication.inspect' ? 'files' : 'none',
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',
-    ...(isPreparation ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
+    ...(isPreparation || isDecline ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(actionId === 'plugins.dev.publish' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'policy' as const }, irreversible: true as const } : {}),
     ...(actionId === 'plugins.dev.publish' ? { hostReviewedChildren: pluginPublicationReviewedChildren } : {}),
     ...(actionId === 'plugins.reload' || actionId === 'plugins.scaffold' || isLifecycle && actionId !== 'plugins.trust.forget'

@@ -196,6 +196,7 @@ export const zhHans = {
     plugins_reload: "重新加载插件",
     plugins_list: "列出插件",
     plugins_change_status: "获取插件更改状态",
+    plugins_change_decline: "拒绝插件更改",
     capture_view: "查看宿主捕获内容",
     plugins_settings_list: "列出插件设置",
     plugins_settings_get: "获取插件设置",

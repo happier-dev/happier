@@ -895,16 +895,20 @@ describe('Action Spec Registry', () => {
       ['plugins.reload', 'danger'],
       ['plugins.list', 'safe'],
       ['plugins.change.status', 'safe'],
+      ['plugins.change.decline', 'safe'],
       ['plugins.logs.read', 'safe'],
     ] as const;
 
     for (const [actionId, safety] of expectations) {
       const spec = getActionSpec(actionId as ActionId);
+      // Declining a review is the person's own answer in the App that showed it.
+      const openToCallers = actionId !== 'plugins.change.decline';
       expect(spec.safety).toBe(safety);
-      expect(spec.surfaces.agent).toBe(true);
+      expect(spec.surfaces.agent).toBe(openToCallers);
       expect((spec.surfaces as Record<string, unknown>).session_agent).toBeUndefined();
-      expect(spec.surfaces.cli).toBe(true);
-      expect(spec.surfaces.mcp).toBe(true);
+      expect(spec.surfaces.cli).toBe(openToCallers);
+      expect(spec.surfaces.mcp).toBe(openToCallers);
+      expect(spec.surfaces.plugin).toBe(openToCallers);
       expect(spec.bindings?.mcpToolName).toBe(actionId.replaceAll('.', '_'));
       expect(spec.outputSchema).toBeDefined();
     }

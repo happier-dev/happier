@@ -196,6 +196,7 @@ export const fr = {
     plugins_reload: "Recharger le plugin",
     plugins_list: "Lister les plugins",
     plugins_change_status: "Consulter l’état des modifications du plugin",
+    plugins_change_decline: "Refuser la modification du plugin",
     capture_view: "Afficher la capture de l’hôte",
     plugins_settings_list: "Lister les paramètres du plugin",
     plugins_settings_get: "Consulter un paramètre du plugin",

@@ -15189,6 +15189,12 @@ cannot confirm durability or adoption. The Action failure carries the registry's
 installed state before retrying the effect. Optional resource and credential
 grants retain their canonical owners.
 
+In 0.3 development, closing an Install or Update review in the App without a yes
+answers the Machine through `plugins.change.decline`. The daemon's change owner then
+frees the prepared change, so another change to that plugin can start. Only the App
+offers this Action; Agents, plugins, MCP, the CLI and API tokens cannot answer for
+the person.
+
 Enable, disable, rollback, forget trust and update-policy controls use semantic
 Actions in this same plugin change family on UI, CLI, Agent and MCP. Reversible
 enable/disable, retained trusted-version rollback and update-policy edits are

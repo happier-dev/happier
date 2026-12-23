@@ -405,6 +405,18 @@ export async function executePluginDevLoopAction(
     };
   }
 
+  if (params.actionId === 'plugins.change.decline') {
+    const outcome = await (services.decideUserPluginChange ?? decideUserPluginChange)({
+      pendingChangeId: readString(input, 'pendingChangeId'), decision: 'reject',
+      ...(params.context?.signal ? { signal: params.context.signal } : {}),
+    });
+    // Already answered or gone is the same released state the person asked for.
+    const released = outcome.kind === 'cancelled' || outcome.kind === 'expired' || outcome.kind === 'terminal';
+    return { ok: released, kind: 'plugins_change_decline',
+      ...(released ? {} : { diagnostics: [{ code: `plugin_change_${outcome.kind}`,
+        message: 'The daemon did not release the declined plugin change.' }] }) };
+  }
+
   if (params.actionId === 'plugins.logs.read') {
     // The same exact-Machine read the CLI `plugins logs` command and the app's
     // plugin detail use: the target daemon's logger answers the query, and its

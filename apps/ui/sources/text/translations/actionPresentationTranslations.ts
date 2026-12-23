@@ -206,6 +206,7 @@ const en = {
         plugins_reload: "Reload plugin",
         plugins_list: "List plugins",
         plugins_change_status: "Get plugin change status",
+        plugins_change_decline: "Decline plugin change",
         capture_view: "View host capture",
         plugins_settings_list: "List plugin settings",
         plugins_settings_get: "Get plugin setting",

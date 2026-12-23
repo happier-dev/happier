@@ -682,6 +682,11 @@ describe('Plugin install/update originating approval state', () => {
         expect(nativeInstallCommitCount()).toBe(decision === 'approve' ? 1 : 0);
         expect(artifacts.list()).toHaveLength(0);
         expect(actionRequests.filter(request => request.actionId === 'plugins.install')).toHaveLength(decision === 'approve' ? 2 : 1);
+        // A review that ends without a yes answers the Machine that holds its prepared change, before the plugin is free again.
+        const { pendingChangeId } = (props.preview as { pluginInstall: { pendingReview: { pendingChangeId: string } } }).pluginInstall.pendingReview;
+        expect(actionRequests.filter(request => request.actionId === 'plugins.change.decline').map(request => request.envelope))
+            .toMatchObject(decision === 'approve' ? [] : [{ target: { kind: 'machine', machineId: 'controller-1' },
+                input: { pendingChangeId, machineId: 'controller-1' } }]);
         if (decision === 'approve') {
             const refusal = ActionExecuteFailureSchema.parse(nativeExecutions[0]);
             if (!refusal.details || typeof refusal.details !== 'object' || !('reviewDigest' in refusal.details)) {
