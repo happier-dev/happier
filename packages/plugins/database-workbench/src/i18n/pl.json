@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "Gdzie Happier szukał",
   "plugins.database.find.noAddress": "Brak adresu bazy danych",
   "plugins.database.find.noCheckout": "Bazy danych pojawią się tutaj, gdy obszar roboczy będzie kopią roboczą projektu.",
-  "plugins.database.find.noDeclaredConfig": "Plików .env nie sprawdzono: konfiguracja tego projektu nie deklaruje zmiennych",
+  "plugins.database.find.noDeclaredConfig": "Happier szuka w plikach .env tylko zmiennych, które konfiguracja tego projektu deklaruje jako config, a nie deklaruje żadnej",
   "plugins.database.find.noDiscoveryDetails": "Happier nie wie, które pliki zostały sprawdzone",
   "plugins.database.find.none": "Nie znaleziono baz danych w usługach tej kopii roboczej",
   "plugins.database.find.read": "Odczytano",

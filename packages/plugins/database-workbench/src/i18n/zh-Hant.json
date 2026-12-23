@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "Happier 的偵測位置",
   "plugins.database.find.noAddress": "沒有資料庫位址",
   "plugins.database.find.noCheckout": "此工作區是專案簽出時，資料庫會顯示在這裡。",
-  "plugins.database.find.noDeclaredConfig": "未檢查 .env 檔案：此專案的設定未宣告任何變數",
+  "plugins.database.find.noDeclaredConfig": "Happier 只會在 .env 檔案中尋找此專案設定中宣告為 config 的變數，而該專案沒有宣告任何此類變數",
   "plugins.database.find.noDiscoveryDetails": "Happier 無法確定檢查了哪些檔案",
   "plugins.database.find.none": "在此簽出的服務中找不到資料庫",
   "plugins.database.find.read": "已讀取",

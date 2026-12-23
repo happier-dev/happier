@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "Где Happier искал",
   "plugins.database.find.noAddress": "Нет адреса базы данных",
   "plugins.database.find.noCheckout": "Базы данных появляются здесь, когда открыта рабочая копия проекта.",
-  "plugins.database.find.noDeclaredConfig": "Файлы .env не проверялись: в настройке проекта не объявлены переменные",
+  "plugins.database.find.noDeclaredConfig": "Happier ищет в файлах .env только переменные, объявленные в настройке проекта как config, а таких нет",
   "plugins.database.find.noDiscoveryDetails": "Happier не знает, какие файлы были проверены",
   "plugins.database.find.none": "В службах этой рабочей копии не найдено баз данных",
   "plugins.database.find.read": "Прочитан",

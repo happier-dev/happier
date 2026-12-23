@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "On ha cercat Happier",
   "plugins.database.find.noAddress": "No hi ha cap adreça de base de dades",
   "plugins.database.find.noCheckout": "Les bases de dades es mostren aquí quan l’espai de treball és un checkout d’un projecte.",
-  "plugins.database.find.noDeclaredConfig": "No s’han comprovat els fitxers .env: la configuració d’aquest projecte no declara variables",
+  "plugins.database.find.noDeclaredConfig": "Happier només busca als fitxers .env les variables que la configuració d’aquest projecte declara com a config, i no en declara cap",
   "plugins.database.find.noDiscoveryDetails": "Happier no pot saber quins fitxers s’han comprovat",
   "plugins.database.find.none": "No s’ha trobat cap base de dades als serveis d’aquest checkout",
   "plugins.database.find.read": "Llegit",

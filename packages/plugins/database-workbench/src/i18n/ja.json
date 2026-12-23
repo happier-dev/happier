@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "Happier が探した場所",
   "plugins.database.find.noAddress": "データベースのアドレスがありません",
   "plugins.database.find.noCheckout": "ワークスペースがプロジェクトのチェックアウトの場合、ここにデータベースが表示されます。",
-  "plugins.database.find.noDeclaredConfig": ".env ファイルは確認していません。このプロジェクトの設定に変数が宣言されていません",
+  "plugins.database.find.noDeclaredConfig": "Happier が .env ファイルで確認するのは、このプロジェクトの設定で config として宣言された変数だけです。該当する変数はありません",
   "plugins.database.find.noDiscoveryDetails": "どのファイルを確認したかは不明です",
   "plugins.database.find.none": "このチェックアウトのサービスにデータベースが見つかりませんでした",
   "plugins.database.find.read": "読み取り済み",

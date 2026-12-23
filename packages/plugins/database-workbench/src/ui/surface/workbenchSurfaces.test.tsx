@@ -5571,7 +5571,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked' }));
       await settle();
       if (discovery === 'skipped') {
-        expect(await fixture.getByText('.env files weren’t checked: this project’s setup declares no variables')).toBeTruthy();
+        expect(await fixture.getByText('Happier checks .env files only for variables this project’s setup declares as config, and it declares none')).toBeTruthy();
         return;
       }
       expect(await fixture.getByText('.env.local')).toBeTruthy();

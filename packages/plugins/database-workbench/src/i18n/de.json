@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "Wo Happier gesucht hat",
   "plugins.database.find.noAddress": "Keine Datenbankadresse",
   "plugins.database.find.noCheckout": "Hier erscheinen Datenbanken, wenn dieser Arbeitsbereich ein Projekt-Checkout ist.",
-  "plugins.database.find.noDeclaredConfig": ".env-Dateien wurden nicht geprüft: Die Einrichtung dieses Projekts deklariert keine Variablen",
+  "plugins.database.find.noDeclaredConfig": "Happier durchsucht .env-Dateien nur nach Variablen, die die Einrichtung dieses Projekts als config deklariert, und dort ist keine deklariert",
   "plugins.database.find.noDiscoveryDetails": "Happier kann nicht sagen, welche Dateien geprüft wurden",
   "plugins.database.find.none": "In den Diensten dieses Checkouts wurden keine Datenbanken gefunden",
   "plugins.database.find.read": "Gelesen",

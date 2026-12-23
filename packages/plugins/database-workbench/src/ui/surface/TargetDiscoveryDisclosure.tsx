@@ -60,7 +60,7 @@ function LookedFiles({ looked, scope, dotenvUnavailable }: EmptyDiscovery & Pick
   const refused = new Set(dotenvUnavailable?.map(({ details: { file } }) => file));
   if (read.length + missing.length + refused.size === 0) return <Item title={search?.kind === 'skipped'
     ? search.reason === 'no_declared_config'
-      ? translate('plugins.database.find.noDeclaredConfig', '.env files weren’t checked: this project’s setup declares no variables')
+      ? translate('plugins.database.find.noDeclaredConfig', 'Happier checks .env files only for variables this project’s setup declares as config, and it declares none')
       : translate('plugins.database.find.workspaceMissing', 'This checkout’s folder is missing')
     : translate('plugins.database.find.noDiscoveryDetails', 'Happier can’t tell which files were checked')} />;
   return <>

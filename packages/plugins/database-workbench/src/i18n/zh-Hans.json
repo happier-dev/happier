@@ -457,7 +457,7 @@
   "plugins.database.find.looked": "Happier 在哪里查找",
   "plugins.database.find.noAddress": "没有数据库地址",
   "plugins.database.find.noCheckout": "当前工作区打开项目检出后，此处会显示数据库。",
-  "plugins.database.find.noDeclaredConfig": "未检查 .env 文件：此项目的设置未声明任何变量",
+  "plugins.database.find.noDeclaredConfig": "Happier 只在 .env 文件中查找此项目设置中声明为 config 的变量，而该项目没有声明任何此类变量",
   "plugins.database.find.noDiscoveryDetails": "Happier 无法确定检查了哪些文件",
   "plugins.database.find.none": "未在此检出的服务中找到数据库",
   "plugins.database.find.read": "已读取",
