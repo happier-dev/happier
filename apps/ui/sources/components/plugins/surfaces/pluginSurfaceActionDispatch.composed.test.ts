@@ -9357,9 +9357,10 @@ it.each(['Design Home', 'unissued selection', 'mismatched operand'] as const)(
 );
 
 describe('plugin-surface action branch selection', () => {
-    it.each(['exact press', 'exact handoff', 'handoff to another Session', 'automation', 'another Session', 'another Home', 'another Action', 'no send access', 'repeat Send'] as const)(
+    it.each(['exact press', 'own active page', 'exact handoff', 'handoff to another Session', 'automation', 'another Session', 'another Home', 'another Action', 'no send access', 'repeat Send'] as const)(
         'projects person authority only on the exact nested Session Send (%s)', async scenario => {
             const automation = scenario === 'automation';
+            const ownPage = scenario === 'own active page';
             const otherAction = scenario === 'another Action';
             const handoff = scenario === 'exact handoff' || scenario === 'handoff to another Session';
             const sessionId = scenario === 'another Session' || scenario === 'handoff to another Session' ? 'other-session' : 'pressed-session';
@@ -9368,7 +9369,7 @@ describe('plugin-surface action branch selection', () => {
             const confirm = scenario === 'no send access' || scenario === 'repeat Send';
             let confirmations = 0;
             const attempts: (ActionExecutorContext | undefined)[] = [];
-            const activation = createClientActionActivation({ dangerLevel: confirm ? 'writesLocal' : 'safe',
+            const activation = createClientActionActivation({ dangerLevel: confirm || ownPage ? 'writesLocal' : 'safe',
                 sessionTarget: { field: 'sessionId', cardinality: 'one' },
                 handler: async (_input, context) => {
                     if (otherAction) return await context.ui.executeAction('notifications.notify_me', { message: 'A different Action' });
@@ -9418,6 +9419,9 @@ describe('plugin-surface action branch selection', () => {
                 const result = await dispatchPluginSurfaceAction({
                     action: { pluginId: activation.action.pluginId, localId: activation.action.id },
                     input: { sessionId: 'pressed-session' }, clientAction: {},
+                    ...(ownPage ? { activeMountedUi: true, callerPluginId: activation.action.pluginId,
+                        callerContributionLocalId: 'inspector-app',
+                        callerBinding: mountedCallerBinding({ pluginId: activation.action.pluginId }) } : {}),
                     ...(confirm ? { requestCurrentIntent: async request => {
                         confirmations += 1;
                         return { status: 'approved' as const, fingerprint: request.fingerprint };
@@ -9425,6 +9429,9 @@ describe('plugin-surface action branch selection', () => {
                     resolveContributedAction: resolveExactClientAction(activation.action),
                     hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: {
                         serverId, authority: automation ? 'account_automation' : 'present_user', actionCaller: { kind: 'host' },
+                        // The person chose to run this Action without its question.
+                        ...(ownPage ? { actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+                            [formatQualifiedPluginActionId({ pluginId: activation.action.pluginId, localId: activation.action.id })]: ['ui'] } }) } : {}),
                         ...(handoff ? { actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
                             'session.input.handoff': ['ui', 'plugin'], 'session.message.send': ['ui', 'plugin'] } }) } : {}),
                     } },
@@ -9446,7 +9453,7 @@ describe('plugin-surface action branch selection', () => {
                     expect(attempts[0]?.presentUserSessionSend).toBe('pressed-session');
                 } else if (scenario === 'handoff to another Session') {
                     expect(attempts[0]).not.toHaveProperty('presentUserSessionSend');
-                } else if (scenario === 'exact press') {
+                } else if (scenario === 'exact press' || ownPage) {
                     expect(attempts[0]?.presentUserSessionSend).toBe('pressed-session');
                     expect(result).toMatchObject({ ok: true, result: { status: 'accepted' } });
                 } else {

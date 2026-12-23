@@ -1239,6 +1239,16 @@ function isDirectActiveMountedUi(
         && isPresentUserHostInvocation({ ...context, surface: 'ui', authority: context?.authority ?? 'present_user' });
 }
 
+/** The person acts in this plugin's own active page. */
+function isOwnActivePage(
+    input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1,
+    context: ActionExecutorContext | undefined,
+): boolean {
+    return isDirectActiveMountedUi(input, context)
+        && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId;
+}
+
 function isActiveOwnMountedAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
@@ -1246,8 +1256,7 @@ function isActiveOwnMountedAction(
     action: PluginUiActionProjection,
 ): boolean {
     return (action.personOnly === true || (action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen))
-        && isDirectActiveMountedUi(input, context)
-        && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId;
+        && isOwnActivePage(input, identity, context);
 }
 
 async function captureOwnMountedDeclarationAuthority(
@@ -2058,7 +2067,8 @@ async function executeClientContributedAction(
                     && areServerAccountScopesEqual(input.actionAccountLifetime?.scope, accountLifetime?.scope)
                     ? input.mountedSelectionSignal : undefined;
                 const targets = hostContext.sessionTargetsV1?.targets;
-                const claimSend = (ownUiPress || invocationSurface === 'ui' && confirmedInvocation) && targets?.length === 1
+                // The gate above admitted this call. In the plugin's own active page that is the person's press, with or without a dialog.
+                const claimSend = (ownUiPress || isOwnActivePage(input, identity, input.hostAction?.context) || invocationSurface === 'ui' && confirmedInvocation) && targets?.length === 1
                     ? createConfirmedSessionSendClaimV1(targets[0], areServerProfileIdentifiersEquivalent) : undefined;
                 // The trusted host supplies the admitted cause. Review can authorize the effect,
                 // but an approver standing in for a replay cannot supply its requester.
