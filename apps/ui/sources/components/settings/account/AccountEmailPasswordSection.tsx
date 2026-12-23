@@ -255,8 +255,6 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         activeActionRef.current = null;
         unlockedSecretRef.current?.secret.fill(0);
         unlockedSecretRef.current = null;
-        // The previous Account's facts must not survive into the new scope.
-        onProjectionRef.current?.(null);
         const known = scopeKey ? getLastKnownAccountSecurityProjection(scopeKey) : null;
         setState(known && scopeKey ? { kind: 'ready', scopeKey, projection: known } : { kind: 'loading' });
         setOpenForm(props.verificationToken || props.connectIntent ? 'change_password' : 'none');

@@ -220,6 +220,9 @@ it('preserves a known E2EE recovery action when its next HTTP read fails', async
     const first = await renderSecurity();
     await vi.waitFor(() => expect(first.findByTestId('settings-account-recovery-key')).not.toBeNull());
     await first.unmount(); homes.answer(homeId, '/v1/account/security', { status: 503, body: { error: 'unavailable' } });
+    // Reopening reuses the answer until the Home says the Account's security changed.
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    publishHomeAccountChange(homeId, ['self'], { changeKinds: ['account'] });
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(2));
     expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull();
@@ -256,6 +259,7 @@ it.each(['account', 'home'] as const)('withdraws the previous recovery action wh
         await vi.waitFor(() => expect(homes.requestsFor('/v1/account/security')).toHaveLength(2));
         expect(screen.findByTestId('settings-account-recovery-key')).toBeNull();
         expect(screen.findByTestId('settings-account-recovery-key-loading')).not.toBeNull();
+        expect(screen.findByTestId('settings-account-recovery-key-unavailable')).toBeNull();
         pending.resolve(); await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     } finally { pending.resolve(); }
 });
