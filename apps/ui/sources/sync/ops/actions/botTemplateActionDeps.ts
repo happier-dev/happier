@@ -6,6 +6,7 @@ import { listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiA
 import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { HomeHubArtifactV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -19,7 +20,9 @@ import type { PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/promp
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { readSessionStateFieldFromMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
-const unavailable = (code: string): never => { throw Object.assign(new Error(code), { code }); };
+const unavailable = (code: string): never => {
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+};
 
 /** An author's Account id becomes a registry identity or a package inside the template's existing envelope. */
 export async function readUiBotTemplatePet(serverId: string, accountPetId: string): Promise<

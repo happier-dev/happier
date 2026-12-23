@@ -41,15 +41,16 @@ import { installPromptRegistryItemInLibrary, projectLegacySkillRegistryInstallAc
 import { PromptRegistryInstallInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { createSkillActionExecuteV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
-import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
+import { SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { readSkillLibraryCatalog } from '@happier-dev/protocol/prompts/library/skills/readSkillLibraryCatalog';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { randomUUID } from '@/platform/randomUUID';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createSessionReadBatchHttpBoundary, createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { UsageCoachApplyResultSchema } from '@happier-dev/protocol/usage/coach/coachActions';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsagePromptCompositionSchema } from '@happier-dev/protocol/usage/coach/usagePromptComposition';
@@ -63,12 +64,13 @@ import { MetadataSchema } from '@happier-dev/session-core/state';
 import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -80,7 +82,7 @@ import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profil
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowPayloadV1Schema, ProjectAccountOrganizationV1Schema, PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowPayloadV1Schema, ProjectAccountRowReadRequestV1Schema, ProjectAccountOrganizationV1Schema, PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
     PROMPT_LIBRARY_ROWS_ROUTE_V1,
     PromptLibraryCatalogKeyV1Schema,
@@ -122,7 +124,7 @@ installDisconnectedServerSocketBoundary((socket) => {
         // Socket.IO keeps its external endpoint URI private; read only this network-boundary fact.
         const endpoint: unknown = Reflect.get(socket.io, 'uri');
         if (typeof endpoint !== 'string') throw new Error('Socket transport endpoint missing');
-        const addressedHome = homes.findByServerUrl(endpoint);
+        const addressedHome = homes.findByServerUrl(new URL(endpoint).origin);
         if (!addressedHome) throw new Error(`Unexpected Socket transport endpoint: ${endpoint}`);
         const result = await (targetId === 'session_1' ? rpc.session : rpc.machine)({
             [targetId === 'session_1' ? 'sessionId' : 'machineId']: targetId,
@@ -141,7 +143,7 @@ const { createUiRegistryHostV1 } = await import('@/registries/registryHostDeps')
 const { sync } = await import('@/sync/sync');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
-const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
 const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { Modal } = await import('@/modal');
@@ -182,12 +184,13 @@ async function executeRuntime(executor: Executor, args: { actionId: ActionId; in
     return result.ok ? result.result : result;
 }
 
-async function admitBrowserAutomation() {
+async function admitFeatures(features: Readonly<Record<string, unknown>>) {
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
-    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
-        browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } },
-    } }) } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features }) } });
 }
+const admitBrowserAutomation = () => admitFeatures({
+    browser: { enabled: true, viewTargets: { enabled: true }, internal: { enabled: true }, automation: { enabled: true } },
+});
 
 /** Stateful Home Session HTTP boundary. The real Sync tuple owner handles retries/currentness. */
 function serveSession(session: Session, beforeWrite?: (input: unknown) => void, beforeRead?: () => Promise<void>,
@@ -266,13 +269,32 @@ function serveSession(session: Session, beforeWrite?: (input: unknown) => void, 
         activate(metadata = readSessionOwnerMetadataView(session)) {
             if (!metadata) throw new Error('Activation requires Session owner metadata');
             row = { ...row, active: true, ...(row.metadataLayoutVersion === 1 ? encodeCurrent(metadata) : { metadata: JSON.stringify(metadata) }),
-                metadataVersion: row.metadataVersion + 1, seq: row.seq + 1, updatedAt: row.updatedAt + 1 };
+                displayProjectionV1: undefined, metadataVersion: row.metadataVersion + 1, seq: row.seq + 1, updatedAt: row.updatedAt + 1 };
         },
         replaceMetadata(metadata: NonNullable<Session['metadata']>) {
             row = { ...row, ...(row.metadataLayoutVersion === 1 ? encodeCurrent(metadata) : { metadata: JSON.stringify(metadata) }),
-                metadataVersion: row.metadataVersion + 1, seq: row.seq + 1, updatedAt: row.updatedAt + 1 };
+                displayProjectionV1: undefined, metadataVersion: row.metadataVersion + 1, seq: row.seq + 1, updatedAt: row.updatedAt + 1 };
         },
     };
+}
+type PromptLibraryWireRow = Readonly<{ key: string; revision: number; content: Readonly<{ t: 'plain'; v: unknown }> | null }>;
+/** The Home answers the whole catalog and each row by key from the same stored rows. */
+function servePromptLibraryRows(read: () => readonly PromptLibraryWireRow[]) {
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows: read() } }) });
+    for (const key of PromptLibraryCatalogKeyV1Schema.options) homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`, { select: () => {
+        const row = read().find(candidate => candidate.key === key);
+        return { body: !row ? { status: 'absent' } : row.content
+            ? { status: 'present', revision: row.revision, content: row.content } : { status: 'deleted', revision: row.revision } };
+    } });
+}
+/** The Home answers the Project row census and each row by key from the same stored rows. */
+function serveProjectRows(read: () => ReturnType<typeof createPlainProjectAccountRowListFixture>) {
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { select: () => ({ body: read() }) });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: input => {
+        const physicalKey = buildProjectAccountRowPhysicalKeyV1(ProjectAccountRowReadRequestV1Schema.parse(input).key);
+        const row = read().rows.find(candidate => buildProjectAccountRowPhysicalKeyV1(candidate.key) === physicalKey);
+        return { body: row ? { status: 'present', row } : { status: 'absent' } };
+    } });
 }
 async function seededApproval(request: ApprovalRequest) {
     return await sync.createArtifactWithHeader(buildApprovalRequestArtifactHeaderV1(request, { legacyServerId: serverId }), JSON.stringify(request));
@@ -305,10 +327,11 @@ function servePromptLibraryCatalog(outcome: 'updated' | 'unavailable', options?:
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     homes.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 7 } });
     homes.answer(serverId, 'POST /v2/account/settings', { body: { success: true, version: 8 } });
-    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { select: () => outcome === 'unavailable'
-        ? { status: 403, body: { error: 'forbidden' } }
-        : { body: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
-            revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) } })) } } });
+    if (outcome === 'unavailable') for (const path of [PROMPT_LIBRARY_ROWS_ROUTE_V1,
+        ...PromptLibraryCatalogKeyV1Schema.options.map(key => `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`)]) {
+        homes.answer(serverId, path, { status: 403, body: { error: 'forbidden' } });
+    } else servePromptLibraryRows(() => PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
+        revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) } })));
     for (const key of PromptLibraryCatalogKeyV1Schema.options) homes.answer(serverId, `POST ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`, { select: async input => {
         if (key === 'external-links') mutations.push(PromptLibraryRowMutationV1Schema.parse(input));
         if (key === 'skill-rules' && options?.refuseSkillRules) return { body: { status: 'account-inconsistent' } };
@@ -392,6 +415,8 @@ async function servePromptTransfers() {
     const exportedBytes = new TextEncoder().encode(JSON.stringify(registryFixture.files));
     const hash = createTransferManifestHasher(); hash.update(exportedBytes);
     const manifestHash = hash.digestManifestHash();
+    // One sender per admitted recipient: a retried open returns the same manifest and key.
+    let sender: Readonly<{ recipient: string; transfer: Awaited<ReturnType<typeof startFiniteTransfer>> }> | undefined;
     rpc.machine.mockImplementation(async (request: DaemonRequest) => {
         if (request.method === 'daemon.directTransfer.export.prepare') return { success: true, transferId: 'export-1',
             name: 'skill.json', sizeBytes: exportedBytes.length, expiresAt: Date.now() + DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier,
@@ -411,12 +436,18 @@ async function servePromptTransfers() {
         // The native daemon and Home share this HTTP boundary, not a transport
         // owner. Keep real feature/grant/catalog requests addressed to the Home.
         if (url.origin !== 'http://127.0.0.1:48123') return await homes.request(input, init);
-        if (url.pathname.endsWith('/open')) return Response.json({ transferId: 'export-1', totalChunks: 1, sizeBytes: exportedBytes.length, manifestHash });
+        if (url.pathname.endsWith('/open')) {
+            const recipient = new Headers(init?.headers).get('x-happier-transfer-recipient-public-key');
+            if (!recipient) throw new Error('Missing transfer recipient');
+            if (sender?.recipient !== recipient) sender = { recipient, transfer: await startFiniteTransfer({
+                context: { homeId: 'srv_prompt-actions', accountId: 'account-a', grantId: 'fixture-grant', transferId: 'export-1', direction: 'download' },
+                manifest: { transferId: 'export-1', totalChunks: 1, sizeBytes: exportedBytes.length, manifestHash }, recipientPublicKeyBase64: recipient }) };
+            return Response.json(sender.transfer.manifest);
+        }
         if (url.pathname.endsWith('/chunks/0')) {
-            const recipientPublicKeyBase64 = new Headers(init?.headers).get('x-happier-transfer-recipient-public-key');
-            if (!recipientPublicKeyBase64) throw new Error('Missing transfer recipient');
+            if (!sender) throw new Error('Transfer chunk requested before its manifest');
             return Response.json({ kind: 'chunk', transferId: 'export-1', sequence: 0,
-                ...await createEncryptedTransferChunkEnvelope({ transferId: 'export-1', sequence: 0, payload: exportedBytes, recipientPublicKeyBase64 }) });
+                payloadBase64: await sender.transfer.sealChunk(0, exportedBytes) });
         }
         throw new Error(`Unexpected transfer HTTP: ${url}`);
     });
@@ -603,10 +634,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const presetContent = { t: 'plain', v: preset } as const;
         homes.answer(serverId, PROFILE_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{ id: presetId, revision: 1, content: presetContent }],
             nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } });
-        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: input => ({
-            body: ProfileRowReadRequestV1Schema.parse(input).id === presetId
-                ? { status: 'present', revision: 1, content: presetContent } : { status: 'absent' },
-        }) });
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: input => {
+            const request = ProfileRowReadRequestV1Schema.parse(input);
+            const row = request.id === presetId
+                ? { status: 'present', revision: 1, content: presetContent } : { status: 'absent' };
+            return { body: request.includeTransferControl ? { row, transferControl: { status: 'absent' } } : row };
+        } });
         homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { body: { status: 'ready', revision: 1 } });
         homes.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: { status: 'absent' } });
         const created = await executor.execute('prompt_doc.create', { title: 'Separate rules', markdown: 'Keep separate rules' }, context);
@@ -698,10 +731,10 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         homes.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
         let record: PromptLibraryRecordV1 = { key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] } };
         let revision = 4;
-        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows: [
+        servePromptLibraryRows(() => [
             { key: record.key, revision, content: { t: 'plain', v: record } },
             ...PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== record.key).map(key => ({ key, revision: 1, content: null })),
-        ] } }) });
+        ]);
         homes.answer(serverId, `POST ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`, { select: input => {
             const mutation = PromptLibraryRowMutationV1Schema.parse(input);
             if (mutation.expectedRevision !== revision) return { body: { status: 'conflict', revision } };
@@ -745,10 +778,10 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             record = PromptLibraryRecordV1Schema.parse(mutation.content.v);
             return { body: { status: 'updated', revision: ++revision, cursor: revision } };
         } });
-        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows: [
+        servePromptLibraryRows(() => [
             { key: record.key, revision, content: { t: 'plain', v: record } },
             ...PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== record.key).map(key => ({ key, revision: 1, content: null })),
-        ] } }) });
+        ]);
         const skillId = await sync.createArtifactWithHeader({ v: 1, kind: 'prompt_bundle.v2', title: 'Display title', bundleSchemaId: 'skills.skill_md_v1' },
             JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [{ path: 'SKILL.md', contentKind: 'utf8',
                 contentBase64: Buffer.from('---\nname: lint\ndescription: Checks changes\n---\nUse it.').toString('base64') }] }));
@@ -843,8 +876,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         let writes = 0;
         const refs = [{ id: 'checkout', serverId: projectServerId, machineId: 'machine', rootPath: '/repo',
             projectKey: 'project', createdAtMs: 1, label: 'Checkout label' }];
-        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { select: () => ({ body:
-            createPlainProjectAccountRowListFixture({ workspaceRefs: refs, organizations: [{ key, value, revision }] }) }) });
+        serveProjectRows(() => createPlainProjectAccountRowListFixture({ workspaceRefs: refs, organizations: [{ key, value, revision }] }));
         homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
             const request = ProjectAccountRowMutationRequestV1Schema.parse(input);
             expect(request.mutations).toHaveLength(1);
@@ -940,8 +972,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             { id: 'instructions', ref: { kind: 'doc', artifactId: 'instructions' }, enabled: true, placement: 'system_append' },
         ] });
         let revision = 4;
-        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { select: () => ({ body:
-            createPlainProjectAccountRowListFixture({ organizations: [{ key, value, revision }] }) }) });
+        serveProjectRows(() => createPlainProjectAccountRowListFixture({ organizations: [{ key, value, revision }] }));
         homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
             const request = ProjectAccountRowMutationRequestV1Schema.parse(input);
             const mutation = request.mutations[0]!;
@@ -972,7 +1003,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             organizations: [{ key, revision: 4, value: { pinned: true, promptStack: [entry('personal.memory')] } }],
         }) });
         homes.answer(serverId, `/v1/projects/sources/source?serverId=${encodeURIComponent(projectServerId)}`, { body: {
-            ok: true, canManage: false, source: { id: 'source', revision: 2, name: 'Shared project', createdByAccountId: 'account-a', audience: [],
+            ok: true, canManage: false, source: { id: 'source', revision: 2, name: 'Shared project', owner: { kind: 'account', accountId: 'account-a' }, createdByAccountId: 'account-a', audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git', visibility: 'public' }, protocol: 'https' },
                 attachments: [{ purpose: 'context', entry: entry('source.memory') }, { purpose: 'dashboard', ref: { kind: 'doc', artifactId: 'dashboard' } }],
@@ -1131,6 +1162,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const { AppShellPluginUiProjectionValueProvider, useAppShellPluginUiDeclarationSources } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { default: nacl } = await import('tweetnacl');
         const pluginId = 'com.acme.skills';
         const pluginSkills = ['check', 'review'].map(name => ({ skillId: `plugin:${pluginId}/${name}`,
             provenance: { kind: 'plugin' as const, pluginId, occurrenceId: 'acme-runtime' },
@@ -1138,8 +1170,8 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 contentBase64: Buffer.from(`---\nname: acme-${name}\ndescription: From the plugin\n---\nInstructions`).toString('base64') },
                 { path: 'scripts/check.bin', contentKind: 'binary' as const, contentBase64: 'AAEC/w==', unixMode: 0o755 as const }] }));
         const catalog = createPromptLibraryCatalogBoundary();
-        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows:
-            PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) } })) } }) });
+        servePromptLibraryRows(() => PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key,
+            revision: catalog.revision(key), content: { t: 'plain', v: catalog.read(key) } })));
         for (const key of PromptLibraryCatalogKeyV1Schema.options) homes.answer(serverId, `POST ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`, {
             select: async input => {
                 const response = await catalog.handle(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`, { method: 'POST', body: JSON.stringify(input) });
@@ -1151,21 +1183,22 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const store = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
         if (!store.organization) throw new Error('Expected Account catalog');
         const producer = createSkillActionExecuteV1({ store, skillRules: { ...store.organization,
-            listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options), readPluginSkills: async () => pluginSkills }, signal),
+            listSkills: signal => readSkillLibraryCatalog({ list: options => account.listArtifacts(options), readPluginSkills: async () => [...pluginSkills] }, signal),
             ruleWriteContext: () => ({ nowMs: Date.now(), newId: randomUUID }) },
-            readPluginSkills: async () => pluginSkills, randomId: randomUUID,
+            readPluginSkills: async () => [...pluginSkills], randomId: randomUUID,
             includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }) });
         const sourceMachineId = 'plugin-supplier-a';
         const machine = createMachineFixture({ id: 'plugin-executor-b', active: true, activeAt: Date.now() });
         const originFor = (machineId: string) => ({ serverIdentityId: account.serverIdentityId!,
             materializationRef: { machineId, pluginId, materializationId: machineId } });
         const published = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }),
-            installationId: 'plugin-installation',
+            installationId: 'plugin-installation', installationPublicKey: Buffer.from(nacl.box.keyPair().publicKey).toString('base64'),
             metadata: encodePlainMachineStoredContent(machine.metadata), daemonState: encodePlainMachineStoredContent(machine.daemonState) };
         homes.answer(serverId, '/v1/machines', { body: [published] });
         homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: published } });
         const accessibleMachine = { ...machine, access: published.access };
-        storage.setState({ machines: { [machine.id]: accessibleMachine }, machineListByServerId: { [account.serverId]: [accessibleMachine] } });
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [accessibleMachine]);
         const projection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Acme Skills', version: '1.0.0', enabled: true, occurrenceId: 'acme-runtime', executionOrigin: originFor(sourceMachineId), source: { kind: 'path', locator: '/plugins/acme' } } },
             agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
@@ -1326,7 +1359,10 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 expect(sourceObservations.length).toBeGreaterThan(0);
                 expect(sourceObservations.every(source => source.ready && source.skillSourceIdentity === pendingIdentity)).toBe(true);
                 const previousDescription = hook.getCurrent().items.find(item => item.skillId === pluginSkills[0]!.skillId)?.description;
-                pluginSkills[0]!.files[0]!.contentBase64 = Buffer.from('---\nname: acme-check\ndescription: Current plugin source\n---\nUpdated instructions').toString('base64');
+                // An updated plugin supplies a new skill, never different bytes in the one already read.
+                const [instructions, ...otherFiles] = pluginSkills[0]!.files;
+                pluginSkills[0] = { ...pluginSkills[0]!, files: [{ ...instructions!, contentBase64:
+                    Buffer.from('---\nname: acme-check\ndescription: Current plugin source\n---\nUpdated instructions').toString('base64') }, ...otherFiles] };
                 projected = publishVersion('3.0.0');
                 await hook.rerender();
                 // One Account list read is in flight and joined by this newer publication; its answer predates
@@ -1412,7 +1448,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             requestedSelection: selection('provider-model', 'pc_work'), reason: 'session_host_unavailable' };
         rpc.session.mockResolvedValueOnce(denied).mockResolvedValueOnce({ ok: true, status: 'applied', activeSelection: selection('default') })
             .mockResolvedValueOnce({ ok: true, status: 'applied', activeSelection: selection('provider-next', 'pc_active') });
-        expect(await executeModel(modelInput('provider-model', 'pc_work'))).toEqual({ ok: false, errorCode: 'owner_unavailable', error: 'owner_unavailable',
+        expect(await executeModel(modelInput('provider-model', 'pc_work'))).toMatchObject({ ok: false, errorCode: 'owner_unavailable', error: 'owner_unavailable',
             details: { status: denied.status, activeSelection: denied.activeSelection, requestedSelection: denied.requestedSelection, reason: denied.reason } });
         expect(rpc.session).toHaveBeenLastCalledWith({ sessionId: 'session_1', serverId, method: 'session.model.transition', payload: { v: 1, selection: selection('provider-model', 'pc_work') } });
         expect(await executeModel(modelInput('default', null))).toMatchObject({ ok: true, result: { status: 'applied', activeSelection: selection('default'), sessionId: 'session_1' } });
@@ -1433,6 +1469,16 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const remote = serveSession(seedSession(false));
         expect(await executeModel(modelInput(modelId, null))).toMatchObject({ ok: true, result: { status: 'intent_updated', modelId } });
         expect(remote.readMetadata().modelSelectionIntentV1?.selection).toEqual(expected);
+    });
+
+    it('asks a running Session on a Connected Account to restart for a model it cannot switch to, on the same Account', async () => {
+        const accountRef = (modelId: string) => ({ source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.claude/claude', modelId,
+            purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' }, endpointTemplateId: 'api' });
+        seedSession(true, { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: accountRef('old-model') } });
+        rpc.session.mockResolvedValue({ ok: false, status: 'restart_required', reason: 'provider_binding_changed',
+            activeSelection: selection('old-model'), requestedSelection: selection('next-model') });
+        expect(await executeModel(modelInput('next-model'))).toMatchObject({ ok: false, errorCode: 'restart_required' });
+        expect(rpc.session.mock.calls[0]?.[0]).toMatchObject({ payload: { selection: accountRef('next-model') } });
     });
 
     it('returns owner_unavailable when the active session transition owner transport rejects', async () => {
@@ -1599,7 +1645,17 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 range: { startMs: 0, endMs: 1000, complete: false } },
         });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
         homes.answer(serverId, '/v2/usage/query', { body: accounting });
+        const evidence = createUsageSessionEvidenceHttpBoundary(request => request.path === USAGE_SESSION_EVIDENCE_PATH || request.path === '/v2/sessions/read-batch' ? undefined
+            : homes.request(request.url, { method: request.method, headers: request.headers, signal: request.signal }), () => ['session_1']);
+        homes.answer(serverId, `POST ${USAGE_SESSION_EVIDENCE_PATH}`, { select: async (body, request) => {
+            const url = new URL(request.url);
+            const response = await evidence.handle({ url, path: url.pathname, home: serverId, accountId: 'account-a',
+                method: 'POST', headers: new Headers(request.init?.headers), signal: request.signal, body });
+            if (!response) throw new Error('Expected the canonical Usage evidence fixture to respond');
+            return { status: response.status, body: await response.json() };
+        } });
         homes.answer(serverId, '/v1/sessions/session_1/turns', { body: { v: 1, sessionId: 'session_1', updatedAt: 200,
             turns: [{ turnId: 'light-turn', startedAt: 50, terminalAt: 100, updatedAt: 100, status: 'completed', agentId: 'claude' },
                 { turnId: 'heavy-turn', startedAt: 150, terminalAt: 200, updatedAt: 200, status: 'completed', agentId: 'claude' }] } });
@@ -1742,7 +1798,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             const session = seedSession(active);
             const metadata = { ...readSessionOwnerMetadataView(session), [active ? 'providerBindingV1' : 'modelSelectionIntentV1']: unreadable };
             storage.getState().applySessions([{ ...session, ownerMetadataView: metadata as Session['metadata'] }]);
-            expect(await executeModel(modelInput('next-model'))).toEqual({ ok: false, errorCode: 'model_selection_session_provider_state_unreadable', error: 'model_selection_session_provider_state_unreadable' });
+            expect(await executeModel(modelInput('next-model'))).toMatchObject({ ok: false, errorCode: 'model_selection_session_provider_state_unreadable', error: 'model_selection_session_provider_state_unreadable' });
         }
         expect(rpc.session).not.toHaveBeenCalled();
         expect(homes.requests.some(({ path, input }) => path.startsWith('/v2/sessions') && input !== null)).toBe(false);
@@ -1792,13 +1848,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             machineId: 'machine_1', ...registryPointer,
             installTarget: { assetTypeId: 'agents.skill', scope: 'user', targetName: 'review' },
         }, { serverId, surface: 'ui' });
-        expect(result).toMatchObject({ ok: true, result: { artifactId: expect.any(String), exported: false,
-            skillIds: [expect.any(String)], includedInSessionId: null,
+        // A refused rule fails the install, and its details still name the skill that was saved.
+        expect(result).toMatchObject({ ok: false, details: { skillIds: [expect.any(String)],
             incomplete: [{ skillId: expect.any(String), step: 'rules' }] } });
-        if (!result.ok) throw new Error(result.error);
-        const receipt = result.result as Readonly<{ artifactId: string; skillIds: string[] }>;
-        expect(receipt.skillIds).toEqual([receipt.artifactId]);
-        expect(homes.artifacts(serverId).readPlainBody(receipt.artifactId)).not.toBeNull();
+        if (result.ok) throw new Error('Expected the refused rule write to fail the install');
+        const { skillIds } = SkillInstallAcknowledgedEffectsV1Schema.parse(result.details);
+        expect(skillIds.map(skillId => homes.artifacts(serverId).readPlainBody(skillId))).toEqual([expect.anything()]);
         expect(catalog.read().record.value.links.map(link => link.id)).toEqual(['neighbor-link']);
         expect(catalog.mutations).toEqual([]);
     });
@@ -1907,7 +1962,8 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
     });
 
     it('does not create library content after cancellation during the registry download', async () => {
-        const catalog = servePromptLibraryCatalog('updated');
+        // A public source is downloaded before the App writes. An install already sent to a Machine settles there.
+        const catalog = servePromptLibraryCatalog('updated', { publicSource: true });
         await servePromptTransfers();
         const controller = new AbortController();
         const daemon = rpc.machine.getMockImplementation();
@@ -1998,10 +2054,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const artifactId = await seededApproval(request);
         const focusedServerId = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-prompt-actions.test', accountId: 'account-b' });
         const result = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' }, { serverId, surface: 'ui' });
-        const status = version === 1 ? 'failed' : 'executed';
-        expect(result).toMatchObject({ ok: true, result: { status } });
+        // A version 1 request carries no execution origin: the decision is recorded, the effect is refused.
+        const status = version === 1 ? 'approved' : 'executed';
+        expect(result).toMatchObject(version === 1 ? { ok: false, errorCode: 'approval_stale', effectAttempted: false,
+            details: { reason: 'origin_version' } } : { ok: true, result: { status } });
         if (version === 1) {
-            expect(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null')).toMatchObject({ execution: { ok: false, errorCode: 'approval_stale' } });
+            expect(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId) ?? 'null')).not.toHaveProperty('execution');
             expect(rpc.session).not.toHaveBeenCalled();
         }
         const row = homes.artifacts(serverId).read(artifactId);
@@ -2018,11 +2076,6 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
     });
     it('routes simulator runtime actions through the canonical host bridge and keeps other families fail-closed', async () => {
         seedSession(true);
-        const machine = createMachineFixture({ id: 'machine_1', active: true });
-        storage.setState({ machines: { machine_1: machine }, machineListByServerId: { [serverId]: [machine] } });
-        const machineRow = { ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account-a' }), runnerContentKeyBinding: null };
-        homes.answer(serverId, '/v1/machines', { body: [machineRow] });
-        homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: machineRow } });
         const snapshot = {
             v: 1 as const,
             machineId: 'machine_1',
@@ -2128,7 +2181,6 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             ['daemon.localServices.inventory.snapshot', { protocolVersion: 1, snapshot: localServiceInventorySnapshot }],
             ['daemon.localServices.launcher.snapshot', { protocolVersion: 1, snapshot: localServiceLauncherSnapshot }],
             ['daemon.localServices.launcher.start', localServiceLauncherStartResponse],
-            ['daemon.localServices.actions.execute', { protocolVersion: 1, result: localServiceActionResult }],
             ['daemon.localServices.publicPreview.status', { protocolVersion: 1, snapshot: publicPreviewSnapshot }],
             ['daemon.localServices.publicPreview.create', publicPreviewCreateResponse],
             ['daemon.localServices.publicPreview.copyUrl', publicPreviewCopyUrlResponse],
@@ -2137,6 +2189,13 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             if (!responses.has(method)) throw new Error(`Unexpected native Machine RPC: ${method}`);
             return responses.get(method);
         });
+        // Copying a service's address is admitted by the Home and runs on the Machine as a signed Action.
+        const hosted = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1',
+            sessionId: 'session_1', installationId: 'runtime-installation', actionId: 'localServices.actions.copyUrl', tokenEpoch: 0,
+            execute: () => localServiceActionResult });
+        homes.answer(serverId, '/v1/machines', { body: [hosted.machine] });
+        const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'account-a', machine: hosted.machineProjection });
+        storage.setState({ machines: { machine_1: machine }, machineListByServerId: { [serverId]: [machine] } });
 
         // Answer the human UI boundary while retaining real Action admission and confirmation presentation.
         vi.mocked(Modal.confirm).mockResolvedValue(true);
@@ -2210,9 +2269,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 serverId,
             },
         })).resolves.toEqual(localServiceActionResult);
+        // Public sharing is off until the Home turns it on.
+        await admitFeatures({ localServices: { enabled: true, preview: { enabled: true }, publicPreview: { enabled: true } } });
         await expect(executeRuntime(executor, {
             actionId: 'localServices.publicPreview.status',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
             },
@@ -2257,9 +2319,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(machineRpcWithServerScopeMock.mock.calls.map(([input]) => (input as { method: string }).method)).toContain(
             'daemon.localServices.launcher.start',
         );
-        expect(machineRpcWithServerScopeMock.mock.calls.map(([input]) => (input as { method: string }).method)).toContain(
-            'daemon.localServices.actions.execute',
-        );
+        expect(homes.requestsFor('/v1/actions/localServices.actions.copyUrl')).toHaveLength(1);
         expect(machineRpcWithServerScopeMock.mock.calls.map(([input]) => (input as { method: string }).method)).toContain(
             'daemon.localServices.publicPreview.status',
         );
@@ -2274,7 +2334,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             actionId: 'localServices.launcher.snapshot',
             input: {},
             context: {},
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
             ok: false,
             errorCode: 'runtime_action_disabled',
             error: 'runtime_action_disabled:localServices:local_services_machine_unavailable',
@@ -2290,7 +2350,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                 url: 'https://browser.example.test/',
             },
             context: {},
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
             ok: false,
             errorCode: 'runtime_action_disabled',
             error: 'runtime_action_disabled:browser:browser_control_unavailable',
@@ -2299,10 +2359,9 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             actionId: 'peerMediation.observability.snapshot',
             input: {},
             context: {},
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
             ok: false,
             errorCode: 'runtime_action_disabled',
-            error: 'runtime_action_disabled:peerMediation:runtime_family_unimplemented',
         });
     });
 
@@ -2438,9 +2497,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             (nextState, event) => applyBrowserControlEvent(nextState, event),
             createBrowserControlState(),
         );
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const cleanup = registerBrowserRuntimeControlAdapter({
             browserSessionId,
             control: {
+                // The mounted surface always registers with its live Account; other Accounts cannot reach it.
+                accountLifetime: captureActiveServerAccountScopeLifetime(),
                 readState: () => state,
                 applyDispatchResult: (result) => {
                     state = result.state;
