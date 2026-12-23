@@ -12,6 +12,7 @@ import {
   formatUsageDurationCompact,
   formatUsageDurationExact,
   formatUsageLookbackPeriod,
+  formatUsageClockMinutes,
   presentUsageSchedulePoint,
   selectUsageLaterToday,
 } from './usageHowYouWorkPresentation';
@@ -42,8 +43,8 @@ describe('How you work presentation', () => {
     ]);
     const points = selectUsageLaterToday(rows, now, 60).map(point => presentUsageSchedulePoint(point, () => null));
     expect(points).toEqual([
-      expect.objectContaining({ label: 'Ship report', kind: 'point', start: 1439, end: null, datum: { label: 'Ship report', value: '23:59' } }),
-      expect.objectContaining({ label: 'Check billing', kind: 'point', start: 1321, end: null, datum: { label: 'Check billing', value: '22:01' } }),
+      expect.objectContaining({ label: 'Ship report', kind: 'point', start: 1439, end: null, datum: { label: 'Ship report', value: formatUsageClockMinutes(1439) } }),
+      expect.objectContaining({ label: 'Check billing', kind: 'point', start: 1321, end: null, datum: { label: 'Check billing', value: formatUsageClockMinutes(1321) } }),
     ]);
   });
   it('reuses formatters across a set of rolling-window labels', () => {
@@ -190,6 +191,8 @@ describe('How you work presentation', () => {
     const { formatUsageHourLabel } = await import('@/sync/api/account/formatUsageRhythmLabel');
     expect(formatUsageClockHour(18)).toBe(formatUsageHourLabel(18));
     expect(usageChartClock(18)).toBe(formatUsageHourLabel(18));
+    expect(formatUsageClockMinutes(18 * 60)).toBe(formatUsageHourLabel(18));
+    expect(formatUsageClockMinutes(9 * 60 + 19)).toBe('9:19 AM');
     expect(usageChartClock(7.5)).toBe('7:30 AM');
     expect(usageChartClock(24)).toBe(formatUsageHourLabel(0));
   });

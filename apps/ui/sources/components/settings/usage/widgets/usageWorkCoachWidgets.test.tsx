@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { USAGE_ANALYTICS_COST_MODES } from '@happier-dev/protocol/usage/usageVocabularyV1';
 import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
+import { formatUsageClockLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -620,8 +621,8 @@ describe('Work and Coach widget bodies', () => {
       expect(JSON.stringify(intervals())).toContain('Private parallel project');
       const { domain, formatValue, ticks } = screen.findAllByType(IntervalTimeline)[0]!.props;
       expect([formatValue(domain.start), formatValue(intervals()[0]!.start), formatValue(intervals()[0]!.end), formatValue(domain.end)])
-        .toEqual(['10:30', '11:30', '12:30', '14:30']);
-      expect(ticks.map(formatValue)).toEqual(['12:00']);
+        .toEqual([10.5, 11.5, 12.5, 14.5].map(formatUsageClockLabel));
+      expect(ticks.map(formatValue)).toEqual([formatUsageClockLabel(12)]);
       const count = intervals().length;
       timelineCounts.start();
       for (let i = 0; i < 10; i++) {

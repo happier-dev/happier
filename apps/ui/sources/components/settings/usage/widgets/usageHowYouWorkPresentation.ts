@@ -1,5 +1,5 @@
 import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterval, type UsagePortraitLabels } from '@happier-dev/plugin-ui/presentation';
-import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
+import { formatUsageClockLabel, formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
@@ -20,11 +20,10 @@ export { formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormattin
 
 const MINUTE_MS = 60_000;
 
-/** "02:40" for minutes from the start of the query's own calendar day (its fixed offset already applied). */
+/** "2:40 AM" for minutes from the start of the query's own calendar day (its fixed offset already applied), on the person's clock. */
 export function formatUsageClockMinutes(minutes: number): string {
   if (!Number.isFinite(minutes)) return t('usage.board.howYouWork.notRecorded');
-  const whole = Math.round(minutes);
-  return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
+  return formatUsageClockLabel(Math.round(minutes) / 60);
 }
 
 /** Use the calendar day shown by Usage and the Workflow owner's admitted next occurrences. */

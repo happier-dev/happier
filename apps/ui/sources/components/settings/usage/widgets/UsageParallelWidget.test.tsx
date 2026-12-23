@@ -26,6 +26,7 @@ import {
 } from '@happier-dev/protocol/widgets';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { formatUsageClockMinutes } from './usageHowYouWorkPresentation';
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from '../../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 
 import { UsageWidgetPage } from '../UsageWidgetPage';
@@ -247,8 +248,8 @@ it('shows the same later Automation page in Today and the Usage page and removes
   const marks = (visit: Awaited<ReturnType<typeof renderScreen>>) => visit.findAllByType(IntervalTimeline)
     .find(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('.laterToday.marks'));
   const scheduled = [
-    { kind: 'point', end: null, datum: { label: 'Send report', value: '23:30' } },
-    { kind: 'point', end: null, datum: { label: 'Build report', value: '22:15' } },
+    { kind: 'point', end: null, datum: { label: 'Send report', value: formatUsageClockMinutes(23 * 60 + 30) } },
+    { kind: 'point', end: null, datum: { label: 'Build report', value: formatUsageClockMinutes(22 * 60 + 15) } },
   ];
   try {
     try {
@@ -316,7 +317,7 @@ it('shows the same later Automation page in Today and the Usage page and removes
     phase = 'draw the new schedule when Today reopens';
     await screen.update(renderToday(true));
     await waitForHomeGovernance(() => expect(marks(screen)?.props.intervals).toMatchObject([
-      { kind: 'point', end: null, datum: { label: 'Review report', value: '22:30' } },
+      { kind: 'point', end: null, datum: { label: 'Review report', value: formatUsageClockMinutes(22 * 60 + 30) } },
     ]));
   } finally {
     await page?.unmount();
