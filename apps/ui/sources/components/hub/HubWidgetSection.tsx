@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { HappierDataValuesMenuContext } from '@happier-dev/plugin-ui/presentation';
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { resolveHomeHubCardPresentation } from '@/components/hub/HomeHubSectionList';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
@@ -53,6 +54,8 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     /** Leads Home's cards on its own row (58d AF1): full width at its content's height, the saved size untouched. */
     leads?: boolean;
     menu: React.ReactNode;
+    /** The menu's owner takes the exact values of the card's charts as entries; absent, a chart draws its own line. */
+    lendValues?: React.ContextType<typeof HappierDataValuesMenuContext>;
     accessory?: React.ReactNode;
     /** Card or plain: this section's override, else Home's Appearance default (resolved by the slot). */
     frameStyle: WidgetFrameStyle;
@@ -153,9 +156,11 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
                 <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
                 <WidgetFrameBodyIdentityContext.Provider value={keepsTitle ? null : setBodyIdentity}>
                     <PluginUiScrollActivityProvider tracker={props.tracker}>
+                        <HappierDataValuesMenuContext.Provider value={props.lendValues ?? null}>
                         <WidgetFrameInstanceIdContext.Provider value={props.instance.id}>
                             <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
                         </WidgetFrameInstanceIdContext.Provider>
+                        </HappierDataValuesMenuContext.Provider>
                     </PluginUiScrollActivityProvider>
                 </WidgetFrameBodyIdentityContext.Provider>
                 </WidgetFrameBodyMetaContext.Provider>
@@ -165,7 +170,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             // The body's last height, so leaving and returning never moves the page.
             <View testID={`${props.testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />
         ),
-    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, size, keepsTitle]);
+    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, props.lendValues, size, keepsTitle]);
 
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,

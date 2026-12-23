@@ -165,6 +165,15 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 // and keeps its own data. This stand-in renders one widget's data from its own store.
 vi.mock('@/components/plugins/surfaces', async () => {
     const ReactModule = await import('react');
+    const { HappierDataValuesToggle } = await import('@happier-dev/plugin-ui/presentation');
+    const { SURFACE_THEME } = await import('@/components/settings/usage/widgets/usageDailyHeldRoom.fixture');
+    // A chart in the body: the shared owner of its exact values' toggle, real.
+    const ChartBody = () => {
+        const [expanded, setExpanded] = ReactModule.useState(false);
+        return ReactModule.createElement(ReactModule.Fragment, null, expanded ? 'exact values' : null,
+            ReactModule.createElement(HappierDataValuesToggle, { theme: SURFACE_THEME, testID: 'chart-values-toggle',
+                label: expanded ? 'Show less' : 'Show all', expanded, onPress: () => setExpanded(value => !value) }));
+    };
     const subscribe = (listener: () => void) => {
         widgets.dataListeners.add(listener);
         return () => { widgets.dataListeners.delete(listener); };
@@ -178,6 +187,7 @@ vi.mock('@/components/plugins/surfaces', async () => {
                 widgets.bodyMounts[localId] = (widgets.bodyMounts[localId] ?? 0) + 1;
                 return () => { widgets.bodyMounts[localId] = (widgets.bodyMounts[localId] ?? 0) - 1; };
             }, [localId]);
+            if (localId === 'chart') return ReactModule.createElement(ChartBody);
             return `widget:${localId}=${value}${props.launchInput?.branch ? ` branch:${String(props.launchInput.branch)}` : ''}`;
         },
     };
@@ -1215,6 +1225,24 @@ describe('HomeHub plugin widgets', () => {
         expect(hiddenAtRest(`home-hub.${card.id}.menuTrigger`)).toBe(false);
         expect(hiddenAtRest('home-hub.section.checks-group.menu.trigger')).toBe(false);
         expect(hiddenAtRest(`home-hub.${plain.id}.menuTrigger`)).toBe(true);
+    });
+
+    it("takes a chart's exact values into the card's ⋯, so no line of them stands in the card's own height", async () => {
+        widgets.projection = widgetProjectionOf([{ pluginId: 'acme.ci', localId: 'chart', title: 'Chart', target: 'app' }],
+            { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
+        const chart: WidgetInstanceV1 = { v: 1, id: 'chart-copy', definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'chart' } }, bindings: {} };
+        settings.layout = { order: ['start', 'attention', 'setup', chart.id], hidden: [], items: [{ kind: 'widget', instance: chart, frameStyle: 'card' }] };
+        const screen = await renderHome();
+        await lay(screen, { [chart.id]: 300 });
+        const entry = () => {
+            const menu = screen.findAllByType(ItemRowActions).find(node => node.props.overflowTriggerTestID === `home-hub.${chart.id}.menuTrigger`)!;
+            return openEntries(menu).find((action: { title: string }) => action.title.startsWith('Show '));
+        };
+        await vi.waitFor(() => expect(entry()?.title).toBe('Show all'), { timeout: 5_000 });
+        expect(screen.findAllHostsByTestId('chart-values-toggle')).toHaveLength(0);
+        await act(async () => entry().onPress());
+        expect(screen.getTextContent()).toContain('exact values');
+        expect(entry().title).toBe('Show less');
     });
 
     it('keeps the plugin source when the named Home group only supplies an alias', async () => {

@@ -27,6 +27,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createNearViewportTracker, createExactWidgetViewportTracker, type NearViewportTracker } from '@/components/widgets/nearViewport';
 import { resolveWidgetInstanceTitle, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
+import { useWidgetFrameValuesEntries } from '@/components/widgets/frame/widgetFrameBodyActions';
 import { useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { useWidgetInstanceNetworkEditor } from '@/components/widgets/surface/useWidgetInstanceNetworkEditor';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
@@ -388,6 +389,8 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
             if (displayName !== instance.displayName) return rename(instance.id, displayName);
         },
     });
+    // A chart's "Show all" is a line of this menu, as on every other widget area, never one inside the card's held height.
+    const values = useWidgetFrameValuesEntries();
     // "Open <plugin>" is the card's footer; the menu keeps Edit inputs, Rename, width, hide, move and Customize.
     const menu = React.useMemo(() => (
         <HubSectionMenu
@@ -402,10 +405,11 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
             {...(definition.about ? { onAbout: definition.about } : {})}
             {...(definition.addTo ? { onAddTo: definition.addTo } : {})}
             {...(inGroup ? { inGroup } : {})}
+            valuesActions={values.actions}
             groupActions={groupActions}
             {...(sizeLimit ? { sizeLimit } : {})}
         />
-    ), [props.section, props.index, props.layout, props.onCustomize, edit.anchorRef, edit.editInputs, renaming.begin,
+    ), [values.actions, props.section, props.index, props.layout, props.onCustomize, edit.anchorRef, edit.editInputs, renaming.begin,
         network.onNetwork, definition.about, definition.addTo, inGroup, groupActions, sizeLimit]);
     return (
         <>
@@ -418,6 +422,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
                 inRowOfThree={props.inRowOfThree === true}
                 leads={props.leads === true}
                 menu={menu}
+                lendValues={values.lend}
                 accessory={edit.headerChoice}
                 frameStyle={frameStyle}
                 tracker={props.tracker}

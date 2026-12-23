@@ -1,10 +1,11 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
-import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, StackedSeriesChart, resolveHappierWidgetSummaryHeightPx } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
@@ -21,6 +22,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageDailyWidget } from './UsageDailyWidget';
+import { usagePartialHistoryLabel } from './usageBodyKit';
 import { UsageWidgetPageHeaderContext } from './usageWidgetPageContext';
 import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageWidgetBody } from './UsageWidgetBody';
@@ -95,6 +97,38 @@ describe('Daily period chart', () => {
     expect(screen.getTextContent()).toMatch(/129\s*tokens today/);
     await screen.pressByTestIdAsync('daily.chart-values-toggle');
     expect(screen.findHostByTestId('daily.chart-values-row-29')?.props.accessibilityLabel).toContain('129');
+  });
+
+  it.each([
+    { on: 'a desktop', window: 1440, body: 1046, note: true, stacked: false },
+    { on: 'a phone', window: 390, body: 324, note: false, stacked: true },
+  ])('fits the Home skyline, its dates and its lines into the room the card holds on $on', async ({ window, body, note, stacked }) => {
+    // Home keeps this card at one height while its read settles: 116 px of body (live, 390 and 1440).
+    const room = 116;
+    const now = start + 29 * day + 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: window, height: 844, scale: 1, fontScale: 1 });
+    const props = fixture(Array.from({ length: 30 }, (_, index) => 100 + index), now, true, 'day', undefined, false, { relative: '30days' });
+    let caption: string | null = null;
+    const screen = await renderControls(
+      <WidgetFrameBodyCaptionContext.Provider value={next => { caption = next; }}>
+      <WidgetPresentationProvider value={{ size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'compact' },
+        geometry: { width: body, height: room } }}>
+        <UsageDailyWidget {...props} />
+      </WidgetPresentationProvider>
+      </WidgetFrameBodyCaptionContext.Provider>,
+    );
+    expect(screen.getTextContent()).toMatch(/129\s*tokens today/);
+    const noteLine = screen.findAllHostsByTestId('daily.coverage').length > 0;
+    expect(noteLine).toBe(note);
+    // An incomplete history is said once: on its own line, or in the caption where there is no line for it.
+    expect(String(caption).endsWith(usagePartialHistoryLabel())).toBe(!note);
+    // `fitHeight` is the room for the whole closed chart: its plot takes what its dates leave.
+    const fit = screen.findByType(StackedSeriesChart).props.fitHeight as number;
+    const figure = stacked ? resolveHappierWidgetSummaryHeightPx({ unit: true, sentence: false, hairline: false, widthPx: body }) + 8 : 0;
+    expect(fit + figure + (noteLine ? 10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0)).toBeLessThanOrEqual(room);
+    // …and stays a chart: at least 48 px of plot over the dates.
+    expect(fit).toBeGreaterThanOrEqual(48 + 18);
   });
 
   it.each(['tokens', 'cost'] as const)('leaves recorded single-Agent %s bars eligible for peaks in incomplete history', async metric => {

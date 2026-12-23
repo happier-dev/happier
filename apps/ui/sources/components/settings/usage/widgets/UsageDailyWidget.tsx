@@ -8,12 +8,13 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import {
+  HAPPIER_FRESHNESS_LINE_METRICS,
   UsageDailyChart,
   type HappierSeries,
 } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useWidgetFrameBodySpareRoom } from '@/components/widgets/frame/widgetFrameBody';
-import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { WidgetSummary, useWidgetSummaryHeightPx } from '@/components/widgets/frame/WidgetSummary';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
@@ -21,6 +22,7 @@ import { useUsageAgentColor, usageOtherColor, usageSignatureAccent } from '../us
 import { formatUsageCalendarDate, formatUsageWeeklyBucketLabel, resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageHasRecordedUnpricedCost, usagePageCostCaption, usagePageCostTrend } from '../usageCostPresentation';
 import { useUsageDrill } from '../usageDrill';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageSeriesTitle } from './usageChartLabels';
 import {
@@ -45,6 +47,10 @@ import {
   useUsageAnalyticsView,
   useUsagePluginTheme,
   type UsageBodyProps,
+  isUsageCoverageFailure,
+  readUsageCoverageGaps,
+  usageCoverageLineMode,
+  usageCoverageSummary,
   UsageBodyNoUsage,
   UsageBodyNoUsageLine,
   joinUsageCaption, useUsageCardCaptionFacts,
@@ -227,7 +233,6 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // The frame's subtitle is the same from the first paint: whether the bars split by agent is only known once the
   // read answers, and the legend says it then. The chart's own label (for assistive technology) names the split.
   const shown = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(shown.metric, shown.period));
   const caption = byAgent ? `${metric === 'cost' ? t('usage.cost') : t('usage.tokens')} ${t('usage.board.page.byAgent')} · ${usagePeriodPhrase(props.query)}` : measure;
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), Boolean(view && count > 0));
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';
@@ -278,6 +283,21 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     const value = entry.points[todayIndex]?.y;
     return typeof value === 'number' && Number.isFinite(value) ? (sum ?? 0) + value : sum;
   }, null);
+  // A compact card is a fixed room: its chart, with the lines under its plot, takes what the figure over it (a phone
+  // has no room for the two side by side) and the coverage note leave. A phone's card has no line for that note under
+  // the figure, so its caption says it; a failed read keeps its own line, with its Retry.
+  const figureOverChart = skyline && phone && today !== null;
+  const figurePx = useWidgetSummaryHeightPx(figureOverChart ? { unit: true, sentence: false, hairline: false } : null);
+  const pageHasCoverageDetail = useUsageWidgetPageHasCoverageDetail();
+  const coverageGaps = props.coveragePresentation === 'elsewhere' ? [] : readUsageCoverageGaps(props.slice, COVERAGE_SOURCES);
+  const saysCoverage = usageCoverageLineMode(coverageGaps, pageHasCoverageDetail) !== 'hidden';
+  const coverageInCaption = saysCoverage && figureOverChart && !coverageGaps.some(isUsageCoverageFailure);
+  const showsCoverage = saysCoverage && !coverageInCaption;
+  useWidgetFrameBodyCaption(joinUsageCaption(shown.metric, shown.period,
+    coverageInCaption && usageCoverageSummary(props.slice, COVERAGE_SOURCES)));
+  const compactRoomPx = compact ? presentation?.geometry?.height : undefined;
+  const fitHeight = compactRoomPx === undefined ? undefined
+    : Math.max(1, compactRoomPx - (showsCoverage ? theme.space.s10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0) - (figureOverChart ? figurePx + theme.space.s8 : 0));
   if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh}
@@ -289,6 +309,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         series: drawnSeries,
         size: compact ? 'tile' : 'full',
         viewportHeight: height,
+        ...(fitHeight === undefined ? {} : { fitHeight }),
         ...usageDailyBarGeometry(count),
         ...(skyline ? { barDotColumns: { currentBucketId } } : {}),
         axisTicks,
@@ -333,9 +354,9 @@ export function UsageDailyWidget(props: UsageBodyProps) {
                 .map((entry) => entry.id),
             }
           : {}),
-      }} footer={props.coveragePresentation === 'elsewhere' ? undefined : <UsageCoverageLine
+      }} footer={!showsCoverage ? undefined : <UsageCoverageLine
         slice={props.slice}
-        sources={['accounting']}
+        sources={COVERAGE_SOURCES}
         onRetry={props.model.refresh}
         testID={`${props.testID}.coverage`}
       />} />
@@ -344,7 +365,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
       {skyline && today !== null ? (
         // A phone has no room for the skyline beside its figure: the figure stands over it.
-        <View style={phone ? { gap: theme.space.s16 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
+        <View style={phone ? { gap: theme.space.s8 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
           <View style={phone ? null : { flex: 1, minWidth: 0 }}>
             <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={format(today)}
               unit={metric === 'cost' ? t('usage.board.page.spentToday') : t('usage.board.page.tokensToday')} />
@@ -357,6 +378,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
 }
 
 const NO_GAP_BUCKETS: readonly string[] = [];
+const COVERAGE_SOURCES: readonly string[] = ['accounting'];
 
 /** The empty period's line stands at the top of its flat plot, so the held room does not move. */
 const zeroWeekLineStyle = { position: 'absolute', top: 0, left: 0, right: 0 } as const;
