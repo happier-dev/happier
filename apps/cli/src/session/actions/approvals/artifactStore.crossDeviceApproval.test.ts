@@ -34,6 +34,7 @@ const { mockGet, mockPost, fixtureConfiguration } = vi.hoisted(() => ({
   fixtureConfiguration: {
     apiServerUrl: 'http://127.0.0.1:24599',
     activeServerDir: '',
+    settingsFile: '',
     organizationPolicy: { status: 'absent' as const },
   },
 }));
@@ -88,6 +89,7 @@ describe('approval Artifact cross-device decision', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } })));
     fixtureConfiguration.activeServerDir = fixtureDirectory;
+    fixtureConfiguration.settingsFile = `${fixtureDirectory}/settings.json`;
     artifacts = new Map();
     sealCredentials = null;
     encryptionMode = 'e2ee';

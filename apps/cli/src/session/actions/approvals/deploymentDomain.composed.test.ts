@@ -103,6 +103,7 @@ it.each([true, false])('replays Domain add with controller operation available=%
             const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'system' }, requestedSurface: 'cli', actionId, actionArgs: input,
                 summary: 'Reviewed Domain change', approval: { flow: 'deferred', result: 'required' },
+                environmentApprovalScope: { kind: 'environment', environmentId: input.environmentId },
                 executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
                     serverId, serverIdentityId: homeId, accountId, machineId, target, actionId, requestId: envelope.requestId,
                     originalActionEnvelope: envelope, externalActionExecutionAuthorization: authorization,
