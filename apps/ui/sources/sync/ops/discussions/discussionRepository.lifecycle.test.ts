@@ -2,12 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, StrictMode, useEffect, useLayoutEffect } from 'react';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -34,7 +33,7 @@ afterEach(async () => { standardCleanup(); clearDiscussionRepositoryRegistryForT
 
 describe('shared Discussion repository Account custody', () => {
     it('retains the My work audience on continuation and never inserts a passive share from an exact read', async () => {
-        const serverId = await homes.addHome({ name: 'My work Discussions', serverUrl: 'https://my-work-discussions.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'My work Discussions', serverUrl: 'https://my-work-discussions.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         const client = createDiscussionClient({ scope, availability: 'available' });
         const passive = DiscussionListResponseV1Schema.parse({ discussions: [{
@@ -71,7 +70,7 @@ describe('shared Discussion repository Account custody', () => {
     });
 
     it('shares a cold plugin-only summary read through the default Account repository', async () => {
-        const serverId = await homes.addHome({ name: 'Plugin Discussion', serverUrl: 'https://plugin-discussion.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Plugin Discussion', serverUrl: 'https://plugin-discussion.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
@@ -95,7 +94,7 @@ describe('shared Discussion repository Account custody', () => {
         } finally { stores.forEach(store => store.dispose()); await binding.unmount(); }
     });
     it('retires an attachment preview on exact Discussion denial without acquiring bytes', async () => {
-        const serverId = await homes.addHome({ name: 'Attachment preview', serverUrl: 'https://attachment-preview.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Attachment preview', serverUrl: 'https://attachment-preview.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
@@ -118,12 +117,8 @@ describe('shared Discussion repository Account custody', () => {
     it('opens a cold encrypted thread through the detail subscription without a connected socket', async () => {
         const secret = new Uint8Array(32).fill(17);
         const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
-        const serverId = await homes.addHome({ name: 'Cold Discussion', serverUrl: 'https://cold-discussion.test',
-            accountId: 'alice', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-        const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
-        homes.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'e2ee', version: 1,
-            signingKeyFingerprint: 'a'.repeat(64), contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } } });
+        const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Cold Discussion', serverUrl: 'https://cold-discussion.test',
+            serverIdentityId: 'srv_cold_discussion', accountId: 'alice', currentAccount: true, credentials });
         const scope = { serverId, accountId: 'alice' };
         const fixture = answerDiscussionThreadForTests(homes, serverId, { mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
@@ -169,7 +164,7 @@ describe('shared Discussion repository Account custody', () => {
     });
 
     it('completes a delayed whole-list search under the canonical StrictMode wrapper and keeps unrelated thread updates local', async () => {
-        const serverId = await homes.addHome({ name: 'Search Strict Effects', serverUrl: 'https://search-strict.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Search Strict Effects', serverUrl: 'https://search-strict.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
@@ -225,7 +220,7 @@ describe('shared Discussion repository Account custody', () => {
     });
 
     it('never searches a foreign Doc through the current Home same-id header', async () => {
-        const serverId = await homes.addHome({ name: 'Search Docs', serverUrl: 'https://search-docs.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Search Docs', serverUrl: 'https://search-docs.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
         const client = createDiscussionClient({ scope, availability: 'available' });
@@ -262,7 +257,7 @@ describe('shared Discussion repository Account custody', () => {
     });
 
     it('reads searched Doc titles only when a Doc header changes, not on unrelated store writes', async () => {
-        const serverId = await homes.addHome({ name: 'Search Doc reads', serverUrl: 'https://search-doc-reads.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Search Doc reads', serverUrl: 'https://search-doc-reads.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         const client = createDiscussionClient({ scope, availability: 'available' });
         const anchored = DiscussionListResponseV1Schema.parse({ discussions: [{
@@ -302,7 +297,7 @@ describe('shared Discussion repository Account custody', () => {
     });
 
     it('finishes opening the selected thread when an earlier surface unmounts during its remount read', async () => {
-        const serverId = await homes.addHome({ name: 'Discussion remount', serverUrl: 'https://discussion-remount.test', accountId: 'alice', currentAccount: true });
+        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Discussion remount', serverUrl: 'https://discussion-remount.test', accountId: 'alice', currentAccount: true });
         const scope = { serverId, accountId: 'alice' };
         const address = { serverId };
         const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });

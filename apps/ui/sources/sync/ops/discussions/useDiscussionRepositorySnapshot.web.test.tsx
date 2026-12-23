@@ -33,7 +33,7 @@ afterEach(async () => {
 
 it('keeps Discussion snapshots stable, ignores unrelated state and wrong-Account hints, and paints arriving replies', async () => {
     const errors = vi.spyOn(console, 'error');
-    const serverId = await homes.addHome({ name: 'DOM Discussion', serverUrl: 'https://discussion-dom.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'DOM Discussion', serverUrl: 'https://discussion-dom.test', accountId: 'alice', currentAccount: true });
     const scope = { serverId, accountId: 'alice' };
     const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope, availability: 'available' });

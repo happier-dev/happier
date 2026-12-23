@@ -82,6 +82,11 @@ it('retries only the recorded failed reply through the native Action with the cu
         } });
     setRuntimeFetch(async (url, init) => await boundary.handle(new URL(String(url)), init) ?? homes.request(url, init));
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    // The retry goes to the Machine that the Home records for this Run.
+    homes.answer(serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+        expect(input).toMatchObject({ operation: 'get', runId: run.id });
+        return { body: { run: { ...run, revision: 8 } } };
+    } });
     storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'machine-1', activeAt: Date.now(),
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })] } });
     storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, revision: 8 })], lifetime.scope);

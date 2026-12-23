@@ -423,7 +423,8 @@ it('reads the exact committed source row and refuses a mismatched envelope witho
     expect(pageReads).toBe(1);
     homes.answer(serverId, '/v1/sessions/source-session/messages', { body: { messages: [{ id: 'committed-answer', seq: 7,
         localId: null, createdAt: 1, messageRole: 'agent', content: { t: 'encrypted', c: 'unavailable' } }], hasMore: false } });
-    expect(await client.secondOpinion(input)).toEqual({ kind: 'failed', errorCode: 'session_transcript_content_unavailable' });
+    expect(await client.secondOpinion(input)).toEqual({ kind: 'failed', errorCode: 'session_transcript_content_unavailable',
+        requestId: expect.any(String) });
     expect(homes.requestsFor('/v1/discussions')).toHaveLength(0);
 });
 

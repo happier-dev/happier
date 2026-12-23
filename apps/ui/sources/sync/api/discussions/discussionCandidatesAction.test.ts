@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDiscussionActionAdapter } from './discussionActions';
 import { createActionExecutorBoundaryFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+beforeEach(async () => { await homes.reset(); });
 
 const scope = { serverId: 'home-a', accountId: 'alice' };
 const profile = (id: string) => ({ id, name: id, firstName: id, lastName: null, username: id,
@@ -27,6 +34,9 @@ describe('registered Discussion candidate Action', () => {
     });
 
     it('uses the existing accessible Session query and excludes already-bound participants without opening history', async () => {
+        // The Session list reads with the signed-in Account's own credentials.
+        const scope = { accountId: 'alice', serverId: await homes.addHome({ name: 'Home', serverUrl: 'https://candidates.test',
+            accountId: 'alice', currentAccount: true }) };
         const requests: Readonly<{ path: string; body: unknown }>[] = [];
         const roster = { discussionId: 'discussion', ownerAccountId: 'alice', access: 'owner', grants: [],
             participants: [{ participant: { kind: 'session', sessionId: 'joined' }, answerPolicy: 'when_addressed', createdAt: 1 }] };
@@ -34,8 +44,9 @@ describe('registered Discussion candidate Action', () => {
             request: async (path, init) => {
                 requests.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
                 if (path.endsWith('/participants')) return Response.json(roster);
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 return Response.json({ sessions: ['joined', 'available', 'read-only'].map(id => {
-                    const row = createPlainSessionCurrentProjectionRecordFixture({ id });
+                    const row = createCompactSessionListRowFixture(createPlainSessionCurrentProjectionRecordFixture({ id }));
                     return { ...row, effectiveAccess: { ...row.effectiveAccess,
                         capabilities: { ...row.effectiveAccess.capabilities, submitAgentInput: id !== 'read-only' } },
                         viewer: createSessionOwnerViewerFixture(createSessionFixture({ id })) };
@@ -48,7 +59,8 @@ describe('registered Discussion candidate Action', () => {
             selection: { kind: 'session', session: { serverId: scope.serverId, sessionId: 'available' } } }], nextCursor: null } });
         expect(requests).toEqual([{ path: '/v1/discussions/discussion/participants', body: undefined },
             { path: '/v2/sessions/query', body: { v: 1, storage: 'active', includeInactive: true,
-                scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false } }]);
+                scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false, limit: 50 } },
+            { path: '/v1/account/encryption/currentness', body: undefined }]);
     });
 
     it('refuses denied and foreign-Home reads before offering directory data and preserves cancellation', async () => {

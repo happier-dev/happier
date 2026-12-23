@@ -281,6 +281,8 @@ export type AddHomeOptions = Readonly<{
     localServicesEnabled?: boolean;
     /** Seeds the canonical `sessions.following` decision for that Home (new Follow work needs it; the fixture default is off). */
     followingEnabled?: boolean;
+    /** Released Homes publish Discussions; new ones are refused without this bit. */
+    conversationsEnabled?: boolean;
     /** Seeds the canonical `terminal.transport.byteStream` decision, with the embedded PTY it depends on (a shell needs both; the fixture default is off). */
     terminalByteStreamEnabled?: boolean;
     /** Seeds `workflows.hostedEscrow` (this Home has a storage keyring); omission models a Home that publishes no such bit. */
@@ -534,6 +536,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.localServicesEnabled !== undefined
                 || options.terminalByteStreamEnabled !== undefined
                 || options.followingEnabled !== undefined
+                || options.conversationsEnabled !== undefined
                 || options.hostedEscrowEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
                     && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
@@ -552,6 +555,10 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.followingEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'sessions.following', options.followingEnabled)) {
                     throw new Error('The sessions.following feature bit could not be written by its own writer');
+                }
+                if (options.conversationsEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', options.conversationsEnabled)) {
+                    throw new Error('The sessions.conversations feature bit could not be written by its own writer');
                 }
                 // A Home that publishes this bit runs Workflows; the root-layout fixture has no Workflows gate to overwrite.
                 if (options.hostedEscrowEnabled !== undefined) {

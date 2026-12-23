@@ -87,6 +87,12 @@ function ControlledDiscussionComposer(props: Readonly<{
         availability="available" value={draft} onChange={setDraft} disabled={false} onSend={props.onSend ?? (() => {})} />;
 }
 
+/** A readable Machine of the plain Account, with the key its Home row carries. */
+function plainMachine(overrides: Readonly<{ id: string; active?: boolean; activeAt: number }>) {
+    const { dataEncryptionKey } = createPlainMachineRowFixture({ id: overrides.id, accountId: 'account-discussion' });
+    return createMachineFixture({ ...overrides, storageMode: 'plain', dataEncryptionKey });
+}
+
 function rawProjection(machineId: string, occurrenceId: string, includeOtherControls = false, referencesOnly = false) {
     const control = (pluginId: string, localId: string, scopes: readonly string[]) => ({
         id: `${pluginId}/${localId}`, pluginId, identity: { pluginId, localId }, occurrenceId,
@@ -159,7 +165,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
         const captured = captureActiveServerAccountScopeLifetime();
         if (!captured) throw new Error('Account restoration must establish the real lifetime');
         lifetime = captured;
-        const machines = [OTHER_MACHINE, SELECTED_MACHINE].map(id => createMachineFixture({ id, activeAt: Date.now() }));
+        const machines = [OTHER_MACHINE, SELECTED_MACHINE].map(id => plainMachine({ id, activeAt: Date.now() }));
         storage.setState({ isDataReady: true, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [serverId]: machines, [SERVER_IDENTITY]: machines },
             machineListStatusByServerId: { [serverId]: 'idle', [SERVER_IDENTITY]: 'idle' },
@@ -331,7 +337,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
             machineObservedAt = withdrawnAt;
             await act(async () => {
                 storage.setState({ endpointStatus: 'offline' });
-                storage.getState().applyMachines([createMachineFixture({ id: SELECTED_MACHINE, active: false, activeAt: withdrawnAt })],
+                storage.getState().applyMachines([plainMachine({ id: SELECTED_MACHINE, active: false, activeAt: withdrawnAt })],
                     true, { sourceServerId: serverId });
             });
             await rendered.update(render(true));
@@ -348,7 +354,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
             machineObservedAt = withdrawnAt + 1;
             await act(async () => {
                 storage.setState({ endpointStatus: 'online' });
-                storage.getState().applyMachines([createMachineFixture({ id: SELECTED_MACHINE, active: true, activeAt: withdrawnAt + 1 })],
+                storage.getState().applyMachines([plainMachine({ id: SELECTED_MACHINE, active: true, activeAt: withdrawnAt + 1 })],
                     true, { sourceServerId: serverId });
                 publishMachineContributionRegistryProjectionRefresh();
             });
@@ -452,18 +458,20 @@ describe('Discussion Composer installed-plugin contributions', () => {
         await rendered.update(renderContributions(accountProjection('unavailable')));
         await flushHookEffects();
         expect(offered()).toEqual([]);
-        expect(requestedMachines).toEqual([]);
+        // A declared contributor asks the Machine the person chose for it, and no other one.
+        expect(requestedMachines).toEqual([SELECTED_MACHINE]);
         await rendered.update(renderContributions(accountProjection(), false));
         expect(offered()).toEqual([]);
-        expect(requestedMachines).toEqual([]);
+        expect(requestedMachines).toEqual([SELECTED_MACHINE]);
         await rendered.unmount();
     });
 
-    it('keeps a reference-only plugin cold until search and reuses the same admitted acquisition on repeated queries', async () => {
+    it('searches a reference-only plugin only for a query and reuses the same admitted acquisition on repeated queries', async () => {
         responseProjection = rawProjection(SELECTED_MACHINE, 'occurrence-a', false, true);
         const rendered = await renderWithAppProviders(renderContributions(accountProjection('current', true)));
         await flushHookEffects({ cycles: 3, turns: 2 });
-        expect(requestedMachines).toEqual([]);
+        // Mounting confirms the chosen source once; no reference is searched before a query.
+        expect(requestedMachines).toEqual([SELECTED_MACHINE]);
         expect(referenceRequests).toEqual([]);
         const suggest = () => rendered.tree.root.findByType(OfferedControls).props.suggestReferences('@issue', new AbortController().signal);
         expect(await suggest()).toContainEqual(expect.objectContaining({ kind: 'composerReference' }));
