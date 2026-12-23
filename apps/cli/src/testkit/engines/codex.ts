@@ -1,0 +1,74 @@
+import type { WebSocket } from 'ws';
+
+import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
+import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import type { VendorPrompt, WithSimulatedEngine } from './types';
+
+const MODEL = 'gpt-6.2-sol';
+const readText = (input: unknown) => (Array.isArray(input) ? input : [])
+  .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
+
+/** Codex's app server, its default route, over its own JSON-RPC socket. */
+export const withCodexEngine: WithSimulatedEngine = async run => {
+  let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
+  let calls = 0;
+  await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
+    const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
+      agent: { id: 'codex' }, signal: new AbortController().signal });
+    const sent = (method: string) => requests.filter(request => request.method === method).map(request => request.params);
+    const readNative = () => { if (!native) throw new Error('Codex has not started a turn'); return native; };
+    const endTurn = (turn: object) => {
+      const { threadId, turnId } = readNative();
+      emitNotification('turn/completed', { threadId, turn: { id: turnId, ...turn } });
+    };
+    await run({ agentId: 'codex', cwd: directory, runtime, env: launchEnvironment.values, model: MODEL, effort: 'high', effortOption: 'reasoning_effort',
+      services: { exec, logger: { debug() {}, info() {}, warn() {}, error() {} } }, vendor: {
+        get prompts() {
+          let resumed: string | null = null;
+          return requests.flatMap(({ method, params }): VendorPrompt[] => {
+            if (method === 'thread/resume') resumed = String(params.threadId);
+            return method !== 'turn/start' ? [] : [{ text: readText(params.input), model: params.model as string ?? null,
+              effort: params.effort as string ?? null, conversation: String(params.threadId), resumed }];
+          });
+        },
+        get steers() { return sent('turn/steer').map(params => readText(params.input)); },
+        get stops() { return sent('turn/interrupt').length; },
+        async say(text) {
+          const { threadId, turnId } = readNative();
+          const item = { id: `message-${++calls}`, type: 'agentMessage', text };
+          emitNotification('item/started', { threadId, turnId, item: { ...item, text: '' } });
+          emitNotification('item/agentMessage/delta', { threadId, turnId, itemId: item.id, delta: text });
+          emitNotification('item/completed', { threadId, turnId, item });
+        },
+        async finishTurn() { endTurn({ status: 'completed' }); },
+        askForTool({ input }) {
+          const { socket, threadId, turnId } = readNative();
+          const id = `approval-${++calls}`;
+          return new Promise(resolve => {
+            const listen = (payload: unknown) => {
+              const reply = JSON.parse(String(payload)) as { id?: unknown; result?: { decision?: unknown } };
+              if (reply.id !== id) return;
+              socket.off('message', listen);
+              resolve(reply.result?.decision === 'acceptForSession' ? 'allowed from now on' : reply.result?.decision === 'accept' ? 'allowed' : 'refused');
+            };
+            socket.on('message', listen);
+            socket.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: { threadId, turnId,
+              itemId: `command-${calls}`, command: input.command, cwd: directory,
+              availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } }));
+          });
+        },
+        async hitUsageLimit() {
+          endTurn({ status: 'failed', error: { message: 'You have hit your usage limit.', codexErrorInfo: 'usageLimitExceeded' } });
+        },
+      } });
+  }, {
+    threadStartModel: MODEL, threadResumeModel: MODEL,
+    modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
+    // The app server confirms a steer with the message it added to the turn.
+    beforeTurnSteerResponse: ({ socket, params }) => { socket.send(JSON.stringify({ method: 'item/completed', params: {
+      threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
+        clientId: params.clientUserMessageId, content: params.input } } })); },
+    onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
+  });
+};

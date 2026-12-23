@@ -1,0 +1,59 @@
+import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+
+/** One request in which the vendor was asked to run its model, as the vendor saw it. */
+export type VendorPrompt = Readonly<{
+  text: string;
+  model: string | null;
+  effort: string | null;
+  /** The vendor's own conversation it ran in. */
+  conversation: string;
+  /** The vendor conversation this process was told to continue; null when it started a new one. */
+  resumed: string | null;
+}>;
+
+export type VendorAnswer = 'allowed' | 'allowed from now on' | 'refused';
+export type VendorTool = Readonly<{ name: string; input: Readonly<Record<string, unknown>> }>;
+
+/**
+ * The simulated vendor behind one real Agent plugin. It speaks the vendor's own wire format and
+ * records what arrived; it never sees Happier's types, so a wrong translation in the plugin shows.
+ */
+export interface SimulatedVendor {
+  readonly prompts: readonly VendorPrompt[];
+  readonly steers: readonly string[];
+  /** How often the vendor was told to stop the running turn. */
+  readonly stops: number;
+  /** Answer text of the running turn. */
+  say(text: string): Promise<void>;
+  finishTurn(): Promise<void>;
+  /** Ask the person for a tool; resolves with what the vendor was told. A vendor told 'allowed from now on' does not ask again by itself. */
+  askForTool(tool: VendorTool): Promise<VendorAnswer>;
+  /** End the running turn because the account has reached its usage limit. */
+  hitUsageLimit(): Promise<void>;
+}
+
+export type SimulatedEngine = Readonly<{
+  /** The Agent's id in the catalog; its declaration there says which scenarios apply. */
+  agentId: string;
+  runtime: AgentRuntime;
+  /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
+  services: Partial<PluginServices>;
+  /** Host owners of a Session that the simulated vendor calls back into. */
+  sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
+  cwd: string;
+  env?: Readonly<Record<string, string>>;
+  launchSecret?: Readonly<{ name: string; value: string }>;
+  model: string;
+  effort: string;
+  /** The option in which this Agent offers its effort. */
+  effortOption: string;
+  /** The tool a person can allow for longer than once, where it matters which; null when the Agent offers none. */
+  grantableTool?: VendorTool | null;
+  /** Refusing one tool stops the whole turn instead of letting the vendor answer it. */
+  refusalEndsTurn?: true;
+  vendor: SimulatedVendor;
+}>;
+
+export type WithSimulatedEngine = (run: (engine: SimulatedEngine) => Promise<void>) => Promise<void>;

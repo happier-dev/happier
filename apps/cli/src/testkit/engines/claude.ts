@@ -1,0 +1,101 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { vi } from 'vitest';
+
+import { createClaudeAgentRuntime } from '../../../../../packages/plugins/claude/src/agent/runtime/factory';
+import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import type { VendorPrompt, WithSimulatedEngine } from './types';
+
+type WireRecord = Readonly<{ type?: string; request_id?: string; message?: { content?: unknown };
+  request?: { subtype?: string }; response?: { request_id?: string; response?: { behavior?: string; updatedPermissions?: readonly unknown[] } } }>;
+
+const flag = (args: readonly string[], name: string) => {
+  const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
+  return at < 0 ? null : args[at]!.includes('=') ? args[at]!.slice(name.length + 1) : args[at + 1] ?? null;
+};
+
+const readText = (content: unknown): string => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.flatMap((part: { type?: string; text?: string }) => part.type === 'text' ? [part.text ?? ''] : []).join('') : '';
+
+/** Claude Code's stream-json process. */
+export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier-engine-claude-', async cwd => {
+  const sdk = createSdkExecFixture();
+  let args: readonly string[] = [];
+  let sessionId = '';
+  let turnRunning = false;
+  let started = false;
+  const prompts: VendorPrompt[] = [];
+  const steers: string[] = [];
+  let stops = 0;
+  const owners = createSessionHostServiceOwners();
+  let startHook: Parameters<NativeAgentSessionHostServiceOwners['sessionHooks']['startServer']>[0]['onSessionHook'] | undefined;
+  let followed: Parameters<NativeAgentSessionHostServiceOwners['transcripts']['fileFollow']['follow']>[0] | undefined;
+  let rows = 0;
+  // Claude Code runs its start hook, writes the prompt to its own transcript and only then calls the model.
+  const acceptPrompt = async (text: string) => {
+    if (!startHook) return;
+    const event = { session_id: sessionId, cwd, transcript_path: join(cwd, `${sessionId}.jsonl`) };
+    if (!started) await startHook(sessionId, { ...event, hook_event_name: 'SessionStart', source: flag(args, '--resume') ? 'resume' : 'startup' });
+    started = true;
+    await sdk.emitSessionHook(sessionId, { ...event, hook_event_name: 'UserPromptSubmit', prompt: text });
+    await followed?.onLine({ sourcePath: event.transcript_path, sequence: ++rows, line: JSON.stringify({ type: 'user', uuid: randomUUID(),
+      sessionId, timestamp: new Date().toISOString(), message: { role: 'user', content: text } }) });
+  };
+  const result = (extra: object) => {
+    turnRunning = false;
+    return sdk.emit({ type: 'result', uuid: randomUUID(), subtype: 'success', is_error: false, session_id: sessionId, result: '', ...extra });
+  };
+  const base = createDetachedClaudeExec(sdk, async value => {
+    const record = value as WireRecord;
+    if (record.type === 'user') {
+      const text = readText(record.message?.content);
+      if (turnRunning) { steers.push(text); return; }
+      turnRunning = true;
+      // The hooks answer over the same stdio, so the vendor does not hold its input for them.
+      void (async () => {
+        await acceptPrompt(text);
+        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model') });
+        prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
+      })();
+    } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {
+      stops += 1;
+      await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
+      await result({ subtype: 'error_during_execution', is_error: true });
+    }
+  });
+  const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {
+    args = request.launch.args ?? [];
+    sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
+    turnRunning = started = false;
+    return await base.clients.spawn(request as never);
+  }) as typeof base.clients.spawn } };
+  const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+  const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
+    agent: { id: 'claude' }, signal: new AbortController().signal });
+  await run({ agentId: 'claude', cwd, runtime, services: { exec, logger, settings, storage }, sessionOwners: {
+    sessionHooks: { ...owners.sessionHooks, startServer: async request => { startHook = request.onSessionHook; return await owners.sessionHooks.startServer(request); } },
+    transcripts: { ...owners.transcripts, fileFollow: { follow: async input => { followed = input; return await owners.transcripts.fileFollow.follow(input); } } },
+  }, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
+    // Claude offers a lasting answer only for the tools of a connected server, and none is connected here.
+    grantableTool: null, vendor: {
+    prompts, steers, get stops() { return stops; },
+    say: text => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+      message: { id: randomUUID(), role: 'assistant', type: 'message', content: [{ type: 'text', text }] } }),
+    finishTurn: () => result({}),
+    async askForTool({ name, input }) {
+      const id = randomUUID();
+      await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: `tool-${id}`, input } });
+      const answer = await vi.waitFor(() => {
+        const found = (sdk.written as WireRecord[]).find(record => record.type === 'control_response' && record.response?.request_id === id);
+        if (!found) throw new Error(`Claude is still waiting for an answer to ${name}`);
+        return found;
+      });
+      const { behavior, updatedPermissions } = answer.response?.response ?? {};
+      return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
+    },
+    hitUsageLimit: () => result({ is_error: true, api_error_status: 429, result: "You've hit your limit · resets 5pm (UTC)" }),
+  } });
+});
