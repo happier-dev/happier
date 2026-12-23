@@ -3480,7 +3480,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
 
   it.each([
     'installs the credential', 'switches members', 'changes broker selection',
-    'exits', 'exits with original resume options', 'exits with a different durable pool', 'exits with stale original pool options',
+    'exits', 'exits with original resume options', 'exits with a different durable pool', 'exits with stale original pool options', 'exits during reauthorization',
   ] as const)('settles runtime refresh when the runner %s while waiting', async (outcome) => {
     const switchCore = createConnectedServiceSessionAuthSwitchCore();
     const failingRevision = `csr_${'a'.repeat(22)}`;
@@ -3498,7 +3498,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     const durablePoolChanged = outcome === 'exits with a different durable pool';
     const staleOriginalPool = outcome === 'exits with stale original pool options';
     const originalResume = outcome === 'exits with original resume options';
-    const runnerExits = outcome === 'exits' || originalResume || durablePoolChanged || staleOriginalPool;
+    const exitsDuringReauthorization = outcome === 'exits during reauthorization';
+    let distributionFinished = false;
+    const runnerExits = outcome === 'exits' || originalResume || durablePoolChanged || staleOriginalPool || exitsDuringReauthorization;
     const usesBroker = outcome === 'changes broker selection';
     const switchesWhileWaiting = outcome === 'switches members' || usesBroker;
     let markRefreshStarted!: () => void;
@@ -3509,6 +3511,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     const refreshConnectedServiceCredentialForRuntimeAuthFailure = vi.fn(async () => {
       markRefreshStarted();
       await refreshMayFinish;
+      distributionFinished = true;
       return {
         status: 'refreshed' as const,
         credentialRevision: refreshedRevision,
@@ -3588,7 +3591,14 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     const recovery = handleConnectedServiceRuntimeAuthFailureForSession({
       getChildren: () => exited ? [] : [originalRunner],
       switchCoordinator: { switchAfterClassifiedFailure },
-      resolveRegisteredRuntimeAuthFailureSource: () => registered,
+      resolveRegisteredRuntimeAuthFailureSource: () => {
+        if (exitsDuringReauthorization && distributionFinished) {
+          childProcess.exitCode = 1;
+          exited = true;
+          return null;
+        }
+        return registered;
+      },
       resolveCurrentRuntimeAuthFailureSource: async () => registered,
       resolveDurableSessionForRuntimeAuthRecovery: async () => exited ? durableRunner : null,
       ...(usesBroker ? { runtimeAuthApply: providerOwnedBrokerRuntimeAuthCapability } : {}),
@@ -3620,7 +3630,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         sessionId: 'sess_1',
         reason: switchesWhileWaiting ? 'manual' : 'automatic_runtime_failure',
         execute: async () => {
-          if (runnerExits) {
+          if (runnerExits && !exitsDuringReauthorization) {
             childProcess.exitCode = 1;
             exited = true;
             return;

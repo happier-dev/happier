@@ -1654,13 +1654,39 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     execute: async () => {
       let recoveryTracked = tracked;
       let retiredRunner = false;
-      if (refreshResult) {
-        if (attempt && refreshResult.status === 'refreshed'
-          && refreshResult.runtimeAuthDisposition !== 'superseded_by_current_group'
-          && input.restartSession && hasExitedChildProcess(tracked)
-          && !findTrackedSession(input.getChildren(), input.sessionId)) {
-          // The authorized runner exited during distribution. Read the current durable
-          // binding before reusing its launch options or rebuilding a resume descriptor.
+      const completedRefresh = refreshResult;
+      if (completedRefresh) {
+        const restartableAttempt = completedRefresh.status === 'refreshed'
+          && completedRefresh.runtimeAuthDisposition !== 'superseded_by_current_group'
+          && input.restartSession ? attempt : null;
+        const canResumeRetiredRunner = () => hasExitedChildProcess(tracked)
+          && !findTrackedSession(input.getChildren(), input.sessionId);
+        const authorizeCurrent = async () => {
+          const current = await authorizeConnectedServiceRuntimeAuthFailureSource(input);
+          if (current.status === 'recovery_superseded' && completedRefresh.status === 'refreshed'
+            && completedRefresh.credentialRevision && classification.credentialRevision) {
+            // The completed distribution may itself have installed a new revision on this member.
+            const distributed = await authorizeConnectedServiceRuntimeAuthFailureSource({
+              ...input, classification: { ...classification, credentialRevision: completedRefresh.credentialRevision },
+            });
+            if (distributed.status === 'authorized') return distributed;
+          }
+          return current;
+        };
+
+        let current: Awaited<ReturnType<typeof authorizeCurrent>> | undefined;
+        if (!restartableAttempt || !canResumeRetiredRunner()) {
+          try {
+            current = await authorizeCurrent();
+          } catch (error) {
+            // Exit cleanup can remove the registered source while authorization is in progress.
+            if (!restartableAttempt || !canResumeRetiredRunner()) throw error;
+          }
+        }
+        if (restartableAttempt && canResumeRetiredRunner()) {
+          // Read the current durable binding before resuming the authorized runner.
+          // If a successor appears during the read, authorize that runner afresh.
+          current = undefined;
           const resumed = input.resolveDurableSessionForRuntimeAuthRecovery
             ? await resolveRuntimeAuthRecoveryTrackedSession({
                 children: [],
@@ -1669,20 +1695,20 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
                 resolveDurableSessionForRuntimeAuthRecovery: input.resolveDurableSessionForRuntimeAuthRecovery,
               })
             : tracked;
-          retiredRunner = !findTrackedSession(input.getChildren(), input.sessionId);
+          retiredRunner = canResumeRetiredRunner();
           if (retiredRunner) {
             if (!resumed) return { status: 'session_not_found' } as const;
             const matchesRecoveryBinding = (runner: TrackedSession) => {
               const binding = parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(runner))
-                .find((candidate) => candidate.serviceId === attempt.serviceId);
+                .find((candidate) => candidate.serviceId === restartableAttempt.serviceId);
               return selection.kind === 'group'
                 ? binding?.kind === 'group' && binding.groupId === selection.groupId
-                : binding?.kind === 'profile' && binding.profileId === attempt.profileId;
+                : binding?.kind === 'profile' && binding.profileId === restartableAttempt.profileId;
             };
             if (resumed !== tracked && !matchesRecoveryBinding(resumed)) {
               return {
                 status: 'recovery_superseded', reason: 'source_tuple_mismatch',
-                serviceId: attempt.serviceId, groupId: classification.groupId, profileId: attempt.profileId,
+                serviceId: restartableAttempt.serviceId, groupId: classification.groupId, profileId: restartableAttempt.profileId,
               } as const;
             }
             recoveryTracked = tracked.spawnOptions?.existingSessionId === input.sessionId && matchesRecoveryBinding(tracked)
@@ -1692,15 +1718,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
         }
 
         if (!retiredRunner) {
-          let current = await authorizeConnectedServiceRuntimeAuthFailureSource(input);
-          if (current.status === 'recovery_superseded' && refreshResult.status === 'refreshed'
-            && refreshResult.credentialRevision && classification.credentialRevision) {
-            // The completed distribution may itself have installed a new revision on this member.
-            const distributed = await authorizeConnectedServiceRuntimeAuthFailureSource({
-              ...input, classification: { ...classification, credentialRevision: refreshResult.credentialRevision },
-            });
-            if (distributed.status === 'authorized') current = distributed;
-          }
+          current ??= await authorizeCurrent();
           if (current.status !== 'authorized') {
             return await handleConnectedServiceRuntimeAuthFailureForSession({
               ...input, sourceAuthorization: current, credentialRefreshService: null,
