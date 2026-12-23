@@ -253,7 +253,8 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
         return sub;
     }, [canUseCamera, permission?.granted, requestPermission]);
 
-    const refused = canUseCamera && permission != null && !permission.granted;
+    // An open or dismissed prompt is `undetermined`, not a refusal.
+    const refused = canUseCamera && permission != null && !permission.granted && `${permission.status}` !== 'undetermined';
     const onCameraRefusedChange = props.onCameraRefusedChange;
     React.useEffect(() => {
         onCameraRefusedChange?.(refused);
@@ -315,10 +316,16 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     }
 
     if (!permission) {
+        const waiting = <>
+            <ActivitySpinner size="small" color={theme.colors.text.primary} />
+            <Text style={bodyStyle}>{t('common.loading')}</Text>
+        </>;
         return (
             <View style={stateStyle}>
-                <ActivitySpinner size="small" color={theme.colors.text.primary} />
-                <Text style={bodyStyle}>{t('common.loading')}</Text>
+                {/* A hosted step holds its camera window from the first check, so nothing jumps when the camera answers. */}
+                {props.previewHeight != null
+                    ? <View style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>{waiting}</View>
+                    : waiting}
                 {/*
                  * The platform has not answered yet, and an unanswered request stays here.
                  * Pasting the pairing link and leaving must stay reachable exactly as they
@@ -341,10 +348,10 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     }
 
     if (!permission.granted && embedded && props.previewHeight != null) {
-        // A step keeps its camera window (lab direction A "Point at your computer"), so nothing jumps when the camera
-        // answers. With a way on (lab No camera) that way is the step's action under the window and Retry its quiet
-        // second; without one, the reason and Retry stay inside the window.
-        const refusedAction = props.refusedAction;
+        // While the camera may still be allowed, a step keeps its window (lab direction A "Point at your computer"), so
+        // nothing jumps when it answers; the reason and Retry stand inside. A refused camera with another way on draws no
+        // window (lab No camera): the host's title says why, that way is the step's action and Retry its quiet second.
+        const refusedAction = refused ? props.refusedAction : undefined;
         const quietWays = <>
             <StepQuietAction
                 testID={`${props.testIDPrefix}-retry-permission`}
@@ -361,19 +368,18 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
         </>;
         return (
             <View style={[styles.embeddedPermissions, refusedAction ? styles.refusedStep : null]}>
-                <View testID={`${props.testIDPrefix}-denied`} style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>
-                    <Icon name="camera" size={24} color={theme.colors.text.secondary} />
-                    {refusedAction ? null : <>
+                {refusedAction ? <>
+                    <StepPrimaryButton testID={refusedAction.testID} title={refusedAction.label} onPress={refusedAction.onPress} />
+                    {quietWays}
+                </> : (
+                    <View testID={`${props.testIDPrefix}-denied`} style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>
+                        <Icon name="camera" size={24} color={theme.colors.text.secondary} />
                         <Text style={[styles.deniedText, { color: theme.colors.text.secondary }]}>
                             {props.permissionRequiredMessage}
                         </Text>
                         {quietWays}
-                    </>}
-                </View>
-                {refusedAction ? <>
-                    <StepPrimaryButton testID={refusedAction.testID} title={refusedAction.label} onPress={refusedAction.onPress} />
-                    {quietWays}
-                </> : null}
+                    </View>
+                )}
                 {footer}
             </View>
         );
