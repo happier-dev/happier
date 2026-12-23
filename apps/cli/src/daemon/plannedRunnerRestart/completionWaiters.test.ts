@@ -44,6 +44,40 @@ describe('createRestartCompletionWaiters', () => {
     expect(waiters.hasPending()).toBe(false);
   });
 
+  it('settles the original restart from its promoted runner and lets that runner join', async () => {
+    const waiters = createRestartCompletionWaiters({ timeoutMs: 60_000 });
+    const waiter = waiters.create('sess-1', 42, intent);
+    const promoted = { ...tracked, pid: 43 };
+
+    waiters.transferPid('sess-1', tracked, promoted);
+
+    expect(waiters.join('sess-1', 42)).toBeNull();
+    expect(waiters.join('sess-1', 43, { ...intent, tracked: promoted })).toBe(waiter.promise);
+    waiters.settle('sess-1', 43, { ok: true });
+    await expect(waiter.promise).resolves.toEqual({ ok: true });
+  });
+
+  it.each(['timeout', 'cancelled_before_signal'] as const)('clears the promoted completion on %s', async (reason) => {
+    vi.useFakeTimers();
+    const waiters = createRestartCompletionWaiters({ timeoutMs: 1_000 });
+    const waiter = waiters.create('sess-1', 42, intent);
+    await vi.advanceTimersByTimeAsync(500);
+    const promoted = { ...tracked, pid: 43 };
+    waiters.transferPid('sess-1', tracked, promoted);
+
+    expect(waiter.tracked).toBe(promoted);
+    if (reason === 'timeout') await vi.advanceTimersByTimeAsync(500);
+    else waiter.cancel();
+
+    expect(waiters.hasPending()).toBe(false);
+    expect(waiters.join('sess-1', 43)).toBeNull();
+    await expect(waiter.promise).resolves.toMatchObject({
+      ok: false,
+      status: 'partial_failure',
+      diagnostics: { respawnTerminalReason: reason },
+    });
+  });
+
   it('settles a restart that never completes as a timed-out partial failure', async () => {
     vi.useFakeTimers();
     const waiters = createRestartCompletionWaiters({ timeoutMs: 1_000 });

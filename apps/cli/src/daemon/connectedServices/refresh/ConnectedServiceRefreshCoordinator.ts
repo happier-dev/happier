@@ -32,6 +32,8 @@ import type {
 import { computeConnectedServiceAccessTokenFingerprint } from './credentialFreshness/tokenFingerprint';
 import { resolveConnectedServiceCredentialsWithRevisions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import { materializeConnectedServicesForSpawn } from '../materialize/materializeConnectedServicesForSpawn';
+import { runOutsideActiveSessionAuthSwitchLocks } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import { sanitizeConnectedServiceDiagnosticString } from '../diagnostics/sanitizeConnectedServiceDiagnosticString';
 import { createConnectedServiceGroupMutationCurrentnessValidator } from '../credentials/createConnectedServiceGroupMutationCurrentnessValidator';
 import { collectBlockingConnectedServicesMaterializationDiagnostics } from '../materialize/providerMaterializerTypes';
 import { buildRefreshAbortSignal, refreshConnectedAccountOauthTokens } from './serviceRefreshers';
@@ -98,6 +100,7 @@ import type {
   ConnectedServiceCredentialHealthNotificationTarget,
   ConnectedServiceCredentialRefreshDiagnostic,
   ConnectedServiceCredentialRefreshResult,
+  ConnectedServiceCredentialRefreshStatus,
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
   ConnectedServiceCredentialSource,
   ConnectedServiceQuotaCredentialRefreshOutcome,
@@ -234,10 +237,11 @@ export class ConnectedServiceRefreshCoordinator {
     string,
     Promise<ConnectedServiceAuthUpdatedApplicationResult>
   >();
-  /** RR-1 reentrancy guard: bindings currently mid-distribution on the 'refreshed' completion path. */
-  private readonly distributingRefreshedBindings = new Set<string>();
-  /** Last by-construction distribution; runtime recovery consumes it instead of materializing twice. */
-  private readonly lastRefreshedDistributionByKey = new Map<string, RematerializedTargetsResult>();
+  /** Distribution evidence belongs to the completed refresh that produced it. */
+  private readonly distributionByRefreshResult = new WeakMap<
+    ConnectedServiceCredentialRefreshResult,
+    RefreshedBindingDistributionResult
+  >();
   private readonly canonicalGroupStateCache = new Map<string, Readonly<{
     atMs: number;
     group: Readonly<{ activeProfileId: string | null; generation: number }> | null;
@@ -773,7 +777,7 @@ export class ConnectedServiceRefreshCoordinator {
       {
         force: input.force === true,
         reason: 'spawn_preflight',
-        adoptCredentialReadyFromInFlightRefresh: true,
+        returnWhenCredentialReady: true,
       },
     );
   }
@@ -791,8 +795,8 @@ export class ConnectedServiceRefreshCoordinator {
     );
     if (result.status !== 'refreshed') return result;
 
-    const rematerialization = this.lastRefreshedDistributionByKey.get(bindingKey(binding))
-      ?? await this.rematerializeTargetsForBindingAfterRefresh(binding);
+    const rematerialization = this.distributionByRefreshResult.get(result);
+    if (!rematerialization) throw new Error('connected_service_refresh_distribution_missing');
     const targetFailures = resolveRuntimeAuthRematerializationFailures({
       result: rematerialization,
       sessionId: input.sessionId ?? null,
@@ -826,14 +830,6 @@ export class ConnectedServiceRefreshCoordinator {
         now: this.params.now(),
         refreshWindowMs: this.params.refreshWindowMs,
       }));
-    }
-    if (rematerialization.rematerializedTargets.length > 0) {
-      const refreshedRevision = ConnectedServiceCredentialRevisionV1Schema.safeParse(result.credentialRevision);
-      await this.notifyAuthUpdatedForRefreshedBinding(
-        binding,
-        refreshedRevision.success ? refreshedRevision.data : null,
-        rematerialization.rematerializedTargets,
-      );
     }
     return result;
   }
@@ -1114,18 +1110,13 @@ export class ConnectedServiceRefreshCoordinator {
     options: Readonly<{
       force: boolean;
       reason: ConnectedServiceRefreshReason;
-      adoptCredentialReadyFromInFlightRefresh?: boolean;
+      returnWhenCredentialReady?: boolean;
       ensureProviderContext?: boolean;
       expectedCredentialRevision?: string | null;
     }>,
   ): Promise<ConnectedServiceCredentialRefreshResult> {
-    // Coalesce + serialize the credential rotation per `{serviceId, profileId}` binding (NOT split on
-    // `force`). Downstream distribution is deliberately tracked as a separate completion: a restarted
-    // runner's spawn preflight may need the credential that the owner has already persisted while that
-    // same owner is waiting for the runner to respawn before distribution can finish. Making the
-    // credential-ready result wait on distribution creates a circular wait and poisons the daemon's
-    // global spawn gate. The initiating caller still owns and awaits the one distribution transaction;
-    // only a joining spawn preflight may adopt the already-persisted rotation early.
+    // One rotation per profile. Spawn and candidate preparation can use a persisted rotation
+    // while distribution acquires the session locks needed to apply it.
     const key = bindingKey(binding);
     while (true) {
       const existing = this.inFlightRefreshes.get(key);
@@ -1134,8 +1125,8 @@ export class ConnectedServiceRefreshCoordinator {
         // not improve; every joiner adopts the same rejection rather than firing a duplicate refresh.
         const observed = await existing.credentialReady;
         if (inFlightResultSatisfiesCaller(observed, options, existing.ensureProviderContext)) {
-          return options.adoptCredentialReadyFromInFlightRefresh === true && observed.status === 'refreshed'
-            ? observed
+          return options.returnWhenCredentialReady === true && observed.status === 'refreshed'
+            ? await this.resolveStoredCredentialForAdoption(binding, observed, options)
             : await existing.completion;
         }
         // Preserve the existing serialized forced-after-non-forced contract: health persistence and
@@ -1145,20 +1136,91 @@ export class ConnectedServiceRefreshCoordinator {
       }
 
       const credentialReady = this.refreshOauthBindingUnserialized(binding, now, options);
-      const completion = credentialReady.then(async (result) => await this.finalizeRefreshResult(
-        binding,
-        result,
-      ));
+      const completion = credentialReady.then((result) =>
+        runOutsideActiveSessionAuthSwitchLocks(() => this.finalizeRefreshResult(binding, result)));
       const inFlight = { credentialReady, completion, ensureProviderContext: options.ensureProviderContext === true } as const;
       this.inFlightRefreshes.set(key, inFlight);
-      try {
-        return await completion;
-      } finally {
-        if (this.inFlightRefreshes.get(key) === inFlight) {
-          this.inFlightRefreshes.delete(key);
-        }
+      const clearInFlight = () => {
+        if (this.inFlightRefreshes.get(key) === inFlight) this.inFlightRefreshes.delete(key);
+      };
+      void completion.then(clearInFlight, (error: unknown) => {
+        clearInFlight();
+        logger.warn('[DAEMON RUN] Connected-service credential refresh completion failed', {
+          serviceId: binding.serviceId,
+          error: sanitizeConnectedServiceDiagnosticString(error instanceof Error ? error.message : String(error), { redactedValues: [binding.profileId] }),
+        });
+      });
+      if (options.returnWhenCredentialReady) {
+        const ready = await credentialReady;
+        if (ready.status === 'refreshed') return ready;
       }
+      return await completion;
     }
+  }
+
+  /**
+   * Distribution can outlive the rotation it belongs to. Another machine may rotate the credential
+   * in the meantime, so an adopting caller takes the stored revision, not the remembered one, and
+   * gets the same typed failure as a fresh read when that revision is gone or unusable.
+   */
+  private async resolveStoredCredentialForAdoption(
+    binding: BoundProfile,
+    observed: ConnectedServiceCredentialRefreshResult,
+    options: Readonly<{ force: boolean; reason: ConnectedServiceRefreshReason }>,
+  ): Promise<ConnectedServiceCredentialRefreshResult> {
+    const readStored = () => readCredentialForRefresh({
+      api: this.params.api,
+      credentials: this.params.credentials,
+      binding,
+    });
+    const stored = await readStored();
+    const expiresAt = stored ? this.resolveExpiresAtForSource(stored) : null;
+    const diagnose = (
+      status: ConnectedServiceCredentialRefreshStatus,
+      now = this.params.now(),
+    ) => buildRefreshDiagnostic({
+      binding,
+      reason: options.reason,
+      status,
+      expiresAt,
+      now,
+      refreshWindowMs: this.params.refreshWindowMs,
+    });
+    if (!stored) {
+      return { status: 'credential_missing', credential: null, diagnostic: diagnose('credential_missing') };
+    }
+    if (stored.revisionSemantics !== 'revisioned') return observed;
+    const { credentialRevision } = stored;
+    const reconnectRequired = await this.credentialHealthRequiresReconnect(binding, options, false);
+    // This profile health endpoint does not identify the credential revision it describes.
+    const current = await readStored();
+    if (!current) {
+      return { status: 'credential_missing', credential: null, diagnostic: diagnose('credential_missing') };
+    }
+    if (current.revisionSemantics !== 'revisioned' || current.credentialRevision !== credentialRevision) {
+      return { status: 'lease_not_acquired', credential: null, diagnostic: diagnose('lease_not_acquired') };
+    }
+    if (reconnectRequired) {
+      return {
+        status: 'blocked_by_credential_health',
+        credential: null,
+        credentialRevision,
+        diagnostic: diagnose('blocked_by_credential_health'),
+      };
+    }
+    // The credential can expire while its health and revision are being checked.
+    const now = this.params.now();
+    if (typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt <= now) {
+      // The next rotation belongs to the pending refresh or to the machine that wrote this revision.
+      return {
+        status: 'lease_not_acquired',
+        credential: null,
+        credentialRevision,
+        diagnostic: diagnose('lease_not_acquired', now),
+      };
+    }
+    if (credentialRevision === observed.credentialRevision) return observed;
+    return { status: 'refreshed', credential: stored.record, credentialRevision, diagnostic: diagnose('refreshed', now) };
   }
 
   private async finalizeRefreshResult(
@@ -1172,67 +1234,56 @@ export class ConnectedServiceRefreshCoordinator {
         serviceId: result.diagnostic.serviceId,
         profileId: result.diagnostic.profileId,
       });
-      // RR-1: every rotation funnels through this single distribution completion path (the OAuth
-      // leaf has exactly one caller). Registry truth advances only for represented targets whose
-      // provider materialization and auth-update callback completed; partial failures stay at their
-      // previous revision and preserve the existing typed non-success result.
-      // Reentrancy guard: a distribution-triggered nested refresh (the rematerialization preflight
-      // callback) must not recurse into another distribution.
+      // The in-flight refresh owns distribution through completion, including any preflight
+      // that joins it during session application.
       const distributionKey = bindingKey(binding);
-      if (!this.distributingRefreshedBindings.has(distributionKey)) {
-        this.distributingRefreshedBindings.add(distributionKey);
-        try {
-          this.rejectedDistributionQuotaCredentialByKey.delete(distributionKey);
-          let distribution: RefreshedBindingDistributionResult;
-          try {
-            distribution = await this.distributeRefreshedBinding(binding, credentialRevision);
-          } catch (distError) {
-            if (result.credential) {
-              if (typeof distError === 'object' && distError !== null) {
-                this.rejectedDistributionQuotaCredentialByError.set(distError, {
-                  credential: result.credential,
-                  credentialRevision,
-                });
-              } else {
-                this.rejectedDistributionQuotaCredentialByKey.set(distributionKey, {
-                  credential: result.credential,
-                  credentialRevision,
-                  error: distError,
-                });
-              }
-            }
-            throw distError;
-          }
-          this.lastRefreshedDistributionByKey.set(distributionKey, distribution);
-          const appliedRuntimeIdentityKeys = distribution.appliedRuntimeIdentityKeys;
-          if (appliedRuntimeIdentityKeys.size > 0) {
-            this.runtimeRegistry.adoptCredentialRevisionForProfile({
-              serviceId: binding.serviceId,
-              profileId: binding.profileId,
+      this.rejectedDistributionQuotaCredentialByKey.delete(distributionKey);
+      let distribution: RefreshedBindingDistributionResult;
+      try {
+        distribution = await this.distributeRefreshedBinding(binding, credentialRevision);
+      } catch (distError) {
+        if (result.credential) {
+          if (typeof distError === 'object' && distError !== null) {
+            this.rejectedDistributionQuotaCredentialByError.set(distError, {
+              credential: result.credential,
               credentialRevision,
-              runtimeIdentityKeys: appliedRuntimeIdentityKeys,
+            });
+          } else {
+            this.rejectedDistributionQuotaCredentialByKey.set(distributionKey, {
+              credential: result.credential,
+              credentialRevision,
+              error: distError,
             });
           }
-          const failedTarget = distribution.failedTargets[0] ?? null;
-          if (failedTarget) {
-            finalizedResult = buildMaterializationFailureRefreshResult({
-              sourceResult: result,
-              failure: failedTarget,
-              now: this.params.now(),
-              refreshWindowMs: this.params.refreshWindowMs,
-            });
-            if (
-              result.credential
-              && !isReauthRequiredFailure(finalizedResult.diagnostic.category ?? 'unknown')
-            ) {
-              this.committedQuotaCredentialByResult.set(finalizedResult, {
-                credential: result.credential,
-                credentialRevision,
-              });
-            }
-          }
-        } finally {
-          this.distributingRefreshedBindings.delete(distributionKey);
+        }
+        throw distError;
+      }
+      this.distributionByRefreshResult.set(result, distribution);
+      const appliedRuntimeIdentityKeys = distribution.appliedRuntimeIdentityKeys;
+      if (appliedRuntimeIdentityKeys.size > 0) {
+        this.runtimeRegistry.adoptCredentialRevisionForProfile({
+          serviceId: binding.serviceId,
+          profileId: binding.profileId,
+          credentialRevision,
+          runtimeIdentityKeys: appliedRuntimeIdentityKeys,
+        });
+      }
+      const failedTarget = distribution.failedTargets[0] ?? null;
+      if (failedTarget) {
+        finalizedResult = buildMaterializationFailureRefreshResult({
+          sourceResult: result,
+          failure: failedTarget,
+          now: this.params.now(),
+          refreshWindowMs: this.params.refreshWindowMs,
+        });
+        if (
+          result.credential
+          && !isReauthRequiredFailure(finalizedResult.diagnostic.category ?? 'unknown')
+        ) {
+          this.committedQuotaCredentialByResult.set(finalizedResult, {
+            credential: result.credential,
+            credentialRevision,
+          });
         }
       }
     }

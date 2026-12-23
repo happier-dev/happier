@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ConnectedServiceSessionAuthSwitchLockRegistry,
   createConnectedServiceSessionAuthSwitchCore,
+  runOutsideActiveSessionAuthSwitchLocks,
 } from './connectedServiceSessionAuthSwitchCore';
 
 describe('connectedServiceSessionAuthSwitchCore', () => {
@@ -80,5 +81,26 @@ describe('connectedServiceSessionAuthSwitchCore', () => {
     await expect(first).resolves.toEqual({ status: 'first' });
     await expect(second).resolves.toEqual({ status: 'second' });
     expect(events).toEqual(['first:start', 'first:end', 'second:start']);
+  });
+
+  it('serializes distribution started by a transition as an independent operation', async () => {
+    const core = createConnectedServiceSessionAuthSwitchCore();
+    const events: string[] = [];
+    let distribution: Promise<void> | undefined;
+    await core.run({
+      sessionId: 'session-1',
+      reason: 'automatic_runtime_failure',
+      execute: async () => {
+        distribution = runOutsideActiveSessionAuthSwitchLocks(() => core.run({
+          sessionId: 'session-1',
+          reason: 'automatic_runtime_failure',
+          execute: async () => { events.push('distributed'); },
+        }));
+        await Promise.resolve();
+        events.push('owner finished');
+      },
+    });
+    await distribution;
+    expect(events).toEqual(['owner finished', 'distributed']);
   });
 });

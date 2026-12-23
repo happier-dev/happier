@@ -2020,6 +2020,12 @@ deadlines and cancellation remain available. A guarded refusal to signal never
 authorizes an unsafe kill: Stop rechecks positive runner exit before deciding
 that termination is incomplete. Transport timeout or disconnect still does not
 prove physical termination.
+A successful explicit Resume clears the Stop it observed, including when it
+adopts a live runner. A newer Stop still prevents automatic respawn. If a
+newer runner exit replaces an in-flight respawn, the supervisor settles the
+older restart request as superseded. The local respawn descriptor retains an
+explicit refusal to create a missing workspace. Older descriptors without a
+directory decision keep the previous default.
 When a hosted launch reports a separate runner PID, Stop and planned restart
 use that runner's own process witness for signaling and exit observation. The
 launcher remains the tracking key until exit or promotion, so cleanup settles

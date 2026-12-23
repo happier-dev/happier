@@ -170,6 +170,7 @@ export const SessionRunnerRespawnDescriptorV1Schema = lazySchema(() => z
   .object({
     version: z.literal(1),
     directory: z.string(),
+    approvedNewDirectoryCreation: z.boolean().optional(),
     backendTarget: BackendTargetRefSchema.optional(),
     resume: z.string().optional(),
     vendorResumeId: z.string().optional(),
@@ -243,6 +244,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   const descriptor: SessionRunnerRespawnDescriptorV1 = {
     version: 1,
     directory,
+    ...(spawnOptions.approvedNewDirectoryCreation === false ? { approvedNewDirectoryCreation: false } : {}),
     ...(spawnOptions.backendTarget ? { backendTarget: spawnOptions.backendTarget } : {}),
     ...(resume ? { resume } : {}),
     ...(vendorResumeId ? { vendorResumeId } : {}),
@@ -326,6 +328,6 @@ export function buildSpawnSessionOptionsFromRespawnDescriptorV1(
     ...(descriptor.mcpSelection ? { mcpSelection: descriptor.mcpSelection } : {}),
     ...(descriptor.agentRuntimeDescriptorV1 ? { agentRuntimeDescriptorV1: descriptor.agentRuntimeDescriptorV1 } : {}),
     ...(canonicalCodexBackendMode ? { codexBackendMode: canonicalCodexBackendMode } : {}),
-    approvedNewDirectoryCreation: true,
+    approvedNewDirectoryCreation: descriptor.approvedNewDirectoryCreation !== false,
   };
 }

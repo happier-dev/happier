@@ -574,7 +574,7 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
       handleUnexpectedExit: ReturnType<typeof vi.fn>;
       __params: {
         enabled: boolean;
-        spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions) => Promise<unknown>;
+        spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions, admission: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnAdmission) => Promise<unknown>;
         resolveRespawnOptions?: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnOptionsResolver;
         onRespawnSuccess?: (input: { sessionId: string; previousPid: number; result: unknown }) => void;
         onRespawnTerminal?: (input: {
@@ -587,7 +587,7 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
     }>,
     createSessionRunnerRespawnManager: vi.fn((params: {
       enabled: boolean;
-      spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions) => Promise<unknown>;
+      spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions, admission: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnAdmission) => Promise<unknown>;
       resolveRespawnOptions?: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnOptionsResolver;
       onRespawnSuccess?: (input: { sessionId: string; previousPid: number; result: unknown }) => void;
       onRespawnTerminal?: (input: {
@@ -597,9 +597,12 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
         detail?: string;
       }) => void;
     }) => {
+      const clearStopRequested = vi.fn();
       const manager = {
         markStopRequested: vi.fn(),
-        clearStopRequested: vi.fn(),
+        clearStopRequested,
+        prepareExplicitResumeAdmission: (sessionId: string) => () => clearStopRequested(sessionId),
+        transferReplacement: vi.fn(),
         handleUnexpectedExit: vi.fn(),
         __params: params,
       };
@@ -652,7 +655,8 @@ vi.mock('./platform/linux/applySpawnedChildOomScoreAdjustment', () => ({
   applySpawnedChildOomScoreAdjustment: applySpawnedChildOomScoreAdjustmentMock,
 }));
 
-vi.mock('./processSupervision/sessionRunnerRespawn', () => ({
+vi.mock('./processSupervision/sessionRunnerRespawn', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./processSupervision/sessionRunnerRespawn')>(),
   createSessionRunnerRespawnManager: sessionRespawnManagerCapture.createSessionRunnerRespawnManager,
 }));
 
@@ -1522,6 +1526,71 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = refreshEnvOriginal;
       }
       delete process.env.HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED;
+      await restoreDaemonExitBoundary(exitSpy);
+    }
+  });
+
+  it('waits for an admitted automatic terminal launch before stopping its runner', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const environment = createEnvKeyScope(['HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED']);
+    process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED = 'false';
+    const { buildHappyCliSubprocessLaunchSpec } = await import('@/utils/spawnHappyCLI');
+    vi.mocked(buildHappyCliSubprocessLaunchSpec).mockReturnValueOnce({
+      runtime: 'node', filePath: 'node', args: [],
+    });
+    const { logger } = await import('@/ui/logger');
+    const { resolveWindowsRemoteSessionConsoleMode } = await import('./platform/windows/windowsSessionConsoleMode');
+    const { startHappySessionInVisibleWindowsConsole } = await import('./platform/windows/spawnHappyCliVisibleConsole');
+    vi.mocked(resolveWindowsRemoteSessionConsoleMode).mockReturnValue('console');
+    vi.mocked(startHappySessionInVisibleWindowsConsole).mockClear();
+    vi.mocked(logger.infoFile).mockClear();
+    let observeLaunch!: () => void;
+    const launchObserved = new Promise<void>((resolve) => { observeLaunch = resolve; });
+    let releaseLaunch!: () => void;
+    const launchPending = new Promise<void>((resolve) => { releaseLaunch = resolve; });
+    vi.mocked(startHappySessionInVisibleWindowsConsole).mockImplementationOnce(async () => {
+      observeLaunch();
+      await launchPending;
+      return { ok: true, pid: 7777 };
+    });
+    let run: Promise<void> | null = null;
+    let spawn: Promise<unknown> | undefined;
+    let stop: Promise<StopSessionResult> | undefined;
+    try {
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      await waitForSpawnSessionRegistration();
+      const manager = sessionRespawnManagerCapture.instances[0];
+      let current = true;
+      manager.markStopRequested.mockImplementation(() => { current = false; });
+      spawn = manager.__params.spawnSession({
+        directory: '/tmp', existingSessionId: 'sess_plain',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        codexBackendMode: 'acp', windowsRemoteSessionConsole: 'visible',
+      }, { isCurrent: () => current, trackReplacement: () => {} });
+      await Promise.race([
+        launchObserved,
+        spawn.then((result) => { throw new Error(`Session spawn settled before adapter launch: ${JSON.stringify(result)}`); }),
+      ]);
+      stop = harness.getStopSession()!('sess_plain');
+      await vi.waitFor(() => expect(logger.infoFile).toHaveBeenCalledWith(
+        '[DAEMON STOP] Recovery cancellation completed', expect.objectContaining({ sessionId: 'sess_plain' }),
+      ));
+      expect(stopSessionMocks.stopSession).not.toHaveBeenCalled();
+      releaseLaunch();
+      await expect(spawn).resolves.toMatchObject({ type: 'success', sessionId: 'sess_plain' });
+      await expect(stop).resolves.toEqual({ status: 'stopped' });
+      expect(stopSessionMocks.stopSession).toHaveBeenCalledWith('sess_plain', expect.anything());
+      expect(manager.clearStopRequested).not.toHaveBeenCalled();
+    } finally {
+      releaseLaunch();
+      await Promise.allSettled([spawn, stop]);
+      if (run) {
+        harness.requestShutdown('happier-cli');
+        await run;
+      }
+      vi.mocked(resolveWindowsRemoteSessionConsoleMode).mockReturnValue('hidden');
+      environment.restore();
       await restoreDaemonExitBoundary(exitSpy);
     }
   });
@@ -5678,6 +5747,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         settings: accountSettingsParse({ backendEnabledByTargetKey: { 'agent:codex': false } }),
       });
 
+      stopSessionMocks.stopSession.mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' });
+      await expect(harness.getStopSession()!('sess_already_running')).resolves.toMatchObject({ status: 'incomplete' });
+      const respawnManager = sessionRespawnManagerCapture.instances[0];
+      expect(respawnManager.markStopRequested).toHaveBeenCalledWith('sess_already_running', expect.anything());
+
       const result = await spawnSession({
         directory: '/tmp',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -5702,6 +5776,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         sessionId: 'sess_already_running',
         runnerAcceptance: 'preexisting_or_adopted',
       });
+      expect(respawnManager.clearStopRequested).toHaveBeenCalledWith('sess_already_running');
       expect(await harness.getResolveSpawnSessionByNonce()!('adopt-ready-existing-runner'))
         .toEqual({ status: 'success', sessionId: 'sess_already_running' });
       expect(fetchSessionByIdCompat).toHaveBeenCalledWith(expect.objectContaining({
