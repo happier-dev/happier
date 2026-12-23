@@ -2370,6 +2370,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
       configureSocket: configureConnectedServerSocketBoundary, request: homes.request });
     const account = await captureLazyActionAccountContext(serverId);
     const detail = withDatabase(createDeploymentEnvironmentDetailV1());
+    const machineId = detail.environment.controllerMachineId;
+    if (machineId === null) throw new Error('Expected the backup setup fixture to have an Environment controller');
     const { createDeploymentActions } = await import('./deploymentActions');
     const { DeploymentBackupConfigureInputV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
     const { DeploymentBackupConfigurationV1Schema } = await import('@happier-dev/deployments/contracts/v1');
@@ -2379,7 +2381,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
       body: { ok: true, environment: detail.environment, targetLinks: [] },
     });
     await answerExternalActionAccountForHome(homes, serverId, {
-      machineId: detail.environment.controllerMachineId, actionId: 'deployments.environments.update', tokenEpoch: 0,
+      machineId, actionId: 'deployments.environments.update', tokenEpoch: 0,
       execute: input => {
         expect(input).toMatchObject({ mode: 'preview', defaultsFor: 'backups' });
         expect(input).not.toHaveProperty('patch');
@@ -2389,7 +2391,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
       },
     });
     await answerExternalActionAccountForHome(homes, serverId, {
-      machineId: detail.environment.controllerMachineId, actionId: 'deployments.backups.configure', tokenEpoch: 0,
+      machineId, actionId: 'deployments.backups.configure', tokenEpoch: 0,
       execute: input => {
         const parsed = DeploymentBackupConfigureInputV1Schema.parse(input);
         configureInputs.push(parsed);
@@ -2418,7 +2420,6 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { storage } = await import('@/sync/domains/state/storageStore');
-    const machineId = detail.environment.controllerMachineId;
     const sourceCustody = { kind: 'development', registeredRootId: '/plugins/backup-destinations' };
     const executionOrigin = { serverIdentityId: getServerProfileById(serverId)!.serverIdentityId,
       sourceRef: { machineId, pluginId: destination.pluginId, sourceCustody } };
@@ -2552,16 +2553,18 @@ describe('Environment → Settings: checks, backups, previews', () => {
       accountId: 'account-owner', currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const detail = withDatabase(createDeploymentEnvironmentDetailV1());
+    const machineId = detail.environment.controllerMachineId;
+    if (machineId === null) throw new Error('Expected the backup routing fixture to have an Environment controller');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
-    machineProjectionReplies.set(detail.environment.controllerMachineId,
+    machineProjectionReplies.set(machineId,
       DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
         projection: { v: 2, generation: 1 } }));
     storage.setState({ endpointStatus: 'online' });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
-      id: detail.environment.controllerMachineId, active: true, activeAt: Date.now(), daemonStateVersion: 1 })]);
+      id: machineId, active: true, activeAt: Date.now(), daemonStateVersion: 1 })]);
     const { screen, controller, settle } = await renderTab('settings', detail, {}, { lifetime: account.accountLifetime,
       serverId, environmentActions: { setController: vi.fn(), updateEnvironment: vi.fn() } });
     const id = 'project-deployments.environment.settings.backups.setup';
