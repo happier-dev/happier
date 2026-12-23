@@ -4,6 +4,7 @@ import { LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/se
 import { ProjectWorkerStatusResultV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { ProjectServicePlacementMutationResultV1Schema } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
 import type { ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions';
 
 import type { StoredCredentials } from '@/persistence';
@@ -111,7 +112,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                         });
                         const workspace = refs.workspaceRefs.find(ref => ref.serverId === request.workspace.serverId
                             && ref.machineId === target.machineId && ref.id === target.workspaceId);
-                        if (!workspace) return refusal('service_inputs_changed');
+                        if (!workspace || isManagedWorkspaceRefV2(workspace)) return refusal('service_inputs_changed');
                         const result = await execute('localServices.launcher.snapshot', projectServiceMoveSnapshotInput(request, workspace));
                         if (!result.ok) return refusal(result.errorCode ?? 'service_observation_unavailable', result.error, result.failureCause);
                         const snapshot = LocalServiceLauncherSnapshotV1Schema.parse(result.result);
@@ -165,7 +166,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                 if (destination.machineId === request.currentTarget.machineId
                     && destination.id === request.currentTarget.workspaceId) return selected;
                 if (!execute) return refusal('project_worker_status_unavailable');
-                const result = await execute('projects.worker.status', projectServiceMoveStatusInput(request, destination.machineId));
+                const result = await execute('projects.worker.status', projectServiceMoveStatusInput(request, request.selectedTarget.machineId));
                 signal?.throwIfAborted();
                 if (!result.ok) return refusal(result.errorCode ?? 'project_worker_status_unavailable', result.error, result.failureCause);
                 const status = ProjectWorkerStatusResultV1Schema.safeParse(result.result);

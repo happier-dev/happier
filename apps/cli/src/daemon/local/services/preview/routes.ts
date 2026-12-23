@@ -1,7 +1,7 @@
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { isDeepStrictEqual } from 'node:util';
 import axios from '@/api/client/credentialAxios';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import type {
     DaemonLocalServicePreviewOpenOrCreateRequestV1,

@@ -34,11 +34,11 @@ export const resolveWindowsRemoteSessionConsoleMode = resolveWindowsRemoteSessio
  * their TUI in that window; every explicit request is kept.
  */
 export function resolveSpawnTerminalPresentationHost(params: Readonly<{
-  requested: 'plain' | 'tmux' | 'zellij' | 'herdr' | null;
+  requested: 'plain' | 'tmux' | 'zellij' | 'herdr' | 'herdr_core' | 'agent_manager' | null;
   platform: string;
   windowsLaunchMode?: WindowsRemoteSessionLaunchMode | 'visible' | null;
   env: NodeJS.ProcessEnv;
-}>): 'plain' | 'tmux' | 'zellij' | 'herdr' | 'windows_console' {
+}>): 'plain' | 'tmux' | 'zellij' | 'herdr' | 'herdr_core' | 'agent_manager' | 'windows_console' {
   if (params.requested) return params.requested;
   return resolveWindowsRemoteSessionLaunchMode({ platform: params.platform, requested: params.windowsLaunchMode, env: params.env })
     === 'hidden' && params.platform === 'win32' ? 'windows_console' : 'plain';

@@ -86,8 +86,11 @@ export function createMemorySessionLocalityReader(params: Readonly<{
   // Retain only the inputs and boolean locality, never opened owner metadata.
   const ownerLocality = new Map<string, Readonly<{ key: string; local: boolean }>>();
   let materialType = params.credentials.encryption?.type;
-  const readKey = () => params.credentials.encryption?.type === 'legacy'
-    ? params.credentials.encryption.secret : params.credentials.encryption?.machineKey;
+  const readKey = () => {
+    const { encryption } = params.credentials;
+    if (encryption?.type === 'legacy') return encryption.secret;
+    return encryption?.type === 'dataKey' ? encryption.machineKey : undefined;
+  };
   let materialBytes = readKey()?.slice();
   /** Drops decisions made under other Account material, then names this row's inputs (null: never retained). */
   const readContentDigest = (session: RawSessionListRow, accountEncryptionMode: 'plain' | 'e2ee'): string | null => {

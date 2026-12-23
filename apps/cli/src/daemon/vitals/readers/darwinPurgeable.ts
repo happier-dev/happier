@@ -19,6 +19,7 @@ export function createDarwinVolumeCapacityReader(options: { execFile?: ProcessCu
             const value = Number(text);
             if (/^\d+$/.test(text) && Number.isSafeInteger(value)) return value;
         } catch { /* An unavailable public estimate leaves its segment absent. */ }
+        return undefined;
     };
     return async (input: { volumes: readonly MachineVolumeFacts[]; monotonicMs: number }): Promise<MachineVolumeFacts[]> => {
         const ids = new Set(input.volumes.map((volume) => volume.id));

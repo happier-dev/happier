@@ -278,7 +278,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
             ? target.entry.state === 'listening' ? selectLocalServicePreviewForInventoryEntry(previews, target.entry,
                 execution.ingress?.machineAdmission?.actorAccountId ?? context.runtimeAccountId ?? input.accountId) : undefined
             : previews.findLast(resource => resource.machineId === input.machineId
-                && resource.serviceTarget?.managedServiceId === target.handle.instanceId);
+                && target.kind === 'managed_service' && resource.serviceTarget?.managedServiceId === target.handle.instanceId);
         const browserTarget = preview ? buildLocalServicePreviewBrowserTarget(preview) : undefined;
         const locator = destination ?? (browserTarget ? { serverId: context.serverId ?? configuration.activeServerId,
             machineId: browserTarget.machineId, targetId: browserTarget.targetId } : null);

@@ -14,6 +14,7 @@ import {
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
@@ -84,8 +85,11 @@ function withoutPairedInstallationBinding(registration: MachineRegistration, mac
 
 /** Forget only the exact binding the Home rejected, in case pairing has since replaced it. */
 export async function forgetStalePairedInstallationBinding(binding: MachineInstallationBindingV1): Promise<void> {
-    await updateMachineRegistration(current => current.installationBindingByMachineId?.[binding.machineId]?.accountSignature === binding.accountSignature
-        ? withoutPairedInstallationBinding(current, binding.machineId) : current);
+    await updateMachineRegistration(current => {
+        const kept = MachineInstallationBindingV1Schema.safeParse(current.installationBindingByMachineId?.[binding.machineId]);
+        return kept.success && kept.data.accountSignature === binding.accountSignature
+            ? withoutPairedInstallationBinding(current, binding.machineId) : current;
+    });
 }
 
 /**
@@ -105,8 +109,10 @@ export async function recordPairedInstallationBinding(params: Readonly<{
     if (params.binding === undefined || params.binding === null) {
         await updateMachineRegistration(current => {
             const machineId = keptMachineIdForAccount(current, accountId);
-            const binding = machineId ? current.installationBindingByMachineId?.[machineId] : undefined;
-            return machineId && binding?.accountId === accountId && binding.homeId === params.homeServerIdentityId
+            const stored = machineId ? current.installationBindingByMachineId?.[machineId] : undefined;
+            const hosted = MachineInstallationBindingV2Schema.safeParse(stored);
+            const kept = hosted.success ? hosted : MachineInstallationBindingV1Schema.safeParse(stored);
+            return machineId && kept.success && kept.data.accountId === accountId && kept.data.homeId === params.homeServerIdentityId
                 ? withoutPairedInstallationBinding(current, machineId) : current;
         });
         return false;
@@ -235,7 +241,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
         const facts = hosted.data;
         const installationPublicFacts = { installationEd25519Pk: installation.publicKey, installationXWingPk };
         if (facts.delegation.delegate.kind === 'teamController') {
-            const run = registration.restrictedRunGrant;
+            const run = ManagedRestrictedRunDeliveryV1Schema.safeParse(registration.restrictedRunGrant).data;
             const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
             if (!accountMlDsa65Pk || !run || !scope.managedEnrollment
                 || delegate.accountId !== accountId || run.managedId !== scope.managedEnrollment.managedId

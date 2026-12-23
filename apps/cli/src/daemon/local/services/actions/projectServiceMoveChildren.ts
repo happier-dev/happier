@@ -163,7 +163,7 @@ export async function prepareProjectServiceMoveChildren(input: Readonly<{
             children.push({ action: 'projects.prepare', role: 'service.setup', scopeInput: {
                 workspace: workspaceAddressFromRefV1(basis.target), phase: 'setup' } });
         }
-        add('projects.worker.status', projectServiceMoveStatusInput(request, basis.target.machineId));
+        add('projects.worker.status', projectServiceMoveStatusInput(request, request.selectedTarget.machineId));
         add('projects.inspect', projectServiceMoveInspectionInput(basis.source, true));
         children.push(...projectServiceMoveOriginalAccountChildren(request));
         add('localServices.launcher.start', projectServiceMoveStartInput(preparedInput, basis.target));

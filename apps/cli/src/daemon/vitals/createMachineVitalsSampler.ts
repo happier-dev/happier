@@ -378,8 +378,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             liveListeners.add(listener);
             return () => { liveListeners.delete(listener); };
         },
-        subscribe(...[notify, phase]: [notify: (event: SampleEvent) => void] | [notify: () => void, phase: 'settled']) {
-            const subscription: SamplerSubscription = phase === 'settled' ? { phase, notify } : { phase: 'sample', notify };
+        subscribe(...args: [notify: (event: SampleEvent) => void] | [notify: () => void, phase: 'settled']) {
+            const subscription: SamplerSubscription = args.length === 2 ? { phase: args[1], notify: args[0] } : { phase: 'sample', notify: args[0] };
             listeners.add(subscription);
             return () => { listeners.delete(subscription); };
         },

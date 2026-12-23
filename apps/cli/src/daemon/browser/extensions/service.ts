@@ -100,7 +100,7 @@ export function createBrowserExtensionService(input: Readonly<{
           if (source.kind === 'webStore' && !chromeVersion) return unavailable('managed_browser_required');
           const acquired = await acquireBrowserExtension({ source,
             storageDirectory: join(store.resolveProfileDirectory(profileId), 'extensions', 'packages'),
-            chromeVersion, signal,
+            chromeVersion: chromeVersion ?? undefined, signal,
             ...(existing ? { existingDirectory: existing.directory } : {}) });
           if (!acquired.ok) return unavailable(signal?.aborted ? 'canceled'
             : acquired.errorCode === 'extension_acquisition_failed' ? 'source_unavailable'

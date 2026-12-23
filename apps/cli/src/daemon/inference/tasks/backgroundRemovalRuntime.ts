@@ -63,7 +63,7 @@ export function createBackgroundRemovalRuntime(): VoiceInferenceRuntime {
             if (warming?.packId === packId) {
                 const active = warming;
                 active.activeWaiters++;
-                await awaitWarm(active, signal);
+                await awaitWarm(active, signal ?? undefined);
                 return;
             }
             const currentGeneration = ++generation;
@@ -96,7 +96,7 @@ export function createBackgroundRemovalRuntime(): VoiceInferenceRuntime {
             });
             // Keep errors observed if all waiters abort before settlement.
             active.promise.catch(() => {});
-            await awaitWarm(active, signal);
+            await awaitWarm(active, signal ?? undefined);
         },
         async releaseModel({ packId }) {
             if (resident?.packId === packId || warming?.packId === packId) await release();

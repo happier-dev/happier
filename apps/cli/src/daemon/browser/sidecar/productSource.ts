@@ -202,9 +202,9 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const currentIds = new Set([...(adapter.listViews?.(sessionId) ?? []), ...terminalViews].map(view => view.viewId));
             return [...session.terminalViews.filter(view => !currentIds.has(view.viewId)), ...terminalViews];
         }
-        function stopEmptySession(sessionId: string, session: SessionLaunch, pendingCommands: number) {
+        async function stopEmptySession(sessionId: string, session: SessionLaunch, pendingCommands: number) {
             if (!session.closing && session.pendingCommands === pendingCommands
-                && session.result?.adapter.listViews?.(sessionId).length === 0) return session.stop();
+                && session.result?.adapter.listViews?.(sessionId).length === 0) await session.stop();
         }
 
         async function launchSession(sessionId: string, scope?: BrowserSidecarCdpCommandScope, requestedProfileId?: string, presentation: 'headless' | 'window' = 'headless', finite = false): Promise<BrowserSidecarControlAdapterFactoryResult> {
@@ -311,7 +311,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                         emit(viewListeners, event);
                         if (event.type === 'unbound' && event.captureScoped && event.sourceDestroyed) {
                             void stopEmptySession(sessionId, session, 0)
-                                ?.catch(() => logger.warn('[browser] Capture engine could not be retired.'));
+                                .catch(() => logger.warn('[browser] Capture engine could not be retired.'));
                         }
                     });
                     result.contextCapture?.subscribeBrowserEvents?.((event) => {
