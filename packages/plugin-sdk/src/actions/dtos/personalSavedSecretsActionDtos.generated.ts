@@ -85,9 +85,10 @@ export type PersonalSavedSecretsActionResultById = {
             name: string;
         }[];
         usedBy?: null | undefined | ActionDtoShape_37f93a8c6e61be59[];
-        unreadable?: undefined | {
-            secretId: string;
+        older?: undefined | {
             name: string;
+            status: 'pending' | 'unreadable';
+            secretId?: string | undefined;
         }[];
     };
     readonly "secrets.usedBy": {

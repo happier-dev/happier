@@ -5063,6 +5063,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.verification.recurred'
     | 'plugins.telemetry.exceptions.verification.verified'
     | 'plugins.telemetry.exceptions.waterfall'
+    | 'plugins.telemetry.exceptions.write.ignore'
+    | 'plugins.telemetry.exceptions.write.ignore.applied'
+    | 'plugins.telemetry.exceptions.write.reopen'
+    | 'plugins.telemetry.exceptions.write.reopen.applied'
+    | 'plugins.telemetry.exceptions.write.resolve'
+    | 'plugins.telemetry.exceptions.write.resolve.applied'
+    | 'plugins.telemetry.exceptions.write.unignore'
+    | 'plugins.telemetry.exceptions.write.unignore.applied'
     | 'plugins.telemetry.insights.title'
     | 'plugins.telemetry.insights.unavailable'
     | 'plugins.telemetry.request.exactTimes'
@@ -11554,6 +11562,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.verification.recurred",
   "plugins.telemetry.exceptions.verification.verified",
   "plugins.telemetry.exceptions.waterfall",
+  "plugins.telemetry.exceptions.write.ignore",
+  "plugins.telemetry.exceptions.write.ignore.applied",
+  "plugins.telemetry.exceptions.write.reopen",
+  "plugins.telemetry.exceptions.write.reopen.applied",
+  "plugins.telemetry.exceptions.write.resolve",
+  "plugins.telemetry.exceptions.write.resolve.applied",
+  "plugins.telemetry.exceptions.write.unignore",
+  "plugins.telemetry.exceptions.write.unignore.applied",
   "plugins.telemetry.insights.title",
   "plugins.telemetry.insights.unavailable",
   "plugins.telemetry.request.exactTimes",
