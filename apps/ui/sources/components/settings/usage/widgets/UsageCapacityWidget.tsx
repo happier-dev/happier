@@ -819,6 +819,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   );
 }
 
+/** A weekday and its clock time whole ("Wed 12:00 AM"), one width so the resets line up down the list. */
+const LIMITS_RESET_WIDTH_PX = 96;
+
 const LIMIT_RISK_ORDER: Readonly<Record<MeterTone, number>> = { danger: 0, warning: 1, neutral: 2, success: 2 };
 
 function LimitsAccountRows(props: Readonly<{
@@ -1312,7 +1315,7 @@ const styles = StyleSheet.create((theme) => ({
   limitsCell: { width: HAPPIER_DATA_METRICS.intervalRowValueWidthPx, textAlign: 'right', fontVariant: ['tabular-nums'] },
   // The figure a person compares is ink; when the plan starts over stays quiet.
   limitsFigure: { color: theme.colors.text.primary },
-  limitsReset: { color: theme.colors.text.secondary },
-  limitsUnknown: { width: 2 * HAPPIER_DATA_METRICS.intervalRowValueWidthPx + theme.space.s12, textAlign: 'right',
+  limitsReset: { width: LIMITS_RESET_WIDTH_PX, color: theme.colors.text.secondary },
+  limitsUnknown: { width: HAPPIER_DATA_METRICS.intervalRowValueWidthPx + theme.space.s12 + LIMITS_RESET_WIDTH_PX, textAlign: 'right',
     color: theme.colors.text.secondary },
 }));
