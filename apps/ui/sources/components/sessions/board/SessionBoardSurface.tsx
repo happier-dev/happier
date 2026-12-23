@@ -57,6 +57,7 @@ import {
 import { resolveSessionBoardItemTitle } from './sessionBoardItemPresentation';
 import { SessionBoardViewStrip, sessionBoardViewTabNativeId } from './SessionBoardViewStrip';
 import { resolveSessionBoardViewTitle } from './sessionBoardViewTitle';
+import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { createScrollViewNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { resolveSessionBoardAnchoredPointerDrop, type SessionBoardItemRect } from './sessionBoardMoveStrategy';
 import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidgetFrameStyle';
@@ -600,6 +601,9 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const windowHeight = useWindowDimensions().height;
     const bodyWindowQuantum = Math.max(1, heightBounds.min);
     const scrollRef = React.useRef<ScrollView>(null);
+    // Zero unless a phone's floating bar covers this Board (its Details tab), as the page lists clear it.
+    const bottomClearance = useSessionCockpitPageBottomClearance();
+    const bottomClearanceStyle = React.useMemo(() => (bottomClearance > 0 ? { paddingBottom: bottomClearance } : null), [bottomClearance]);
     const [widgetViewport] = React.useState(() => createScrollViewNearViewportTracker(scrollRef, false, {
         initialViewportHeight: windowHeight, quantum: bodyWindowQuantum,
     }));
@@ -1236,7 +1240,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 ) : null}
 
                 <PluginUiScrollActivityProvider tracker={widgetViewport}>
-                <ScrollView ref={scrollRef} style={styles.scroll} testID={`${testID}-focused-scroll`} scrollEventThrottle={16}
+                <ScrollView ref={scrollRef} style={styles.scroll} contentContainerStyle={bottomClearanceStyle}
+                    testID={`${testID}-focused-scroll`} scrollEventThrottle={16}
                     onScroll={widgetViewport.onScroll} onLayout={widgetViewport.onLayout}
                     onContentSizeChange={widgetViewport.onContentSizeChange}>
                     <BoardItemArrival>
@@ -1344,6 +1349,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         }
                         : {})}
                     style={styles.scroll}
+                    contentContainerStyle={bottomClearanceStyle}
                     testID={`${testID}-scroll`}
                     scrollEventThrottle={16}
                     onLayout={(event) => {

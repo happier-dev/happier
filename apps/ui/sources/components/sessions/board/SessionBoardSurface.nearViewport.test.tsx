@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
-import { View } from 'react-native';
+import { StyleSheet, View, type ViewStyle } from 'react-native';
 
 import {
     createSessionSurfaceNoteDocumentV1,
@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/sessions/board';
 
 import { renderScreen } from '@/dev/testkit';
+import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import {
     projectSessionBoard,
@@ -165,6 +166,21 @@ function scrollNode(screen: Screen) {
 }
 
 describe('SessionBoardSurface near-viewport body window', () => {
+    it.each([
+        ['the whole Board', undefined, 'session-board-scroll'],
+        ['one item', <View key="editor" />, 'session-board-focused-scroll'],
+    ])('scrolls the end of %s clear of the phone bar floating over it', async (_name, focusedContent, scrollTestID) => {
+        const screen = await renderScreen(
+            <SessionCockpitBottomChromeHeightContext.Provider value={84}>
+                <Harness present={itemIds(1)} focusedContent={focusedContent} />
+            </SessionCockpitBottomChromeHeightContext.Provider>,
+        );
+        try {
+            const scroll = nodeByTestId(screen, scrollTestID);
+            expect(StyleSheet.flatten((scroll?.props as { contentContainerStyle?: ViewStyle }).contentContainerStyle)?.paddingBottom).toBe(84);
+        } finally { await screen.unmount(); }
+    });
+
     it('windows nested data-sized content in a focused Board item', async () => {
         const screen = await renderScreen(<Harness present={itemIds(1)} focusedContent={<>{Array.from({ length: 400 }, (_, index) =>
             <NearViewportWindow key={index} id={String(index)} testID={`shell:${index}`}
