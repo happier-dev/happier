@@ -102,10 +102,17 @@ vi.mock('@/utils/spawnHappyCLI', async (importOriginal) => ({
   spawnHappyCLI: mocks.spawnHappyCLI,
 }));
 
-vi.mock('node:fs/promises', async (importOriginal) => ({
-  ...await importOriginal<typeof import('node:fs/promises')>(),
-  writeFile: mocks.writeFile,
-}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    // The test launches a manual daemon outside the worker's managed jobs slice.
+    readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/\n')
+      : actual.readFile(...args),
+    writeFile: mocks.writeFile,
+  };
+});
 
 /**
  * Production spawns mint each Session's tracking key. This map also remembers
@@ -148,6 +155,21 @@ function createFakeChildProcess(pid: number) {
   child.stderr = new EventEmitter();
   child.kill = vi.fn(() => true);
   return child;
+}
+
+async function spawnDetachedStartupFixture() {
+  const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const closed = new Promise<void>(resolve => { child.once('close', () => resolve()); });
+  onTestFinished(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  });
+  await once(child, 'spawn');
+  if (!child.pid) throw new Error('The startup fixture did not receive a process ID');
+  return { child, pid: child.pid };
 }
 
 function createParams() {
@@ -2147,8 +2169,8 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     }));
   });
 
-  it.each([false, true])('cancels the exact regular launch when the webhook deadline expires (late marker rejection %s)', async (lateRejection) => {
-    const child = createFakeChildProcess(6262);
+  it.skipIf(originalPlatform === 'win32').each([false, true])('cancels the exact regular launch when the webhook deadline expires (late marker rejection %s)', async (lateRejection) => {
+    const { child, pid } = await spawnDetachedStartupFixture();
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
     process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '10';
 
@@ -2172,10 +2194,11 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     await expect(pending).resolves.toEqual({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-      errorMessage: 'Session webhook timeout for PID 6262',
+      errorMessage: `Session webhook timeout for PID ${pid}`,
     });
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.signalCode).toBe('SIGTERM');
     expect(params.cleanupSpawnResources).toHaveBeenCalledOnce();
+    expect(params.onChildExited).toHaveBeenCalledOnce();
     expect(
       params.cleanupSpawnResources.mock.invocationCallOrder[0],
     ).toBeLessThan(
@@ -2186,8 +2209,8 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     }));
   });
 
-  it.each([false, true])('retains regular startup custody when canonical exit cleanup is incomplete (late marker rejection %s)', async (lateRejection) => {
-    const child = createFakeChildProcess(6264);
+  it.skipIf(originalPlatform === 'win32').each([false, true])('retains regular startup custody when canonical exit cleanup is incomplete (late marker rejection %s)', async (lateRejection) => {
+    const { child, pid } = await spawnDetachedStartupFixture();
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
     process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '10';
     const { spawnRegularProcessAndWaitForWebhook } =
@@ -2204,16 +2227,23 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     await expect(spawnRegularProcessAndWaitForWebhook(params)).resolves.toEqual({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-      errorMessage: 'Session webhook timeout for PID 6264',
+      errorMessage: `Session webhook timeout for PID ${pid}`,
     });
-    expect(params.onChildExited).toHaveBeenCalledOnce();
-    expect(trackedForPid(params.trackedSessionsByKey, 6264)).toEqual(
-      expect.objectContaining({ pid: 6264 }),
+    expect(child.signalCode).toBe('SIGTERM');
+    expect(params.onChildExited).toHaveBeenCalledTimes(2);
+    expect(params.onChildExited).toHaveBeenNthCalledWith(1, pid, expect.objectContaining({
+      reason: 'process-exited', signal: 'SIGTERM',
+    }));
+    expect(params.onChildExited).toHaveBeenNthCalledWith(2, pid, expect.objectContaining({
+      reason: 'startup-cancelled-before-ack',
+    }));
+    expect(trackedForPid(params.trackedSessionsByKey, pid)).toEqual(
+      expect.objectContaining({ pid }),
     );
   });
 
-  it('reports timeout and retires once when canonical activation outlives the startup deadline', async () => {
-    const child = createFakeChildProcess(6263);
+  it.skipIf(originalPlatform === 'win32')('reports timeout and retires once when canonical activation outlives the startup deadline', async () => {
+    const { child, pid } = await spawnDetachedStartupFixture();
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
     process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '25';
     let resumeActivation!: () => void;
@@ -2256,13 +2286,13 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       ...params,
     });
     await markerStarted;
-    expect(params.spawnAwaiterByKey.has(sessionKeyForPid(params, 6263))).toBe(true);
-    const tracked = trackedForPid(params.trackedSessionsByKey, 6263);
+    expect(params.spawnAwaiterByKey.has(sessionKeyForPid(params, pid))).toBe(true);
+    const tracked = trackedForPid(params.trackedSessionsByKey, pid);
     expect(tracked).toBeDefined();
     const canonicalWebhook = onWebhook(
-      'session-6263',
+      `session-${pid}`,
       {
-        hostPid: 6263,
+        hostPid: pid,
         path: '/tmp/happier-project',
         startedBy: 'daemon',
       } as Metadata,
@@ -2273,14 +2303,15 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     await expect(pending).resolves.toEqual({
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-      errorMessage: 'Session webhook timeout for PID 6263',
+      errorMessage: `Session webhook timeout for PID ${pid}`,
     });
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.signalCode).toBe('SIGTERM');
 
     resumeActivation();
-    await expect(canonicalWebhook).rejects.toThrow(
-      'custody changed',
-    );
+    await expect(canonicalWebhook).rejects.toMatchObject({
+      code: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+    });
+    expect(params.onChildExited).toHaveBeenCalledOnce();
     expect(onTrackedSessionReady).not.toHaveBeenCalled();
     expect(params.spawnAwaiterByKey).toHaveLength(0);
     expect(params.spawnResultResolverByKey).toHaveLength(0);
