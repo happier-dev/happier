@@ -2,6 +2,7 @@ import type { ManagedMachinePresetContentV1, ManagedMachinePresetLaunchNameOverr
 import { z } from 'zod/mini';
 import type { MachineProvisionerOptionsResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ValidatedLaunchSnapshotV1Schema, createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ValidatedLaunchSnapshotV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -169,9 +170,7 @@ export function managedConfiguratorEnrollmentDefault(draft: Pick<ManagedConfigur
     const role = draft.selected?.enrollmentRole ?? draft.provisioner.descriptor.enrollmentRole;
     if (role === 'sandbox') return { identity: { kind: 'guestProcess', role: 'sandbox' } };
     const guestPlatform = draft.selected?.guestPlatform;
-    if (role === 'server' && guestPlatform === 'linux') return { identity: {
-        kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'preauthorized',
-    } };
+    if (role === 'server' && guestPlatform === 'linux') return { identity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 };
     return { identity: { kind: 'existingUser', role: 'personal' },
         ...(role !== 'server' ? {} : guestPlatform !== undefined ? { unavailableReason: 'dedicated_identity_requires_linux' as const }
             : { awaitingGuestPlatform: true as const, ...(draft.options?.dimensions.image.length ? { guestImageOffered: true as const } : {}) }) };

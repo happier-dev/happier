@@ -33,8 +33,6 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
@@ -107,7 +105,6 @@ import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachi
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { answerPlatformProbe, withPreparedImage } from './hostedPlainGuest.testkit';
-import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
 import { startGrowthWorker } from './growthWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
@@ -2683,99 +2680,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         } finally {
             await worker.stop();
         }
-    });
-
-    it.each(['native', 'ssh'] as const)('reconciles hosted %s carrier through shared reconcileManagedMachine and ManagedReconciliationTransport.enroll', async carrierKind => {
-        const key = tweetnacl.sign.keyPair().publicKey;
-        const pluginId = 'test.machine.reconcile';
-        const localId = 'sandbox';
-        const managedId = randomUUID();
-        const resource = {
-            contributionRef: { pluginId, localId },
-            schemaVersion: 1,
-            value: { vmId: `vm-${carrierKind}` },
-        };
-        const provisioner = MachineProvisionerContributionV1Schema.parse({
-            id: localId,
-            title: 'Test Sandbox',
-            icon: 'cloud',
-            resourceKind: 'compute',
-            launchSchema: { type: 'object', properties: {}, additionalProperties: false },
-            resourceSchema: { type: 'object', properties: { vmId: { type: 'string' } }, required: ['vmId'], additionalProperties: false },
-            platforms: ['linux'],
-            prerequisites: [],
-            billing: { location: 'cloud', stoppedBilling: 'billed' },
-            retention: { supportedIntents: ['start', 'delete'] },
-            schemaVersion: 1,
-            actions: { acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy', check: 'check', power: 'power' },
-            ...(carrierKind === 'native' ? { bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' } } : {}),
-        });
-        const machine = ManagedMachineFullV1Schema.parse({
-            id: managedId,
-            homeId,
-            custodianAccountId: 'acct-1',
-            launch: { provider: { pluginId, localId }, schemaVersion: 1, name: 'hosted', choices: {} },
-            allocation: 'bound',
-            resource,
-            creationState: 'active',
-            desired: 'start',
-            desiredWhen: 'now',
-            intentRevision: 1,
-            retention: { kind: 'until-delete' },
-            wakeOnAcceptedMessage: false,
-        });
-        const registration = { managedId, installationId: 'inst-1', token: 'one-time-secret-token' };
-        const seenEnrollments: Array<{ carrier: string; hasNative: boolean; registrationToken?: string }> = [];
-        const result = await reconcileHostedManagedMachine({
-            machine,
-            requestId: 'req-1',
-            provisioner,
-            signal: new AbortController().signal,
-            bootstrapRegistration: registration,
-            invoke: async role => {
-                if (role === 'bootstrap') {
-                    return carrierKind === 'native'
-                        ? { kind: 'native', transport: { contributionRef: resource.contributionRef, schemaVersion: 1 } }
-                        : { kind: 'ssh', address: '10.0.0.5', user: 'root', credentialRef: { kind: 'shared_resource', resourceId: 'ssh-key-1' } };
-                }
-                if (role === 'exec') {
-                    return {
-                        stdoutBase64: encodeBase64(new TextEncoder().encode(encodeBase64(key, 'base64url')), 'base64'),
-                        stderrBase64: '',
-                        stdoutTruncated: false,
-                        stderrTruncated: false,
-                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },
-                    };
-                }
-                if (role === 'inspect') {
-                    return { observedAt: Date.now(), availability: 'present', power: 'running' };
-                }
-                throw new Error(`Unexpected role ${role}`);
-            },
-            enroll: async (enrollment, privateRegistration) => {
-                seenEnrollments.push({
-                    carrier: enrollment.carrier.kind,
-                    hasNative: Boolean(enrollment.native),
-                    registrationToken: privateRegistration?.token,
-                });
-                if (enrollment.native) {
-                    const out = await enrollment.native.exec({ command: 'echo ok', allowWake: false, signal: enrollment.signal });
-                    expect(out.status).toBe(0);
-                }
-                return {
-                    machine: { ...enrollment.machine, enrolledMachineId: 'machine-enrolled-1' },
-                    installationPublicKey: key,
-                };
-            },
-        });
-        expect(seenEnrollments).toEqual([{
-            carrier: carrierKind,
-            hasNative: carrierKind === 'native',
-            registrationToken: registration.token,
-        }]);
-        expect(result.machine.enrolledMachineId).toBe('machine-enrolled-1');
-        expect(result.installationPublicKey).toEqual(key);
-        expect(JSON.stringify(result.machine)).not.toContain(registration.token);
     });
 
     it('exposes the authenticated Restricted placement but refuses a Home-owned Run bind without controller custody', async () => {

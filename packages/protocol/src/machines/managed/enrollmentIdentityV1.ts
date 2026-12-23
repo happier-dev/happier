@@ -29,6 +29,10 @@ export const ManagedMachineEnrollmentIdentityV1Schema = lazyDefinition(() => z.d
 ]));
 export type ManagedMachineEnrollmentIdentityV1 = z.infer<typeof ManagedMachineEnrollmentIdentityV1Schema>;
 
+/** How a new Linux server runs Happier unless its creator chose otherwise. */
+export const MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
+  role: 'server', adminAccessAtCreation: 'preauthorized' } as const satisfies ManagedMachineEnrollmentIdentityV1;
+
 /** Personal/adopted enrollment leaves the incumbent missing-field/off policy alone. */
 export function resolveManagedMachineEnrollmentAgentIsolationV1(identity: ManagedMachineEnrollmentIdentityV1 | undefined): MachineAgentIsolationPolicyV1 | null {
   return identity?.kind === 'dedicatedDaemonUser' ? { enabled: true, memberProvisioning: 'linuxUsersV1' } : null;

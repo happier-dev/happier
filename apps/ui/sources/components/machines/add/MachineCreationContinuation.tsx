@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 
 import { MachineProvisionerPicker, type ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
 import { ManagedMachineConfigurationView } from '@/components/settings/machines/managed/ManagedMachineConfigurationView';
@@ -14,9 +14,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-
-const SERVER_ENROLLMENT_IDENTITY = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
-  role: 'server', adminAccessAtCreation: 'preauthorized' } as const satisfies ManagedMachineEnrollmentIdentityV1;
 
 export type MachineCreationContinuationDraft = Readonly<{ kind: 'configuration'; selection: ManagedProvisionerSelection }>
   | Readonly<{ kind: 'created'; serverId: string; managedId: string }>;
@@ -37,7 +34,7 @@ export function MachineCreationContinuation(props: Readonly<{
     {created ? <CreatedMachineContinuation {...props} created={created} /> : selection
       ? <ManagedMachineConfigurationView serverId={selection.serverId} provisioner={selection.provisioner}
           initialController={selection.controller} initialConnectPurpose={selection.connectPurpose}
-          initialEnrollmentIdentity={SERVER_ENROLLMENT_IDENTITY}
+          initialEnrollmentIdentity={MANAGED_SERVER_ENROLLMENT_IDENTITY_V1}
           onCancel={props.onCancel} onCreated={machine => props.onDraftChange({ kind: 'created', ...machine })} />
       : <MachineProvisionerPicker serverId={props.serverId} onSelectProvisioner={selection => props.onDraftChange({ kind: 'configuration', selection })} />}
   </View>;
