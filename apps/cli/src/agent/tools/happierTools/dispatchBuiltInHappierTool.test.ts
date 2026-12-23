@@ -1054,3 +1054,22 @@ describe('built-in Happier tools', () => {
   });
 
 });
+
+describe('a refused Memory write names its own cause', () => {
+  it('tells the Agent that Memory is off for the Session, not that policy refused it', async () => {
+    const { createMcpActionEnablementWithServerFeatureAvailability, createMcpActionSettingsProvider } = await import('@/mcp/server/createMcpActionEnablement');
+    // The real enablement reader decides; the Agent's tool bridge only presents its typed result.
+    const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
+      actionSettingsProvider: createMcpActionSettingsProvider({ accountSettings: null }),
+      surface: 'agent', hasAuthenticatedRuntime: true, readSessionMemoryEnabled: () => false,
+      readServerFeaturesSnapshot: () => undefined, env: {},
+    });
+    const executor = createActionExecutor(createUnavailableActionTransportDeps());
+    const result = await dispatchBuiltInHappierTool({
+      toolName: 'action_execute', args: { actionId: 'memory.remember', input: { scope: 'account', topic: 't', text: 'x' } }, sessionId: 'sess-1',
+      deps: { changeTitle: async () => ({ success: true }), isActionEnabled,
+        executeActionByToolName: createActionToolExecutorBridge({ executor, surface: 'agent', isActionEnabled }).executeActionByToolName },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled', details: { actionId: 'memory.remember', reason: 'session_memory_off' } });
+  });
+});

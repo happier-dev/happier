@@ -100,7 +100,7 @@ export function createMcpActionEnablementCoreWithServerFeatureAvailability(
       return { enabled: false };
     }
     // A Voice Run's host Session is its carrier. The App owns the working Session's Memory choice.
-    if (params.surface !== 'voice' && !isActionEnabledWithSessionMemory(id, params.readSessionMemoryEnabled?.())) return { enabled: false };
+    if (params.surface !== 'voice' && !isActionEnabledWithSessionMemory(id, params.readSessionMemoryEnabled?.())) return { enabled: false, sessionMemoryOff: true };
     if (!isEnabledByPolicy(id)) return { enabled: false };
     if (sessionWakeActionIds.has(id)) return { enabled: params.readSessionWakeAvailable?.() === true };
     if (isSessionToolsBootstrapAction(id)) return { enabled: params.sessionToolsBootstrap === true };
