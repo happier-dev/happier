@@ -1,5 +1,6 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
@@ -1201,6 +1202,16 @@ it('fits equal Limits rows in severity and remaining-quota order and unfolds all
   expect(first.indexOf('Plan 20')).toBeLessThan(first.indexOf('Plan 19'));
   await screen.pressByTestIdAsync('capacity.accounts.overflow.toggle');
   expect(screen.findHostByTestId('capacity.account.plan-1')).not.toBeNull();
+  // Larger text needs a wider column, or its reset is cut off ("Wed 12:0…").
+  const resetWidth = () => StyleSheet.flatten(screen.findHostByTestId('capacity.account.plan-20.reset')!.props.style).width;
+  const width = resetWidth();
+  const uiFontScale = storage.getState().localSettings.uiFontScale;
+  try {
+    await act(async () => { storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { source: 'ui' }); });
+    expect(resetWidth()).toBe(width * 1.5);
+  } finally {
+    await act(async () => { storage.getState().applyLocalSettings({ uiFontScale }, { source: 'ui' }); });
+  }
 });
 
 it('says a failed Limits card with its failure and retry alone, and tints a row at risk from one tone (U7b D-3, D-4)', async () => {

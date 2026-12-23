@@ -12,6 +12,7 @@ import { useUsageOpenView } from '../usageDrill';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { MeterBar, type MeterTone } from '@/components/ui/lists/MeterBar';
 import { Text } from '@/components/ui/text/Text';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -697,7 +698,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ) : null}
       {/* With no allowance read the account states below say the failure and its retry alone (U7b D-3). */}
       {equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
-        narrow={width !== null && width < 2 * CELL_READABLE_MIN_WIDTH_PX}
+        widthPx={width}
         testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : pooledCells !== null && pooled ? (
         // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
         // the same accounts. In a view of its own (Plans) the per-account grid below already meters each member.
@@ -819,8 +820,10 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   );
 }
 
-/** A weekday and its clock time whole ("Wed 12:00 AM"), one width so the resets line up down the list. */
+/** A weekday and its clock time whole ("Wed 12:00 AM") at the default text size, one width so the resets line up. */
 const LIMITS_RESET_WIDTH_PX = 96;
+/** Under this a name is only its mark and a letter or two. */
+const LIMITS_NAME_MIN_WIDTH_PX = 72;
 
 const LIMIT_RISK_ORDER: Readonly<Record<MeterTone, number>> = { danger: 0, warning: 1, neutral: 2, success: 2 };
 
@@ -829,13 +832,18 @@ function LimitsAccountRows(props: Readonly<{
   nameOf: ReturnType<typeof useUsagePlans>['nameOf'];
   nowMs: number;
   rows: number;
-  narrow: boolean;
+  widthPx: number | null;
   testID: string;
   instanceTestID: string;
 }>) {
   const [expanded, setExpanded] = React.useState(false);
   const text = usePlanText();
   const { theme } = useUnistyles();
+  // The columns grow with the text they hold.
+  const textScale = useResolvedUiTextScale();
+  const narrow = props.widthPx !== null && props.widthPx < 2 * CELL_READABLE_MIN_WIDTH_PX * textScale;
+  const figureWidth = HAPPIER_DATA_METRICS.intervalRowValueWidthPx * textScale;
+  const resetWidth = LIMITS_RESET_WIDTH_PX * textScale;
   const ordered = React.useMemo(() => props.accounts.map(account => ({ account, tone: account.headline?.tone ?? 'neutral' as const,
     remaining: account.headline?.remainingFraction ?? Infinity })).sort((left, right) =>
     LIMIT_RISK_ORDER[left.tone] - LIMIT_RISK_ORDER[right.tone] || left.remaining - right.remaining), [props.accounts]);
@@ -854,9 +862,9 @@ function LimitsAccountRows(props: Readonly<{
         // At risk is one tone, amber, said by the meter and the figure alike (U7b D-4); the order above keeps danger first.
         const meter = <CapacityMeter window={account.headline} stale={account.stale} fillColor={undefined} tone={risk ? 'warning' : 'neutral'} height={5} />;
         // An account with no reported allowance says so once across both columns, quietly: it is not a figure.
-        const figures = remaining == null ? <Text style={[text.detail, styles.limitsUnknown]} numberOfLines={1}>{left}</Text> : <>
-          <Text style={[text.title, styles.limitsCell, styles.limitsFigure, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
-          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset]} numberOfLines={1}>
+        const figures = remaining == null ? <Text style={[text.detail, styles.limitsCell, styles.limitsReset, { width: figureWidth + theme.space.s12 + resetWidth }]} numberOfLines={1}>{left}</Text> : <>
+          <Text style={[text.title, styles.limitsCell, styles.limitsFigure, { width: figureWidth }, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
+          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset, { width: resetWidth }]} numberOfLines={1}>
             {resetAtMs === null ? '' : formatMoment(resetAtMs, props.nowMs)}
           </Text>
         </>;
@@ -864,12 +872,13 @@ function LimitsAccountRows(props: Readonly<{
           accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
             resetAtMs === null ? null : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, props.nowMs) })]
             .filter(Boolean).join(' · ')}
-          style={props.narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
+          style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
             : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: theme.space.s8 }}>
-          {props.narrow ? <>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0 }}>
-              <View style={{ flex: 1, minWidth: 0 }}><UsagePlanIdentity name={name} compact /></View>
-              {figures}
+          {narrow ? <>
+            {/* Where large text leaves the name no room, the figures take the next line. */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, minWidth: 0 }}>
+              <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: LIMITS_NAME_MIN_WIDTH_PX, minWidth: 0 }}><UsagePlanIdentity name={name} compact /></View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, marginLeft: 'auto' }}>{figures}</View>
             </View>
             {meter}
           </> : <>
@@ -1312,10 +1321,8 @@ const styles = StyleSheet.create((theme) => ({
   warning: { color: theme.colors.state.warning.textForeground },
   undrawn: { opacity: 0 },
   // A Limits row's figure and reset share one right-aligned column down the list.
-  limitsCell: { width: HAPPIER_DATA_METRICS.intervalRowValueWidthPx, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  limitsCell: { textAlign: 'right', fontVariant: ['tabular-nums'] },
   // The figure a person compares is ink; when the plan starts over stays quiet.
   limitsFigure: { color: theme.colors.text.primary },
-  limitsReset: { width: LIMITS_RESET_WIDTH_PX, color: theme.colors.text.secondary },
-  limitsUnknown: { width: HAPPIER_DATA_METRICS.intervalRowValueWidthPx + theme.space.s12 + LIMITS_RESET_WIDTH_PX, textAlign: 'right',
-    color: theme.colors.text.secondary },
+  limitsReset: { color: theme.colors.text.secondary },
 }));

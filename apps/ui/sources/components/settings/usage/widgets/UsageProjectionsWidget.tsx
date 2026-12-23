@@ -27,6 +27,7 @@ import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { Typography } from '@/constants/Typography';
 import { getPreferredLanguage, t } from '@/text';
@@ -813,8 +814,12 @@ function PastCycles(props: Readonly<{ account: UsagePlanAccount; window: UsagePl
   );
 }
 
+/** "Ended Dec 14" whole at the default text size; the column grows with the text. */
+const PAST_CYCLE_DATE_WIDTH_PX = 96;
+
 function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number; testID: string }>) {
   const text = usePlanText();
+  const textScale = useResolvedUiTextScale();
   const { cycle } = props;
   const ended = t('usage.board.plans.pastCycleEnded', {
     time: formatWithCachedDateTimeFormatter(cycle.resetAtMs, undefined, PAST_CYCLE_DATE_FORMAT_OPTIONS),
@@ -834,7 +839,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
       : t('usage.board.plans.pastCycleNotMeasured', { reason: planPaceReasonText(value.reason, 'ended') });
   const visual = (
     <View testID={props.testID} style={styles.cycle} accessible accessibilityLabel={`${ended}, ${detail}${value.status === 'available' ? ` · ${formatHappierDataExactShare(value.usedFraction, getPreferredLanguage())}` : ''}`}>
-      <Text style={[styles.cycleWhen, text.detail]} numberOfLines={1}>
+      <Text style={[styles.cycleWhen, text.detail, { width: PAST_CYCLE_DATE_WIDTH_PX * textScale }]} numberOfLines={1}>
         {ended}
       </Text>
       <View style={styles.cycleBody}>
@@ -966,7 +971,6 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default('medium'),
     color: theme.colors.text.secondary,
     fontVariant: ['tabular-nums'],
-    width: 96,
   },
   cycleBody: { flex: 1, minWidth: 0, gap: theme.space.s4 },
   targetNote: { ...Typography.default(), color: theme.colors.text.secondary },
