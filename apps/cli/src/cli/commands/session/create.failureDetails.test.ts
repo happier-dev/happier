@@ -307,12 +307,17 @@ it.each([
   }
 });
 
-it.each(['provider', 'agent_signed_out', 'child_exit', 'content_root_pending', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication', 'default_agent_unavailable'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
+it.each(['provider', 'unknown_model', 'agent_signed_out', 'child_exit', 'content_root_pending', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication', 'default_agent_unavailable'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
   const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
   const sessionId = 'c123456789012345678901234';
   const providerError = createProviderErrorV1('provider_endpoint_unavailable', {
     connectionId: 'pc_gateway', machineId: 'machine-a',
   });
+  const unknownModelError = createProviderErrorV1('provider_compatibility_unverified', {
+    connectionId: 'pc_gateway', machineId: 'machine-a',
+  });
+  const unknownModelRefusal = projectActionExecuteFailure({ ok: false, errorCode: 'spawn_failed',
+    error: unknownModelError.code, details: { providerError: unknownModelError } });
   const contentRootRefusal = {
     kind: 'launch_error' as const,
     code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE,
@@ -360,6 +365,7 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'content_root_pending', '
           disposition: 'created', executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-a' },
           organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) }
         : kind === 'default_agent_unavailable' ? defaultAgentRefusal
+        : kind === 'unknown_model' ? unknownModelRefusal
         : kind === 'wait_timeout' ? { ok: false, errorCode: 'timeout', error: 'timeout' }
         : kind === 'admission' || kind === 'wait_admission' ? { ...admissionFailure, requestId } : { ok: true, result } }));
   });
@@ -375,7 +381,8 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'content_root_pending', '
         token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43),
         encryption: null, credentialProvenance: 'api_token' as const,
       }) };
-      const argv = ['--machine-id', 'machine-a', '--path', '/tmp', ...(waitsAfterCreation ? ['--wait'] : [])];
+      const argv = ['--machine-id', 'machine-a', '--path', '/tmp',
+        ...(kind === 'unknown_model' ? ['--model', 'no-such-model'] : []), ...(waitsAfterCreation ? ['--wait'] : [])];
       const output = captureConsoleJsonOutput();
       try {
         await cmdSessionCreate([...argv, '--json'], deps);
@@ -390,6 +397,8 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'content_root_pending', '
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
           } }
           : kind === 'provider' ? { code: 'spawn_failed', retryable: true, providerError }
+          : kind === 'unknown_model' ? { code: 'spawn_failed', details: { providerError: unknownModelError },
+            message: expect.stringMatching(/compatibility has not been confirmed.*“no-such-model”/i) }
           : kind === 'team_authentication' ? { code: 'session_access_authentication_required' }
           : { code: 'agent_signed_out', agentId: 'custom-agent', launchError: {
               kind: 'launch_error', code: 'agent_signed_out',
@@ -400,7 +409,8 @@ it.each(['provider', 'agent_signed_out', 'child_exit', 'content_root_pending', '
         expect(thrown).toMatchObject({ ...expected,
           ...(kind === 'agent_signed_out' ? {
             message: expect.stringMatching(/select.*connected account profile.*configure.*default profile/i),
-          } : kind === 'child_exit' ? { message: expect.stringContaining('module_not_found: nacl-fast.js') }
+          } : kind === 'provider' ? { message: expect.stringMatching(/endpoint is unavailable/i) }
+          : kind === 'child_exit' ? { message: expect.stringContaining('module_not_found: nacl-fast.js') }
           : kind === 'content_root_pending' ? { message: expect.stringContaining(contentRootRefusal.message) }
           : kind === 'team_authentication' ? { message: expect.stringMatching(/sign in.*method.*team/i) } : {}),
         });

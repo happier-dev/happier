@@ -10,7 +10,9 @@ import {
 import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
+import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 export type CliActionFailure = Readonly<{
@@ -25,7 +27,18 @@ export type CliActionFailure = Readonly<{
   automationNotices?: ActionExecuteResult['automationNotices'];
 }>;
 
-type CliActionFailurePresentationOptions = Readonly<{ actionId?: string; reviewStart?: boolean }>;
+export type CliActionFailurePresentationOptions = Readonly<{ actionId?: string; reviewStart?: boolean; modelId?: string }>;
+
+/** A Provider refusal carries its cause as a code; say it in the Provider owner's words, with the model that was asked for. */
+function describeProviderRefusal(message: string | undefined, errorCode: string | undefined, details: unknown,
+  modelId: string | undefined): string | undefined {
+  const refusal = isRecord(details) ? ProviderErrorV1Schema.safeParse(details.providerError).data : undefined;
+  if (!refusal || (message && message !== errorCode && message !== refusal.code)) return undefined;
+  const [summary, recovery] = presentProviderCliRefusal(refusal);
+  const asked = modelId && (refusal.action === 'review_compatibility' || refusal.action === 'choose_model')
+    ? ` You asked for the model “${modelId}”.` : '';
+  return `${summary}${asked} ${recovery}`;
+}
 
 export function resolveActionFailureMessage(
   message: string | undefined,
@@ -69,6 +82,8 @@ export function resolveActionFailureMessage(
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
     return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';
   }
+  const provider = describeProviderRefusal(message, errorCode, details, options?.modelId);
+  if (provider) return provider;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
   if (handoff) return handoff;
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);

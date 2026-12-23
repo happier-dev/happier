@@ -11,6 +11,7 @@ import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { resolveActionFailureMessage } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { NormalizedCliActionExecuteResult } from './shared/normalizeActionExecuteResult';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
@@ -186,7 +187,7 @@ export async function cmdSessionCreate(
     throw Object.assign(new Error(formatCliActionFailureText(message, actionFailure)), failureMetadata);
   }
 
-  const result = normalizeActionExecuteResult(actionRes);
+  const result = normalizeActionExecuteResult(actionRes, { modelId: spawnRequest.modelId });
   if (!result.ok) {
     const isAmbiguousSpawn = hasSpawnNonce(result.details);
     const failure = projectCliActionFailure(result);
@@ -240,7 +241,7 @@ export async function cmdSessionCreate(
       ? 'Sign in with a method accepted by this Team, then try again.'
       : code === 'session_access_authentication_unavailable'
         ? 'This Team’s required sign-in methods are unavailable. Contact your Home administrator.'
-        : launchMessage;
+        : resolveActionFailureMessage(launchMessage, undefined, code, cause, { modelId: spawnRequest.modelId }) ?? code;
     throw Object.assign(new Error(formatCliActionFailureText(message, { errorCode: code, errorMessage: message, ...cause })), error);
   }
   if (created.type === 'pending') {

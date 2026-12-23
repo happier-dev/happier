@@ -8,7 +8,7 @@ import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/session
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 
 import { CliActionFailureError, throwCliActionFailure } from './cliActionFailureError';
-import { projectCliActionFailure, resolveActionFailureMessage, type CliActionFailure } from './projectCliActionFailure';
+import { projectCliActionFailure, resolveActionFailureMessage, type CliActionFailure, type CliActionFailurePresentationOptions } from './projectCliActionFailure';
 
 export { projectCliActionFailure, type CliActionFailure } from './projectCliActionFailure';
 export { throwCliActionFailure };
@@ -34,12 +34,12 @@ function normalizeErrorMessage(value: unknown): string | null {
   return raw ? raw : null;
 }
 
-export function normalizeActionExecuteResult(result: ActionExecuteResult): NormalizedCliActionExecuteResult {
+export function normalizeActionExecuteResult(result: ActionExecuteResult, options?: CliActionFailurePresentationOptions): NormalizedCliActionExecuteResult {
   if (!result.ok) {
     result = projectActionFailureForAgentV1(result);
     const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(result.goalControlFailure);
     const failureCause = ActionFailureCauseV1Schema.safeParse(result.failureCause);
-    const errorMessage = resolveActionFailureMessage(result.error, failureCause.success ? failureCause.data : undefined, result.errorCode, result.details);
+    const errorMessage = resolveActionFailureMessage(result.error, failureCause.success ? failureCause.data : undefined, result.errorCode, result.details, options);
     return {
       ok: false,
       errorCode: result.errorCode,
@@ -68,7 +68,7 @@ export function normalizeActionExecuteResult(result: ActionExecuteResult): Norma
     const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(dataObj.goalControlFailure);
     const failureCause = ActionFailureCauseV1Schema.safeParse(dataObj.failureCause);
     const errorMessage = resolveActionFailureMessage(message === undefined && projected.error === errorCode ? undefined : projected.error,
-      failureCause.success ? failureCause.data : undefined, errorCode, details);
+      failureCause.success ? failureCause.data : undefined, errorCode, details, options);
     return {
       ok: false,
       errorCode,
