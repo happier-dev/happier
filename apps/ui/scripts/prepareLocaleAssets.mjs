@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sourcePluginUiBuildOptions } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import { getStacksStorageRoot } from '../../stack/scripts/utils/paths/paths.mjs';
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
-import { isPidAlive } from '../../stack/scripts/utils/proc/pids.mjs';
+import { isPidAlive, observePidLiveness } from '../../stack/scripts/utils/proc/pids.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME } from './sourceUiAssetPaths.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
 const { localeStorePath, isLocaleBundleName } = localeAssetPaths;
@@ -126,9 +126,19 @@ export async function registerLocaleReferences(recordPath, assetPaths) {
 // explicit inventories. Content-addressed names make a basename match exact.
 // They are the records this process can see; the store's reference index adds
 // every record written or seen under any other storage root or HOME.
+// A compiler stage is scratch of the process its name carries. Once that process
+// is gone its record serves nothing, so it retains nothing (nl4, 2026-12-23: a
+// killed preparation's stage pinned a 330 MB generation for hours).
+const exitedStage = recordPath => {
+    const pid = /[\\/]\.happier-plugin-ui-stage-(\d+)-[^\\/]*[\\/]/u.exec(recordPath)?.[1];
+    // Same liveness rule as the Plugin UI stage reaper: only a dead owner releases.
+    return pid !== undefined && observePidLiveness(pid).status === 'dead';
+};
+
 async function visibleRecords(uiPackageDir) {
     const records = new Map();
     const read = async path => {
+        if (exitedStage(path)) return;
         const record = await readJsonFile(path);
         if (record) records.set(resolve(path), record.assetPaths);
     };
@@ -175,7 +185,8 @@ async function referencedBundleNames(uiPackageDir, directory) {
         const reference = await readJsonFile(path).catch(() => null);
         let referenced = reference?.names ?? [];
         // Only an absent record (ENOENT) releases its names; an unreadable one keeps them.
-        const record = reference?.host === HOST ? await readJsonFile(reference.recordPath).catch(() => undefined) : undefined;
+        const record = reference?.host !== HOST ? undefined
+            : exitedStage(reference.recordPath) ? null : await readJsonFile(reference.recordPath).catch(() => undefined);
         if (record !== undefined) {
             referenced = record ? namesIn(directory, record.assetPaths) : [];
             await writeReference(directory, reference.recordPath, referenced);

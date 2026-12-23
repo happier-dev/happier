@@ -327,6 +327,21 @@ test('a dead Metro reader releases its marker and older locale bundles', async t
     await assert.rejects(readFile(first.assetPaths[0]), { code: 'ENOENT' });
 });
 
+test('a compiler stage left by an exited preparation stops retaining its locale bundles', async t => {
+    const { uiPackageDir, put, publish, bundles } = await localeFixture(t, 'happier-locale-dead-stage-');
+    const first = await publish('un');
+    // A killed preparation leaves its stage directory and record behind (nl4, 2026-12-23).
+    const { stdout } = await promisify(execFile)(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']);
+    const stageRecord = name => join(uiPackageDir, `.expo/hstack/plugin-ui-inputs/.happier-plugin-ui-stage-${name}/inputs/source-assets.json`);
+    await put(stageRecord(`${stdout}-dead`), JSON.stringify({ assetPaths: first.assetPaths }));
+    const live = await publish('deux');
+    await put(stageRecord(`${process.pid}-live`), JSON.stringify({ assetPaths: live.assetPaths }));
+    const current = await publish('trois');
+    assert.deepEqual(await bundles(), [...live.assetPaths, ...current.assetPaths].map(path => basename(path)).sort(),
+        'a live preparation\'s stage keeps its bundles; an exited one\'s does not');
+    await assert.rejects(readFile(first.assetPaths[0]), { code: 'ENOENT' });
+});
+
 test('reusing source assets never pairs another publisher’s locale map with an older record', async t => {
     const { fixture, uiPackageDir, publish, put } = await localeFixture(t, 'happier-locale-reuse-');
     const previousTasks = process.env.HAPPIER_UI_POSTINSTALL_TASKS;
