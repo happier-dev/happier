@@ -25,6 +25,7 @@ import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/ac
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactEditRoute } from './artifactViewRoute';
 import { ArtifactBodyReadFailure } from './ArtifactBodyReadFailure';
+import { ArtifactNotFound } from './ArtifactNotFound';
 
 import {
     classifyArtifactBrowserKind,
@@ -132,7 +133,6 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
 }>): React.ReactElement {
     const { body } = props;
     const artifact = isArtifactKindRefused(body) ? null : body.result?.artifact ?? props.artifact;
-    const router = useRouter();
     const [bodyActions, publishBodyActions] = useArtifactBodyActionsHost();
     // Deleting the row retires its toolbar, not this destination's pending operation.
     const addressedScope = props.lifetime?.scope;
@@ -215,17 +215,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         if (body.state === 'loading') return titled(null, <PaneLoadingFallback testID="artifact:bodyLoading" />);
         if (failure) return titled(t('artifacts.kind'), failure, t('artifacts.kind'));
         return titled(t('artifacts.kind'),
-            <SurfaceStateCard
-                testID="artifact:notFound"
-                kind="empty"
-                title={t('artifacts.notFound')}
-                // Not found and not shared read alike (the refusal never tells them apart); neither claims a history.
-                reason={t('artifacts.notFoundReason')}
-                // Its own page leads back to the list; in the browser's pane the list already stands beside it.
-                action={props.presentation === 'page'
-                    ? { label: t('artifacts.backToArtifacts'), onPress: () => router.push('/artifacts' as never) }
-                    : undefined}
-            />,
+            <ArtifactNotFound testID="artifact:notFound" ownPage={props.presentation === 'page'} />,
             t('artifacts.notFound'),
         );
     }

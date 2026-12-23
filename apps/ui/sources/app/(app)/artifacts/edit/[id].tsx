@@ -11,6 +11,7 @@ import { AddressedArtifactRoute } from '@/components/artifacts/AddressedArtifact
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifact } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
 import { ArtifactBodyReadFailure } from '@/components/artifacts/ArtifactBodyReadFailure';
 
 export function EditArtifactScreen(): React.ReactElement {
@@ -46,7 +47,7 @@ function EditDocument(props: Readonly<{ id: string; artifact: DecryptedArtifact 
         failure={body.failure} onRetry={body.retry} testID="artifact-editor:failed" />;
     if (artifact === null && body.state === 'loading') return <SurfaceStateCard testID="artifact-editor:loading" kind="loading" title={t('common.loading')} />;
     if (artifact === null || artifact.isDecrypted === false || body.state === 'missing') {
-        return <SurfaceStateCard testID="artifact-editor:unavailable" kind="empty" title={t('artifacts.notFound')} />;
+        return <ArtifactNotFound testID="artifact-editor:unavailable" ownPage />;
     }
     const redirect = resolveArtifactEditRedirect(artifact);
     if (redirect) {
