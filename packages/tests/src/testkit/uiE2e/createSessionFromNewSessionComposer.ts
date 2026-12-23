@@ -17,6 +17,8 @@ type CreateSessionFromNewSessionComposerParams = NavigationOptions & Readonly<{
   prompt: string;
   agentId?: string;
   readiness?: CreateSessionFromNewSessionComposerReadiness;
+  newSessionUrl?: string;
+  confirmStart?: () => Promise<void>;
 }>;
 
 type MachineSelectionOpenResult = 'picker_open' | 'returned_to_new';
@@ -204,7 +206,13 @@ export async function createSessionFromNewSessionComposer(
 ): Promise<CreatedSessionFromNewSessionComposer> {
   const { page, uiBaseUrl, machineId, prompt, exactOrigin } = params;
 
-  await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/new`, '/new', undefined, params);
+  if (params.newSessionUrl) {
+    // Desktop docks this composer on Home, so the mounted control proves readiness, not the pathname.
+    await page.goto(params.newSessionUrl, { waitUntil: 'load', timeout: 120_000 });
+    await expect(visibleNewSessionComposer(page)).toHaveCount(1, { timeout: 120_000 });
+  } else {
+    await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/new`, '/new', undefined, params);
+  }
   const machineSelectionResult = await openNewSessionMachineSelection({ page, uiBaseUrl, ...(exactOrigin && { exactOrigin }) });
   const pickDeadlineMs = Date.now() + 120_000;
   while (true) {
@@ -240,6 +248,7 @@ export async function createSessionFromNewSessionComposer(
   await newSessionComposer.fill(prompt);
   await expect(page.getByTestId('new-session-composer-send')).toHaveCount(1, { timeout: 60_000 });
   await page.getByTestId('new-session-composer-send').click();
+  await params.confirmStart?.();
 
   const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
   const sessionComposer = page.getByTestId('session-composer-input');

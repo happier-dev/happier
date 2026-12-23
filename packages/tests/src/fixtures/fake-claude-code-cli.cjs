@@ -437,7 +437,10 @@ async function runSdkStreamUntilEof() {
   const sdkModel = usageAccounting
     ? 'recap-private-model-witness'
     : (continuityScenario ? findArgValue(argv, '--model') : null) || 'fake-claude';
-  const sdkUsage = usageAccounting
+  // Rules like [{ prompt: 'text the prompt contains', input_tokens, output_tokens }]; the first match names the turn's tokens.
+  const turnUsageRules = process.env.HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE ? JSON.parse(process.env.HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE) : null;
+  const runningUsage = { input: 0, output: 0 };
+  let sdkUsage = usageAccounting
     ? { input_tokens: 19, output_tokens: 7, cache_read_input_tokens: 5, cache_creation_input_tokens: 3 }
     : { input_tokens: 1, output_tokens: 1 };
 
@@ -528,6 +531,10 @@ async function runSdkStreamUntilEof() {
           cacheReadInputTokens: sdkUsage.cache_read_input_tokens,
           cacheCreationInputTokens: sdkUsage.cache_creation_input_tokens,
         },
+      } : turnUsageRules ? {
+        // The native result reports running totals for the whole Session.
+        [sdkModel]: { inputTokens: runningUsage.input, outputTokens: runningUsage.output,
+          cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
       } : {},
       permission_denials: [],
       total_cost_usd: usageAccounting ? 0.85 : 0,
@@ -700,6 +707,13 @@ async function runSdkStreamUntilEof() {
 
     const now = Date.now();
     turn += 1;
+    if (turnUsageRules) {
+      const { input_tokens, output_tokens, omitCacheFields } = turnUsageRules.find(rule => String(promptText).includes(rule.prompt));
+      // The native Agent reports zeros for unused cache, but passes on a gateway's message that leaves both fields out.
+      sdkUsage = { input_tokens, output_tokens, ...(omitCacheFields ? {} : { cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }) };
+      runningUsage.input += input_tokens;
+      runningUsage.output += output_tokens;
+    }
 
     const sessionTool = drivesSessionMcp ? readSessionMcpToolCommand(submittedPrompt) : undefined;
     if (sessionTool) {
