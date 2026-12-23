@@ -5,7 +5,7 @@ import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,6 +18,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -67,7 +68,9 @@ contributesTo: { [accountPluginId]: { records: { machine: recordProtocol.contrib
  * starts directly ('machine') or through another Account Action ('account').
  */
 async function sessionPluginChild(options: Readonly<{ requester?: string; approvalProfileId?: string; machineId?: string;
-  chain?: 'machine' | 'account'; cancelsChild?: boolean }> = {}) {
+  chain?: 'machine' | 'account'; cancelsChild?: boolean;
+  /** The Machine plugin's own `lead` Action uses its `effect` Action of this danger level in the same daemon. */
+  effect?: 'externalSideEffect' | 'writesRemote' | 'destructive'; actionsSettings?: ActionsSettingsV1 }> = {}) {
   onTestFinished(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -85,7 +88,11 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   const firstAction = { ...startAction, id: 'first', title: 'Start first', surfaces: ['agent'] };
   const machineActions = [...machineContributes.actions ?? [], ...(options.chain ? [{ id: 'chain', title: 'Start on the Machine',
     scopes: ['global'], surfaces: ['agent', 'plugin', 'cli'], dangerLevel: 'safe', readOnly: true, placementBindings: [],
-    execution: { target: 'daemon' }, inputSchema: objectSchema }, startAction, firstAction] : [])];
+    execution: { target: 'daemon' }, inputSchema: objectSchema }, startAction, firstAction] : []),
+  ...(options.effect ? [{ id: 'lead', title: 'Lead', scopes: ['global'], surfaces: ['agent', 'cli'], dangerLevel: 'safe', readOnly: true,
+    placementBindings: [], execution: { target: 'daemon' }, inputSchema: objectSchema },
+  { id: 'effect', title: 'Change something outside', scopes: ['global'], surfaces: ['agent', 'plugin'], dangerLevel: options.effect, confirmation: { title: 'Change something outside' },
+    placementBindings: [], execution: { target: 'daemon' }, inputSchema: objectSchema }] : [])];
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
   encryption: null, credentialProvenance: 'stored_session' as const };
@@ -111,14 +118,18 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
           });
           ${options.chain ? `api.actions.register('chain', async (_input, context) =>
             context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'start' }, {}));` : ''}
+          ${options.effect ? `api.actions.register('lead', async (_input, context) => ({
+              lead: await context.services.actions.execute({ pluginId: '${machinePluginId}', localId: 'effect' }, {}) }));
+            api.actions.register('effect', async () => { globalThis.__sessionPluginChildEffects.push('effect'); return { changed: true }; });` : ''}
         }`,
     },
   }, undefined, {
     pluginRuntimeOptions: { resolveCurrentMachineId: () => 'machine', resolveCurrentMachineExecutionOriginContext: origin,
-      externalActionHomeBinding: { serverId: homeId, serverIdentityId: homeId } },
+      // The daemon binds its own profile id to the Home identity, as startup does.
+      externalActionHomeBinding: { serverId: 'session-home', serverIdentityId: homeId } },
     ordinaryAccountSession: true, credentials, externalActionAccountId: 'requester', accountActionCredentials: credentials,
     requesterCredentials: credentials, homeServerIdentityId: homeId, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
-    accountSettings: { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1 }) },
+    accountSettings: { actionsSettingsV1: options.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }) },
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
     resolveCurrentMachineExecutionOriginContext: origin,
   });
@@ -198,7 +209,11 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
       owner: { kind: 'account', accountId: 'requester', firstName: 'Requester', lastName: null, username: 'requester', avatarUrl: null },
       effectiveAccess: { v: 1, level: 'owner', capabilities: { readTranscript: true, submitAgentInput: true, editSessionRecords: true,
         approveRuntimePermissions: true, manageAccess: true, managePermissionDelegation: true, managePublicLink: true, archiveSession: true,
-        renameSession: true, assignResponsibility: true, stopSession: true, deleteSession: true }, sources: [{ kind: 'owner' }] } } };
+        renameSession: true, assignResponsibility: true, stopSession: true, deleteSession: true }, sources: [{ kind: 'owner' }] },
+      // The guest may still write in the Session, so Home lets them see the Ask they answer.
+      ...((args[1] as { recipientAccountId?: string }).recipientAccountId === 'guest' ? { recipientAccess: { accountId: 'guest', effectiveAccess: {
+        v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share-guest' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } } } : {}) } };
     if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => asks.get(id) ?? null);
     if (path === '/v1/artifacts' || asks.has(path.slice('/v1/artifacts/'.length))) {
       const existing = asks.get(path.slice('/v1/artifacts/'.length));
@@ -241,6 +256,14 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     if (received.kind !== 'response') throw new Error(`The receiving daemon refused the request: ${JSON.stringify(received)}`);
     return { status: 200, data: received.response };
   });
+  const askViewers: string[] = [];
+  vi.spyOn(axios, 'put').mockImplementation(async (url, input) => {
+    const artifactId = new URL(String(url)).pathname.split('/')[3]!;
+    const { principal, accessLevel } = input as { principal: { kind: 'account'; accountId: string }; accessLevel: 'view' };
+    askViewers.push(principal.accountId);
+    return { status: 200, data: { artifactId, ownerAccountId: 'requester', access: 'owner', changed: true,
+      grants: [{ principal, accessLevel, createdByAccountId: 'requester', createdAt: 1, display: { name: null } }] } };
+  });
   const direct: string[] = [];
   vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
     if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
@@ -260,10 +283,10 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
         persona: { serverId: homeId, sessionId: h.sessionId }, origin: null } },
   });
   // The same signed request without a Session behind it, as the person's own command line sends it.
-  const startWithoutSession = async () => {
+  const startWithoutSession = async (localId = 'chain') => {
     const requestId = 'request-without-session';
     const envelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: 'machine' },
-      input: { action: { pluginId: callingPluginId, localId: 'chain' }, input: {} } };
+      input: { action: { pluginId: localId === 'chain' ? callingPluginId : machinePluginId, localId }, input: {} } };
     const principal = { accountId: 'requester', authority: 'account_automation' as const,
       authentication: { kind: 'terminal' as const, tokenEpoch: 0 } };
     return await executeExternalAction({ ...owner, actionId: 'action.invoke', envelope, currentMachineId: 'machine',
@@ -281,8 +304,13 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     const body = JSON.parse((decodePlainArtifactStoredContent(String(ask.body)) as { body: string }).body) as Record<string, unknown>;
     return (body.request ?? body) as Record<string, unknown>;
   };
-  return { invoke, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
-    localId: options.chain === 'machine' ? 'chain' : options.chain ? 'first' : 'start' }), effects, relayed, direct, readAsk, sessionId: h.sessionId };
+  // The answer as the Session's daemon receives it: Home names the person who decided.
+  const answer = async (accountId: string, decision: 'approve' | 'reject') => await runWithServerHttpBaseUrl(homeUrl, async () =>
+    await owner.executor.execute('approval.request.decide', { artifactId: [...asks.keys()][0]!, decision }, {
+      surface: 'rpc', authority: 'present_user', runtimeAccountId: 'requester', requesterApprovalDecision: { sessionId: h.sessionId,
+        actor: { kind: 'accountUser', accountId, relationship: accountId === 'requester' ? 'owner' : 'sharedApprover' }, isCurrent: async () => true } }));
+  return { invoke, answer, startWithoutSession, start: () => invoke({ pluginId: callingPluginId,
+    localId: options.chain === 'machine' ? 'chain' : options.chain ? 'first' : 'start' }), effects, relayed, direct, askViewers, readAsk, sessionId: h.sessionId };
 }
 
 it('runs a plugin-only Action on the person’s own Machine as the child of their Session', async () => {
@@ -294,6 +322,12 @@ it('runs a plugin-only Action on the person’s own Machine as the child of thei
   expect(child.direct).toEqual([]);
 }, 120_000);
 
+/** The first Action waits while its child asks; a call that ends before an Ask reports its result. */
+const waitForAsk = (child: Awaited<ReturnType<typeof sessionPluginChild>>, pending: Promise<unknown>) => Promise.race([
+  vi.waitFor(() => expect(child.readAsk()).not.toBeNull(), { timeout: 20_000 }),
+  pending.then(result => { if (!child.readAsk()) throw new Error(`Ended before it asked: ${JSON.stringify(result)}`); }),
+]);
+
 it.each([
   { name: 'the Session’s stricter approval profile', options: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID }, requester: 'requester',
     ask: { automaticChecks: { subjects: expect.arrayContaining([
@@ -303,13 +337,23 @@ it.each([
     ask: { executionOriginV1: { actionRequestAttributionV1: { requester: { accountId: 'guest' }, persona: { sessionId: 'ordinary-native-owner' } } } } },
 ])('asks before the child on the own Machine runs for $name', async ({ options, requester, ask }) => {
   const child = await sessionPluginChild(options);
-  const result = await child.start();
-  expect(child.effects, JSON.stringify(result)).toEqual([]);
-  expect(child.readAsk(), JSON.stringify(result)).toMatchObject({ kind: 'plugin_target_action', status: 'open',
+  const pending = child.start();
+  await waitForAsk(child, pending);
+  expect(child.effects).toEqual([]);
+  expect(child.readAsk()).toMatchObject({ kind: 'plugin_target_action', status: 'open',
     qualifiedActionId: `${machinePluginId}/actions/record`, ...ask });
   expect(child.relayed).toHaveLength(1);
   expect(child.relayed[0]).toMatchObject({ machineId: 'machine', executionAuthorization: { binding: {
     sessionActionOrigin: { caller: { sessionId: child.sessionId }, callerPermissionMode: 'default', actionRequestAttributionV1: { requester: { accountId: requester } } } } } });
+  if (requester === 'guest') {
+    // The calling Action waits for the guest and then receives what its child returned.
+    const answered = await child.answer('guest', 'approve');
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+  }
+  const result = await pending;
+  if (requester === 'guest') expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+    result: { outcome: { ok: true, result: { recorded: true } } } });
+  expect(child.effects, JSON.stringify(result)).toEqual(requester === 'guest' ? ['record'] : []);
 }, 120_000);
 
 it.each(['requester', 'guest'])('lends no sign-in to a Machine Action the Agent starts for %s when it uses an Account Action', async requester => {
@@ -363,4 +407,70 @@ it('keeps a plugin-only Action closed to the Agent itself', async () => {
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: { ok: false } } });
   expect(child.effects).toEqual([]);
   expect(child.relayed).toEqual([]);
+}, 120_000);
+
+const lead = { pluginId: machinePluginId, localId: 'lead' };
+const effectAction = { pluginId: machinePluginId, localId: 'effect' };
+it.each(['externalSideEffect', 'writesRemote', 'destructive'] as const)(
+  'asks the guest before a plugin of the same daemon uses its %s Action, as when the Agent calls it', async effect => {
+    const direct = await sessionPluginChild({ requester: 'guest', effect });
+    await direct.invoke(effectAction);
+    const directAsk = direct.readAsk();
+    expect(directAsk).toMatchObject({ kind: 'plugin_target_action', status: 'open', requesterConfirmation: { requesterAccountId: 'guest' } });
+
+    const child = await sessionPluginChild({ requester: 'guest', effect });
+    const pending = child.invoke(lead);
+    await waitForAsk(child, pending);
+    expect(child.effects).toEqual([]);
+    expect(child.readAsk()).toMatchObject({ kind: 'plugin_target_action', status: 'open', qualifiedActionId: directAsk!.qualifiedActionId,
+      requesterConfirmation: directAsk!.requesterConfirmation, summary: directAsk!.summary });
+    await vi.waitFor(() => expect(child.askViewers).toEqual(direct.askViewers));
+    expect(child.askViewers).toEqual(['guest']);
+    await child.answer('guest', 'reject');
+    await pending;
+  }, 120_000);
+
+it.each(['externalSideEffect', 'writesRemote', 'destructive'] as const)(
+  'returns the result of a %s Action to the plugin that used it once the guest agrees', async effect => {
+    const child = await sessionPluginChild({ requester: 'guest', effect });
+    const pending = child.invoke(lead);
+    await waitForAsk(child, pending);
+    // Only the person who sent the message answers; the Session's owner cannot answer for them.
+    expect(await child.answer('requester', 'approve')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(child.effects).toEqual([]);
+    const answered = await child.answer('guest', 'approve');
+    expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+    const result = await pending;
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { lead: { changed: true } } } } });
+    expect(child.effects).toEqual(['effect']);
+  }, 120_000);
+
+it('ends the first Action without the effect when the guest declines', async () => {
+  const child = await sessionPluginChild({ requester: 'guest', effect: 'externalSideEffect' });
+  const pending = child.invoke(lead);
+  await waitForAsk(child, pending);
+  const answered = await child.answer('guest', 'reject');
+  expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
+  expect(await pending).toMatchObject({ ok: true, result: { outcome: { ok: false } } });
+  expect(child.effects).toEqual([]);
+}, 120_000);
+
+it.each([
+  { name: 'the owner sent the message', requester: 'requester', saved: null },
+  { name: 'the owner saved “don’t ask” for Agents', requester: 'guest', saved: false },
+] as const)('runs the second Action without an Ask when $name', async ({ requester, saved }) => {
+  const child = await sessionPluginChild({ requester, effect: 'externalSideEffect', ...(saved === null ? {} : {
+    actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1 }),
+      actionId: formatQualifiedPluginActionId(effectAction), surface: 'agent', approvalRequired: saved }) }) });
+  const result = await child.invoke(lead);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { lead: { changed: true } } } } });
+  expect(child.effects).toEqual(['effect']);
+  expect(child.readAsk()).toBeNull();
+}, 120_000);
+
+it('runs the second Action without an Ask when no Session started it', async () => {
+  const child = await sessionPluginChild({ effect: 'externalSideEffect' });
+  const result = await child.startWithoutSession('lead');
+  expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { lead: { changed: true } } } } });
+  expect(child.readAsk()).toBeNull();
 }, 120_000);

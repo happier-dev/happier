@@ -59,7 +59,7 @@ import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/s
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -366,6 +366,15 @@ export function projectActionActivationFailure(activationFailure: PluginCompatib
     activationFailure.message,
     diagnostic.failureCause ? { failureCause: diagnostic.failureCause } : cause ? { code: cause.code } : undefined,
   );
+}
+
+/**
+ * A plugin's child of work that another person started through a Session's Agent. It asks as the
+ * same Action does when that Agent calls it directly.
+ */
+export function isGuestAgentPluginChild(surface: string, context: ActionExecutorContext | undefined): boolean {
+  return surface === 'plugin' && context !== undefined && isSharedRequesterActionV1(context)
+    && readInitiatingActionCallerV1(context.actionCaller)?.kind === 'session';
 }
 
 export async function executeContributedAction(params: Readonly<{
@@ -681,15 +690,19 @@ export async function executeContributedAction(params: Readonly<{
   const declarationAuthority = accountTarget && mountedOwnUiAction
     ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
   const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
+  const guestAgentChild = isGuestAgentPluginChild(actionSurface, params.approvalContext);
   const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
   const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
     && binding.accountId === binding.custodianAccountId;
   const resolveContributedApproval = contributedActionSettingsId !== null && accountActionsSettings && profiledActionsSettings
-    ? (definition: ResolvedActionDefinition, manifestDefault: boolean, actionInput: unknown,
+    ? (definition: ResolvedActionDefinition, surfaceDefault: boolean, actionInput: unknown,
         contributedActionWrites: boolean,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
         includeOriginProfile = true) => {
-        const context = { ...reviewContext, surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface : actionSurface };
+        const manifestDefault = guestAgentChild
+          ? pluginActionRequiresPresentUserIntent(definition, 'agent', actionInput, declarationAuthority) : surfaceDefault;
+        const context = { ...reviewContext, surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface
+          : guestAgentChild ? 'agent' as const : actionSurface };
         if (!includeOriginProfile) {
           context.approvalProfileId = undefined;
           context.approvalProfile = undefined;
@@ -712,7 +725,7 @@ export async function executeContributedAction(params: Readonly<{
           context,
         });
         // The person also chose Ask for this Action's plugin callers; it asks them too.
-        const pluginAsk = ownPressChild && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId,
+        const pluginAsk = (ownPressChild || guestAgentChild) && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId,
           includeOriginProfile ? profiledActionsSettings : accountActionsSettings,
           { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
         return { routing, required: routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk) };
@@ -928,7 +941,8 @@ export async function executeContributedAction(params: Readonly<{
         }
         const result = await params.requestCurrentIntent!({
           ...currentIntentRequest,
-          ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
+          // The calling plugin waits for its child's result, so its Ask is held here rather than deferred.
+          ...(liveOnly || guestAgentChild && requestedSurface === 'plugin' ? { approvalInputCustody: 'live_only' } : {}),
           ...(placement ? { replayPlacement: placement } : {}),
           ...(executionOriginV1 ? { executionOriginV1: approvalProfileSource
             ? { ...executionOriginV1, approvalProfileSource } : executionOriginV1 } : {}),

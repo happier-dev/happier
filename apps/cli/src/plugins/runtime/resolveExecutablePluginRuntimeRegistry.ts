@@ -222,7 +222,7 @@ import { buildTargetActionInvocationRegistry } from './invocation/buildTargetAct
 import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentDatabasesInvocationServicesForHost } from '@/deployments/targets/createDeploymentDatabasesInvocationServicesForHost';
 import { createDynamicResourceActionBinding } from './invocation/services/resourceActions';
-import { executeContributedAction, type ClientContributedActionExecutor } from './invocation/actions/executeContributedAction';
+import { executeContributedAction, isGuestAgentPluginChild, type ClientContributedActionExecutor } from './invocation/actions/executeContributedAction';
 import { createHostContributedActionInvoker } from './invocation/actions/hostContributedActionInvoker';
 import {
     resolveCurrentSessionCapabilityBinding,
@@ -3893,10 +3893,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     message: 'The Account target is retired', actionHandlerInvocation: 'notStarted' };
             }
         }
+        // A guest's Agent child keeps its Ask in the Account its Session works for, where a direct call keeps it.
+        const guestCustody = !params?.accountExecution && isGuestAgentPluginChild(request.surface, request.approvalContext)
+            ? resolvePluginInvocationSecretCustody(request.approvalContext) : null;
+        const intentCredentials = params?.accountExecution ? sessionCredentials
+            : guestCustody && !guestCustody.requesterSavedSecretCustodyWithheld
+                ? (request.requesterAccount ?? guestCustody.requesterAccount)?.credentials ?? sessionCredentials : null;
         const attempt = await executeContributedAction({
             runtimeRegistry,
-            ...(params?.accountExecution && sessionCredentials ? {
-                requestCurrentIntent: createCredentialedTargetActionCurrentIntent(sessionCredentials),
+            ...(intentCredentials ? {
+                requestCurrentIntent: createCredentialedTargetActionCurrentIntent(intentCredentials),
             } : {}),
             ...(request.approvalContext ? { approvalContext: request.approvalContext } : {}),
             ...(request.presentUserIntent ? { presentUserIntent: request.presentUserIntent } : {}),

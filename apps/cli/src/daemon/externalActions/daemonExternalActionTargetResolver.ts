@@ -253,7 +253,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       // The one plugin decider. Plugins are trusted code: a genuine update keeps the person's
       // approval of this exact Action and input (ruling 2026-11-02), so neither generation nor
       // source is compared. Uninstalling is the person's revocation, refused at the next execution.
-      if (origin.caller.kind === 'plugin'
+      // An Account plugin's release is never installed here: its caller waits elsewhere for the
+      // answer, and Home rechecks the authorization that names it below.
+      if (origin.caller.kind === 'plugin' && origin.caller.sourceCustody?.kind !== 'account_release'
         && !await (input.isPluginInstalled ?? (pluginId => readAuthoritativePluginSlotOccurrence(pluginId) !== null))(origin.caller.pluginId)) {
         return stale('plugin_source_changed');
       }
