@@ -183,7 +183,7 @@ import { readSkillRulesForItemV1 } from '@happier-dev/protocol/prompts/library/s
 import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionOperations';
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -195,7 +195,7 @@ import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDa
 import { createLaunchProfilePublisherV1 } from '@happier-dev/protocol/launchProfiles/publishLaunchProfile';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { readProfileCatalogProjectionInContext, writeProfileRecordInContext } from '@/sync/api/account/apiProfileCatalog';
-import { AcpCatalogOperationError, readAcpCatalogInContext, updateAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
+import { AcpCatalogOperationError, readAcpCatalogInContext, readAcpCatalogRowInContext, updateAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
@@ -887,7 +887,7 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Optional delivery leaf used by a surface that needs specialized ingress semantics. */
   sessionSendMessage?: (args: Parameters<SessionMessageDelivery>[0], delivery?: SessionMessageDelivery) => ReturnType<SessionMessageDelivery>;
   /** Session authoring borrows the Account settings already captured for Action admission. */
-  sessionMessageAuthoringInput?: (settings?: Awaited<ReturnType<typeof readActionAdmissionSettings>>) => unknown;
+  sessionMessageAuthoringInput?: (settings?: ActionAdmissionSettings['settings']) => unknown;
   /** Captured host constraint on the resolved recipient, evaluated once before delivery. */
   admitSessionMessageTarget?: (target: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
     'sessionId' | 'serverId'>) => ActionExecuteFailure | null;
@@ -1007,7 +1007,7 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Host-page defaults remain outside Action input and personal persisted copies. */
   resolveWidgetAreaPresets?: Parameters<typeof createWidgetAreaActionDepsV1>[1];
   widgetAreaIsCurrent?: () => boolean;
-  }>, captured?: Readonly<{ account: LazyActionAccountContext; settings: Awaited<ReturnType<LazyActionAccountContext['readSettings']>> }>,
+  }>, captured?: Readonly<{ account: LazyActionAccountContext } & ActionAdmissionSettings>,
   followReadInputs?: SessionFollowReadInputs): UiProtocolActionExecutor & Readonly<{
     executeNativeManagedAction(actionId: ManagedMachineActionIdV1, input: unknown, context?: ActionExecutorContext, confirmInFlow?: boolean,
       retainedMachine?: ManagedMachineActionOutputV1<'machines.managed.get'>, observeApproval?: boolean): Promise<ActionExecuteResult>;
@@ -1559,10 +1559,12 @@ function deferActionPort<T>(create: () => T): () => T {
   const readAgentCatalogInventory = async (args: AgentsBackendsListArgs, defaultTargetPolicy?: 'account-preference') => {
     const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args;
     if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
-    const [rawSettings, { catalog }] = await Promise.all([
-      accountContext.readRawSettings(), readAcpCatalogInContext(accountContext),
+    const settings = captured?.rawSettingsBaseline
+      ? Promise.resolve(captured.rawSettingsBaseline) : accountContext.readRawSettingsSnapshot();
+    const [{ raw }, { catalog }] = await Promise.all([
+      settings, readAcpCatalogInContext(accountContext, undefined, undefined, { settings, row: captured?.agentInventoryRow }),
     ]);
-    const preferences = settingsParse(rawSettings);
+    const preferences = captured?.rawSettingsBaseline ? captured.settings : settingsParse(raw);
     accountContext.assertCurrent();
     return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey,
       serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
@@ -6993,10 +6995,26 @@ class ActionAdmissionHomeUnreachableError extends HappyError {
   }
 }
 
+type ActionAdmissionSettings = Readonly<{
+  settings: Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
+  rawSettingsBaseline?: Awaited<ReturnType<LazyActionAccountContext['readRawSettingsSnapshot']>>;
+  agentInventoryRow?: ReturnType<typeof readAcpCatalogRowInContext>;
+}>;
+
 /** A failed policy read precedes Action admission: no mutation has entered its transport. */
-async function readActionAdmissionSettings(account: LazyActionAccountContext) {
+async function readActionAdmissionSettings(
+  account: LazyActionAccountContext,
+  actionId?: ActionId,
+  signal?: AbortSignal,
+): Promise<ActionAdmissionSettings> {
   try {
-    return await account.readSettings();
+    // The catalog read can overlap admission. Its content is opened only by the admitted inventory path.
+    const agentInventoryRow = actionId === AGENT_BACKENDS_LIST_ACTION_ID_V1 && account.credentialAuthorityKind !== 'api_token'
+      ? readAcpCatalogRowInContext(account, signal) : undefined;
+    void agentInventoryRow?.catch(() => undefined);
+    let rawSettingsBaseline: ActionAdmissionSettings['rawSettingsBaseline'];
+    const settings = await account.readSettings(snapshot => { rawSettingsBaseline = snapshot; });
+    return { settings, rawSettingsBaseline, agentInventoryRow };
   } catch (error) {
     account.assertCurrent();
     if (isTransientConnectivityError(error) || readServerUnreachableFetchCode(error)) {
@@ -7042,7 +7060,7 @@ export async function withDefaultActionExecuteContext<TResult>(
   opts: DefaultActionExecutorOptions,
   context: DefaultActionExecuteContext,
   work: (executor: ReturnType<typeof buildDefaultActionExecutor>, account: LazyActionAccountContext,
-    settings: Awaited<ReturnType<typeof readActionAdmissionSettings>>) => Promise<TResult>,
+    settings: ActionAdmissionSettings['settings']) => Promise<TResult>,
   executedActionId?: ActionId,
   followReadInputs?: SessionFollowReadInputs,
 ): Promise<TResult> {
@@ -7057,7 +7075,7 @@ export async function withDefaultActionExecuteContext<TResult>(
   try {
     try {
       assertExpectedActionAccount(account, context);
-      const settings = await readActionAdmissionSettings(account);
+      const admission = await readActionAdmissionSettings(account, executedActionId, context.signal);
       account.assertCurrent();
       throwIfAborted(context.signal);
       const listContributedActionDefinitions = context.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
@@ -7070,7 +7088,7 @@ export async function withDefaultActionExecuteContext<TResult>(
           ? opts?.listedProjectSourceRequirements : undefined,
         ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
         ...(listContributedActionDefinitions ? { listContributedActionDefinitions } : {}),
-        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { account, settings }, followReadInputs), account, settings);
+        ...(context.openRoute ? { openRoute: context.openRoute } : {}) }, { account, ...admission }, followReadInputs), account, admission.settings);
       const effectClass = executedActionId ? getActionSpec(executedActionId).sideEffectClass : undefined;
       // Return an effect's actual disposition to its captured invoker. Retirement
       // suppresses Account projection publication, but cannot rewrite an acknowledgement.
@@ -7208,7 +7226,7 @@ export async function executeDefaultActionInCapturedAccount(
   if (local) return local.execute(actionId, input, context);
   const execute = async (signal?: AbortSignal) => {
     assertExpectedActionAccount(account, context);
-    const settings = await readActionAdmissionSettings(account);
+    const admission = await readActionAdmissionSettings(account, actionId, signal);
     account.assertCurrent();
     throwIfAborted(signal);
     const { archiveOperation, ...actionContext } = context ?? {};
@@ -7223,7 +7241,7 @@ export async function executeDefaultActionInCapturedAccount(
     account.assertCurrent();
     throwIfAborted(signal);
     try {
-      const result = await buildDefaultActionExecutor({ archiveInvocation }, { account, settings }).execute(actionId, input, admittedContext);
+      const result = await buildDefaultActionExecutor({ archiveInvocation }, { account, ...admission }).execute(actionId, input, admittedContext);
       account.assertResultCurrent(getActionSpec(actionId).sideEffectClass);
       return result;
     } finally {
@@ -7405,7 +7423,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       : null;
   const executeAction = async (actionId: ActionId, input: unknown, context?: UiActionExecutorContext, confirmInFlow = false): Promise<ActionExecuteResult> => {
     const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
-    const prepareAuthoredInput = (settings?: Awaited<ReturnType<typeof readActionAdmissionSettings>>) => {
+    const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings']) => {
       if (!authorInput) return { ok: true as const, input };
       const value = authorInput(settings);
       if (!confirmInFlow) return { ok: true as const, input: value };
@@ -7499,7 +7517,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const archiveInvocation = createSessionArchiveInvocation(actionId, input, archiveOperation, account.serverId, context?.defaultSessionId);
       try {
         assertExpectedActionAccount(account, context);
-        const settings = await readActionAdmissionSettings(account);
+        const { settings } = await readActionAdmissionSettings(account);
         account.assertCurrent();
         throwIfAborted(context?.signal);
         const listContributedActionDefinitions = actionContext.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;

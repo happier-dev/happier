@@ -1319,12 +1319,15 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readRawSettings: async () => (await readRawSettingsSnapshot()).raw,
             mutateRawSettings: createAccountSettingsMutation({ scope, credentials, endpointUrl: profile.serverUrl,
                 request, signal, scopeSignal: controller.signal, assertCurrent, resolveAccountEncryption }),
-            readSettings: async (): Promise<Settings> => {
+            readSettings: async (onRawBaseline?: (snapshot: Awaited<ReturnType<typeof readRawSettingsSnapshot>>) => void): Promise<Settings> => {
                 const held = readHeldAccountSettings(scope);
                 if (held) return held;
                 const { accountMode, encryption } = await resolveAccountEncryption();
                 const baseline = await readAccountSettingsBaseline({ request, credentials: currentCredentials, encryption, accountMode });
                 assertCurrent();
+                if (baseline.raw !== null || baseline.content === null) {
+                    onRawBaseline?.({ raw: baseline.raw ?? {}, version: baseline.version });
+                }
                 return settingsParse(baseline.raw);
             },
             readLiveSettings: () => isFocusedAccountStoreScope(scope)

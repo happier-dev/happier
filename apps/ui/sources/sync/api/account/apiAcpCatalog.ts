@@ -161,10 +161,14 @@ export function readAcpCatalogRowInContext(context: AcpCatalogAccountContext, si
 }
 /** Reads never write: characterized predecessor data is a captured projection, not destination authority. */
 export async function readAcpCatalogInContext(context: AcpCatalogAccountContext, signal?: AbortSignal,
-    publication?: AcpCatalogReadPublication): Promise<AcpCatalogProjection> {
+    publication?: AcpCatalogReadPublication,
+    inventoryReads?: Readonly<{
+        settings: ReturnType<AcpCatalogAccountContext['readRawSettingsSnapshot']>;
+        row?: ReturnType<typeof readAcpCatalogRowInContext>;
+    }>): Promise<AcpCatalogProjection> {
     try {
         return await admit(context, 'identity', async (mode, material, _writePolicy, readPredecessorHistory) => {
-            const row = await readAcpCatalogRowInContext(context, signal);
+            const row = await (inventoryReads?.row ?? readAcpCatalogRowInContext(context, signal));
             let catalog: AcpCatalogSnapshotV1;
             let capturedSource: AcpCatalogProjection['source'];
             if (row.status === 'present') {
@@ -176,14 +180,14 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
                     : { ...opened, revision: row.revision };
             } else if (row.status === 'absent') {
                 // A passive projection: Sync has normally just admitted this document. Writes stay CAS-bound to its version.
-                const baseline = await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
+                const baseline = await (inventoryReads?.settings ?? readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId },
                     { credentials: context.credentials, request: context.request, signal, readBaseline: async () => {
                         const { encryption } = await context.resolveAccountEncryption();
                         const read = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
                             request: (path, init) => context.request(path, init, { retry: 'none' }) });
                         // `raw` is null only for an empty document; unreadable content throws.
                         return { raw: read.raw ?? {}, version: read.version };
-                    } });
+                    } }));
                 context.assertCurrent();
                 const rawSettings = baseline.raw;
                 capturedSource = { raw: rawSettings, version: baseline.version, mode };
