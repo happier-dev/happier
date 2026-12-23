@@ -15,9 +15,8 @@ enum ActivityNotificationEnricher {
       completion(nil)
       return
     }
-    let currentnessURL = prepared.apiEndpoint.appendingPathComponent("v1/account/encryption/currentness")
-    requestJSON(url: currentnessURL, token: prepared.token) { currentness in
-      guard let currentness, isAccountEncryptionCurrent(currentness, prepared: prepared) else { completion(nil); return }
+    withCurrentAccount(prepared: prepared, request: productionRequest) { current in
+      guard current else { completion(nil); return }
       let detailURL = prepared.apiEndpoint.appendingPathComponent("v1/machines").appendingPathComponent(alert.machineId)
       requestJSON(url: detailURL, token: prepared.token, machineStoredContent: true) { root in
         guard let machine = root?["machine"] as? [String: Any],
@@ -58,7 +57,7 @@ enum ActivityNotificationEnricher {
   static func fetchEnrichment(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
                               openSessionDataKey: @escaping OpenSessionDataKey,
                               decryptSessionPayload: @escaping DecryptSessionPayload,
-                              request: @escaping (URL, String, @escaping ([String: Any]?) -> Void) -> Void = { url, token, done in
+                              request: @escaping (URL, String?, @escaping ([String: Any]?) -> Void) -> Void = { url, token, done in
                                 requestJSON(url: url, token: token, completion: done)
                               },
                               completion: @escaping (Enrichment?) -> Void) {
@@ -115,18 +114,35 @@ enum ActivityNotificationEnricher {
     }
   }
 
-  private typealias JSONRequest = (URL, String, @escaping ([String: Any]?) -> Void) -> Void
+  private typealias JSONRequest = (URL, String?, @escaping ([String: Any]?) -> Void) -> Void
 
-  private static func productionRequest(_ url: URL, _ token: String, _ completion: @escaping ([String: Any]?) -> Void) {
+  private static func productionRequest(_ url: URL, _ token: String?, _ completion: @escaping ([String: Any]?) -> Void) {
     requestJSON(url: url, token: token, completion: completion)
   }
 
-  private static func withCurrentAccount(prepared: ActivityPreparedHomeContext, request: JSONRequest,
+  /// The first signed read of every preview, so it also asks which Home is at the address.
+  private static func withCurrentAccount(prepared: ActivityPreparedHomeContext, request: @escaping JSONRequest,
                                          completion: @escaping (Bool) -> Void) {
-    let url = prepared.apiEndpoint.appendingPathComponent("v1").appendingPathComponent("account")
-      .appendingPathComponent("encryption").appendingPathComponent("currentness")
-    request(url, prepared.token) { result in
-      completion(result.map { isAccountEncryptionCurrent($0, prepared: prepared) } == true)
+    withPreparedHomeAnswering(prepared: prepared, request: request) { answering in
+      guard answering else { completion(false); return }
+      let url = prepared.apiEndpoint.appendingPathComponent("v1").appendingPathComponent("account")
+        .appendingPathComponent("encryption").appendingPathComponent("currentness")
+      request(url, prepared.token) { result in
+        completion(result.map { isAccountEncryptionCurrent($0, prepared: prepared) } == true)
+      }
+    }
+  }
+
+  /// A push can arrive on any network, where another machine may have a plain-HTTP Home's address. It is asked for
+  /// its public identity, without the sign-in, before a preview is read there. HTTPS proves the address itself.
+  private static func withPreparedHomeAnswering(prepared: ActivityPreparedHomeContext, request: JSONRequest,
+                                                completion: @escaping (Bool) -> Void) {
+    if prepared.apiEndpoint.scheme?.lowercased() == "https" { completion(true); return }
+    guard let expected = prepared.homeServerIdentityId else { completion(false); return }
+    request(prepared.apiEndpoint.appendingPathComponent("v1").appendingPathComponent("features"), nil) { root in
+      let capabilities = root?["capabilities"] as? [String: Any]
+      let identity = capabilities?["serverIdentity"] as? [String: Any]
+      completion(identity?["serverIdentityId"] as? String == expected)
     }
   }
 
@@ -296,10 +312,10 @@ enum ActivityNotificationEnricher {
     return URLSession(configuration: configuration, delegate: redirectRejector, delegateQueue: nil)
   }()
 
-  private static func requestJSON(url: URL, token: String, machineStoredContent: Bool = false,
+  private static func requestJSON(url: URL, token: String?, machineStoredContent: Bool = false,
                                   completion: @escaping ([String: Any]?) -> Void) {
     var request = URLRequest(url: url, timeoutInterval: 2.5)
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if machineStoredContent { request.setValue("2", forHTTPHeaderField: "x-happier-account-stored-content-protocol") }
     ephemeralSession.dataTask(with: request) { data, response, _ in

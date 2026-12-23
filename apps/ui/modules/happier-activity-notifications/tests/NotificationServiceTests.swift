@@ -252,6 +252,33 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     precondition(observed.count == cases.count && mismatches.isEmpty,
                  "Session preview mismatches: \(mismatches)")
 
+    // A push can arrive where another machine has a plain-HTTP Home's address: only the saved Home gets the sign-in.
+    var plainHTTPPrepared = ActivityPreparedHomeContext(
+      serverId: plainPrepared.serverId, apiEndpoint: URL(string: "http://192.168.1.10")!, accountId: plainPrepared.accountId,
+      token: plainPrepared.token, encryptionMode: "plain", sessionLegacyEnvelopeKey: nil,
+      settingsVersion: plainPrepared.settingsVersion, accountEncryptionVersion: plainPrepared.accountEncryptionVersion,
+      registrationId: plainPrepared.registrationId, pushToken: plainPrepared.pushToken,
+      previewCeiling: plainPrepared.previewCeiling, sessionSelfWrappingKey: nil)
+    for (savedIdentity, answer, signedReads) in [("home-identity", "home-identity", 1), ("home-identity", "another-home", 0),
+                                                 (nil, "home-identity", 0)] as [(String?, String, Int)] {
+      plainHTTPPrepared.homeServerIdentityId = savedIdentity
+      var signed = 0
+      var settled = 0
+      ActivityNotificationEnricher.fetchEnrichment(alert: previewAlert, prepared: plainHTTPPrepared,
+        openSessionDataKey: { _, _, _ in nil }, decryptSessionPayload: { _, _ in nil },
+        request: { url, token, reply in
+          if url.path == "/v1/features" {
+            precondition(token == nil, "the public identity read carried the sign-in")
+            reply(["capabilities": ["serverIdentity": ["serverIdentityId": answer]]])
+          } else {
+            signed += 1
+            reply(nil)
+          }
+        },
+        completion: { precondition($0 == nil); settled += 1 })
+      precondition(signed == signedReads && settled == 1, "a plain-HTTP preview reached the wrong Home (\(answer))")
+    }
+
     let machinePayload: [AnyHashable: Any] = [
       "type": "machine_alert", "v": 1, "serverId": "home-1", "accountId": "account-1",
       "machineId": "machine-1", "phase": "offline", "previewBehavior": "status_only",
