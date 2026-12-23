@@ -64,6 +64,7 @@ async function fixture(actionId: 'scm.diffSummary.generate' | 'session.delete' =
     sessionRpcAuthority: createSessionRpcAuthority(params),
     resolveTransportForSession: unreachable, readCurrentMachineControlIdentity: unreachable,
     readTransportSessionOwnerMetadata: unreachable, resumeInactiveSessionTransport: unreachable,
+    readApprovalProfile: async () => { throw new Error('This preflight chooses no approval profile'); },
     normalizeStringValue: value => typeof value === 'string' && value.trim() ? value.trim() : null,
     isExecutionRunActionAbort: (error, signal) => Boolean(signal?.aborted || error instanceof Error && error.name === 'AbortError'),
     executionRunActionFailure: (code, _message, details) => ({ ok: false, errorCode: code, error: code,
