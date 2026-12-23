@@ -9,7 +9,7 @@ import type {
     HappierPublicProfileStorePublishedHost,
     UsagePlanetSpec,
 } from '@happier-dev/plugin-ui/presentation';
-import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
+import { buildHappierSeriesPath, createHappierSeriesCategoryPoint, HAPPIER_DATA_METRICS, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor } from '@happier-dev/plugin-ui/presentation';
 import { createPlanetDots, createPlanetScene, planetLightForProgress } from '@happier-dev/brand/planet';
 import { registryKindWordEn } from '@happier-dev/protocol/registries/registryKindCopy';
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -130,6 +130,8 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
     };
 }
 
+const REPORT_SERIES_COLORS = ['#2855d9', '#8957d8', '#008b6e', '#bd571d'];
+
 type ReportChart = Readonly<{
     label: string;
     style: 'bar' | 'line' | 'area';
@@ -178,9 +180,10 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
                 }
                 const series = [...groups.values()];
                 charts.push({ label, style: record.style, series });
-                return createElement('section', null, createElement('h3', null, label), series.map(entry =>
+                return createElement('section', null, createElement('h3', null, label), series.map((entry, seriesIndex) =>
                     createElement('div', { key: entry.id },
-                        namedSeries ? createElement('h4', null, entry.label) : null,
+                        namedSeries ? createElement('h4', null,
+                            createElement('span', { 'aria-hidden': true, style: { color: REPORT_SERIES_COLORS[seriesIndex % REPORT_SERIES_COLORS.length] } }, '\u25A0 '), entry.label) : null,
                         createElement('ul', null, entry.points.map((point, index) => {
                             const coordinate = String(point.x);
                             const annotation = point.annotation && !coordinate.endsWith(` ${point.annotation}`)
@@ -203,58 +206,74 @@ function renderReportNode(node: unknown, charts: ReportChart[]): ReturnType<type
         }
         return null;
     }
-    if (record.kind === 'text' && typeof record.text === 'string') return createElement('p', { style: { margin: '8px 0' } }, record.text);
-    if (Array.isArray(record.children)) return createElement('div', null, record.children.map((child, index) => createElement('div', { key: index }, renderReportNode(child, charts))));
-    return null;
+    // Every node a snapshot keeps says its own words; tone, icons and layout stay with the live page.
+    const words = (value: unknown, key: string, style = {}) => value === undefined ? null
+        : createElement('p', { key, style: { margin: '8px 0', ...style } }, resolvePluginLocalizedStringV2Text(value));
+    const fact = (entry: Readonly<Record<string, unknown>>, key: string | number) =>
+        words(`${resolvePluginLocalizedStringV2Text(entry.label)}: ${resolvePluginLocalizedStringV2Text(entry.value)}`, String(key));
+    if (record.kind === 'status') return fact(record, 'status');
+    return createElement('div', null,
+        words(record.title ?? record.label, 'title', { fontWeight: 600 }),
+        ['text', 'subtitle', 'detail', 'description'].map(field => words(record[field], field)),
+        Array.isArray(record.entries) ? record.entries.map(fact) : null,
+        Array.isArray(record.children) ? record.children.map((child, index) => createElement('div', { key: index }, renderReportNode(child, charts))) : null,
+        words(record.footer, 'footer', { color: '#5f5d64' }));
 }
 
 function renderReportChartsSvg(charts: readonly ReportChart[]): string {
     const width = 640;
     const chartHeight = 220;
-    const colors = ['#2855d9', '#8957d8', '#008b6e', '#bd571d'];
     return renderToStaticMarkup(createElement('svg', { xmlns: 'http://www.w3.org/2000/svg', width, height: charts.length * (chartHeight + 36), viewBox: `0 0 ${width} ${charts.length * (chartHeight + 36)}` },
         charts.map((chart, chartIndex) => {
             const geometry = resolveHappierSeriesGeometry(chart.series, { width: width - 48, height: chartHeight - 36, variant: chart.style, fitLine: true });
             const originY = chartIndex * (chartHeight + 36) + 28;
-            const lines = chart.series.map((series, seriesIndex) => {
-                const points = geometry.buckets.map((bucket, pointIndex) => {
-                    const value = bucket.values[seriesIndex]!.value;
-                    return value === null ? null : { x: 36 + geometry.xAt(pointIndex), y: originY + geometry.yAt(value) };
-                });
-                const color = colors[seriesIndex % colors.length]!;
-                if (chart.style === 'bar') {
-                    const barWidth = Math.max(2, (width - 48) / Math.max(1, geometry.buckets.length * chart.series.length) - 4);
-                    const base = originY + geometry.yAt(0);
-                    return points.map((point, pointIndex) => point
-                        ? createElement('rect', { key: `${series.id}-${pointIndex}`, x: point.x - barWidth / 2 + seriesIndex * barWidth, y: Math.min(point.y, base), width: barWidth, height: Math.abs(base - point.y), fill: color })
-                        : null);
-                }
-                const runs: Array<Array<{ x: number; y: number }>> = [];
-                let run: Array<{ x: number; y: number }> = [];
-                for (const point of points) {
-                    if (point) {
-                        if (!run.length) runs.push(run);
-                        run.push(point);
-                    } else {
-                        run = [];
-                    }
-                }
-                const strokes = runs.map((samples, index) => samples.length === 1
-                    ? createElement('circle', { key: `${series.id}-${index}`, cx: samples[0]!.x, cy: samples[0]!.y, r: 2, fill: color })
-                    : createElement('path', { key: `${series.id}-${index}`, d: buildHappierSeriesPath(samples), fill: 'none', stroke: color, strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }));
+            const slot = (width - 48) / Math.max(1, geometry.buckets.length);
+            const barWidth = Math.max(2, Math.min(HAPPIER_DATA_METRICS.barMaxWidthPx, slot - HAPPIER_DATA_METRICS.barGapPx));
+            const stacked = chart.series.length > 1;
+            // The shared geometry owns every extent, so a report stacks, fills and marks what the live chart does.
+            const marks = chart.series.map((series, seriesIndex) => {
+                const color = REPORT_SERIES_COLORS[seriesIndex % REPORT_SERIES_COLORS.length]!;
                 const partialIds = new Set(series.points.filter(point => point.annotation).map(point => point.id));
-                const marks = points.flatMap((point, index) => {
-                    const { id } = geometry.buckets[index]!;
-                    if (!point || !partialIds.has(id)) return [];
-                    return [createElement('circle', { key: `${series.id}-partial-${id}`, cx: point.x, cy: point.y,
-                        r: 3.5, fill: '#ffffff', stroke: color, strokeWidth: 1.6 })];
+                const points = geometry.buckets.map((bucket, index) => {
+                    const { value, lower, upper } = bucket.values[seriesIndex]!;
+                    return value === null ? null : { id: bucket.id, value, x: 36 + geometry.xAt(index), y: originY + geometry.yAt(upper), base: originY + geometry.yAt(lower) };
                 });
-                return [...strokes, ...marks];
+                if (chart.style === 'bar') {
+                    const hatch = `partial-${chartIndex}-${seriesIndex}`;
+                    return [
+                        partialIds.size ? createElement('defs', { key: hatch }, createElement('pattern', { id: hatch, width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' },
+                            createElement('rect', { width: 6, height: 6, fill: color }), createElement('line', { x1: 0, y1: 0, x2: 0, y2: 6, stroke: '#ffffff', strokeWidth: 4 }))) : null,
+                        ...points.map((point, index) => {
+                            if (!point) return null;
+                            const height = Math.max(point.value === 0 ? HAPPIER_DATA_METRICS.barStubPx : 0, Math.abs(point.base - point.y));
+                            return createElement('rect', { key: `${series.id}-${index}`, x: 36 + slot * (index + 0.5) - barWidth / 2,
+                                y: point.value < 0 ? point.base : point.base - height, width: barWidth, height, fill: partialIds.has(point.id) ? `url(#${hatch})` : color });
+                        }),
+                    ];
+                }
+                const runs: NonNullable<typeof points[number]>[][] = [];
+                for (const [index, point] of points.entries()) {
+                    if (!point) continue;
+                    if (points[index - 1]) runs.at(-1)!.push(point);
+                    else runs.push([point]);
+                }
+                const strokes = runs.map((samples, index) => {
+                    const key = `${series.id}-${index}`;
+                    if (samples.length === 1) return createElement('circle', { key, cx: samples[0]!.x, cy: samples[0]!.y, r: 2, fill: color });
+                    if (chart.style === 'line') return createElement('path', { key, d: buildHappierSeriesPath(samples), fill: 'none', stroke: color, strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' });
+                    const tangents = stacked ? 'level' : 'monotone';
+                    const base = samples.map(({ x, base: y }) => ({ x, y })).reverse();
+                    return createElement('path', { key, d: `${buildHappierSeriesPath(samples, 1, tangents)} ${buildHappierSeriesPath(base, 1, tangents).replace(/^M/u, 'L')} Z`,
+                        fill: color, stroke: '#ffffff', strokeWidth: HAPPIER_DATA_METRICS.areaSeamPx, strokeLinejoin: 'round' });
+                });
+                return [...strokes, ...points.map(point => point && partialIds.has(point.id)
+                    ? createElement('circle', { key: `${series.id}-partial-${point.id}`, cx: point.x, cy: point.y, r: 3.5, fill: '#ffffff', stroke: color, strokeWidth: 1.6 })
+                    : null)];
             });
             return createElement('g', { key: chartIndex },
                 createElement('text', { x: 36, y: originY - 10, fill: '#24222a', fontSize: 14, fontWeight: 600 }, chart.label),
                 createElement('line', { x1: 36, x2: width - 12, y1: originY + geometry.yAt(0), y2: originY + geometry.yAt(0), stroke: '#d7d2dc' }),
-                lines);
+                marks);
         })));
 }
 

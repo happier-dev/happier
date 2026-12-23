@@ -36,36 +36,64 @@ const snapshot = {
 } as const;
 
 describe('renderReportSnapshotHtml', () => {
-    it('aligns report series by category and renders only observed bars, including a real zero', async () => {
-        const chartPreview = projectWidgetSnapshotPreviewV1({
-            document: { version: 1, root: {
-                kind: 'chart', label: 'Weekly sales', style: 'bar',
-                data: { kind: 'value', value: [
-                    { day: 'Mon', team: 'Alpha', count: 10 },
-                    { day: 'Tue', team: 'Alpha', count: 20 },
-                    { day: 'Tue', team: 'Beta', count: 0 },
-                    { day: 'Mon', team: 'Beta', count: 30 },
-                    { day: 'Mon', team: 'Gamma', count: 40 },
-                ] },
-                rows: [], x: { path: ['day'], type: 'string' },
-                series: { path: ['team'], type: 'string' }, value: { path: ['count'], type: 'number' },
-            } },
-            frozenByPath: new Map(), asOf: snapshot.asOf, provenance: [],
-        });
-        if (!chartPreview) throw new Error('expected frozen chart');
-        const frozen = ReportSnapshotV1Schema.parse({
-            ...snapshot, widgets: [{ ...snapshot.widgets[0], preview: chartPreview }],
-        });
+    const renderDocument = async (root: unknown) => {
+        const documentPreview = projectWidgetSnapshotPreviewV1({ document: { version: 1, root }, frozenByPath: new Map(), asOf: snapshot.asOf, provenance: [] });
+        if (!documentPreview) throw new Error('expected frozen document');
+        const frozen = ReportSnapshotV1Schema.parse({ ...snapshot, widgets: [{ ...snapshot.widgets[0], preview: documentPreview }] });
         const { renderReportSnapshotBody } = await import('../account/profile/render/publicProfileRenderer.generated.mjs');
         const rendered = renderReportSnapshotBody({ snapshot: frozen, chartCid: 'test.png' });
-        const bars = [...(rendered.chartSvg ?? '').matchAll(/<rect\b[^>]*\bx="([^"]+)"[^>]*\bwidth="([^"]+)"[^>]*\bheight="([^"]+)"/gu)];
+        return { markup: rendered.markup, svg: rendered.chartSvg ?? '' };
+    };
+    const teams = (style: 'bar' | 'area') => ({
+        kind: 'chart', label: 'Weekly sales', style,
+        data: { kind: 'value', value: [
+            { day: 'Mon', team: 'Alpha', count: 10 },
+            { day: 'Tue', team: 'Alpha', count: 20 },
+            { day: 'Tue', team: 'Beta', count: 0 },
+            { day: 'Mon', team: 'Beta', count: 30 },
+            { day: 'Mon', team: 'Gamma', count: 40 },
+        ] },
+        rows: [], x: { path: ['day'], type: 'string' },
+        series: { path: ['team'], type: 'string' }, value: { path: ['count'], type: 'number' },
+    });
+
+    it('stacks the bars of one period on each other inside the picture, as the Board does', async () => {
+        const { svg } = await renderDocument(teams('bar'));
+        const bars = [...svg.matchAll(/<rect\b[^>]*\bx="([^"]+)"[^>]*\by="([^"]+)"[^>]*\bwidth="([^"]+)"[^>]*\bheight="([^"]+)"/gu)]
+            .map(match => match.slice(1).map(Number)).map(([x, y, width, height]) => ({ x: x!, top: y!, right: x! + width!, bottom: y! + height! }));
         expect(bars).toHaveLength(5);
-        const buckets = bars.map(([, x, width], index) => Number(x) + Number(width) / 2 - [0, 0, 1, 1, 2][index]! * Number(width));
-        expect(buckets[0]).toBeCloseTo(buckets[2]!);
-        expect(buckets[0]).toBeCloseTo(buckets[4]!);
-        expect(buckets[1]).toBeCloseTo(buckets[3]!);
-        expect(buckets[0]).not.toBeCloseTo(buckets[1]!);
-        expect(bars.map(([, , , height]) => Number(height) === 0)).toEqual([false, false, false, true, false]);
+        const [alphaMonday, alphaTuesday, betaMonday, betaTuesday, gammaMonday] = bars as [typeof bars[0] & {}, typeof bars[0] & {}, typeof bars[0] & {}, typeof bars[0] & {}, typeof bars[0] & {}];
+        expect([betaMonday.x, gammaMonday.x, betaTuesday.x]).toEqual([alphaMonday.x, alphaMonday.x, alphaTuesday.x]);
+        expect(alphaTuesday.x).toBeGreaterThan(alphaMonday.right);
+        expect(betaMonday.bottom).toBeCloseTo(alphaMonday.top);
+        expect(gammaMonday.bottom).toBeCloseTo(betaMonday.top);
+        // A real zero keeps the small stub the Board draws, on top of the bar beneath it.
+        expect(betaTuesday.bottom).toBeCloseTo(alphaTuesday.top);
+        expect(betaTuesday.bottom - betaTuesday.top).toBeLessThan((alphaTuesday.bottom - alphaTuesday.top) / 4);
+        expect(Math.min(...bars.map(bar => bar.x))).toBeGreaterThanOrEqual(0);
+        expect(Math.max(...bars.map(bar => bar.right))).toBeLessThanOrEqual(640);
+    });
+
+    it('fills each area between its own edges', async () => {
+        const { svg } = await renderDocument(teams('area'));
+        const areas = [...svg.matchAll(/<path\b[^>]*\bd="([^"]+Z)"[^>]*\bfill="([^"]+)"/gu)];
+        expect(areas.map(([, , fill]) => fill)).not.toContain('none');
+        // Gamma has one period only, so it has no width to fill.
+        expect(areas).toHaveLength(2);
+    });
+
+    it('marks a bar still being collected and keeps the words a snapshot froze', async () => {
+        const { svg, markup } = await renderDocument({ kind: 'stack', children: [
+            { kind: 'status', label: 'Query trust', value: 'Draft', tone: 'warning' },
+            { kind: 'section', title: 'Largest customers', footer: 'Paid plans only', children: [{ kind: 'item', title: 'Acme', subtitle: 'Annual', detail: '1,200' }] },
+            { kind: 'metadata', entries: [{ label: 'Region', value: 'Europe' }] },
+            { ...document.root.children[1], style: 'bar' },
+        ] });
+        for (const words of ['Query trust: Draft', 'Largest customers', 'Paid plans only', 'Acme', 'Annual', '1,200', 'Region: Europe']) expect(markup).toContain(words);
+        const [monday, tuesday, ...others] = [...svg.replace(/<defs>.*<\/defs>/gu, '').matchAll(/<rect\b[^>]*\bfill="([^"]+)"/gu)].map(([, fill]) => fill);
+        expect(others).toEqual([]);
+        expect(monday).toMatch(/^#/u);
+        expect(tuesday).toMatch(/^url\(/u);
     });
 
     it('renders one frozen board snapshot as portable HTML with a CID chart PNG', async () => {
