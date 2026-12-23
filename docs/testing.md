@@ -2176,6 +2176,15 @@ Resident dependencies, caches and retained outputs do not establish additional w
 Insufficient measured headroom triggers
 ordered custody reclamation of retired runtime-build staging and stale lane scratch.
 Explicit maintenance can run that retention policy independently.
+On a Linux worker with less than 100 GB free, admission also starts one
+`worker_disk_reclaim.mjs` sweep per host at idle I/O priority, at most hourly,
+and admits the job without waiting. The sweep removes run folders older than seven days from the
+mirror's `.project/logs/e2e`, then unreferenced source bundles, revision bases and
+installations, oldest first, until 200 GB is free or nothing more is removable.
+Routed, quick and exact-tree jobs name the worker's mirror and the controller's
+retained QA cuts (`HAPPIER_WORKER_MIRROR_DIR`, `HAPPIER_STACK_RETAINED_QA_CUTS`).
+A job without both, such as a commit gate's compile, starts no sweep. The broker's
+log reports the bytes freed and roots removed.
 For the development fleet, `run_worker_maintenance.mjs` runs disk maintenance even
 above the floor, then runs the host tool-cache reclaimer. The host's systemd user
 timer runs the entry from its checkout or Mutagen mirror with its own worker cache

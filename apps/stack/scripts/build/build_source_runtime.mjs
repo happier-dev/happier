@@ -756,10 +756,10 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
 }
 
 async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dryRun = false, privateStackNames,
-  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, signal }) {
+  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, retainedPaths = [], satisfied, signal }) {
   if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
-  const revisionReferences = [];
+  const revisionReferences = [...retainedPaths];
   const candidates = [];
   const privateWeb = [];
   const runtimeStacks = [];
@@ -973,13 +973,20 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     stacks.push(result);
     nominations.push(...qualified.map(candidate => ({ ...candidate, result })));
   }
-  const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
+  const sharedRoots = [];
+  // A free-space sweep retires one product at a time, oldest first, so it can stop at its target.
+  const batches = satisfied
+    ? nominations.toSorted((a, b) => a.info.mtimeMs - b.info.mtimeMs).map(candidate => [candidate]) : [nominations];
+  for (const batch of batches) {
+    if (satisfied?.()) break;
+    sharedRoots.push(...await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: batch, dryRun, signal }));
+  }
   const revisions = { bases: [], bytes: 0 };
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), repoDir, dryRun, signal,
     references: [...canonicalReferences, ...canonicalSourceReferences(revisionReferences)], liveCommands,
     processReferences: activeRuntimeReferences, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
-    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined, guestPayloadRoot });
-  const siblings = reclaimShared && !guestPayloadRoot ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
+    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined, guestPayloadRoot, satisfied });
+  const siblings = reclaimShared && !guestPayloadRoot && !satisfied?.() ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
   return { observationUnavailable: false, stacks, sharedRoots, revisions, ...(siblings ? { siblings } : {}) };
 }
 
@@ -1052,9 +1059,9 @@ export async function reclaimPrivateSourceWebExports({ stacksRoot, repoDir, stac
 
 /** Reuse publication retention without publishing a replacement or nominating
  * any Stack's private outputs. Current selections and live readers stay pinned. */
-export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, signal }) {
+export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, retainedPaths, satisfied, signal }) {
   return await retainSourceBundles({ stacksRoot, repoDir, bundleRoot: join(stacksRoot, 'source-bundles'),
-    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, signal });
+    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, retainedPaths, satisfied, signal });
 }
 
 export async function retainAfterSourcePublication({ stackBaseDir, repoDir, newest, signal }) {

@@ -3077,6 +3077,13 @@ selected_disk_floor=$(value_for_target host_disk_floor_bytes "$selected_number")
 if [ "${selected_disk_floor:-0}" -gt 0 ] && [ "$command_class" != host-observation ]; then
   remote_script="$remote_script export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=$(quote_remote "$selected_disk_floor");"
 fi
+# A worker short of space sweeps with the controller's named cuts; its mirror has none.
+retained_cuts=
+if [ "$telemetry_platform" = linux ]; then
+  retained_cuts=$(node "$executor_repo_root/apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs" --retained-cuts \
+    "--free-kib=$telemetry_disk_free_kib") || retained_cuts=
+fi
+[ -z "$retained_cuts" ] || remote_script="$remote_script export HAPPIER_WORKER_MIRROR_DIR=$(quote_remote "$remote_executor_repo"); export HAPPIER_STACK_RETAINED_QA_CUTS=$(quote_remote "$retained_cuts");"
 # Worker mirrors omit Git metadata. Carry the primary checkout's baseline
 # into both preparation and payload admission without serializing any Git data.
 if [ "$heavyweight_admission_required" -eq 1 ]; then

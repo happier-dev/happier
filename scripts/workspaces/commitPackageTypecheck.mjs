@@ -2270,6 +2270,12 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const { resolveRemoteStackStorageDir } = await import('../../apps/stack/scripts/utils/dev_targets/stack_paths.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
+  let retainedCuts;
+  if (ssh.executorRepoDir) {
+    const { readRetainedNamedQaCuts } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
+    const { resolveStacksStorageRoot } = await import('../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs');
+    retainedCuts = JSON.stringify([...await readRetainedNamedQaCuts({ repoDir: cwd, stacksRoot: resolveStacksStorageRoot(env), env })]);
+  }
   const execution = `commit-typecheck-${randomUUID()}`;
   const pidFile = `${ssh.cliHomeDir}/remote-exec/${execution}.pid`;
   // A packet's arrival, else this dispatch's: every admission of the run keeps it.
@@ -2323,6 +2329,9 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     ...(args.includes('--worker-runtime-entry-loads') ? ['export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1'] : []),
     ...(Number.isSafeInteger(ssh.hostDiskFloorBytes)
       ? [`export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=${ssh.hostDiskFloorBytes}`] : []),
+    // A worker short of space sweeps its mirror's retention with these named cuts.
+    ...(retainedCuts ? [`export HAPPIER_WORKER_MIRROR_DIR=${posixQuote(ssh.executorRepoDir)}`,
+      `export HAPPIER_STACK_RETAINED_QA_CUTS=${posixQuote(retainedCuts)}`] : []),
     ...(gateArrival ? [`export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(gateArrival)}`] : []),
     ...(compiler ? [`export HAPPIER_TYPESCRIPT_COMPILER=${posixQuote(compiler)}`] : []),
     `export HAPPIER_STACK_PM_CACHE_BASE_DIR=${posixQuote(`${ssh.cliHomeDir}/cache`)}`,

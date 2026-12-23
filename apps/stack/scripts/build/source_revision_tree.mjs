@@ -23,7 +23,7 @@ import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
 import { resolveProcessCustodySupportExecutable } from '@happier-dev/cli-common/process';
 import { inspectDependencyInputs, publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
-import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
+import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, retirePublishedRevision, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
 import { SOURCE_RELOAD_ADMISSION_CLASS, resolveColdAdmissionCpuCost } from '../utils/dev_targets/command_resources.mjs';
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../runtime/shared/source_selection_rollback.mjs';
@@ -548,11 +548,12 @@ function revisionCloneStack(stacksRoot, treeDir) {
 
 /**
  * Retain HEAD, named cuts and bases still referenced by Stack trees.
- * Runs on new-base creation and on Stack release; there is no timer.
+ * Runs on new-base creation, on Stack release and when a worker is short of space
+ * (`satisfied` then ends it at the free-space target, oldest first); there is no timer.
  * @returns {Promise<string[]>} deleted base directories
  */
 export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dryRun = false, references = [], liveCommands, processReferences, retiredBundles = [],
-  result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts, guestPayloadRoot }) {
+  result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts, guestPayloadRoot, satisfied = () => false }) {
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
   const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ repoDir, stacksRoot });
@@ -629,7 +630,8 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
         }
         for (const tree of clonePaths) removeOwnedDirectorySync(tree);
         if (payloadDir) removeOwnedDirectorySync(payloadDir);
-        removeOwnedDirectorySync(dir);
+        if (/^[a-f0-9]{40,64}$/.test(basename(dir))) await retirePublishedRevision(dir);
+        else removeOwnedDirectorySync(dir);
         return true;
       };
       try { if (!await removeUnderStartLocks(0)) return false; }
@@ -673,6 +675,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   const previousBase = bases.find(base => base !== currentBase);
   const deleted = [];
   for (const { dir, baseDir } of guestPayloads) {
+    if (satisfied()) break;
     if (guestPayloadRoot && dir !== guestPayloadRoot) continue;
     if (existsSync(baseDir) || retainedRevision(basename(baseDir)) || basePinned(baseDir)
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
@@ -696,6 +699,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   // A builder holds the base lock until its marker publishes the base. Without a
   // live holder, a markerless base or staging directory is a failed or killed build.
   for (const { dir, baseDir } of unpublished) {
+    if (satisfied()) break;
     if (namedCuts.has(basename(baseDir)) || (dir === baseDir ? basePinned(baseDir) : clonePinned(dir))
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
@@ -711,7 +715,8 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     if (dryRun) await inspect();
     else await withBaseLock(baseDir, signal, inspect);
   }
-  for (const base of bases) {
+  for (const base of bases.toReversed()) {
+    if (satisfied()) break;
     const { baseDir } = base;
     if (base === currentBase || base === previousBase || retainedRevision(basename(baseDir)) || basePinned(baseDir)
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
@@ -733,7 +738,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     const marker = await readJson(join(baseDir, BASE_MARKER));
     if (marker?.installIdentity) installs.add(marker.installIdentity);
   }
-  result.installs = await sweepUnreferencedInstalls({ treesRoot, keep: installs, dryRun, signal, references, liveCommands, retiredBundles, retiredBases: dryRun ? deleted : [] });
+  result.installs = await sweepUnreferencedInstalls({ treesRoot, keep: installs, dryRun, signal, references, liveCommands, retiredBundles, retiredBases: dryRun ? deleted : [], satisfied });
   if (!dryRun) {
     await sweepUnreferencedSupport({ treesRoot });
     if (result.bases.length || result.guestPayloads?.length) console.error(`[source-revision] reclaimed bases=${result.bases.length} guestPayloads=${result.guestPayloads?.length ?? 0} bytesFreed=${result.bytes}`);

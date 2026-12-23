@@ -278,6 +278,7 @@ for (const platform of ['posix', 'windows']) test(`entry graph preparation reach
     ? Buffer.from(request.split(' ').at(-1), 'base64').toString('utf16le') : request).join('\n');
   assert.match(requests, /remote_validation_preparation\.mjs[\s\S]*--preparation-scope=entry-loads[\s\S]*entry-load\.mjs/);
   assert.ok(requests.includes('HAPPIER_STACK_RETAINED_QA_CUTS'));
+  assert.equal(requests.includes('HAPPIER_WORKER_MIRROR_DIR'), platform === 'posix');
   assert.ok(requests.includes(namedRevisions[1]) && requests.includes(namedRevisions[2]));
   assert.ok(!requests.includes(namedRevisions[0]), 'the remote command consumes only the two retained names');
   if (platform === 'posix') assert.ok(requests.indexOf('--preparation-scope=entry-loads') < requests.indexOf('--heavyweight-admission'));

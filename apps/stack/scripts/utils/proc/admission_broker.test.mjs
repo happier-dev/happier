@@ -4523,9 +4523,10 @@ for (const resourceClass of ['focused-validation-ui', 'entry-loads']) {
   test(`completed slots attribute ${resourceClass} through the real client beside its disk class`, linux, async t => {
     const { runAdmittedTask } = await import('./admission_client.mjs');
     const diskClasses = [];
+    const reclaims = [];
     const { root } = await fixture(t, {
       readProcesses: () => new Map([[process.pid, { pid: process.pid, parentPid: 1, rssKiB: 41 }]]),
-      admitDisk: request => { diskClasses.push(request.className); return { admitted: true }; },
+      admitDisk: request => { diskClasses.push(request.className); reclaims.push(request.diskReclaim); return { admitted: true }; },
     });
     const recorded = new Promise(resolve => {
       const watcher = fs.watch(root, (_, name) => {
@@ -4534,7 +4535,7 @@ for (const resourceClass of ['focused-validation-ui', 'entry-loads']) {
       t.after(() => watcher.close());
     });
     await runAdmittedTask({ root, className: resourceClass, floorKiB: 20,
-      machine: 'fixture', repoDir: root, cacheBaseDir: root, env: {} }, async () => {
+      machine: 'fixture', repoDir: root, cacheBaseDir: root, env: { HAPPIER_WORKER_MIRROR_DIR: '/mirror', HAPPIER_STACK_RETAINED_QA_CUTS: '[]' } }, async () => {
       // Another arrival supplies the existing broker event sample while this
       // real client's slot is active; no test-only sampler or history writer.
       const observer = await acquire(root, 1, t, { pid: 999999 });
@@ -4548,6 +4549,7 @@ for (const resourceClass of ['focused-validation-ui', 'entry-loads']) {
     assert.equal(rows[0].floorKiB, 20);
     assert.equal(rows[0].peakRssKiB, 41);
     assert.deepEqual(diskClasses, ['validation', 'validation']);
+    assert.deepEqual(reclaims[0], { repoDir: '/mirror', retainedQaCuts: '[]' });
   });
 }
 

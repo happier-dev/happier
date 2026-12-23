@@ -650,6 +650,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(diskFloor !== undefined ? { minimumFreeBytes: diskFloor } : {}),
       ...(requiredAdditionalBytes !== undefined ? { requiredAdditionalBytes } : {}),
       ...(diskScratch ? { diskScratch } : {}),
+      // A short worker sweeps from its mirror with the controller's named cuts. This
+      // client may run from a temporary checkout, so the dispatcher names both.
+      ...(env.HAPPIER_WORKER_MIRROR_DIR && env.HAPPIER_STACK_RETAINED_QA_CUTS ? { diskReclaim: {
+        repoDir: env.HAPPIER_WORKER_MIRROR_DIR, retainedQaCuts: env.HAPPIER_STACK_RETAINED_QA_CUTS } } : {}),
       ...(outputRoot ? { outputRoot } : {}),
       ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) }
         : scratchRoot ? { scratchRoot } : {}),

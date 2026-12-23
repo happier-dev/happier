@@ -382,10 +382,18 @@ export async function revisionReclaimableBytes(dir, linkedRemovals = [], { valid
   return uniqueBytes + [...inodes.values()].reduce((sum, inode) => sum + (inode.count >= inode.links ? inode.bytes : 0), 0);
 }
 
+/** Withdraw the published name before deleting: an interrupted removal must never
+ * leave a marked but incomplete tree. The sweeps already collect staging names. */
+export async function retirePublishedRevision(dir) {
+  const retired = `${dir}.tmp-${randomUUID()}`;
+  await rename(dir, retired);
+  removeOwnedDirectorySync(retired);
+}
+
 /** Installations follow their retained base/bundle mounts, active consumers and
  * the two newest completed installs. Busy builders are skipped, never waited on. */
 export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), dryRun = false, signal,
-  references = [], liveCommands, retiredBundles = [], retiredBases = [] }) {
+  references = [], liveCommands, retiredBundles = [], retiredBases = [], satisfied = () => false }) {
   const result = { roots: [], bytes: 0 };
   const root = join(treesRoot, INSTALLS);
   const entries = (await readdir(root, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)))
@@ -395,6 +403,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   if (liveCommands === undefined) liveCommands = await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return result;
   for (const { name } of entries) {
+    if (satisfied()) return result;
     // An interrupted install can leave its private staging directory behind.
     // The identity's install lock protects staging just as it protects publication.
     const staging = /^([a-f0-9]{64})\.tmp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(name);
@@ -429,7 +438,8 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   for (const { name } of dated.slice(0, 2)) keep.add(name);
   for (const name of await readBundleInstallReferences(treesRoot, retiredBundles)) keep.add(name);
   let processReferences;
-  for (const { name } of dated) {
+  for (const { name } of dated.toReversed()) {
+    if (satisfied()) break;
     const dir = join(root, name);
     if (keep.has(name) || liveCommands.includes(dir + sep) || liveCommands.includes(JSON.stringify(dir))
       || references.some(path => path === dir || path.startsWith(dir + sep))
@@ -445,7 +455,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
       if (!processReferences || isHistoricalTreeReferenced(await realpath(dir), processReferences)) return;
       const bytes = await revisionReclaimableBytes(dir);
       if (!dryRun) {
-        removeOwnedDirectorySync(dir);
+        await retirePublishedRevision(dir);
         await rm(`${dir}.refs`, { recursive: true, force: true });
       }
       result.roots.push(dir);
