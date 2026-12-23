@@ -166,8 +166,8 @@ export async function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   const routing = targetKey ? routingFor(targetKey) : undefined;
   if (authoredTarget && !routing) return incompatible();
   // Only Sessions without a saved Role snapshot need the released Preset’s Role.
-  const roleId = !input.hasStoredSessionRole
-    ? preset.startsAs?.roleId : undefined;
+  const roleId = !input.hasStoredSessionRole && preset.startsAs?.kind === 'role'
+    ? preset.startsAs.roleId : undefined;
   const role = roleId && input.readRole ? await input.readRole(roleId) : undefined;
   if (roleId && !role?.ok) return { ok: false, result: projectSpawnValidationFailure(role?.refusal.code ?? 'role_source_incomplete') };
   if (role?.ok) {

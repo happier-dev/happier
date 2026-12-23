@@ -1,3 +1,4 @@
+import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
 import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContractRef.js';
@@ -999,6 +1000,7 @@ export type DefinePluginInput<
         >>;
         skills?: Readonly<Record<PluginContributionLocalId, Omit<PluginSkillContributionV1, 'id'>>>;
         botTemplates?: Readonly<Record<PluginContributionLocalId, Omit<PluginBotTemplateContributionV1, 'id'>>>;
+        crews?: Readonly<Record<PluginContributionLocalId, Omit<PluginCrewContributionV1, 'id'>>>;
         dragSources?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>[number], 'id'>>>;
         workItems?: Readonly<{ 'work-items'?: Omit<NonNullable<NonNullable<PluginManifest['contributes']>['workItems']>[number], 'id'> }>;
         dropTargets?: Readonly<Record<PluginContributionLocalId, Omit<NonNullable<NonNullable<PluginManifest['contributes']>['dropTargets']>[number], 'id'>>>;
@@ -1796,13 +1798,14 @@ type DefinePluginFamilyAdapter = Readonly<{
 
 function descriptorFamilyAdapter<TFamily extends keyof PluginManifestContributes>(
     authorKey: TFamily,
+    omitEmpty = false,
 ): DefinePluginFamilyAdapter {
     return Object.freeze({
         authorKey,
         project(input: Readonly<Record<string, unknown>>): DefinePluginFamilyProjection {
-            return {
-                [authorKey]: projectKeyedDeclarations(authorKey, input[authorKey]),
-            } as unknown as DefinePluginFamilyProjection;
+            const declarations = projectKeyedDeclarations(authorKey, input[authorKey]);
+            if (omitEmpty && declarations.length === 0) return {};
+            return { [authorKey]: declarations } as unknown as DefinePluginFamilyProjection;
         },
     });
 }
@@ -2485,6 +2488,7 @@ const MACHINE_RECIPES_ADAPTER = descriptorFamilyAdapter('machineRecipes');
 const MACHINE_SETUP_PRESETS_ADAPTER = descriptorFamilyAdapter('machineSetupPresets');
 const SKILLS_ADAPTER = descriptorFamilyAdapter('skills');
 const BOT_TEMPLATES_ADAPTER = descriptorFamilyAdapter('botTemplates');
+const CREWS_ADAPTER = descriptorFamilyAdapter('crews', true);
 const DRAG_SOURCES_ADAPTER = descriptorFamilyAdapter('dragSources');
 const WORK_ITEMS_ADAPTER = descriptorFamilyAdapter('workItems');
 const DROP_TARGETS_ADAPTER = descriptorFamilyAdapter('dropTargets');
@@ -2722,6 +2726,7 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     machineSetupPresets: { classification: 'descriptor-only', authorKey: 'machineSetupPresets', inputShape: 'descriptor', adapter: MACHINE_SETUP_PRESETS_ADAPTER },
     skills: { classification: 'descriptor-only', authorKey: 'skills', inputShape: 'descriptor', adapter: SKILLS_ADAPTER },
     botTemplates: { classification: 'descriptor-only', authorKey: 'botTemplates', inputShape: 'descriptor', adapter: BOT_TEMPLATES_ADAPTER },
+    crews: { classification: 'descriptor-only', authorKey: 'crews', inputShape: 'descriptor', adapter: CREWS_ADAPTER },
     dragSources: { classification: 'adapter', authorKey: 'dragSources', inputShape: 'descriptor', adapter: DRAG_SOURCES_ADAPTER },
     workItems: { classification: 'adapter', authorKey: 'workItems', inputShape: 'descriptor', adapter: WORK_ITEMS_ADAPTER },
     dropTargets: { classification: 'adapter', authorKey: 'dropTargets', inputShape: 'descriptor', adapter: DROP_TARGETS_ADAPTER },

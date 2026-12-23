@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
-import { ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
+import { ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
 import type { ArtifactCoarseKindV1 } from './artifactKindV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
@@ -235,6 +235,17 @@ export function projectLockedTeamArtifactActionHeaderV1(kindHint: string | null 
 export type ArtifactDeleteTargetV1 = Readonly<Pick<z.output<typeof ArtifactDocumentV1Schema>,
   'artifactId' | 'owner' | 'header' | 'revision'>>;
 
+/** The mutation ports consume exactly the header addressed by the caller. */
+export function readArtifactDeleteHeaderV1(artifactId: string, value: unknown) {
+  const page = ArtifactActionOutputSchemasV1['artifact.list'].safeParse(value);
+  if (!page.success) return { ok: false as const, error: page.error };
+  const [header] = page.data.items;
+  if (page.data.items.length > 1 || (header && header.artifactId !== artifactId)) {
+    return { ok: false as const };
+  }
+  return { ok: true as const, header };
+}
+
 /** The incumbent Artifact host dispatch, with internal prepared decision intents rather than new public inputs. */
 export type ArtifactHostActionInvocationV1 = Readonly<{
   actionId: ArtifactActionIdV1;
@@ -243,6 +254,7 @@ export type ArtifactHostActionInvocationV1 = Readonly<{
   /** Kind opened by the executor's Artifact deletion admission; null when the admitted document is untyped. */
   admittedDeleteKind?: string | null;
   deleteTarget?: ArtifactDeleteTargetV1;
+  crewMutation?: true;
 }>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
   | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>;

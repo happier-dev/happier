@@ -1477,6 +1477,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedPresetSecretBindingsV1
         ? { admittedPresetSecretBindingsV1: ownInvocation.admittedPresetSecretBindingsV1 } : {}),
+      ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedSessionRolesV1
+        ? { admittedSessionRolesV1: ownInvocation.admittedSessionRolesV1 } : {}),
     } : {}),
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }

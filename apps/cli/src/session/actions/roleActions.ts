@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createAccountRoleActionExecutorV1, RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { readSessionRolesV1, writeSessionRoleIdV1ToMetadata, SessionRoleConfigurationV1Schema, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { projectSessionRoleConfigurationV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata, SessionRoleConfigurationV1Schema, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveRoleSelectionV1, resolveRolesSnapshotV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { ActionExecutorDeps, PluginRoleContributionV1, SessionRoleConfigurationV1, ActionExecutorContext, RoleEngineV1 } from '@happier-dev/protocol';
@@ -145,7 +145,7 @@ export function createRoleActionExecutor(params: Readonly<{
         const edit = SessionRoleEditSchema.parse({ actionId, input: request });
         const next = readSessionRolesV1(applySessionRoleEditToMetadata(metadata as Record<string, unknown>, edit));
         if (!next) refuse('session_target_unavailable');
-        const { roleId: _roleId, ...configuration } = next;
+        const configuration = projectSessionRoleConfigurationV1(next);
         await stageSessionStateMutation({ v: 1, sessionId: request.sessionId, mutationId: randomUUID(),
           fieldId: 'intent.sessionRoles', deliveryClass: 'durable_required', op: { kind: 'set', value: configuration },
           sessionRoleEdit: edit,
@@ -232,7 +232,7 @@ export function createRoleActionExecutor(params: Readonly<{
         const nextMetadata = applySessionRoleEditToMetadata(metadata as Record<string, unknown>, edit);
         const next = readSessionRolesV1(nextMetadata);
         if (!next) refuse('session_target_unavailable');
-        const { roleId: _roleId, ...configuration } = next;
+        const configuration = projectSessionRoleConfigurationV1(next);
         if (context.authority !== 'present_user' && 'roleId' in request) {
           const before = resolveRoleSelectionV1({ roleId: request.roleId, roleSourceInventory: inventory, settingsOverrides, sessionRoles: current });
           const after = resolveRoleSelectionV1({ roleId: request.roleId, roleSourceInventory: inventory, settingsOverrides, sessionRoles: configuration });

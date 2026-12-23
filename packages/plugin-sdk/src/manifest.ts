@@ -1,3 +1,4 @@
+import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
 import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
 import type { PluginRoleDeclarationInputV1, PluginRoleDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/roles';
@@ -679,6 +680,7 @@ export interface PluginManifest {
     languageServers?: readonly PluginLanguageServerContributionV1[];
     skills?: readonly PluginSkillContributionV1[];
     botTemplates?: readonly PluginBotTemplateContributionV1[];
+    crews?: readonly PluginCrewContributionV1[];
     dragSources?: readonly PluginDragSourceContributionV1[];
     workItems?: readonly PluginWorkItemsContributionV1[];
     dropTargets?: readonly PluginDropTargetContributionV1[];
@@ -809,6 +811,7 @@ export type PluginContributes = Readonly<{
   languageServers: NonNullable<NonNullable<PluginManifest['contributes']>['languageServers']>;
   skills: NonNullable<NonNullable<PluginManifest['contributes']>['skills']>;
   botTemplates: NonNullable<NonNullable<PluginManifest['contributes']>['botTemplates']>;
+  crews?: NonNullable<NonNullable<PluginManifest['contributes']>['crews']>;
   dragSources: NonNullable<NonNullable<PluginManifest['contributes']>['dragSources']>;
   workItems: NonNullable<NonNullable<PluginManifest['contributes']>['workItems']>;
   dropTargets: NonNullable<NonNullable<PluginManifest['contributes']>['dropTargets']>;

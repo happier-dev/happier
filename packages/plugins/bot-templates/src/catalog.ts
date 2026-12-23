@@ -14,6 +14,8 @@ import supportDesk from '../resources/bots/support-desk.json' with { type: 'json
 import standupWriter from '../resources/bots/standup-writer.json' with { type: 'json' };
 import machineCaretaker from '../resources/bots/machine-caretaker.json' with { type: 'json' };
 
+export { bundledCrewContributions } from './crewStarters.js';
+
 export const BOT_TEMPLATES_BUNDLE_ID = 'happier.bot.templates';
 const sourceId = `${BOT_TEMPLATES_BUNDLE_ID}/bundled`;
 type PluginTemplateSource = Extract<BotTemplateReleaseSourceV1, { kind: 'plugin' }>;

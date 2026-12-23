@@ -1,3 +1,4 @@
+import { ROLE_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
@@ -155,5 +156,5 @@ export function readStoredRoleBodyV1(body: unknown): RoleArtifactV1 | null {
 
 /** Ordinary Role writers and restores share one body-derived header projection. */
 export function buildRoleArtifactHeaderV1(role: RoleArtifactV1): Readonly<Record<string, unknown>> {
-  return { kind: 'role.v1', name: role.name };
+  return { kind: ROLE_ARTIFACT_KIND_V1, name: role.name };
 }

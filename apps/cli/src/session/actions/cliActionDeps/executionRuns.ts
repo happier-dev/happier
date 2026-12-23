@@ -9,7 +9,9 @@ import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, Exe
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { cancelExecutionRunStream, ensureExecutionRun, ensureOrStartExecutionRun, executeExecutionRunAction, getExecutionRun, listExecutionRuns, readExecutionRunStream, startExecutionRun, startExecutionRunStream, stopExecutionRun, waitForExecutionRun } from '@/session/services/executionRuns';
@@ -130,7 +132,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
 
   const requiresDirectExecutionRunTransport = (opts?: ExecutionRunActionTransportOptions) =>
-    opts?.workDepth !== undefined || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
+    opts?.workDepth !== undefined || opts?.startedCrewRow !== undefined
+      || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
       || opts?.workflowObservationSink !== undefined || opts?.workflowRunId !== undefined
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
       || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
@@ -156,6 +159,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.effectiveCallerPermissionMode !== undefined
         ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
       ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
+      ...(opts?.startedCrewRow ? { startedCrewRunRow: opts.startedCrewRow, startedCrewRunRole: opts.startedCrewRole } : {}),
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
       ...(opts?.workflowScope ? { executionRunWorkflowScope: opts.workflowScope } : {}),
       ...(opts?.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: opts.requesterWorkAttributionV1 } : {}),
@@ -165,8 +169,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ? { authenticatedLocalRootCustody: opts.runtimeAccountContext.authenticatedLocalRootCustody } : {}),
   });
 
-  const admitExecutionRunContext = async (opts?: ExecutionRunActionTransportOptions): Promise<LocalSessionRpcActionContext | null> => {
-    const permitted = await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
+  const admitExecutionRunContext = async (
+    opts?: ExecutionRunActionTransportOptions,
+    sessionId?: string,
+  ): Promise<LocalSessionRpcActionContext | null> => {
+    const authorization = opts?.externalActionExecutionAuthorization;
+    const binding = authorization?.binding;
+    const addressedCrewRun = sessionId && opts?.startedCrewRow && opts.authority === 'present_user'
+      && binding && isCrewRowRunActionV1(binding.actionId) && isOriginalAccountActionCustody(binding)
+      && binding.target.kind === 'session' && binding.target.sessionId === sessionId
+      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
+      && binding.installationId === params.externalActionMachineInstallationId
+      && readRequesterAccountActionTransportContext(authorization)?.credentials.token === params.token;
+    const permitted = addressedCrewRun || await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
       ?? { ...opts, serverId: opts?.serverId ?? params.serverId }, readAccountIdFromToken(params.token), params.serverId);
     return permitted ? projectExecutionRunContext(opts) : null;
   };
@@ -404,7 +419,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
-      const localActionContext = requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts) : undefined;
+      const localActionContext = requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId) : undefined;
       const unavailable = (reason: ExecutionRunStartTargetUnavailableReason) => ({
         ok: false as const,
         code: 'execution_run_target_unavailable',

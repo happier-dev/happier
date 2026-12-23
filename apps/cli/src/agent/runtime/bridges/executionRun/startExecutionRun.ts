@@ -546,7 +546,8 @@ async function startAdmittedExecutionRunInWorkspace(
       ? await prepareSessionMemoryInheritance({ metadata: readRecord(args.params.roleSessionMetadata),
         credentials: args.params.promptCredentials })
       : null;
-    if (args.params.launchProfileId || role || inheritedMemory?.promptStack.length) {
+    const startedCrewRow = args.params.startedCrewRow;
+    if (args.params.launchProfileId || role || startedCrewRow || inheritedMemory?.promptStack.length) {
       const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
       const agentCatalog = args.contributions?.agentDefinitionsById
         ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
@@ -559,7 +560,10 @@ async function startAdmittedExecutionRunInWorkspace(
         baseOverride: null,
         memoryRecallGuidanceEnabled: false,
         ...(inheritedMemory ? { memoryEnabled: inheritedMemory.memoryEnabled, sessionEntries: inheritedMemory.promptStack } : {}),
-        ...(role ? { roleContext: { role, notes: readSessionRolesV1(args.params.roleSessionMetadata)?.notes } } : {}),
+        ...(role || startedCrewRow ? { roleContext: {
+          ...(role ? { role } : {}), ...(startedCrewRow ? { startedCrewRow } : {}),
+          notes: readSessionRolesV1(args.params.roleSessionMetadata)?.notes,
+        } } : {}),
       });
       let secondOpinionInput: Readonly<Record<string, unknown>> | undefined;
       if (role?.roleId === 'second_opinion') {
@@ -786,6 +790,12 @@ async function startAdmittedExecutionRunInWorkspace(
       ? args.params.modelId.trim()
       : undefined;
   const projectContext = args.params.retainedProjectContext ?? args.params.projectContext;
+
+  const { launchOrigin, startedCrewRow, sessionId } = args.params;
+  const retainedLaunchOrigin = startedCrewRow && sessionId !== null
+    ? { ...(launchOrigin?.kind === 'session' ? launchOrigin : { kind: 'session' as const, sessionId }),
+      crewRowId: startedCrewRow.rowId }
+    : launchOrigin;
   const launch = {
     ...(projectContext?.projectRef ? { projectRef: projectContext.projectRef } : {}),
     ...(projectContext?.sourceRef ? { projectSourceRef: projectContext.sourceRef } : {}),
@@ -803,7 +813,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(args.params.runtimeDescriptorV1
       ? { runtimeDescriptorV1: args.params.runtimeDescriptorV1 }
       : {}),
-    ...(args.params.launchOrigin ? { launchOrigin: args.params.launchOrigin } : {}),
+    ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
     ...(args.params.admittedRunPromptBehaviorOverrides !== undefined
       ? { codingPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides } : {}),
     ...(launchModelId ? { modelId: launchModelId } : {}),

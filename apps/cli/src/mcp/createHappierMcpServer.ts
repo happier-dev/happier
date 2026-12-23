@@ -506,7 +506,8 @@ function createHappierMcpToolRuntime(
       sessionId,
       async () => await executionRuns.start(
         request,
-        hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined || actionOptions?.workspaceWrites !== undefined
+        hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined
+          || actionOptions?.workspaceWrites !== undefined || actionOptions?.startedCrewRow !== undefined
           ? {
               surface: toolSurface,
               callerPermissionMode: resolveAgentCallerPermissionMode(),
@@ -514,6 +515,7 @@ function createHappierMcpToolRuntime(
               ...(actionOptions?.agentStartContext ? { agentStartContext: actionOptions.agentStartContext } : {}),
               ...(actionOptions?.workDepth !== undefined ? { agentStartWorkDepth: actionOptions.workDepth } : {}),
               ...(actionOptions?.workspaceWrites !== undefined ? { agentStartWorkspaceWrites: actionOptions.workspaceWrites } : {}),
+              ...(actionOptions?.startedCrewRow ? { startedCrewRunRow: actionOptions.startedCrewRow } : {}),
               ...(actionOptions?.sessionAgentSpawnPolicyV1 !== undefined ? { sessionAgentSpawnPolicyV1: actionOptions.sessionAgentSpawnPolicyV1 } : {}),
             }
           : undefined,

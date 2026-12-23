@@ -2,8 +2,8 @@ import type { z } from '../../zodRuntimePolicy.js';
 import type { PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePublicationPatchV1,
-  type ProjectSourcesUpdateInputV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1, type ProjectDesignSystemAttachmentV1 } from './projectSourceV1.js';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
+  type ProjectSourcesUpdateInputV1, type ProjectSourceV1, type ProjectSourcesReadOutputV1, type ProjectSourcesFailureV1 } from './projectSourceV1.js';
+import { CREW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
@@ -14,7 +14,7 @@ export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
   projectSourcePatch?: ProjectSourcePublicationPatchV1;
   bodyVersion?: number;
 }>;
-export type SourceArtifactRefV1 = (PromptArtifactRefV1 | ProjectDesignSystemAttachmentV1['ref']) & Readonly<{ serverId: string }>;
+export type SourceArtifactRefV1 = (PromptArtifactRefV1 | Exclude<SourceAttachmentV1, { purpose: 'context' }>['ref']) & Readonly<{ serverId: string }>;
 
 /** A Source owner or audience edit is what changes who reads the Source's content. */
 export function changesProjectSourceAudienceV1(input: Readonly<{ patch: Readonly<{ owner?: unknown; audience?: unknown }> }>): boolean {
@@ -28,6 +28,7 @@ export function isProjectSourceAttachmentKindV1(
   if (!header || typeof header !== 'object') return false;
   const kind: unknown = Reflect.get(header, 'kind');
   if (purpose === 'design_system') return refKind === 'design_system' && kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1;
+  if (purpose === 'crew') return refKind === 'crew' && kind === CREW_ARTIFACT_KIND_V1;
   if (purpose === 'onboarding_task') return refKind === 'doc' && kind === 'prompt_doc.v2';
   if (purpose === 'setup') return refKind === 'doc' && kind === PROJECT_SETUP_ARTIFACT_KIND_V1;
   if (purpose === 'dashboard') return refKind === 'doc' && kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;

@@ -1530,7 +1530,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             preferredModelSelection: retained?.modelSelection ?? undefined,
         };
     }, [initialProfileAuthoringIntent, launchProfiles, selectedProfileId]);
-    const startRoleId = selectedRoleId ?? (preset && 'startsAs' in preset ? preset.startsAs?.roleId : null) ?? null;
+    const presetStartsAs = preset && 'startsAs' in preset ? preset.startsAs : undefined;
+    const startRoleId = selectedRoleId ?? (presetStartsAs?.kind === 'role' ? presetStartsAs.roleId : null);
     const startRole = useRoleCatalogEntryValue(startRoleId, targetServerId, startRoleId !== null)?.role;
     const toStartRouting = React.useCallback((backendTarget: BackendTargetRefV2): SessionStartRoutingV1 | undefined => {
         const target = resolveAgentExecutionTargetForBackendTarget({ backendTarget, daemonMergedProjectionInputs: currentProjectionInputs });

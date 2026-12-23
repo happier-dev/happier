@@ -61,6 +61,12 @@ export const ProjectDesignSystemAttachmentV1Schema = lazyZodSchema(() => z.stric
   revision: z.strictObject({ kind: z.enum(['pinned', 'published']), bodyVersion: z.number().check(z.int(), z.positive()) }),
 }));
 export type ProjectDesignSystemAttachmentV1 = z.infer<typeof ProjectDesignSystemAttachmentV1Schema>;
+const ProjectCrewRefV1Schema = lazyZodSchema(() => z.strictObject({
+  ...PromptArtifactRefV1Schema.shape, kind: z.literal('crew'),
+}));
+export const ProjectCrewAttachmentV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: z.literal('crew'), ref: ProjectCrewRefV1Schema,
+}));
 export const ProjectDesignBreakpointsV1Schema = lazyZodSchema(() => z.array(z.number().check(z.int(), z.positive()))
   .check(z.minLength(1), z.refine(widths => new Set(widths).size === widths.length)));
 export const SourceAttachmentV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
@@ -69,6 +75,7 @@ export const SourceAttachmentV1Schema = lazyZodSchema(() => z.discriminatedUnion
   z.strictObject({ ...SetupAttachmentAuthoringV1Schema.shape, ...ProjectSetupPublicationAttributionV1Schema.shape }),
   z.strictObject({ purpose: z.literal('onboarding_task'), ref: PromptDocArtifactRefV1Schema }),
   ProjectDesignSystemAttachmentV1Schema,
+  ProjectCrewAttachmentV1Schema,
 ]));
 export type SourceAttachmentV1 = z.infer<typeof SourceAttachmentV1Schema>;
 const SourceAttachmentAuthoringV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
@@ -77,6 +84,7 @@ const SourceAttachmentAuthoringV1Schema = lazyZodSchema(() => z.discriminatedUni
   SetupAttachmentAuthoringV1Schema,
   SourceAttachmentV1Schema._zod.def.options[3],
   ProjectDesignSystemAttachmentV1Schema,
+  ProjectCrewAttachmentV1Schema,
 ]));
 // Source folders use clone's containment admission, with one canonical root representation.
 const ProjectSourceSubdirV1Schema = lazyZodSchema(() => z.pipe(z.union([
@@ -149,6 +157,7 @@ export const ProjectSourceAttachmentIntentV1Schema = lazyZodSchema(() => z.union
   z.strictObject({ kind: z.literal('detach'), purpose: z.literal('setup'), ref: z.strictObject({ ...PromptArtifactRefV1Schema.shape, kind: z.literal('doc') }) }),
   z.strictObject({ kind: z.literal('detach'), purpose: z.literal('onboarding_task'), ref: PromptDocArtifactRefV1Schema }),
   z.strictObject({ kind: z.literal('detach'), purpose: z.literal('design_system'), ref: DesignSystemRefV1Schema }),
+  z.strictObject({ kind: z.literal('detach'), purpose: z.literal('crew'), ref: ProjectCrewRefV1Schema }),
   z.strictObject({ kind: z.literal('reorder'), attachmentId: id, beforeId: z.nullable(id) }),
   z.strictObject({ kind: z.literal('budget'), attachmentId: id, maxChars: z.nullable(z.number().check(z.int(), z.positive())) }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PromptStackSetEnabledIntentV1Schema, { entryId: true }), { attachmentId: id })),

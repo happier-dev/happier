@@ -1,5 +1,7 @@
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 
+import { enCrews } from './feature_crewsTranslations';
+
 
 import { fileContentSearchTranslationsEnglish as fileContentSearchTranslations } from './fileContentSearchTranslations.shared';
 
@@ -118,6 +120,7 @@ export const english = {
         ...surfaceFamilyLabels,
         app_shell: 'Workspace',
         roles: 'Roles',
+        crews: enCrews.title,
         launch_profiles: 'Launch profiles',
         discovery: 'Action discovery',
         computer: 'Computer control',

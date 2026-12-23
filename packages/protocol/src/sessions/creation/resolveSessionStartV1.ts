@@ -37,7 +37,9 @@ export type SessionStartRoutingV1 = Readonly<{
 type Setup = Readonly<Omit<SessionSetupBodyV1, 'defaultPermissionModeByTargetKey' | 'defaultPersistenceModeByTargetKey'>
   & Partial<Pick<SessionSetupBodyV1, 'defaultPermissionModeByTargetKey' | 'defaultPersistenceModeByTargetKey'>>>;
 
-type SessionStartPresetV1 = Setup & ProfileCompatibilitySummary & Readonly<{
+export type SessionStartRowV1 = Setup & Readonly<{ automations?: readonly SessionInitialTriggerV1[] }>;
+
+type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Readonly<{
   id: string;
   legacyPermissionMode?: AgentPermissionIntentV1;
   retainedAttachmentsPending?: true;
@@ -45,7 +47,6 @@ type SessionStartPresetV1 = Setup & ProfileCompatibilitySummary & Readonly<{
   startsAs?: z.infer<typeof SessionPresetStartsAsV1Schema>;
   codingPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
   toolCalls?: TranscriptToolCalls;
-  automations?: readonly SessionInitialTriggerV1[];
 }>;
 
 /** Launch choices from an opened Preset, including privately converted released rows. */
@@ -122,7 +123,7 @@ export type ResolveSessionStartV1Input = Readonly<{
   initialTriggers?: readonly SessionInitialTriggerV1[];
   suppressInheritedAutomations?: boolean;
   preset?: SessionStartPresetV1;
-  row?: Setup;
+  row?: SessionStartRowV1;
   role?: Readonly<{ ok: true; selection: ResolvedRoleV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
   /** The existing inheritance owner supplies only the facets this start is entitled to inherit. */
   parent?: StartChoicesV1;
@@ -182,6 +183,9 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   const selectedRouting = managed.agentTarget.value
     ? routingFor(managed.targetKey) ?? explicitTarget
     : undefined;
+  const resolveCapabilities = (sameParentTarget: boolean) => mergeSessionCapabilitySelectionsV1(composer.capabilitySelection,
+    mergeSessionCapabilitySelectionsV1(preset?.capabilitySelection, mergeSessionCapabilitySelectionsV1(row?.capabilitySelection,
+      mergeSessionCapabilitySelectionsV1(sameParentTarget ? parent?.capabilitySelection : undefined, account.capabilitySelection))));
   const complete = (facts: Readonly<{
     accountTarget?: SessionStartRoutingV1;
     selectedTarget?: SessionStartRoutingV1;
@@ -241,14 +245,14 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       approval: active.approvalProfileId.source === 'explicit' ? approval?.source : active.approvalProfileId.source,
       placement: active.placement.source === 'explicit' ? placement?.source : active.placement.source,
     };
+    // The parent's folder exists only on the parent's own Machine.
+    const startsOnParentMachine = active.placement.value?.kind === 'machine'
+      && active.placement.value.target.machineId === parent?.executionTarget?.machineId;
     const directory = composer.directory ?? resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)
-      ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? parent?.directory ?? account.directory;
+      ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
     const transcriptStorage = composer.transcriptStorage ?? preset?.defaultPersistenceModeByTargetKey?.[target.key]
       ?? row?.defaultPersistenceModeByTargetKey?.[target.key] ?? (sameParentTarget ? parent?.transcriptStorage : undefined)
       ?? account.transcriptStorage;
-    const capabilities = mergeSessionCapabilitySelectionsV1(composer.capabilitySelection,
-      mergeSessionCapabilitySelectionsV1(preset?.capabilitySelection, mergeSessionCapabilitySelectionsV1(row?.capabilitySelection,
-        mergeSessionCapabilitySelectionsV1(sameParentTarget ? parent?.capabilitySelection : undefined, account.capabilitySelection))));
     const configuration = choice(['composer', composer.configuration], ['preset', preset?.configuration], ['row', row?.configuration],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
     return { ok: true as const, role, provenance, managed: active, connected, fields: {
@@ -256,26 +260,27 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       configuration: configuration?.value, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory, sessionPlacement: active.placement.value, transcriptStorage,
-      capabilitySelection: capabilities, projectContext: input.projectContext,
+      capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls, codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides,
       initialTriggers: input.suppressInheritedAutomations ? input.initialTriggers?.slice()
-        : mergeSessionStartAutomationsV1(input.initialTriggers, preset?.automations, role?.automations),
+        : mergeSessionStartAutomationsV1(input.initialTriggers, preset?.automations, row?.automations, role?.automations),
       connectedServices: active.connectedServices.flatMap(service => service.value ? [service.value] : []),
       secretReferenceOverlay: input.secretReferences,
     } };
   };
   return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement: managed.placement,
-    complete };
+    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), complete };
 }
 
 export function mergeSessionStartAutomationsV1(authored: readonly SessionInitialTriggerV1[] | undefined,
-  preset: readonly SessionInitialTriggerV1[] | undefined, role: readonly SessionInitialTriggerV1[] | undefined) {
-  if (!preset?.length && !role?.length) return authored?.slice();
+  ...inherited: (readonly SessionInitialTriggerV1[] | undefined)[]) {
+  const automations = inherited.flatMap(entries => entries ?? []);
+  if (!automations.length) return authored?.slice();
   const selected = [...(authored ?? [])];
   const keyOf = ({ target, trigger }: SessionInitialTriggerV1) => createCanonicalJsonSigningInput(
     projectNativeJsonValueForTransport([target, trigger]));
   const seen = new Set(selected.map(keyOf));
-  for (const automation of [...(preset ?? []), ...(role ?? [])]) {
+  for (const automation of automations) {
     const key = keyOf(automation);
     if (seen.has(key)) continue;
     seen.add(key);

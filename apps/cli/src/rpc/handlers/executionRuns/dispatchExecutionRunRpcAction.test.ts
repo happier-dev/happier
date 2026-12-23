@@ -754,6 +754,21 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: ownerDraft }), undefined);
   });
 
+  it('starts an ordinary Run with only the Crew row prepared by admission', async () => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1',
+    }));
+    const executor = createAgentExecutionRunStartExecutor(start);
+
+    await expect(executor.execute('execution.run.start', {
+      ...AGENT_EXECUTION_RUN_START_REQUEST,
+      startedCrewRow: { rowId: 'builder', title: 'Builder', job: 'Fix blockers' },
+    }, ownerCall)).resolves.toMatchObject({ ok: true, result: { runId: 'run_started_1' } });
+
+    expect(start).toHaveBeenCalledOnce();
+    expect(start.mock.calls[0]?.[0]).not.toHaveProperty('startedCrewRow');
+  });
+
   // Another person's work this Run host already admitted, opened by Home.
   const attachedRequester = () => {
     const target = { kind: 'session' as const, sessionId: 'sess_1' };

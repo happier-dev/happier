@@ -10,7 +10,7 @@ import { LaunchProfilePlacementPreferenceV1Schema } from '../../profiles/launchP
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
 import { SESSION_PERMISSION_MODES } from '../metadata/sessionPermissionModes.js';
 
-const SetupModelSelectionV1Schema = lazyZodSchema(() => z.pipe(z.transform(raw => {
+const SetupModelSelectionV1Schema = lazyZodSchema(() => z.pipe(z.transform<z.input<typeof SessionModelSelectionSchema>, unknown>((raw: unknown) => {
   if (!raw || typeof raw !== 'object' || !('ref' in raw) || !raw.ref || typeof raw.ref !== 'object') return raw;
   return {
     ...raw,
@@ -54,6 +54,15 @@ export const SessionSetupBodyV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type SessionSetupBodyV1 = z.infer<typeof SessionSetupBodyV1Schema>;
 
-export const SessionPresetStartsAsV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionStartsAsRoleV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('role'), roleId: z.string().check(z.trim(), z.minLength(1)),
 }));
+
+export const SessionStartsAsCrewV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('crew'), crewId: z.string().check(z.trim(), z.minLength(1)),
+}));
+
+export const SessionPresetStartsAsV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  SessionStartsAsRoleV1Schema,
+  SessionStartsAsCrewV1Schema,
+]));

@@ -4428,7 +4428,7 @@ describe('workflow Session step executor', () => {
     if (profile) installWorkflowLaunchProfileAccount(credentials, profile);
     const frozenRole = policy === 'waive' && !denied && boundSessionId === 'new-session'
       ? { ...resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }).builder!,
-        roleId: 'plugin:external.roles/frozen-reviewer', instructions: 'Frozen Discussion review instructions', workspaceWrites: 'deny' as const }
+        roleId: 'plugin:external.roles/frozen-reviewer', instructions: roleInstructionsFromTextV1('Frozen Discussion review instructions'), workspaceWrites: 'deny' as const }
       : undefined;
     const externalAgent = policy === 'composed';
     if (externalAgent) {

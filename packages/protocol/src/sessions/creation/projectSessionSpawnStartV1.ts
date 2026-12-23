@@ -3,17 +3,20 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
-import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from './resolveSessionStartV1.js';
+import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1, type SessionStartRowV1 } from './resolveSessionStartV1.js';
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
 import type { SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionSpawnNewActionAuthoringInputV2 } from './sessionSpawnNewInputV2.js';
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
+  row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
-  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; executionTarget?: SessionExecutionTargetV1 }>;
+  crewId?: string;
+  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1 }>;
 }>;
 export function readSessionStartSetupConnectedAccountsV1(
   input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent'>,
@@ -21,7 +24,7 @@ export function readSessionStartSetupConnectedAccountsV1(
 ) {
   const profile = documents?.preset;
   if (input.connectedServices === null || input.connectedServicesAuthIntent && input.connectedServicesAuthIntent.kind !== 'default') return undefined;
-  return profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined;
+  return (profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined) ?? documents?.row?.connectedAccounts;
 }
 
 export type ReadSessionStartRoutingV1 = (target: BackendTargetKeyV2 | string) => SessionStartRoutingV1 | undefined;
@@ -35,7 +38,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
   deferredRouting?: boolean;
   setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
 }>) {
-  const { preset: opened, role, parent } = facts.documents ?? {};
+  const { preset: opened, row, role, crewId, parent } = facts.documents ?? {};
   const routeTarget = (target: PersistedBackendTargetRefV2) => {
     const key = buildBackendTargetKeyV2(target);
     return facts.routingFor(key) ?? (facts.deferredRouting && target.kind === 'agent' ? { target, key } : undefined);
@@ -61,8 +64,9 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       directory: input.directory,
     },
     preset,
+    row,
     role: role && { ok: true, selection: role },
-    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), executionTarget: parent.executionTarget },
+    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), executionTarget: parent.executionTarget, directory: parent.directory },
     managed: facts.managed,
     account: { target: facts.accountTarget },
     routingFor: facts.routingFor,
@@ -108,6 +112,10 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,
       sessionPlacement: fields.sessionPlacement ?? input.sessionPlacement,
+      ...(crewId ? { crewId } : {}),
+      ...(input.keepRunningAsBot && (input.crewId || crewId) ? {
+        identity: { ...input.identity, bot: { kind: 'bot' }, createdAsBot: true },
+      } : {}),
       initialToolCalls: input.initialToolCalls ?? fields.initialToolCalls,
       ...(fields.initialTriggers !== undefined ? { initialTriggers: fields.initialTriggers } : {}),
       codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? fields.codingPromptBehaviorOverrides ?? {},

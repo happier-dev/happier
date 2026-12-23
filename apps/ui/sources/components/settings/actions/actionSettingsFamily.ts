@@ -104,6 +104,7 @@ const PROTOCOL_FAMILY_PLACEMENTS = {
 
     agent_acp_catalog: { category: 'agents', subgroup: 'configuration' },
     launch_profiles: { category: 'agents', subgroup: 'configuration' },
+    crews: { category: 'agents', subgroup: 'configuration' },
     providers: { category: 'agents', subgroup: 'configuration' },
     model_preferences: { category: 'agents', subgroup: 'configuration' },
     machine_agent_install: { category: 'agents', subgroup: 'setup' },

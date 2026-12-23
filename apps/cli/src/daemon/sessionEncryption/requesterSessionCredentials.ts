@@ -13,7 +13,7 @@ import { basename, dirname, join } from 'node:path';
 import { readdir, rm } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { openSessionRequesterBootstrapRpcRequestV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openSessionRequesterBootstrapRpcRequestV1, type ExternalActionRequesterInvocationV1, type SessionRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -440,7 +440,8 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   /** The Home's current answer through the bound runtime verifier; false while none is bound. */
   verifyRuntimeMachineAdmissionCurrent?(signal?: AbortSignal): Promise<boolean>;
   projectExternalActionAuthorization(authorization: ExternalActionExecutionAuthorizationV1,
-    observedServerIdentityId: string, signal?: AbortSignal): Promise<ExternalActionExecutionAuthorizationV1 | null>;
+    observedServerIdentityId: string, signal?: AbortSignal,
+    invocation?: ExternalActionRequesterInvocationV1): Promise<ExternalActionExecutionAuthorizationV1 | null>;
   /** Host-local Action facet using the Session's admitted Account facts. */
   projectRetainedActionAccountContext(authorization: ExternalActionExecutionAuthorizationV1,
     observedServerIdentityId: string, signal?: AbortSignal, release?: () => Promise<void>): Promise<import('./requesterAccountActionContext').RequesterAccountActionContext | null>;
@@ -705,8 +706,9 @@ async function prepareRequesterSessionBootstrapForAccount(
       } } : {}),
     } satisfies RequesterAccountActionAuthorizationInput['bootstrap'];
     const projectExternalActionAuthorization: AdmittedRequesterSessionBootstrap['projectExternalActionAuthorization'] =
-      async (authorization, observedServerIdentityId, signal) => await projectRequesterAccountActionAuthorization({
+      async (authorization, observedServerIdentityId, signal, invocation) => await projectRequesterAccountActionAuthorization({
         authorization, serverIdentityId: observedServerIdentityId, bootstrap: projectionBootstrap,
+        ...(invocation ? { invocation } : {}),
         ...(signal ? { signal } : {}),
       });
     admitted = true;

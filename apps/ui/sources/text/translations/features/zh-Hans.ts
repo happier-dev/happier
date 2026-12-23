@@ -13,6 +13,7 @@ import * as Shared_fileContentSearchTranslations from '../fileContentSearchTrans
 import * as Shared_promptPickerTranslations from '../promptPickerTranslations.shared';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import * as Shared_actionFamilyTranslations from '../actionFamilyTranslations.shared';
+import { zhHansCrews } from './crews.zh-Hans';
 import * as Shared_addFlowsTranslations from '../addFlowsTranslations.shared';
 import * as Shared_agentInstallJobTranslations from '../agentInstallJobTranslations.shared';
 import * as Shared_agentStartTranslations from '../agentStartTranslations.shared';
@@ -3381,6 +3382,7 @@ const actionFamilyTranslations = { 'zh-Hans': translated({
             find: '查找',
             app_shell: 'Workspace',
             roles: '角色',
+            crews: zhHansCrews.title,
             launch_profiles: '启动配置',
             discovery: '操作发现',
             computer: '计算机控制',

@@ -4,6 +4,22 @@ import { admitProjectSourceAttachmentV1, prepareProjectSourceUpdateV1 } from './
 import { ProjectSourcesReadOutputV1Schema } from './projectSourceV1.js';
 
 describe('Source attachment Artifact admission', () => {
+  it('admits a Crew association only through the requester-readable Crew Artifact', async () => {
+    const attachment = { purpose: 'crew' as const, ref: { kind: 'crew' as const, artifactId: 'release-crew' } };
+    const admission = { attachment, sourceServerId: 'project-home' };
+    await expect(admitProjectSourceAttachmentV1({
+      ...admission, readArtifact: async ref => {
+        expect(ref).toMatchObject({ artifactId: 'release-crew', serverId: 'project-home' });
+        return { artifactId: ref.artifactId, header: { kind: 'crew.v1' } };
+      },
+    })).resolves.toEqual({ ok: true });
+    await expect(admitProjectSourceAttachmentV1({
+      ...admission, readArtifact: async ref => ({ artifactId: ref.artifactId, header: { kind: 'prompt_doc.v2' } }),
+    })).resolves.toEqual({ ok: false, error: 'artifact_wrong_kind' });
+    await expect(admitProjectSourceAttachmentV1({ ...admission, readArtifact: async () => null }))
+      .resolves.toEqual({ ok: false, error: 'artifact_unavailable' });
+  });
+
   it('prepares the selected setup once for the proposed audience and owner before publication', async () => {
     const reads: unknown[] = [];
     const patch = { owner: { kind: 'team' as const, teamId: 'team-a' }, audience: [] };

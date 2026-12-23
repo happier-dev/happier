@@ -1,3 +1,4 @@
+import { ROLE_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
 import { canBeLegacyRoleArtifactIdV1, LegacyRolesInventoryIncompleteError, readLegacyRoleInventoryV1, retainLegacyRolesV1, type LegacyRoleArtifactV1 } from '../../account/settings/rolesV1Migration.js';
@@ -100,7 +101,7 @@ export async function prepareAccountRoleArtifactDeletionV1(params: Readonly<{
   }
   if (inventory.sourceIdentitiesComplete) return;
   const targetArtifactKind = params.admittedArtifactKind ?? await params.readTargetArtifactKind();
-  if (targetArtifactKind === undefined || targetArtifactKind === 'role.v1') {
+  if (targetArtifactKind === undefined || targetArtifactKind === ROLE_ARTIFACT_KIND_V1) {
     refuse('role_source_incomplete');
   }
 }
@@ -135,7 +136,7 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
     const appendArtifact = (artifact: Readonly<{
       artifactId: string; header: Readonly<Record<string, unknown>>; body?: unknown; access?: unknown;
     }>, revision: Readonly<{ headerVersion: number; bodyVersion?: number }>) => {
-      if (artifact.header.kind !== 'role.v1') return;
+      if (artifact.header.kind !== ROLE_ARTIFACT_KIND_V1) return;
       const role = readStoredRoleBodyV1(artifact.body);
       if (!role || revision.bodyVersion === undefined) {
         diagnostics.push({ source: 'artifact', artifactId: artifact.artifactId, reason: 'invalid_stored_content' });
@@ -160,7 +161,7 @@ export function createRoleSourceReaderV1(params: RoleSourceReaderParamsV1): Role
       let cursor: string | undefined;
       do {
         // The Artifact list owner's maximum page is 500; consume every page.
-        const page = await artifactStore.list({ kind: 'role.v1', coarseKind: 'other', limit: 500, includeBody: true,
+        const page = await artifactStore.list({ kind: ROLE_ARTIFACT_KIND_V1, coarseKind: 'other', limit: 500, includeBody: true,
           ...(cursor ? { cursor } : {}), ...(signal ? { signal } : {}) });
         if (page.coverage === 'partial') artifactCoveragePartial = true;
         for (const header of page.items) {
@@ -224,7 +225,7 @@ export async function retainAccountRoleArtifactV1(params: LegacyRoleArtifactV1 &
   const { accountId, artifactStore, artifactId, role, signal, savedBy } = params;
   const read = () => artifactStore.read(artifactId, signal ? { signal } : undefined);
   const admitRetained = (artifact: NonNullable<Awaited<ReturnType<typeof read>>>) => {
-    if (artifact.header.kind !== 'role.v1') refuse('artifact_kind_mismatch');
+    if (artifact.header.kind !== ROLE_ARTIFACT_KIND_V1) refuse('artifact_kind_mismatch');
     if (artifact.artifactId !== artifactId || artifact.ownerAccountId !== accountId || artifact.access !== 'owner'
       || !readStoredRoleBodyV1(artifact.body)) refuse('artifact_content_unavailable');
     return { artifactId, expectedRevision: artifact.revision };
@@ -324,11 +325,11 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     if (actionId === 'roles.delete') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       const existing = await params.artifactStore.read(request.roleId, context.signal ? { signal: context.signal } : undefined);
-      if (!existing || existing.header.kind !== 'role.v1') refuse('role_target_unavailable');
+      if (!existing || existing.header.kind !== ROLE_ARTIFACT_KIND_V1) refuse('role_target_unavailable');
       if (existing.revision.headerVersion !== request.expectedRevision.headerVersion
         || existing.revision.bodyVersion !== request.expectedRevision.bodyVersion) refuse('currentness_conflict');
       if (retainedRawSettings && params.accountId) await prepareAccountRoleArtifactDeletionV1({
-        artifactId: request.roleId, readTargetArtifactKind: () => 'role.v1', accountId: params.accountId, rawSettings: retainedRawSettings,
+        artifactId: request.roleId, readTargetArtifactKind: () => ROLE_ARTIFACT_KIND_V1, accountId: params.accountId, rawSettings: retainedRawSettings,
         expectedRevision: request.expectedRevision, readTargetArtifactRevision: () => existing.revision,
         mutateRawAccountSettings: params.mutateRawAccountSettings,
         signal: context.signal,
@@ -341,7 +342,7 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     if (actionId === 'roles.update') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       const existing = await params.artifactStore.read(request.roleId, context.signal ? { signal: context.signal } : undefined);
-      if (!existing || existing.header.kind !== 'role.v1') refuse('role_target_unavailable');
+      if (!existing || existing.header.kind !== ROLE_ARTIFACT_KIND_V1) refuse('role_target_unavailable');
       const updated = await params.artifactStore.update({ artifactId: request.roleId, expectedRevision: request.expectedRevision,
         header: { ...existing.header, ...buildRoleArtifactHeaderV1(request.role) }, body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
       if (!updated.ok) refuse(updated.errorCode === 'version_mismatch' ? 'currentness_conflict' : updated.errorCode);

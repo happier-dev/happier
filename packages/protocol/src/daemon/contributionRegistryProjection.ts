@@ -52,6 +52,7 @@ import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/
 import { HealthCheckKindContributionV1Schema } from '../plugins/contributions/healthCheckKinds.js';
 import { PluginStoreKindContributionV1Schema } from '../plugins/contributions/storeKinds.js';
 import { PluginBotTemplateContributionV1Schema } from '../plugins/contributions/botTemplates.js';
+import { PluginCrewContributionV1Schema } from '../plugins/contributions/crews.js';
 
 import {
   DaemonPluginStructuredMessageActionExecuteRequestSchema,
@@ -2906,6 +2907,13 @@ export const PluginProjectedBotTemplateEntryV1Schema = lazyZodSchema(() => z.str
 }));
 export type PluginProjectedBotTemplateEntryV1 = z.infer<typeof PluginProjectedBotTemplateEntryV1Schema>;
 
+export const PluginProjectedCrewEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema,
+  pluginVersion: z.string().check(z.minLength(1)),
+  definition: PluginCrewContributionV1Schema,
+}));
+export type PluginProjectedCrewEntryV1 = z.infer<typeof PluginProjectedCrewEntryV1Schema>;
+
 const PluginProjectedAtmospherePictureEntryV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)), occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
   executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
@@ -3225,6 +3233,7 @@ const PluginProjectedMachineSetupPresetsFamilyV1Schema = lazyZodSchema(() => pro
 const PluginProjectedLanguageServersFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('languageServers', PluginProjectedLanguageServerEntryV1Schema));
 const PluginProjectedSkillsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('skills', PluginProjectedSkillEntryV1Schema));
 const PluginProjectedBotTemplatesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('botTemplates', PluginProjectedBotTemplateEntryV1Schema));
+const PluginProjectedCrewsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('crews', PluginProjectedCrewEntryV1Schema));
 const PluginProjectedMachineProvisionersFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('machineProvisioners', PluginProjectedMachineProvisionerEntryV1Schema));
 const PluginProjectedAccessProvidersFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('accessProviders', PluginProjectedAccessProviderEntryV1Schema));
 const PluginProjectedDragSourcesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('dragSources', PluginProjectedDragSourceEntryV1Schema));
@@ -3265,6 +3274,7 @@ type PluginProjectedFamiliesByIdV2Shape = {
   languageServers: z.ZodMiniOptional<typeof PluginProjectedLanguageServersFamilyV1Schema>;
   skills: z.ZodMiniOptional<typeof PluginProjectedSkillsFamilyV1Schema>;
   botTemplates: z.ZodMiniOptional<typeof PluginProjectedBotTemplatesFamilyV1Schema>;
+  crews: z.ZodMiniOptional<typeof PluginProjectedCrewsFamilyV1Schema>;
   machineProvisioners: z.ZodMiniOptional<typeof PluginProjectedMachineProvisionersFamilyV1Schema>;
   accessProviders: z.ZodMiniOptional<typeof PluginProjectedAccessProvidersFamilyV1Schema>;
   dragSources: z.ZodMiniOptional<typeof PluginProjectedDragSourcesFamilyV1Schema>;
@@ -3307,6 +3317,7 @@ const PluginProjectedFamiliesByIdV2Schema: z.ZodMiniDefault<
   languageServers: z.optional(PluginProjectedLanguageServersFamilyV1Schema),
   skills: z.optional(PluginProjectedSkillsFamilyV1Schema),
   botTemplates: z.optional(PluginProjectedBotTemplatesFamilyV1Schema),
+  crews: z.optional(PluginProjectedCrewsFamilyV1Schema),
   machineProvisioners: z.optional(PluginProjectedMachineProvisionersFamilyV1Schema),
   accessProviders: z.optional(PluginProjectedAccessProvidersFamilyV1Schema),
   dragSources: z.optional(PluginProjectedDragSourcesFamilyV1Schema),
@@ -3349,6 +3360,7 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedLanguageServersFamilyV1Schema,
   typeof PluginProjectedSkillsFamilyV1Schema,
   typeof PluginProjectedBotTemplatesFamilyV1Schema,
+  typeof PluginProjectedCrewsFamilyV1Schema,
   typeof PluginProjectedMachineProvisionersFamilyV1Schema,
   typeof PluginProjectedAccessProvidersFamilyV1Schema,
   typeof PluginProjectedDragSourcesFamilyV1Schema,
@@ -3387,6 +3399,7 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   PluginProjectedLanguageServersFamilyV1Schema,
   PluginProjectedSkillsFamilyV1Schema,
   PluginProjectedBotTemplatesFamilyV1Schema,
+  PluginProjectedCrewsFamilyV1Schema,
   PluginProjectedMachineProvisionersFamilyV1Schema,
   PluginProjectedAccessProvidersFamilyV1Schema,
   PluginProjectedDragSourcesFamilyV1Schema,

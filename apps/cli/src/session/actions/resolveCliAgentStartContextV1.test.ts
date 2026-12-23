@@ -4,6 +4,9 @@ import { accountSettingsParse, admitAgentStartV1, buildBackendTargetKeyV2, BUILT
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { openCrewRunStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
+import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
 const input = {
@@ -21,6 +24,25 @@ function requireContext(value: Parameters<typeof resolveCliAgentStartContextV1>[
 }
 
 describe('host agent-start snapshots', () => {
+  it('starts a Crew row on an enabled Agent from the real host snapshot and refuses it when absent', async () => {
+    const childTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const parentKey = buildBackendTargetKeyV2(backendTarget);
+    const childKey = buildBackendTargetKeyV2(childTarget);
+    const metadata = applySessionCrewRowEditV1({}, input.sessionId, {
+      kind: 'upsert', row: { rowId: 'review', label: 'Reviewer', as: 'subagent', job: 'Read the diff',
+        setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: childKey }) } },
+    });
+    if (!metadata) throw new Error('Expected the Crew roster edit to save');
+    const open = (availableAgentTargetKeys: readonly string[]) => openCrewRunStartV1('execution.run.start',
+      { crewRowId: 'review' }, {}, { defaultSessionId: input.sessionId },
+      requireContext({ ...input, metadata, availableAgentTargetKeys }));
+
+    expect(await open([parentKey])).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { reason: 'selection_unavailable' } });
+    expect(await open([parentKey, childKey])).toMatchObject({ ok: true,
+      input: { sessionId: input.sessionId, backendTarget: childTarget }, startedCrewRow: { rowId: 'review' } });
+  });
+
   it('inherits native Agent choices with the same admitted permission as an explicit spawn', async () => {
     // Native applied selection and Session creation are the external boundaries;
     // Action preparation, permission resolution and host context remain real.

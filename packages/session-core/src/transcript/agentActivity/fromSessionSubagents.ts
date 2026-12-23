@@ -66,6 +66,7 @@ export function toLocalAgentActivityEntry(params: Readonly<{
 }>): AgentActivityLocalEntry {
     const { subagent } = params;
     const attentionKinds = params.attentionKinds ?? NO_SESSION_AGENT_ACTIVITY_ATTENTION;
+    const origin = subagent.runRef?.launchOrigin;
     return {
         id: subagent.id,
         kind: resolveSessionSubagentActivityKind(subagent),
@@ -84,6 +85,7 @@ export function toLocalAgentActivityEntry(params: Readonly<{
         runId: subagent.runRef?.runId ?? null,
         sidechainId: subagent.transcript.sidechainId ?? null,
         subagentId: subagent.id,
+        ...(origin?.kind === 'session' && origin.crewRowId ? { crewRowId: origin.crewRowId } : {}),
         attentionKinds,
     };
 }

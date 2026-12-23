@@ -147,7 +147,11 @@ export type AgentStartContextV1 = Readonly<{
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
   workDepthLimit: number;
+  /** Current branch roster supplied by the same Session metadata read as its baseline. */
+  crew?: import('../../prompts/roles/sessionRolesSnapshot.js').SessionCrewRosterV1;
   roles: ResolvedRolesSnapshotV1;
+  /** Enabled Agent targets from the admitting Machine's host snapshot. */
+  availableAgentTargetKeys?: readonly string[];
   callerPermissionCeiling: PermissionModeCeiling;
   allowLists?: SessionAgentStartAllowListsV1;
 }>;

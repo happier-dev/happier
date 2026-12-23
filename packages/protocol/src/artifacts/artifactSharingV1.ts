@@ -18,6 +18,7 @@ import { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } from '../widgets/widgetLayout
 import { USAGE_NOTICE_ARTIFACT_KIND_V1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '../activity/accountNoticeArtifactKindsV1.js';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '../workflows/workflowDefinitionV1.js';
 import { buildRoleArtifactHeaderV1, readStoredRoleBodyV1 } from '../prompts/roles/roleArtifactV1.js';
+import { crewArtifactSharingAdapterV1 } from '../sessions/crews/crewArtifactV1.js';
 import { roleArtifactSharingAdapterV1 } from '../prompts/roles/roleArtifactSharingV1.js';
 import { buildLaunchProfileArtifactHeaderV1, launchProfileArtifactSharingAdapterV1, readLaunchProfileArtifactV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { approvalProfileArtifactSharingAdapterV1, buildApprovalProfileArtifactHeaderV1, readApprovalProfileArtifactV1 } from '../actions/approvalProfileArtifactV1.js';
@@ -301,6 +302,8 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
     { adapter: widgetDefinitionArtifactSharingAdapterV1, useKind: 'widget' as const,
       registryKind: 'widget' as const, storePublishAllowed: true },
   ].map(policy => ({ ...documentPolicy, ...policy, kind: policy.adapter.kind, requiresTextBody: true })),
+  { ...documentPolicy, kind: crewArtifactSharingAdapterV1.kind, adapter: crewArtifactSharingAdapterV1,
+    useKind: 'open', requiresTextBody: true, publicLinkAllowed: false },
   ...Object.values(APPROVAL_ARTIFACT_KINDS_V1).map(kind => ({ ...privatePolicy, kind, useKind: 'approval' as const, requiresTextBody: true })),
   // A Session's own approval rows: no share, recipient or public link (F-3).
   { ...privatePolicy, kind: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },

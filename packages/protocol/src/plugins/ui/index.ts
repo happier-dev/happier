@@ -153,6 +153,7 @@ export {
 } from '../contributions/ui/v2.js';
 export {
   PLUGIN_UI_ICON_TOKENS_V1,
+  SECTION_AND_CREW_ICON_TOKENS_V1,
   PluginUiIconTokenV1Schema,
   PluginUiToneV1Schema,
   type PluginUiIconTokenV1,

@@ -1,3 +1,4 @@
+import { enCrews } from './feature_crewsTranslations';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
@@ -27370,6 +27371,7 @@ export const en: TranslationStructure = {
   actionConfirmations: enActionConfirmations,
   detailPages: enDetailPages,
   roles: enRoles,
+  crews: enCrews,
   boards: enBoards,
   find: enFind,
   transcriptFind: enTranscriptFind,
@@ -27945,6 +27947,7 @@ type EnglishNamespaces0 = {
   readonly actionConfirmations: typeof enActionConfirmations;
   readonly detailPages: typeof enDetailPages;
   readonly roles: typeof enRoles;
+  readonly crews: typeof enCrews;
   readonly boards: typeof enBoards;
   readonly find: typeof enFind;
   readonly transcriptFind: typeof enTranscriptFind;

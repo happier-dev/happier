@@ -119,6 +119,7 @@ import type {
   DaemonAgentInstallListResponse,
   DaemonAgentInstallCancelRequest, DaemonAgentInstallCancelResponse,
 } from '../../daemon/agentInstallJobs.js';
+import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { RoleActionIdV1 } from '../../prompts/roles/roleActionIdsV1.js';
 import type { ProjectActionIdV1 } from '../projectActionIdsV1.js';
 import type { ProjectPlacementActionExecutorV1 } from './projectActionPlacement.js';
@@ -129,7 +130,7 @@ import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js
 import type { InternalTaskActionId, InternalTaskActionOutput } from '../internalTaskActions.js';
 import type { ArtifactAccessActionIdV1 } from '../../artifacts/artifactAccessV1.js';
 import type { ArtifactHostActionInvocationV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
-import type { SessionRoleConfigurationV1, SessionRolesV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
+import type { SessionRoleConfigurationV1, SessionRolesV1, StartedCrewRowV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import type { ExecutionRunSendRequest, ExecutionRunCancelTurnRequest } from '../../execution/runs/index.js';
 import type { ExecutionRunGetResponse } from '../../execution/runs/responseSchemas.js';
 import type { ExecutionRunLaunchOrigin, ExecutionRunStartRequest } from '../../execution/runs/startRequest.js';
@@ -398,6 +399,8 @@ export type ActionPreparedInvocation = Readonly<{
 export type ActionPrepareOptions = Readonly<{
   /** Inspect the normalized review before creating approval custody. Running still admits ordinary review. */
   reviewOnly?: true;
+  /** Keep birth data in the host-local projection for the Session issuer’s private requester carrier. */
+  retainSessionBirth?: true;
   /** Resolve workflow approval during prepare when the caller already recorded its invocation and will not dispatch the prepared effect. */
   resolveWorkflowApproval?: true;
 }>;
@@ -414,6 +417,7 @@ export type ActionPreparedOperation = Readonly<{
   sessionTargetsV1?: import('../sessionTargetV1.js').ActionResolvedSessionTargetsV1;
   /** Agent-start admission decided during this preparation; a signing host carries it in the Session origin. */
   agentStartAdmission?: NonNullable<import('../../rpc/socket.js').SessionActionRpcOriginV1['agentStartAdmission']>;
+  admittedSessionBirth?: Pick<ActionExecutorContext, 'admittedSessionRolesV1' | 'admittedPresetSecretBindingsV1' | 'sessionCreationDefaults'>;
 }>;
 
 /**
@@ -1161,6 +1165,9 @@ export type ActionExecutorContext = Readonly<{
   /** Requirements and Saved Secret references selected from the admitted Preset, without values. */
   admittedPresetSecretBindingsV1?: import('../../profiles/secretReferenceOverlayV1.js').AdmittedPresetSecretBindingsV1;
 
+  /** Existing birth metadata after the requester admits the Crew and its start row. */
+  admittedSessionRolesV1?: SessionRolesV1;
+
   /** One creation-owner context load, retained within this invocation only. */
   sessionCreationDefaults?: Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
@@ -1197,6 +1204,10 @@ export type ActionExecutorContext = Readonly<{
   sessionRoleConfiguration?: SessionRoleConfigurationV1;
   /** Admission output retained only within this executor invocation/replay. */
   agentStartWorkDepth?: number;
+  /** Current-Session Crew assignment opened by the Action owner, outside authored Run input. */
+  startedCrewRunRow?: StartedCrewRowV1;
+  /** Role already opened with the row, including when its Run resumes after approval. */
+  startedCrewRunRole?: ResolvedRoleV1;
   /** Canonical selected child role ceiling, not an Action request field. */
   agentStartWorkspaceWrites?: 'allow' | 'deny';
 
@@ -1575,6 +1586,8 @@ type ExecutionRunActionOptions = Readonly<{
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   /** Absolute host-admitted delegation depth, never public Run input. */
   workDepth?: number;
+  startedCrewRow?: StartedCrewRowV1;
+  startedCrewRole?: ResolvedRoleV1;
   agentStartContext?: AgentStartContextV1;
   workspaceWrites?: 'allow' | 'deny';
   sessionAgentSpawnPolicyV1?: unknown;
@@ -2496,12 +2509,32 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<WorkspaceSyncConflictInspectActionOutputV1>;
   /** Catalog facts for local Action hosts without a native preparation adapter. */
   readSessionStartAgentRouting?: import('../../sessions/creation/projectSessionSpawnStartV1.js').ReadSessionStartRoutingV1;
+  /** Read the addressed Session owner's roster and placement for a person starting one of its rows. */
+  readPersonSessionCrewStart?: (sessionId: string, context: ActionExecutorContext) => Promise<Readonly<{
+    roles: import('../../prompts/roles/sessionRolesSnapshot.js').SessionRolesV1;
+    parent?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1['parent'];
+  }> | ActionExecuteFailure | undefined>;
+  /** Read private Setup choices for an opened Crew under the original Action requester. */
+  readCrewRecipientChoices?: (crewId: string, context: ActionExecutorContext) =>
+    Promise<import('../../account/settings/accountSettings.js').CrewRecipientChoicesV1 | undefined>;
+  /** Open a Crew Run’s saved Setup purposes under the Action requester. */
+  readCrewRunSetupConnectedServiceFacts?: (input: Readonly<{
+    choices: import('../../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1;
+    agentTarget: import('../../agents/executionTargetV1.js').AgentExecutionTargetV1;
+    machineId: string;
+    context: ActionExecutorContext;
+  }>) => Promise<import('../../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedServiceFactsV1>;
   /** Resolves authoring omissions before concrete host and Agent admission. */
   prepareSessionSpawnNewInput?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2,
-    context: ActionExecutorContext, documents?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1) => Promise<Readonly<{
+    context: ActionExecutorContext, documents?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1,
+    openProjectStart?: (managed: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext) => Promise<Readonly<{
+      input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2;
+      documents: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1;
+    }> | undefined>) => Promise<Readonly<{
       input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionAuthoringInputV2
         & Pick<SessionSpawnNewInputV2, 'executionTarget'>;
       defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;
+      defaultSubagentsList?: import('../../sessions/crews/openCrewStartDocumentsV1.js').DefaultSubagentsListV1;
     }>>;
   /** Receiving host's Project Open plan for the exact Session placement, before Action review. */
   prepareSessionSpawnProjectFilesReview?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewTargetedAuthoringInputV2,
@@ -4425,6 +4458,16 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
+
+  /** The addressed runner owns both the Crew write and the Session's edit journal. */
+  forwardCrewUpdateToSession?: (
+    input: Extract<import('../../sessions/crews/crewActionsV1.js').CrewActionRequestV1, { actionId: typeof import('../../sessions/crews/crewActionIdsV1.js').CREW_UPDATE_ACTION_ID_V1 }>['input'],
+    context: ActionExecutorContext,
+  ) => Promise<ActionExecuteResult | undefined>;
+
+  prepareCrewUpdateAcknowledgement?: (input: Readonly<{ sessionId: string; crewId: string }>, context: ActionExecutorContext) =>
+    | Readonly<{ ok: true; acknowledge: (input: Parameters<typeof import('../../prompts/roles/sessionRolesSnapshot.js').acknowledgeSessionCrewUpdateV1>[1]) => Promise<void> }>
+    | ActionExecuteFailure;
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{

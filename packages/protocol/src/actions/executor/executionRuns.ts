@@ -125,11 +125,12 @@ export async function startExecutionRunWithSelectionV1(
   const { approvalProfileId, ...startInput } = input;
   const request = leaveProfileToHost ? startInput : { ...startInput,
     approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, inheritedProfile) };
-  const admitted = current
+  const admitted = current && !context.startedCrewRunRow
     ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current) : request;
   // The refusal-only baseline cannot admit other selections that previously
   // needed a full snapshot. An explicit Account default is already independent.
-  if (resolved?.baseline.directParentCustody && (!current?.baseline.directParentCustody || input.childSelection !== 'agentDefault')) {
+  if (resolved?.baseline.directParentCustody
+    && (!current?.baseline.directParentCustody || input.childSelection !== 'agentDefault' && !context.startedCrewRunRow)) {
     return classifyExecutionRunStartFailure(actionStartTargetUnavailableV1(context, 'agent_start_context', 'caller_agent_unavailable'), 'noRunCreated');
   }
   const notReady = await refuseAgentStartWhenNotReadyV1(deps, {
@@ -141,6 +142,7 @@ export async function startExecutionRunWithSelectionV1(
   if (modelNotGranted) return modelNotGranted;
   return deps.executionRunStart(sessionId, admitted, { ...opts,
     ...(current ? { agentStartContext: current } : {}),
+    ...(context.startedCrewRunRow ? { startedCrewRow: context.startedCrewRunRow, startedCrewRole: context.startedCrewRunRole } : {}),
     approvalProfileTeamOrGroupDerived:
     input.approvalProfileId === undefined && context.approvalProfileTeamOrGroupDerived === true });
 }

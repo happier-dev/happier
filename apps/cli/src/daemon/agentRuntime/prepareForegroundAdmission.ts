@@ -824,7 +824,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
     const fresh = !request.sessionBirth?.sessionCreationCorrespondence
       && !request.existingSessionId && !request.vendorResumeId && !request.nativeFork;
     const preset = fresh && profile ? projectSessionStartPresetV1(profile) : undefined;
-    const roleId = preset?.startsAs?.roleId;
+    const startsAs = preset?.startsAs;
+    if (startsAs?.kind === 'crew') return {
+      ok: false, error: { kind: 'launch_error', code: 'target_unavailable', message: 'A Crew starts through the daemon Session Action.' },
+      sessionSpawnRequired: { machineId: request.machineId },
+    };
+    const roleId = startsAs?.kind === 'role' ? startsAs.roleId : undefined;
     let role;
     if (roleId && initialExactProfileSnapshot) {
       const { scopeKey, settingsSnapshot } = initialExactProfileSnapshot;

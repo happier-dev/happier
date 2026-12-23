@@ -138,6 +138,7 @@ export type AgentActivityEntry = Readonly<{
     sidechainId: string | null;
     /** The local `SessionSubagent.id` behind this entry, when a local source contributed one. */
     subagentId: string | null;
+    crewRowId?: string;
     /**
      * What this entry is waiting on a person for, in canonical order, deduplicated.
      *
@@ -173,6 +174,7 @@ export type AgentActivityLocalEntry = Readonly<{
     runId: string | null;
     sidechainId: string | null;
     subagentId: string | null;
+    crewRowId?: string;
     /** Observed locally; see `AgentActivityEntry.attentionKinds`. */
     attentionKinds: readonly SessionAgentActivityAttentionKind[];
 }>;

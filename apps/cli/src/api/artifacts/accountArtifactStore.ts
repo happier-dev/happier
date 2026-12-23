@@ -9,6 +9,7 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { ReviewArtifactTransportV1, ReviewMetadataWriteV1, ReviewWorkflowLinkV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import axios from '@/api/client/credentialAxios';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { prepareCrewArtifactUpdateV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactAccessUrl as accessUrl, requireArtifactAccessResponse as requireAccessResponse,
   reportArtifactTemplateAcceptedVersion } from './artifactAccessHttp';
@@ -396,7 +397,7 @@ export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: nev
 
 type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
   approvalProfileRulesUnchanged?: true;
-  authorityCeiling?: 'account_automation' }> & (ArtifactWriteContent | Readonly<{ body?: never; binary?: never }>);
+  authorityCeiling?: 'account_automation'; crewMutation?: true }> & (ArtifactWriteContent | Readonly<{ body?: never; binary?: never }>);
 
 type ArtifactUpdateNotFound = Readonly<{ ok: false; errorCode: 'not_found'; error: 'artifact_not_found' }>;
 type UnsupportedMemoryDecisionSource = Readonly<{
@@ -413,12 +414,14 @@ type AccountArtifactPreparedJsonUpdate =
   }>
   | ArtifactUpdateNotFound
   | UnsupportedMemoryDecisionSource
+  | Extract<ReturnType<typeof prepareCrewArtifactUpdateV1>, { ok: false }>
   | Readonly<{ ok: false; errorCode: 'unsupported_artifact_update'; error: 'unsupported_artifact_update' }>;
 
 type ArtifactStorageFailureCode = NonNullable<ReturnType<typeof readArtifactStorageFailureCode>>;
 type AccountArtifactUpdateFailure =
   | NonNullable<ReturnType<typeof readWriteFailure>>
   | ArtifactUpdateNotFound
+  | Extract<ReturnType<typeof prepareCrewArtifactUpdateV1>, { ok: false }>
   | Readonly<{ ok: false; errorCode: 'update_failed'; error: 'artifact_update_failed' }>
   | Readonly<{ ok: false; errorCode: ArtifactStorageFailureCode; error: ArtifactStorageFailureCode }>
   | Readonly<{ ok: false; errorCode: MemoryDecisionSourceErrorCodeV1; error: MemoryDecisionSourceErrorCodeV1 }>
@@ -1463,24 +1466,31 @@ export function createAccountArtifactStore(params: Readonly<{
     // Mutation-only authority never selects an encrypted read envelope. A host
     // admitting the same Account may explicitly authorize both reads and writes.
     const stored = storedBasis ?? await fetchStored(input.artifactId, input.signal, input.authorizationHeaders);
-    if (!stored) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
+    if (!stored) return input.crewMutation
+      ? { ok: false, errorCode: 'crew_not_found', error: 'crew_not_found' } as const
+      : { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
     const codec = openedCodec ?? await openStored(stored, undefined, { signal: input.signal, authorizationHeaders: input.authorizationHeaders, allowHostedDeploymentRead: false });
+    const currentHeader = ArtifactHeaderMetadataV1Schema.safeParse(decode(codec, stored.header));
+    if (!currentHeader.success) throw new ArtifactEncryptionMaterialUnavailableError();
+    const prepared = input.crewMutation ? prepareCrewArtifactUpdateV1({
+      current: currentHeader.data, authored: input.header,
+    }) : { ok: true as const, header: input.header };
+    if (!prepared.ok) return prepared;
+    const authoredHeader = prepared.header;
     const requestedContent = input.binary === undefined
       ? input.body === undefined ? undefined : { body: input.body }
       : { binary: input.binary };
-    if (requestedContent) await validateHtmlContent(input.header, requestedContent, input.artifactId, input.signal);
+    if (requestedContent) await validateHtmlContent(authoredHeader, requestedContent, input.artifactId, input.signal);
     const content = requestedContent ? await prepareWriteContent(codec, requestedContent) : undefined;
     const contentBody = content ? content.body : decodeBody(codec, stored.body);
-    if (!content && isArtifactHtmlHeaderV1(input.header)) {
+    if (!content && isArtifactHtmlHeaderV1(authoredHeader)) {
       if (contentBody === null) throw Object.assign(new Error('artifact_html_content_invalid'), { code: 'artifact_html_content_invalid' });
-      await validateHtmlContent(input.header, { body: contentBody }, input.artifactId, input.signal);
+      await validateHtmlContent(authoredHeader, { body: contentBody }, input.artifactId, input.signal);
     }
-    requireBodyForArtifactKind(input.header, contentBody);
+    requireBodyForArtifactKind(authoredHeader, contentBody);
     input.signal?.throwIfAborted();
-    const currentHeader = ArtifactHeaderMetadataV1Schema.safeParse(decode(codec, stored.header));
-    if (!currentHeader.success) throw new ArtifactEncryptionMaterialUnavailableError();
-    const context = await sharedWriteContext(stored, currentHeader.data, input.header, input.signal, contentBody, input.authorizationHeaders);
-    const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, contentBody, context), contentBody);
+    const context = await sharedWriteContext(stored, currentHeader.data, authoredHeader, input.signal, contentBody, input.authorizationHeaders);
+    const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(authoredHeader, contentBody, context), contentBody);
     const header = codec.encode(nextHeader);
     const kind = await writeKind(nextHeader, stored.kindHint);
     const revisionWire = { updateOperationId: randomUUID(), header,

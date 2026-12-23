@@ -1071,7 +1071,7 @@ describe('paired terminal Action admission', () => {
                 bindings: { TEST_ACCESS_TOKEN: { ref: 'guest-secret' } },
             } : work ? { requirements: [], bindings: {} } : undefined);
             if (work) expect(dispatched[0]).toMatchObject({
-                profileId: work.id, roleId: work.startsAs?.roleId, initialToolCalls: 'hidden',
+                profileId: work.id, roleId: work.startsAs?.kind === 'role' ? work.startsAs.roleId : undefined, initialToolCalls: 'hidden',
             });
         });
     });

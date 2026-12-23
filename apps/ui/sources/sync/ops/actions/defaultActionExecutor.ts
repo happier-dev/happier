@@ -484,7 +484,7 @@ import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREM
 import { createProjectSourceActionDeps, type ListedProjectSourceRequirements } from '@/sync/api/projects/projectSourceActions';
 import { createUiProjectSourceRecipientDelivery } from '@/sync/api/deployments/deploymentContentRecipients';
 import { createUiProjectSessionDefaultsActionDeps, createUiManagedSessionDefaultsContextLoader } from '@/sync/api/projects/projectSessionDefaultsActions';
-import { openPersonSessionStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { createUiPrepareSessionSpawnNewInput } from './prepareSessionSpawnNewInput';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
@@ -6295,15 +6295,15 @@ function deferActionPort<T>(create: () => T): () => T {
           const documents = opened?.documents;
           if (authoring.spokenModelName !== undefined) {
             const named = await prepareVoiceNamedModelSpawn(authoring, authoring.spokenModelName,
-              context, prepare && ((input, context) => prepare(input, context, documents)),
+              context, prepare && ((input, context) => prepareSessionStartActionInvocationV1(prepare, input, context, deps, documents)),
               (options, optionContext) => executor.execute('action.options.resolve', options, optionContext));
             if (!named.ok) return named;
             preparedSpawnInput = named.input;
             context = named.context;
           } else if (prepare) {
-            const prepared = await prepare(authoring, context, documents);
+            const prepared = await prepareSessionStartActionInvocationV1(prepare, authoring, context, deps, documents);
             preparedSpawnInput = prepared.input;
-            context = { ...context, sessionCreationDefaults: prepared.defaults };
+            context = prepared.context;
           }
         } catch (error) {
           const failure = parseActionExecuteFailure(error);

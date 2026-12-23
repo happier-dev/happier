@@ -63,6 +63,7 @@ import { registerSessionHandlers } from '@/rpc/handlers/registerSessionHandlers'
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerSessionRoleConfigurationHandler } from '@/rpc/handlers/sessionRoleConfiguration';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { ROLE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
 import type { RoleWorkspaceWritesPolicyPreparer } from '@/session/actions/roleActions';
@@ -1185,6 +1186,21 @@ export function registerSessionClientRuntimeHandlers(
                     execute: async () => ({ ok: false as const, errorCode: 'catalog_unavailable', error: 'catalog_unavailable' }),
                 };
             }
+            if (actionId === CREW_UPDATE_ACTION_ID_V1) {
+                const authorization = ingress?.authorization;
+                const caller = ingress?.callerInputAuthorization;
+                const credentials = await readOwnerAccountCredentials();
+                if (authorization?.kind !== 'session.write' || authorization.authority !== 'sessionOwner'
+                    || authorization.sessionId !== params.sessionId || !credentials || !runtimeAccountId
+                    || readAccountIdFromToken(credentials.token) !== runtimeAccountId
+                    || caller && caller.binding.accountId !== runtimeAccountId) {
+                    return { execute: async () => ({ ok: false as const, errorCode: 'session_target_unavailable',
+                        error: 'session_target_unavailable', effectAttempted: false }) };
+                }
+                return createCliActionExecutor({ ...sessionActionParams, token: credentials.token, credentials,
+                    // The daemon that forwards a confirmed Update already records its operation; this Session only runs it.
+                    runActionOperation: async operation => operation.execute(operation.context) });
+            }
             const roleParams = await resolveCredentialedRoleParams(ingress?.signal);
             return roleParams ? createCliActionExecutor(roleParams) : {
                 execute: async () => ({
@@ -1196,7 +1212,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         mapRequestForMethod: ({ actionId, input }) => actionId === 'session.update.post'
             ? mapSessionUpdatePostRpcRequest(input) : { accepted: true, input },
-        actionIds: [...ROLE_ACTION_IDS_V1.filter((actionId) => actionId.startsWith('session.')), 'skills.read', 'session.update.post', 'session.message.reply'],
+        actionIds: [...ROLE_ACTION_IDS_V1.filter((actionId) => actionId.startsWith('session.')), 'skills.read', 'session.update.post', 'session.message.reply', CREW_UPDATE_ACTION_ID_V1],
     });
     registerSessionRoleConfigurationHandler({
         rpcHandlerManager: params.rpcHandlerManager,

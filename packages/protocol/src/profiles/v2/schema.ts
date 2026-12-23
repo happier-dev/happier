@@ -10,6 +10,7 @@ import {
 import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
 import { LaunchProfileCheckoutPreferenceV1Schema } from '../launchPreferencesV1.js';
 import { SessionSetupBodyV1Schema, SessionPresetStartsAsV1Schema } from '../../sessions/creation/sessionSetupBodyV1.js';
+import { SetupNeedsV1Schema } from '../../sessions/creation/setupNeedsV1.js';
 import { TranscriptToolCallsSchema } from '../../sessions/metadata/transcriptToolCalls.js';
 import { EnvironmentVariableSchema, EnvVarRequirementSchema } from '../environmentVariables.js';
 import { LaunchProfileIdV2Schema, ProfileRecordIdV1Schema } from './profileId.js';
@@ -36,16 +37,18 @@ export {
 } from '../launchPreferencesV1.js';
 
 export const SESSION_PRESET_BODY_VERSION = 3;
+export const MAX_SESSION_PRESET_NAME_LENGTH = 100;
 
 export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSetupBodyV1Schema, {
   v: z.literal(SESSION_PRESET_BODY_VERSION),
   id: LaunchProfileIdV2Schema,
-  name: z.string().check(z.trim(), z.minLength(1), z.maxLength(100)),
+  name: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_SESSION_PRESET_NAME_LENGTH)),
   description: z.optional(z.string().check(z.maxLength(500))),
   extraEnvironmentVariables: z._default(z.array(EnvironmentVariableSchema).check(z.maxLength(256)), []),
   envVarRequirements: z.optional(z.array(EnvVarRequirementSchema).check(z.maxLength(256))),
   compatibilityByTargetKey: z._default(z.record(BackendTargetKeyV2InputSchema, z.boolean()), {}),
   startsAs: z.optional(SessionPresetStartsAsV1Schema),
+  needs: z.optional(SetupNeedsV1Schema),
   checkout: z.optional(LaunchProfileCheckoutPreferenceV1Schema),
   codingPromptBehaviorOverrides: z.optional(CodingPromptBehaviorOverridesV1Schema),
   toolCalls: z.optional(TranscriptToolCallsSchema),
@@ -83,7 +86,7 @@ export type LaunchProfileV2 = z.infer<typeof LaunchProfileV2Schema>;
  * publication retains the admitted body's identity through this schema. */
 const createStoredLaunchProfileBodySchema = () => z.safeExtend(LaunchProfileV2Schema, {
   id: ProfileRecordIdV1Schema,
-  name: z.string().check(z.minLength(1), z.maxLength(100)),
+  name: z.string().check(z.minLength(1), z.maxLength(MAX_SESSION_PRESET_NAME_LENGTH)),
   extraEnvironmentVariables: z._default(z.array(EnvironmentVariableSchema), []),
   envVarRequirements: z.optional(z.array(EnvVarRequirementSchema)),
 });

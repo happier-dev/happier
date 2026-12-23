@@ -15,6 +15,9 @@ export const ArtifactTeamResourceKindV1Schema = z.enum(['projectDocuments', 'pro
 export type ArtifactTeamResourceKindV1 = z.infer<typeof ArtifactTeamResourceKindV1Schema>;
 // Lightweight identities also consumed by the existing sharing adapters. Keeping
 // their schemas out of this index owner avoids importing the Action policy graph.
+export const CREW_ARTIFACT_KIND_V1 = 'crew.v1';
+export const LAUNCH_PROFILE_ARTIFACT_KIND_V1 = 'launch-profile.v1';
+export const ROLE_ARTIFACT_KIND_V1 = 'role.v1';
 export const PROMPT_DOC_ARTIFACT_KIND_V2 = 'prompt_doc.v2';
 export const PROMPT_BUNDLE_ARTIFACT_KIND_V2 = 'prompt_bundle.v2';
 export const WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 = 'workflow-definition.v1';

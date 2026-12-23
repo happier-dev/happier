@@ -129,7 +129,9 @@ import { PluginRegistrySourceContributionV1Schema } from './registrySources.js';
 import { PluginLanguageServerContributionV1Schema } from './languageServers.js';
 import { PluginSkillContributionV1Schema } from './skills.js';
 import { PluginBotTemplateContributionV1Schema } from './botTemplates.js';
+import { PluginCrewContributionV1Schema } from './crews.js';
 export { PluginBotTemplateContributionV1Schema, type PluginBotTemplateContributionV1 } from './botTemplates.js';
+export { PluginCrewContributionV1Schema, type PluginCrewContributionV1 } from './crews.js';
 export { PluginSkillContributionV1Schema, type PluginSkillContributionV1, projectPluginSkillDeclarationV1 } from './skills.js';
 export { PluginInputTypeContributionV1Schema, type PluginInputTypeContributionV1 } from './inputTypes.js';
 export { PluginAtmospherePictureContributionV1Schema, type PluginAtmospherePictureContributionV1 } from './atmospherePictures.js';
@@ -397,6 +399,7 @@ export type PluginCoreContributionFamiliesV2 = readonly [
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.languageServers, typeof PluginLanguageServerContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.skills, typeof PluginSkillContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.botTemplates, typeof PluginBotTemplateContributionV1Schema>,
+  import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.crews, typeof PluginCrewContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.dragSources, typeof PluginDragSourceContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.workItems, typeof PluginWorkItemsContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.dropTargets, typeof PluginDropTargetContributionV1Schema>,
@@ -466,6 +469,7 @@ export const PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2: PluginCoreContributionFamilie
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.languageServers, schema: PluginLanguageServerContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.skills, schema: PluginSkillContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.botTemplates, schema: PluginBotTemplateContributionV1Schema }),
+  definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.crews, schema: PluginCrewContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.dragSources, schema: PluginDragSourceContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.workItems, schema: PluginWorkItemsContributionV1Schema, maxItems: 1 }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.dropTargets, schema: PluginDropTargetContributionV1Schema }),
@@ -517,9 +521,13 @@ const PluginContributesV2BaseSchema: ReturnType<typeof buildPluginContributionFa
   PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2,
 ));
 
+// Existing signed declarations retain their canonical bytes when they declare no Crews.
+const PluginCrewContributionsV1Schema = lazyZodSchema(() => z.optional(z.array(PluginCrewContributionV1Schema)));
+
 type PluginContributesV2ExtendedShape = z.core.util.Extend<
   (typeof PluginContributesV2BaseSchema)['shape'],
   {
+    crews: typeof PluginCrewContributionsV1Schema;
     mcp: typeof PluginMcpContributesV1Schema;
     ui: typeof PluginUiContributionsV2Schema;
   }
@@ -530,6 +538,7 @@ function createPluginContributesV2SchemaWithoutDefault(): z.ZodMiniObject<
   (typeof PluginContributesV2BaseSchema)['_zod']['config']
 > {
   const contributions = z.extend(PluginContributesV2BaseSchema, {
+  crews: PluginCrewContributionsV1Schema,
   mcp: PluginMcpContributesV1Schema,
   ui: PluginUiContributionsV2Schema,
 }).check(z.superRefine((value, ctx) => {

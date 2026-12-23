@@ -15,8 +15,9 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ActionApprovalSchema, resolveActionApprovalFlow } from '../actions/actionApprovalMetadata.js';
-import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ActionIdSchema, isCrewRowRunActionV1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ApprovalProfileIdV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
+import { readSessionStartOperandV1 } from '../profiles/launchProfileRevisionV1.js';
 import { ActionResolvedSessionTargetsV1Schema, normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
@@ -72,6 +73,8 @@ import { prepareDocDiscussionMutationV1 } from '../artifacts/artifactCollaborati
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ApprovalReceiptDigestV1Schema, ApprovalReceiptFactsV1Schema } from './approvalReceiptFactsV1.js';
 import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
+import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
+import { SessionRolesV1Schema, StartedCrewRowV1Schema } from '../prompts/roles/sessionRolesSnapshot.js';
 export { ApprovalStaleReasonSchema, ApprovalStaleFailureDetailsSchema, type ApprovalStaleReason } from './approvalStaleReason.js';
 
 const ApprovalRequestedSurfaceSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
@@ -725,7 +728,7 @@ export function isUnansweredSessionSecretTargetFailureV1(value: Readonly<Record<
 }
 
 function validateApprovalRequestLifecycle(
-  value: Readonly<Record<string, unknown>>,
+  value: Readonly<Record<string, unknown> & { actionId: string }>,
   ctx: z.core.$RefinementCtx,
 ): void {
   const status = value.status as z.infer<typeof ApprovalRequestV2StatusSchema>;
@@ -779,6 +782,15 @@ function validateApprovalRequestLifecycle(
   if (value.admittedPresetSecretBindingsV1 !== undefined && value.actionId !== 'session.spawn_new'
     && !(value.v === 2 && value.launchProfile)) {
     ctx.addIssue({ code: "custom", path: ['admittedPresetSecretBindingsV1'], message: 'Admitted Preset bindings require a Session start.' });
+  }
+  if (value.v === 2 && value.admittedSessionRolesV1 !== undefined && !readSessionStartOperandV1(value.actionId, value.actionArgs)) {
+    ctx.addIssue({ code: 'custom', path: ['admittedSessionRolesV1'], message: 'Admitted Session roles require a Session start.' });
+  }
+  if (value.v === 2 && value.startedCrewRunRow !== undefined && !isCrewRowRunActionV1(value.actionId)) {
+    ctx.addIssue({ code: 'custom', path: ['startedCrewRunRow'], message: 'An admitted Crew row requires a Run start.' });
+  }
+  if (value.v === 2 && value.startedCrewRunRole !== undefined && value.startedCrewRunRow === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['startedCrewRunRole'], message: 'An admitted Crew role requires an admitted row.' });
   }
   if (value.sessionCreationDirectoryApproval !== undefined && value.actionId !== 'session.spawn_new') {
     ctx.addIssue({ code: "custom", path: ['sessionCreationDirectoryApproval'], message: 'Directory creation approval evidence belongs only to session.spawn_new.' });
@@ -876,6 +888,9 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   sessionCreationDirectoryApproval: z.ZodMiniOptional<typeof SessionCreationDirectoryApprovalV1Schema>;
   launchProfile: z.ZodMiniOptional<typeof ApprovedLaunchProfileV1Schema>;
   admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
+  admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
+  startedCrewRunRow: z.ZodMiniOptional<typeof StartedCrewRowV1Schema>;
+  startedCrewRunRole: z.ZodMiniOptional<typeof ResolvedRoleV1Schema>;
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
@@ -926,6 +941,9 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   preview: z.optional(z.unknown()),
   sessionCreationDirectoryApproval: zMini.optional(SessionCreationDirectoryApprovalV1Schema),
   admittedPresetSecretBindingsV1: zMini.optional(AdmittedPresetSecretBindingsV1Schema),
+  admittedSessionRolesV1: zMini.optional(SessionRolesV1Schema),
+  startedCrewRunRow: zMini.optional(StartedCrewRowV1Schema),
+  startedCrewRunRole: zMini.optional(ResolvedRoleV1Schema),
   handoffTargetReplacementApproval: zMini.optional(HandoffTargetReplacementApprovalV1Schema),
   decision: z.optional(ApprovalDecisionV2Schema),
   automaticChecks: z.optional(ApprovalAutomaticChecksV1Schema),

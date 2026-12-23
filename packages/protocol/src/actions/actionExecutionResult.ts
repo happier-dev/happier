@@ -418,8 +418,11 @@ export function projectActionExecuteFailure(result: ActionExecuteFailure, fallba
 }
 
 /** Preserve the public failure contract when a Promise consumer uses thrown Errors. */
-export function createActionExecuteFailureError(result: ActionExecuteFailure): Error & ActionExecuteFailure & Readonly<{ code: string }> {
-  const failure = projectActionExecuteFailure(result);
+export function createActionExecuteFailureError(
+  result: ActionExecuteFailure,
+  fallbackRequestId?: string,
+): Error & ActionExecuteFailure & Readonly<{ code: string }> {
+  const failure = projectActionExecuteFailure(result, fallbackRequestId);
   return Object.assign(new Error(failure.error), failure, { code: failure.errorCode });
 }
 

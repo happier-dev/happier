@@ -1,3 +1,4 @@
+import { deCrews } from './features/crews.de';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -2129,6 +2130,7 @@ export const de: TranslationStructure = {
     pluginPermissions: pluginPermissionTranslations.de,
     sessionBoard: sessionBoardTranslations.de,
     sessionAgentActivity: sessionAgentActivityTranslations.de,
+    crews: deCrews,
     sessionWork: sessionWorkTranslations.de,
     entityDragDrop: entityDragDropTranslations.de,
     agentStart: agentStartTranslations.de,

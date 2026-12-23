@@ -37,6 +37,9 @@ import { resolveExecutionRunMachineRuntimeDemand } from '../executor/sessionScop
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputTypes.js';
 
 
+import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
+import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
+
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
 
 export const IntentStartCommonSchema = lazyZodSchema(() => z.looseObject({
@@ -100,10 +103,14 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
 })));
 
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
+  crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
+  backendTargetKeys: z.optional(IntentStartCommonSchema.shape.backendTargetKeys),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
   retentionPolicy: z._default(z.enum(['ephemeral', 'resumable']), 'ephemeral'),
   runClass: z._default(z.enum(['bounded', 'long_lived']), 'bounded'),
   ioMode: z._default(z.enum(['request_response', 'streaming']), 'request_response'),
+})).check(z.refine(input => Boolean(input.crewRowId || input.roleId || input.backendTargetKeys), {
+  path: ['backendTargetKeys'], message: 'Select a Crew row, Role or backend target',
 })));
 
 export const VoiceAgentStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
@@ -158,6 +165,7 @@ function preprocessExecutionRunStartInput(raw: ExecutionRunStartActionRawInput):
 }
 
 const ExecutionRunStartActionBaseSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
+  crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
   // Action callers use the canonical permission-intent vocabulary. The
   // execution-run RPC retains its historical wire tokens, so this shared
@@ -177,7 +185,7 @@ const ExecutionRunStartActionBaseSchema = lazyZodSchema(() => z.extend(Execution
 
 type ExecutionRunStartActionFields = Parameters<typeof refineExecutionRunStartRequest>[0]
   & Pick<z.output<typeof ExecutionRunStartActionBaseSchema>,
-    'presetId' | 'launchProfileId' | 'permissionMode' | 'sessionId' | 'waitForCompletion' | 'waitTimeoutSeconds'>;
+    'presetId' | 'crewRowId' | 'roleId' | 'launchProfileId' | 'permissionMode' | 'sessionId' | 'waitForCompletion' | 'waitTimeoutSeconds'>;
 
 function refineExecutionRunStartAction(
   value: ExecutionRunStartActionFields,
@@ -187,10 +195,17 @@ function refineExecutionRunStartAction(
     if (value.launchProfileId !== undefined && value.launchProfileId !== value.presetId) {
       ctx.addIssue({ code: 'custom', message: 'Select one Preset', path: ['presetId'] });
     }
+    if (value.crewRowId !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Select either a Preset or a Crew row', path: ['crewRowId'] });
+    }
   } else if (value.permissionMode === undefined) {
     ctx.addIssue({ code: 'custom', message: 'Permission mode is required', path: ['permissionMode'] });
   }
-  refineExecutionRunStartRequest(value, ctx, { presetTargetPending: Boolean(value.presetId && !value.backendTarget) });
+  refineExecutionRunStartRequest(value, ctx, {
+    presetTargetPending: Boolean(value.presetId && !value.backendTarget),
+    // The attached Session's Role or Crew row supplies the target at admission.
+    sessionTargetPending: value.sessionId !== null && (value.crewRowId !== undefined || value.roleId !== undefined),
+  });
   if (
     value.teamCredentialSessionBindingConsent
     && (
@@ -379,9 +394,9 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: (input, context) => {
       const request = readRecord(input);
-      return typeof (request.sessionId ?? context.defaultSessionId) === 'string'
-        && request.sessionId !== null && request.intent === 'side_question'
-        && readRecord(request.replay).kind === 'side_question.v1';
+      return typeof (request.sessionId ?? context.defaultSessionId) === 'string' && request.sessionId !== null
+        && (readCrewRunRowSelectorV1('execution.run.start', request) !== undefined
+          || request.intent === 'side_question' && readRecord(request.replay).kind === 'side_question.v1');
     },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
@@ -426,6 +441,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
         { path: 'presetId', title: 'Preset ID', widget: 'text' },
         { path: 'backendTarget', title: 'Backend target (json)', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
+        { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         { path: 'instructions', title: 'Instructions', widget: 'textarea' },
         {
           path: 'permissionMode',

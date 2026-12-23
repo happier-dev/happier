@@ -107,7 +107,8 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         props.serverId,
     );
     const { items: roles, status: roleStatus } = useRoleRailCatalog(undefined, serverId);
-    const currentRole = roles.find(role => role.roleId === startsAs?.roleId);
+    const startsAsRoleId = startsAs?.kind === 'role' ? startsAs.roleId : undefined;
+    const currentRole = roles.find(role => role.roleId === startsAsRoleId);
     const reservedEnvironmentVariableNames = React.useMemo(
         () => getAllAgentProviderOwnedEnvironmentKeys(
             daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null,
@@ -270,7 +271,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                     variant="selectable"
                     rowKind="item"
                     showCategoryTitles={false}
-                    selectedId={startsAs?.roleId ?? ''}
+                    selectedId={startsAsRoleId ?? ''}
                     itemTrigger={{
                         title: t('newSession.wizardSection.startAs'),
                         subtitle: currentRole?.name ?? (startsAs ? t(roleStatus === 'loading' ? 'common.loading' : 'common.unavailable') : t('common.default')),

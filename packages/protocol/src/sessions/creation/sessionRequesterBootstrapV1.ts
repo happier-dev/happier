@@ -10,6 +10,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/ident
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
+import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 import type { DeploymentSavedHealthWatcherPinV1 } from '../../deployments/deploymentTelemetryV1.js';
@@ -176,6 +177,7 @@ type ExternalActionRequesterInvocationV1Shape = {
   workspaceWrites: z.ZodMiniOptional<typeof RoleArtifactV1Schema.shape.workspaceWrites>;
   defaultSessionId: z.ZodMiniOptional<z.ZodMiniString>;
   admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
+  admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
   sessionCreationDefaults: z.ZodMiniOptional<z.ZodMiniObject<{
     context: typeof ManagedSessionDefaultsContextV1Schema;
     defaultPermissionMode: typeof SessionSpawnNewInputV2Schema.shape.permissionMode;
@@ -228,6 +230,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   workspaceWrites: z.optional(RoleArtifactV1Schema.shape.workspaceWrites),
   defaultSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   admittedPresetSecretBindingsV1: z.optional(AdmittedPresetSecretBindingsV1Schema),
+  admittedSessionRolesV1: z.optional(SessionRolesV1Schema),
   /** Creation-owner selection bound to this request by the existing private admission box. */
   sessionCreationDefaults: z.optional(z.strictObject({
     context: ManagedSessionDefaultsContextV1Schema,
@@ -308,6 +311,7 @@ export function projectExternalActionRequesterInvocationContextV1(
     ...(context.defaultSessionId != null ? { defaultSessionId: context.defaultSessionId } : {}),
     ...(context.sessionCreationDefaults ? { sessionCreationDefaults: context.sessionCreationDefaults } : {}),
     ...(context.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1 } : {}),
+    ...(context.admittedSessionRolesV1 ? { admittedSessionRolesV1: context.admittedSessionRolesV1 } : {}),
     ...retained,
   });
   return parsed.success ? parsed.data : null;

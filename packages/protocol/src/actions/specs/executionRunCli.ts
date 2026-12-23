@@ -34,6 +34,8 @@ import {
 } from '../executionRunActionPermissionMode.js';
 import { actionCliDerivedDefault, type ActionCliProjection } from '../actionCliProjection.js';
 
+import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
+
 const SessionSelectorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const RunIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
@@ -97,7 +99,8 @@ export const ExecutionRunStartCliInputSchema = lazyZodSchema(() => z.strictObjec
   sessionId: z.optional(z.nullable(SessionSelectorSchema)),
   cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
   intent: ExecutionRunIntentSchema,
-  agent: ExecutionRunCliAgentSchema,
+  agent: z.optional(ExecutionRunCliAgentSchema),
+  crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   instructions: z.optional(z.string()),
   permissionMode: z.optional(ExecutionRunCliPermissionModeSchema),
   retention: z.optional(ExecutionRunRetentionPolicySchema),
@@ -127,6 +130,7 @@ export function bindExecutionRunStartCliInput(
     ...(input.agent === undefined
       ? {}
       : { backendTarget: readExecutionRunCliBackendTarget(input.agent)! }),
+    ...(input.crewRowId === undefined ? {} : { crewRowId: input.crewRowId }),
     ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
     ...(input.permissionMode !== undefined
       ? { permissionMode: ExecutionRunActionPermissionModeSchema.parse(input.permissionMode) }
@@ -169,9 +173,9 @@ export const EXECUTION_RUN_START_CLI_PROJECTION: ActionCliProjection = lazyActio
         path: 'agent',
         title: 'Agent id or canonical target key',
         widget: 'text',
-        required: true,
         optionsSourceId: 'execution.backends.enabled',
       },
+      { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
       { path: 'instructions', title: 'Initial instructions', widget: 'textarea' },
       {
         path: 'permissionMode',

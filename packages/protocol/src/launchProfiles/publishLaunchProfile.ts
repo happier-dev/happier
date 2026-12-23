@@ -1,3 +1,4 @@
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
@@ -68,7 +69,7 @@ function preparePublishedContent(profile: z.output<typeof PublishableLaunchProfi
       requirements.push({ name: variable.name, kind: variable.isSecret === false ? 'config' : 'secret', required: false });
     }
   }
-  return LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1',
+  return LaunchProfileArtifactV1Schema.parse({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
     profile: { ...profile, ...('v' in profile ? { extraEnvironmentVariables: [] } : { environmentVariables: [] }), envVarRequirements: requirements },
     secretBindings: {} });
 }

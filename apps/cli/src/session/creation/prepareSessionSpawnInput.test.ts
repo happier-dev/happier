@@ -347,7 +347,7 @@ it('inherits signed Account Home defaults without a Project selection or request
       target, installationId: 'installed', requestId: 'birth', method: String(config.method).toUpperCase(),
       path, body: config.data, publicKey: keys.publicKey,
       signature: String(config.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-    return { status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile' } } };
+    return { status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile', subagentsCrewId: 'home-list' } } };
   });
   const prepare = createPrepareSessionSpawnInput({ credentials: { token, encryption: null }, token, mode: 'plain',
     sessionId: '', ctx: null, rawSession: {}, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -362,6 +362,7 @@ it('inherits signed Account Home defaults without a Project selection or request
   expect(prepared.defaults.unavailableDefaults ?? []).toEqual([]);
   expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
     .toMatchObject({ value: 'home-profile', source: 'home' });
+  expect(prepared.defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
 });
 
 it('carries the native Session issuer’s inherited Project permission into signed spawn defaults', async () => {

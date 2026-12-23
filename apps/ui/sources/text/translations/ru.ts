@@ -1,3 +1,4 @@
+import { ruCrews } from './features/crews.ru';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -2368,6 +2369,7 @@ export const ru: TranslationStructure = {
     pluginPermissions: pluginPermissionTranslations.ru,
     sessionBoard: sessionBoardTranslations.ru,
     sessionAgentActivity: sessionAgentActivityTranslations.ru,
+    crews: ruCrews,
     sessionWork: sessionWorkTranslations.ru,
     entityDragDrop: entityDragDropTranslations.ru,
     agentStart: agentStartTranslations.ru,

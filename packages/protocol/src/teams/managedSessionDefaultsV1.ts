@@ -36,6 +36,7 @@ export type ManagedConnectedServiceDefaultV1 = z.infer<typeof ManagedConnectedSe
 export const ManagedSessionDefaultsV1Schema = lazyZodSchema(() => z.strictObject({
   placement: z.optional(ManagedSessionPlacementV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  subagentsCrewId: z.optional(z.string().check(z.minLength(1))),
   permissionModeByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, asProtocolZod(AgentPermissionIntentV1Schema))),
   modelByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, z.union([SessionModelSelectionV1Schema, SessionModelSelectionV2Schema]))),
   connectedServicesByAgentTargetKey: z.optional(z.record(ProviderAgentTargetKeySchema, z.readonly(z.array(ManagedConnectedServiceDefaultV1Schema)))),

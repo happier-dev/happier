@@ -1,3 +1,4 @@
+import { readCrewRunRowSelectorV1 } from '../../agentStartActions.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
@@ -210,6 +211,9 @@ function createSubagentActionSpecs() {
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
+    originalExecution: { machineAdmission: 'requester_own_work' },
+    requesterAccountContentDemandForInput: (input, context) =>
+      Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
     title: 'Hand off a task',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -218,14 +222,14 @@ function createSubagentActionSpecs() {
     bindings: { voiceClientToolName: 'startDelegate', mcpToolName: 'subagents_delegate_start' },
     inputHints: {
       title: 'Hand off a task',
-      description: 'Start one or more Happier-managed delegation runs using selected Agent backend targets; targets are Agent choices, not parallelism capacity.',
+      description: 'Start Happier-managed delegation from a Crew row or selected Agent backend targets.',
       fields: [
+        { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         {
           path: 'backendTargetKeys',
           title: 'Agents',
           description: 'Select Agent backend targets for Happier-managed runs; use repeated launches or Agent-native subagents for homogeneous parallelism capacity, not parallelism capacity in this field.',
           widget: 'multiselect',
-          required: true,
           optionsSourceId: 'execution.backends.enabled',
           maxSelections: 1,
         },

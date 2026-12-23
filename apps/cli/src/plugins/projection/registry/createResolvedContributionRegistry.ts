@@ -250,6 +250,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))));
     const sounds = freezeQualifiedContributions(inputs.sounds ?? []);
     const botTemplates = freezeQualifiedContributions(inputs.botTemplates ?? []);
+    const crews = freezeQualifiedContributions(inputs.crews ?? []);
     const registrySources = freezeQualifiedContributions(inputs.registrySources ?? []);
     const backupDestinations = freezeQualifiedContributions(inputs.backupDestinations ?? []);
     const machineRoles = freezeQualifiedContributions(inputs.machineRoles ?? []);
@@ -536,6 +537,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         roles,
         workflows,
         botTemplates,
+        crews,
         inputTypes,
         atmospherePictures,
         sounds,
@@ -1114,6 +1116,7 @@ export function createMergedContributionRegistry(
         roles: Object.freeze([...(builtIn.roles ?? []), ...(plugin.roles ?? [])]),
         workflows: Object.freeze([...(builtIn.workflows ?? []), ...(plugin.workflows ?? [])]),
         botTemplates: Object.freeze([...(builtIn.botTemplates ?? []), ...(plugin.botTemplates ?? [])]),
+        crews: Object.freeze([...(builtIn.crews ?? []), ...(plugin.crews ?? [])]),
         inputTypes: Object.freeze([...(builtIn.inputTypes ?? []), ...(plugin.inputTypes ?? [])]),
         atmospherePictures: Object.freeze([...(builtIn.atmospherePictures ?? []), ...(plugin.atmospherePictures ?? [])]),
         sounds: Object.freeze([...(builtIn.sounds ?? []), ...(plugin.sounds ?? [])]),

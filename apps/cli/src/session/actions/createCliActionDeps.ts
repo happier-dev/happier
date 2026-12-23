@@ -87,7 +87,7 @@ import { createCliBotTemplateActionDeps } from './cliActionDeps/botTemplates';
 import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
 import { createCliWorkflowFamily, type CliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
 import { createCliFilesystemActionDeps } from './cliActionDeps/filesystem';
@@ -207,6 +207,8 @@ import { createSessionListActionDeps } from './sessionListActionDependency';
 import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
 import { createCliBoundSessionMetadataReader, readCliActionBoundSessionId, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { stageSessionCrewUpdateAcknowledgement } from '@/session/roles/sessionRoleEdit';
 import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
 import { dispatchOriginalAccountAction, readAdmittedBotTemplateParentActionIdV1,
   resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -247,6 +249,8 @@ import type { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydra
 
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
+import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -2136,7 +2140,62 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }),
       isCurrent: async () => !await projectHomeAdmission() && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
     }) } : {}),
-    artifactAction: artifactsDeps.artifactAction,
+    artifactAction: args => {
+      const context = args.context;
+      const root = context.externalActionExecutionAuthorization;
+      const target = context.rpcSessionAuthorization;
+      if (!root || root.binding.actionId !== CREW_UPDATE_ACTION_ID_V1
+        || target?.authority !== 'sessionOwner' || target.sessionId !== readCliActionBoundSessionId(params.sessionId)) {
+        return artifactsDeps.artifactAction!(args);
+      }
+      const { binding } = root;
+      const requester = readRequesterAccountActionTransportContext(root);
+      if (binding.target.kind !== 'session' || binding.target.sessionId !== target.sessionId
+        || !homeAccountId || binding.accountId !== homeAccountId || !requester?.credentials.token
+        || !('authentication' in binding) || binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal') {
+        return Promise.resolve({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
+      }
+      // Home admitted the exact owner and opened this Account at the Session RPC.
+      // Artifact I/O uses the Session's credentialed store for that same Account.
+      const { externalActionExecutionAuthorization: _root, externalActionCredential: _credential, ...artifactContext } = context;
+      return artifactsDeps.artifactAction!({ ...args, context: artifactContext });
+    },
+    forwardCrewUpdateToSession: async (input, context) => {
+      const sessionId = input.sessionId;
+      if (!sessionId || sessionId === readCliActionBoundSessionId(params.sessionId)) return undefined;
+      const actionId = CREW_UPDATE_ACTION_ID_V1;
+      const unavailable = (code = 'session_target_unavailable') => (
+        { ok: false as const, errorCode: code, error: code, effectAttempted: false });
+      const binding = context.externalActionExecutionAuthorization?.binding;
+      if (binding && (binding.actionId !== actionId || binding.target.kind !== 'session'
+        || binding.target.sessionId !== sessionId
+        || readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.credentials.token !== params.token)) {
+        return unavailable();
+      }
+      const transport = await resolveTransportForSession(sessionId, context.signal, { actionId, context });
+      if (!transport.ok) return unavailable(transport.code);
+      if (transport.sessionId !== sessionId) return unavailable();
+      const result = await withProjectHome(() => binding
+        ? callSessionRpcForTransport(transport, actionId, input, context.signal, undefined, sessionRpcAuthority(actionId, context))
+        : callSessionActionRpc(transport, actionId, input, context));
+      const refusal = readActionFailureEnvelope(result);
+      if (refusal) return refusal;
+      const output = CrewActionOutputSchemasV1[actionId].safeParse(result);
+      return output.success ? { ok: true, result: output.data }
+        : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    },
+    prepareCrewUpdateAcknowledgement: ({ sessionId, crewId }, context) => {
+      const stageSessionStateMutation = params.stageSessionStateMutation;
+      const metadata = sessionId === readCliActionBoundSessionId(params.sessionId) ? params.getCurrentSessionMetadata?.() : null;
+      const source = metadata && readSessionRolesV1(metadata)?.crew?.source;
+      if (!stageSessionStateMutation || !metadata || source?.kind !== 'session_edit'
+        || source.sessionId !== sessionId || source.crew?.crewId !== crewId) {
+        return { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable', effectAttempted: false };
+      }
+      return { ok: true, acknowledge: saved => stageSessionCrewUpdateAcknowledgement({
+        ...saved, metadata, source: context.surface === 'ui' ? 'ui' : 'runtime', stageSessionStateMutation,
+      }) };
+    },
     cloudSocialPostAction: createCliCloudSocialPostAction({ home: todoHomeBaseUrl,
       admit: context => admitAccountStorage(projectHomeId, context),
       resolveHeaders: resolveAccountStorageHeaders }),
@@ -2269,7 +2328,47 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionHandoffStatusGet,
     sessionHandoffPrepareTargetResume,
     resolveAgentStartContext,
+    readPersonSessionCrewStart: async (sessionId, context) => {
+      const serverId = context.serverId ?? projectHomeId;
+      const denied = await admitAccountStorage(serverId, context);
+      if (denied) return { ...denied, effectAttempted: false };
+      const authorization = context.externalActionExecutionAuthorization;
+      const requester = readRequesterAccountActionTransportContext(authorization);
+      const credentials = authorization ? requester?.credentials : params.credentials;
+      if (!credentials) return { ...executionRunActionFailure('requester_account_context_unavailable'), effectAttempted: false };
+      const requesterAccountId = authorization?.binding.accountId ?? homeAccountId;
+      const [{ resolveSessionTransportContext }, { tryDecryptSessionOwnerMetadataView }] = await Promise.all([
+        import('@/session/services/resolveSessionTransportContext'),
+        import('@/session/transport/encryption/sessionEncryptionContext'),
+      ]);
+      const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
+      const transport = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? todoHomeBaseUrl, () =>
+        resolveSessionTransportContext({ reason: 'session-action', credentials, idOrPrefix: sessionId, exact: true,
+          usage: 'read', signal: context.signal, actionRequestId: context.actionRequestId ?? undefined, serverFeaturesSnapshot,
+          ...(authorization ? { resolveAuthorizationHeaders: request => resolveServerRequestHeaders(
+            context, authorization.binding.actionId, request) } : {}),
+        }));
+      if (!transport.ok) {
+        return transport.code === 'session_not_found' ? undefined
+          : { ...executionRunActionFailure(transport.code), effectAttempted: false };
+      }
+      const raw = transport.rawSession;
+      if (raw.effectiveAccess === undefined && raw.share === undefined
+        || readSessionAccessProjectionRoleV1(raw) !== 'owner'
+        || raw.ownerAccountId !== undefined && raw.ownerAccountId !== requesterAccountId) return undefined;
+      const metadata = tryDecryptSessionOwnerMetadataView({
+        credentials, accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: raw,
+      });
+      const roles = readSessionRolesV1(metadata);
+      if (!roles?.crew) return undefined;
+      const { resolveBackendTargetFromSessionMetadata } = await import('@/session/backendTargets/resolveBackendTargetFromSessionMetadata');
+      const agentTarget = resolveBackendTargetFromSessionMetadata(metadata) ?? undefined;
+      const machineId = normalizeStringValue(raw.machineId) ?? normalizeStringValue(metadata?.machineId);
+      return { roles, parent: { agentTarget, ...(serverId && machineId ? { executionTarget: { serverId, machineId } } : {}) } };
+    },
     prepareSessionSpawnProjectFilesReview: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnProjectFilesReview(...args),
+    readCrewRecipientChoices: async (...args) => (await loadSpawnActionDeps()).readCrewRecipientChoices(...args),
+    readCrewRunSetupConnectedServiceFacts: async (...args) => (await loadSpawnActionDeps()).readCrewRunSetupConnectedServiceFacts(...args),
     prepareSessionSpawnNewInput: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnNewInput!(...args),
     sessionSpawnNewDirectoryApprovalPreflight: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNewDirectoryApprovalPreflight!(...args),
     sessionSpawnNew: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNew(...args),

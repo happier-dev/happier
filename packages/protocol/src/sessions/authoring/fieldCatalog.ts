@@ -25,6 +25,7 @@ import { RunnerActivationCreateRequestV1Schema } from '../../ephemeralRunner/act
 import { TemporaryComputerWorkspaceV1Schema } from './temporaryComputerWorkspaceV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionAuthoringSelectionFieldsV1 } from './selectionFieldsV1.js';
+import { SessionDraftStartAsV1Schema } from './authoredAgentChoiceV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionPlacementSelectionV1Schema } from '../creation/sessionPlacementSelectionV1.js';
@@ -382,6 +383,12 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     storageClass: 'template', draftStorage: 'sync', contexts: [...ALL_AUTHORING_CONTEXTS],
     defaultSurface: 'hidden',
     defaultEditabilityByContext: { newSession: 'editable', liveSession: 'inherited', automationNewSession: 'editable', automationExistingSession: 'inherited' },
+  },
+  startAs: {
+    schema: z.optional(z.nullable(z.lazy(() => SessionDraftStartAsV1Schema))),
+    description: 'Role or Crew selected as the starting identity of the new Session.',
+    storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
+    defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'editable' },
   },
   profileId: {
     schema: SessionAuthoringSelectionFieldsV1.profileId,

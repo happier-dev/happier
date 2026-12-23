@@ -32,6 +32,22 @@ import { normalizeAttachmentRelativePathV1 } from '../../transfers/attachments/a
 import { BotFaceStyleSchema } from '../../sessions/identity/sessionBotFaceV1.js';
 import { EMOJI_SKIN_TONES } from '../../expressions/emojiSkinTone.js';
 
+const crewSetupRecipientKey = () => z.string().check(z.minLength(1));
+
+/** Deliberate, Account-scoped MCP bindings for a recipient's Crew. */
+export const CrewRecipientChoicesV1Schema = z.object({
+  mcpServers: z.array(z.strictObject({ key: crewSetupRecipientKey(), serverId: crewSetupRecipientKey() })),
+});
+export type CrewRecipientChoicesV1 = z.infer<typeof CrewRecipientChoicesV1Schema>;
+const CrewRecipientChoicesByIdV1Schema = z.record(crewSetupRecipientKey(), CrewRecipientChoicesV1Schema);
+
+export function readCrewRecipientChoicesForIdV1(
+  byCrew: Readonly<Record<string, CrewRecipientChoicesV1>>,
+  crewId: string,
+): CrewRecipientChoicesV1 | undefined {
+  return Object.hasOwn(byCrew, crewId) ? byCrew[crewId] : undefined;
+}
+
 export const BotFacesLayoutSchema = z.enum(['off', 'row', 'grid']);
 
 export const BotMotionSchema = z.enum(['lively', 'reactions', 'still']);
@@ -1488,6 +1504,8 @@ const ACCOUNT_DISPLAY_CATALOG_DEFINITIONS = {
         serializeCurrent: (value: number) => bucketNumericSetting(value, 80000, 200000),
     }),
     executionRunsGuidanceEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'execution guidance'), trackAccountBoolean),
+    crewRecipientChoicesV1: accountPreference(CrewRecipientChoicesByIdV1Schema, {}, 'crew recipient setup'),
+    defaultSubagentsCrewId: accountPreference(z.nullable(z.string().check(z.minLength(1))), null, 'subagents'),
     executionRunsNotifyParentOnCompletionDefault: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'execution guidance'), trackAccountBoolean),
     filesAskWithoutSessionTarget: withAccountSettingAnalytics(accountPreference(z.enum(['detached_run', 'session']), 'detached_run', 'file selection Ask'), trackAccountEnum),
     executionRunsGuidanceMaxChars: withAccountSettingAnalytics(accountPreference(z.number().check(z.int(), z.minimum(1), z.maximum(64 * 1024)), 4000, 'execution guidance'), {

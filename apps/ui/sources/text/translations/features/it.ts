@@ -13,6 +13,7 @@ import * as Shared_fileContentSearchTranslations from '../fileContentSearchTrans
 import * as Shared_promptPickerTranslations from '../promptPickerTranslations.shared';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import * as Shared_actionFamilyTranslations from '../actionFamilyTranslations.shared';
+import { itCrews } from './crews.it';
 import * as Shared_addFlowsTranslations from '../addFlowsTranslations.shared';
 import * as Shared_agentInstallJobTranslations from '../agentInstallJobTranslations.shared';
 import * as Shared_agentStartTranslations from '../agentStartTranslations.shared';
@@ -3485,6 +3486,7 @@ const actionFamilyTranslations = { it: translated({
             find: 'Trova',
             app_shell: 'Workspace',
             roles: 'Ruoli',
+            crews: itCrews.title,
             launch_profiles: 'Profili di avvio',
             discovery: 'Scoperta delle azioni',
             computer: 'Controllo del computer',

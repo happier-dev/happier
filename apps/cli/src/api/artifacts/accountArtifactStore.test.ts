@@ -1,3 +1,7 @@
+import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { CREW_UPDATE_ACTION_ID_V1, CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import * as artifactEncryption from '@/api/encryption';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { readActiveMachineId, readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -191,6 +195,81 @@ describe('createAccountArtifactStore', () => {
       { scope: { kind: 'discussion', discussionId: 'discussion' }, cursor: 'previous-page' },
       { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } }))
       .resolves.toMatchObject({ ok: false, errorCode: error, error });
+  });
+
+  it.each(['update', 'delete'] as const)('opens only the necessary encrypted Crew content for %s through its CLI Action', async operation => {
+    const artifactId = 'delivery-crew';
+    const expectedRevision = { headerVersion: 4, bodyVersion: 7 };
+    const revision = { headerVersion: 5, bodyVersion: 8 };
+    const publishedAs = { indexUrl: 'https://store.example.test', listingId: 'published-delivery' };
+    const crew = CrewArtifactV1Schema.parse({ name: 'Delivery', members: [{ rowId: 'review', label: 'Reviewer', as: 'subagent', job: 'Review' }] });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const machineKey = new Uint8Array(32).fill(13);
+    const credentials = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
+    if (key.mode !== 'e2ee') throw new Error('Expected the encrypted fixture');
+    const encode = (value: unknown) => Buffer.from(encryptWithDataKey(value, key.dataKey)).toString('base64');
+    const header = encode({ ...buildCrewArtifactHeaderV1(crew), publishedAs });
+    const body = encode({ body: JSON.stringify(crew) });
+    const storedHeader = { id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+      publicAudience: 'none', dataEncryptionKey: key.dataEncryptionKey, header, ...expectedRevision, seq: 1, createdAt: 1, updatedAt: 2 };
+    const reads: string[] = [];
+    const writes: string[] = [];
+    let savedHeader: unknown;
+    mockGet.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/access/recipients')) {
+        return { status: 200, data: ArtifactAccessRecipientCensusResponseV1Schema.parse({
+          artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+          dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey, recipients: [],
+        }) };
+      }
+      expect(path).toBe(`/v1/artifacts/${artifactId}`);
+      reads.push('document');
+      return { status: 200, data: { ...storedHeader, body } };
+    });
+    mockPost.mockImplementation(async (url: string, input: unknown) => {
+      if (new URL(url).pathname === '/v1/artifacts/read') {
+        expect(ArtifactReadHeadersBatchInputV1Schema.parse(input)).toEqual({ artifactIds: [artifactId], projection: 'headers' });
+        reads.push('header');
+        return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers',
+          items: [{ artifactId, ok: true, artifact: storedHeader }] }) };
+      }
+      expect(new URL(url).pathname).toBe(`/v1/artifacts/${artifactId}`);
+      writes.push('update');
+      const wire = ArtifactJsonUpdateHttpInputV1Schema.parse(input);
+      expect([wire.expectedHeaderVersion, wire.expectedBodyVersion]).toEqual([4, 7]);
+      if (!wire.header) throw new Error('Crew update did not send its header');
+      savedHeader = decryptWithDataKey(Buffer.from(wire.header, 'base64'), key.dataKey);
+      return { status: 200, data: { success: true, ...revision } };
+    });
+    mockDelete.mockImplementation(async (url: string) => {
+      expect(new URL(url).pathname).toBe(`/v1/artifacts/${artifactId}/revision/4/7`);
+      writes.push('delete');
+      return { status: 200, data: {} };
+    });
+    const decrypt = vi.spyOn(artifactEncryption, 'decryptWithDataKey');
+    try {
+      const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
+      const executor = createActionExecutor({ artifactAction: createCliArtifactActions({
+        store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null,
+      }) });
+      const actionId = operation === 'update' ? CREW_UPDATE_ACTION_ID_V1 : CREW_DELETE_ACTION_ID_V1;
+      const result = await executor.execute(actionId, { crewId: artifactId, expectedRevision,
+        ...(operation === 'update' ? { crew: { ...crew, name: 'Revised delivery' } } : {}),
+      }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId } });
+      expect(result).toMatchObject(operation === 'update' ? { ok: true, result: { crewId: artifactId, revision } }
+        : { ok: true, result: { deleted: true } });
+      if (operation === 'update') expect(savedHeader).toMatchObject({ title: 'Revised delivery', publishedAs });
+      const opened = decrypt.mock.calls.map(([bytes]) => Buffer.from(bytes).toString('base64'));
+      expect({ reads, writes, openedHeaders: opened.filter(cipher => cipher === header).length,
+        openedBodies: opened.filter(cipher => cipher === body).length }).toEqual({
+        reads: [operation === 'update' ? 'document' : 'header'], writes: [operation],
+        openedHeaders: 1, openedBodies: operation === 'update' ? 1 : 0,
+      });
+    } finally {
+      decrypt.mockRestore();
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('reads selected %s Review headers through the CLI Action in one batch without opening bodies', async mode => {

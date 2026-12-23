@@ -1,3 +1,6 @@
+import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import type { ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
 import type { CliActionDepsParams } from './types';
@@ -52,45 +55,52 @@ export function createCliArtifactsActionDeps(
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
 ): Pick<ActionExecutorDeps, 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
+  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId']) => {
+    const authorization = caller.externalActionExecutionAuthorization;
+    const expectedHomeServerId = caller.artifactBinaryTransfer?.expectedHomeServerId;
+    if (expectedHomeServerId !== undefined) {
+      const admittedHome = authorization?.binding.serverIdentityId ?? caller.serverIdentityId ?? params.serverId;
+      const { resolveAdmittedServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
+      if (!admittedHome || !await resolveAdmittedServerProfileHomeIdentityId(admittedHome, expectedHomeServerId)) {
+        return { ok: false as const, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+      }
+    }
+    const setupAccess = authorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1
+      || (authorization?.binding.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 && actionId === ARTIFACT_GET_ACTION_ID_V1);
+    const handoff = caller.artifactBinaryTransfer?.scheduledMediaHandoff;
+    // Work admitted for another Account (a recipient's pinned Action on this
+    // Machine) reads with that requester's captured store, as deployment and
+    // transfer do; the installed Account's material is never substituted.
+    const foreignRequester = authorization !== undefined && authorization.binding.accountId !== homeAccountId;
+    const signedPluginArtifact = authorization !== undefined && 'credentialId' in authorization.binding
+      && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && authorization.binding.contributedActionId !== undefined
+      && (actionId === 'artifact.get' || actionId === 'artifact.create' || actionId === 'artifact.update');
+    const signedJoin = actionId === 'artifact.public_link.join' && authorization !== undefined;
+    const requesterStore = setupAccess || foreignRequester || signedJoin || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+      ? readRequesterDeploymentArtifactStore(authorization) : null;
+    if (setupAccess && !requesterStore) return { ok: false as const, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
+    // A plain requester's signed reads need no Account material.
+    if (!requesterStore && (signedPluginArtifact || foreignRequester && authorization?.binding.accountEncryptionMode !== 'plain'))
+      return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+    if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
+      return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+    if (expectedHomeServerId !== undefined && !requesterStore
+      && (authorization || caller.externalActionCredential
+        || caller.runtimeAccountId && caller.runtimeAccountId !== homeAccountId)) {
+      return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+    }
+    const store = requesterStore ?? roleArtifactStore;
+    if (!store) return { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' };
+    // The captured content owner also supplies new revision attribution.
+    const context = { ...artifactCallerContext(caller),
+      ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
+    return { ok: true as const, store, requesterStore, context, signedPluginArtifact, authorization, foreignRequester };
+  };
   return {
     artifactAction: async (args) => {
-      const authorization = args.context.externalActionExecutionAuthorization;
-      const expectedHomeServerId = args.context.artifactBinaryTransfer?.expectedHomeServerId;
-      if (expectedHomeServerId !== undefined) {
-        const admittedHome = authorization?.binding.serverIdentityId ?? args.context.serverIdentityId ?? params.serverId;
-        const { resolveAdmittedServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
-        if (!admittedHome || !await resolveAdmittedServerProfileHomeIdentityId(admittedHome, expectedHomeServerId)) {
-          return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
-        }
-      }
-      const setupDecision = authorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
-      const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
-      // Work admitted for another Account (a recipient's pinned Action on this
-      // Machine) reads with that requester's captured store, as deployment and
-      // transfer do; the installed Account's material is never substituted.
-      const foreignRequester = authorization !== undefined && authorization.binding.accountId !== homeAccountId;
-      const signedPluginArtifact = authorization !== undefined && 'credentialId' in authorization.binding
-        && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && authorization.binding.contributedActionId !== undefined
-        && (args.actionId === 'artifact.get' || args.actionId === 'artifact.create' || args.actionId === 'artifact.update');
-      const signedJoin = args.actionId === 'artifact.public_link.join' && authorization !== undefined;
-      const requesterStore = setupDecision || foreignRequester || signedJoin || signedPluginArtifact || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
-        ? readRequesterDeploymentArtifactStore(authorization) : null;
-      if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
-      // A plain requester's signed reads need no Account material.
-      if (!requesterStore && (signedPluginArtifact || foreignRequester && authorization?.binding.accountEncryptionMode !== 'plain'))
-        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
-      if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
-        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
-      if (expectedHomeServerId !== undefined && !requesterStore
-        && (authorization || args.context.externalActionCredential
-          || args.context.runtimeAccountId && args.context.runtimeAccountId !== homeAccountId)) {
-        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
-      }
-      const store = requesterStore ?? roleArtifactStore;
-      if (!store) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-      // The captured content owner also supplies new revision attribution.
-      const context = { ...artifactCallerContext(args.context),
-        ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
+      const admitted = await resolveArtifactCaller(args.context, args.actionId);
+      if (!admitted.ok) return admitted;
+      const { context, store, requesterStore, signedPluginArtifact, authorization, foreignRequester } = admitted;
       const { createCliArtifactActions } = await import("../artifactActions");
       const execute = createCliArtifactActions({ store, signedPluginArtifact, onPublicLinkIssued: params.onPublicLinkIssued,
         refreshDesignCloudPublication: async (input, context, signal, authorizationHeaders) => {

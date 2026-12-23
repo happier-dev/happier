@@ -202,12 +202,12 @@ export function createCliArtifactActions(params: Readonly<{
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
             return { items: results.flatMap(result => {
               if (result.status === 'rejected') throw result.reason;
-              return result.value ? [projectArtifactHeaderV1(result.value)] : [];
+              return result.value ? [projectArtifactHeaderV1(result.value, { includeBodyVersion: true })] : [];
             }) };
           }
           const page = await params.store.list({ ...artifactActionListSelectionV1({ ...input, ...(signal ? { signal } : {}) }), includeStoredSize: true },
             undefined, readAuthorization?.(args.context, args.actionId));
-          const items = page.items.map(projectArtifactHeaderV1);
+          const items = page.items.map(item => projectArtifactHeaderV1(item));
           return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
               ...(input.sharedFolderId === undefined ? {} : { sharedFolder: { id: input.sharedFolderId, coverage: page.coverage } }) };
         }
@@ -226,7 +226,8 @@ export function createCliArtifactActions(params: Readonly<{
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
             authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(args.context),
-            ...(params.signedPluginArtifact && readAuthorization
+            ...(args.crewMutation ? { crewMutation: args.crewMutation } : {}),
+            ...((params.signedPluginArtifact || args.crewMutation) && readAuthorization
               ? { authorizationHeaders: request => readAuthorization(args.context,
                 request.path.endsWith('/access/recipients') ? 'artifact.update' : 'artifact.get')(request) } : {}),
             ...(effectAuthorization ? { mutationAuthorizationHeaders: effectAuthorization(args.context, args.actionId) } : {}) });
@@ -234,8 +235,9 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.delete': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const admittedArtifactKind = 'admittedDeleteKind' in args ? args.admittedDeleteKind : undefined;
           await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision,
-            admittedArtifactKind: ('admittedDeleteKind' in args ? args.admittedDeleteKind : undefined) ?? undefined, ...(signal ? { signal } : {}) });
+            admittedArtifactKind: admittedArtifactKind ?? undefined, ...(signal ? { signal } : {}) });
           const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
           return result.ok ? { artifactId: input.artifactId, deleted: true } : result;
         }

@@ -115,7 +115,8 @@ export function buildApprovalPreviewSummary(spec: ActionSpec, input: unknown, co
 
 /** Project from the same normalized operand that admission and dispatch consume. */
 export function projectPreparedActionOperation(actionId: ActionId, input: unknown,
-  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>): ActionPreparedOperation {
+  context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>,
+  retainSessionBirth?: true): ActionPreparedOperation {
   const spec = getActionSpec(actionId);
   const normalizedInput = projectNativeJsonValueForTransport(input);
   const capturedTargets = context.sessionTargetsV1;
@@ -123,7 +124,12 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     targets: capturedTargets.targets.map(target => ({ ...target })),
     ...(capturedTargets.operands ? { operands: capturedTargets.operands.map(operand => ({ ...operand,
       target: { ...operand.target } })) } : {}) } : undefined;
+  const { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults } = context;
+  const admittedSessionBirth = retainSessionBirth && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    && (admittedSessionRolesV1 || admittedPresetSecretBindingsV1 || sessionCreationDefaults)
+    ? { admittedSessionRolesV1, admittedPresetSecretBindingsV1, sessionCreationDefaults } : undefined;
   return { actionId, normalizedInput,
+    ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
     inputDigest: computeActionInputApprovalDigestV1(actionId, normalizedInput, sessionTargetsV1),
     summary: buildApprovalPreviewSummary(spec, normalizedInput),
     ...(classification.safety ? { safety: classification.safety } : {}), irreversible: spec.irreversible === true,

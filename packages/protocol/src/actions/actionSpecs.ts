@@ -406,6 +406,7 @@ import { UI_CONTEXT_ACTION_SPECS } from './specs/uiContext.js';
 export { CurrentUiContextReadInputSchema, type CurrentUiContextReadInput,
   CurrentUiContextCommandInvokeInputSchema, CurrentUiContextCommandInvokeOutputSchema,
   type CurrentUiContextCommandInvokeInput, type CurrentUiContextCommandInvokeOutput } from './specs/uiContext.js';
+import { CREW_ACTION_SPECS_V1 } from './specs/crews.js';
 import { ROLE_ACTION_SPECS } from './specs/roles.js';
 import { ACTION_POLICY_SPECS, SETTINGS_ADMINISTRATION_ACTION_SPECS } from './specs/settings.js';
 import { MACHINE_PRESET_ACTION_SPECS, EPHEMERAL_RUNNER_ACTION_SPECS, MACHINE_POOL_ACTION_SPECS } from './specs/managedMachines.js';
@@ -747,6 +748,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   typeof SETTINGS_ADMINISTRATION_ACTION_SPECS,
   typeof ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE,
   typeof ROLE_ACTION_SPECS,
+  typeof CREW_ACTION_SPECS_V1,
   ReturnType<typeof createPluginDevLoopActionSpec>[],
   typeof NPM_REGISTRY_PROFILE_ACTION_SPECS_V1,
   typeof PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS,
@@ -768,6 +770,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD: ReturnType<typeof defineActionS
   ...(SETTINGS_ADMINISTRATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE satisfies readonly PreNormalizedActionSpec[]),
   ...(ROLE_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(CREW_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_DEV_LOOP_ACTION_IDS_V1.map(createPluginDevLoopActionSpec) satisfies readonly PreNormalizedActionSpec[]),
   ...(NPM_REGISTRY_PROFILE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),

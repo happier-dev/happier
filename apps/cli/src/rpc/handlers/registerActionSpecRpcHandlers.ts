@@ -237,7 +237,8 @@ async function resolveActionExecutor<TActionId extends ActionId>(
 ): Promise<RpcActionExecutor<TActionId>> {
     const requester = readRequesterAccountRpcActionExecutor({ actionId: request.actionId,
         requesterApprovalDecision: request.ingress?.requesterApprovalDecision,
-        callerInputAuthorization: request.ingress?.callerInputAuthorization });
+        callerInputAuthorization: request.ingress?.callerInputAuthorization,
+        rpcSessionAuthorization: request.ingress?.authorization?.kind === 'session.write' ? request.ingress.authorization : undefined });
     if (requester) return requester;
     if (params.actionExecutor) {
         return params.actionExecutor;

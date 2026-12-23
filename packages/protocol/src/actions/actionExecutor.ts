@@ -1,10 +1,9 @@
-import { WorkflowDefinitionGetResultV1Schema, WorkflowActionOutputSchemasV1 } from '../workflows/actionsV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
 import { materializeStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
-import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1 } from './actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
@@ -94,6 +93,8 @@ import { dispatchAccountSecurity } from './executor/account/security.js';
 import { dispatchWorkspaceSync } from './executor/workspace/sync.js';
 import { dispatchCode } from './executor/code.js';
 import { projectSessionSpawnStartV1, type SessionStartDocumentsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
+import { openCrewStartDocumentsV1 } from '../sessions/crews/openCrewStartDocumentsV1.js';
+import { snapshotSessionRolesAtSpawnV1 } from '../prompts/roles/sessionRolesSnapshot.js';
 import type { CoreInvocation, CoreOptions, PreparedCoreAdmission, PrivatePrepareResult, ActionHomeEquivalence, DispatchFacts, DiscussionPublicationPolicy } from './executor/coreInvocation.js';
 import { DeploymentTemplateInstantiationReviewV1Schema, areDeploymentTemplateReviewFactsEqualV1, projectDeploymentTemplateInstantiationResultV1 } from '../deployments/deploymentTemplateInstantiationV1.js';
 import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPullRequestActionIds.js';
@@ -119,7 +120,7 @@ import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
-import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
+import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
 import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
@@ -357,6 +358,9 @@ import { NotificationsNotifyMeInputV1Schema } from '../account/notifications/not
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
 import { WorkflowWebhookInputV1Schema, WorkflowMachineCommandInputV1Schema } from '../workflows/stepActionsV1.js';
 import { MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStatusInputSchema, MachinesAgentsSignInCancelInputSchema } from '../daemon/agentSignIn.js';
+import { CREW_UPDATE_ACTION_ID_V1, isCrewActionIdV1 } from '../sessions/crews/crewActionIdsV1.js';
+import type { CrewActionRequestV1 } from '../sessions/crews/crewActionsV1.js';
+import { executeCrewActionV1 } from '../sessions/crews/executeCrewActionV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { MachinePresetActionIdV1Schema, MachinePresetActionInputSchemasV1 } from '../machines/managed/machinePresetActionsV1.js';
 import { projectAccountRoleActionRefusalV1, projectSessionRoleRpcFailureV1 } from '../prompts/roles/accountRoleActions.js';
@@ -472,7 +476,7 @@ import {
   type ActionSurfaceAvailability,
 } from './actionSurfaceAvailability.js';
 import { isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
-import { WorkflowActionInputSchemasV1 } from '../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema } from '../workflows/actionsV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../artifacts/artifactAccessV1.js';
 import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDeleteInputV1Schema } from '../artifacts/artifactActionsV1.js';
@@ -670,11 +674,11 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, readSessionStartPresetV1,
+  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, openCrewRunStartV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
-import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { readCrewRunRowSelectorV1, readAgentMachineDriveActionV1 } from './agentStartActions.js';
 import {
   SessionCreationDirectoryApprovalV1Schema,
   type SessionCreationDirectoryApprovalV1,
@@ -758,7 +762,7 @@ export async function prepareVoiceNamedModelSpawn(
   input: SessionSpawnNewActionAuthoringInputV2,
   spokenModelName: string,
   context: ActionExecutorContext,
-  prepare: ActionExecutorDeps['prepareSessionSpawnNewInput'],
+  prepare: ((input: SessionSpawnNewActionAuthoringInputV2, context: ActionExecutorContext) => ReturnType<typeof prepareSessionStartActionInvocationV1>) | undefined,
   resolveOptions: (input: z.infer<typeof ActionOptionsResolveInputSchema>, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
 ): Promise<ActionExecuteFailure | Readonly<{ ok: true; input: SessionSpawnNewActionAuthoringInputV2; context: ActionExecutorContext }>> {
   if (context.surface !== 'voice' || input.modelSelection !== undefined || input.modelSelectionInput !== undefined
@@ -766,7 +770,7 @@ export async function prepareVoiceNamedModelSpawn(
     return { ok: false, errorCode: 'invalid_parameters', error: 'Pass a spoken model name only in Voice, without another model selection.' };
   }
   const prepared = await prepare?.(input, context);
-  if (prepared) context = { ...context, sessionCreationDefaults: prepared.defaults };
+  if (prepared) context = prepared.context;
   const { spokenModelName: _spokenModelName, ...authoring } = input;
   const spawn = prepared?.input ?? authoring;
   const choice = await resolveOptions({
@@ -1182,6 +1186,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(args.discussionDraftReview ? { discussionDraftReview: true as const } : {}),
       ...((actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || launchProfile) && context.admittedPresetSecretBindingsV1
         ? { admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1 } : {}),
+      ...(readSessionStartOperandV1(actionId, args.actionArgs) && context.admittedSessionRolesV1
+        ? { admittedSessionRolesV1: context.admittedSessionRolesV1 } : {}),
+      ...(isCrewRowRunActionV1(actionId) && context.startedCrewRunRow
+        ? { startedCrewRunRow: context.startedCrewRunRow, startedCrewRunRole: context.startedCrewRunRole } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
       ...(launchProfile ? { launchProfile } : {}),
       ...(args.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: args.handoffTargetReplacementApproval } : {}),
@@ -2964,6 +2972,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : {}),
       ...(request.admittedPresetSecretBindingsV1
         ? { admittedPresetSecretBindingsV1: request.admittedPresetSecretBindingsV1 } : {}),
+      ...(request.v === 2 && readSessionStartOperandV1(request.actionId, request.actionArgs) && request.admittedSessionRolesV1
+        ? { admittedSessionRolesV1: request.admittedSessionRolesV1 } : {}),
+      ...(request.v === 2 && request.startedCrewRunRow ? { startedCrewRunRow: request.startedCrewRunRow,
+        startedCrewRunRole: request.startedCrewRunRole, agentStartWorkspaceWrites: request.startedCrewRunRole?.workspaceWrites } : {}),
       ...(persistedDirectoryApproval?.success
         ? { sessionCreationDirectoryApproval: persistedDirectoryApproval.data }
         : {}),
@@ -3317,7 +3329,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
       admittedProjectActionPlacement: _parentProjectActionPlacement,
       invocationServices: _parentServices, executeHostReviewedChildAction: _parentHostChildAction,
-      workflowAgentStartScope: _parentTriggerStart, ...caller } = context;
+      workflowAgentStartScope: _parentTriggerStart, admittedSessionRolesV1: _parentSessionRoles,
+      startedCrewRunRow: _parentCrewRunRow, startedCrewRunRole: _parentCrewRunRole, ...caller } = context;
     return caller;
   };
 
@@ -3355,10 +3368,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const profileId = typeof parsedStart.profileId === 'string' ? parsedStart.profileId : undefined;
     const discussionStart = isDiscussionInviteActionIdV1(actionId);
     const reservesWorkflowParticipant = readWorkflowDiscussionReservation(actionId, ctx.actionCaller);
-    const includesSessionStart = directSessionStart || profileId !== undefined && !reservesWorkflowParticipant;
-    const readStartInput = () => discussionStart
-      ? projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(parsedStart))
-      : SessionSpawnNewMachineActionInputV2Schema.parse(parsedStart);
+    const includesSessionStart = directSessionStart || !reservesWorkflowParticipant
+      && (profileId !== undefined || typeof parsedStart.crewId === 'string');
+    let openedRoleOverride: { roleId: string | undefined } | undefined;
+    const readStartInput = () => {
+      const selection = discussionStart
+        ? projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(parsedStart))
+        : SessionSpawnNewMachineActionInputV2Schema.parse(parsedStart);
+      return openedRoleOverride ? { ...selection, ...openedRoleOverride } : selection;
+    };
     const admittedAgentStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(input));
     const carriesWorkflowSessionStart = ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart
       && parsedStart.agentTarget && parsedStart.executionTarget;
@@ -3366,8 +3384,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && ctx.externalActionExecutionAuthorization.binding.restrictedTarget === true;
     const carriesReviewedPresetStart = profileId !== undefined && ctx.approvedLaunchProfile?.profileId === profileId
       && (approvalReplay || directSessionStart && hostInternal);
-    const needsSessionStart = includesSessionStart && !approvalReplay && !carriesReviewedPresetStart
-      && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && !admittedAgentStart;
+    const carriesReviewedCrewStart = ctx.admittedSessionRolesV1 !== undefined && (approvalReplay || hostInternal);
+    // The signed origin already opened this Crew row. Target preparation still owns the Machine launch.
+    const carriesSignedCrewStart = directSessionStart && ctx.externalActionExecutionAuthorization?.binding.actionId === actionId
+      && ctx.sessionCreationDefaults !== undefined && ctx.admittedSessionRolesV1?.startedCrewRow !== undefined;
+    const needsSessionStart = includesSessionStart && !approvalReplay && !carriesReviewedPresetStart && !carriesReviewedCrewStart
+      && !carriesSignedCrewStart && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && !admittedAgentStart;
     const sessionStartCaller = needsSessionStart && isAgentCaller(ctx) ? resolveAgentEffectivePermission(ctx) : undefined;
     if (sessionStartCaller && !sessionStartCaller.ok) return sessionStartCaller.error;
     let preparedSessionStart: ActionExecutorContext['agentStartContext'];
@@ -3375,40 +3397,70 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const input = readStartInput();
       const opened = await openPersonSessionStartV1(input, deps, ctx);
       if (!opened.ok) return opened;
-      if (opened.documents.preset || opened.documents.role) startDocuments = opened.documents;
+      if (opened.documents.preset || opened.documents.role || opened.documents.row || opened.context.admittedSessionRolesV1) {
+        startDocuments = opened.documents;
+      }
       ctx = opened.context;
     } else if (needsSessionStart && sessionStartCaller) {
       const input = readStartInput();
       const opened = await openSessionStartPresetV1(input, deps, ctx);
       if (!opened.ok) return opened;
-      const { preset, roleId, admittedPresetSecretBindingsV1 } = opened;
+      const { preset, roleId, presetCrewId, admittedPresetSecretBindingsV1 } = opened;
+      const crewId = input.crewId ?? presetCrewId;
+      if (input.crewId && (input.roleId || input.profileId) || input.keepRunningAsBot && !crewId) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+      }
       if (admittedPresetSecretBindingsV1) ctx = { ...ctx, admittedPresetSecretBindingsV1 };
-      if (roleId || !input.agentTarget || !input.executionTarget) {
+      if (roleId || crewId || input.crewRowId || !input.agentTarget || !input.executionTarget || ctx.defaultSessionId) {
         const start = await resolveActionAgentStartContextV1(deps,
           { ...ctx, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
           undefined, { readBotPause: true, ...(!roleId ? freshSessionSelection : undefined) });
         if (start && 'ok' in start) return start;
         if (!start) return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable');
         preparedSessionStart = start;
-        const role = roleId ? start.roles[roleId] : undefined;
-        if (roleId && !role?.enabled) {
-          return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
-        }
         const parent = start.caller.kind === 'session' ? {
           agentTarget: start.baseline.configuration?.agentTarget,
           executionTarget: ctx.serverId && start.baseline.machineId
             ? { serverId: ctx.serverId, machineId: start.baseline.machineId } : undefined,
+          directory: start.baseline.directory && !selectsNewSessionProject(input)
+            ? { kind: 'path' as const, path: start.baseline.directory } : undefined,
         } : undefined;
-        startDocuments = { preset, role, parent };
+        const parentRoster = start.caller.kind === 'session' && start.crew
+          ? { sessionId: start.caller.sessionId, crew: start.crew } : undefined;
+        const crewStart = parentRoster || crewId || input.crewRowId
+          ? await openCrewStartDocumentsV1({ kind: 'session', crewId,
+            crewRowId: input.crewRowId, roleId, parent: parentRoster,
+            inheritDefaultList: !selectsNewSessionProject(input) }, {
+            roles: start.roles, ...createCrewStartDocumentPortsV1(deps, ctx),
+          }) : undefined;
+        if (crewStart && !crewStart.ok) return crewStart;
+        const role = crewStart?.startedCrewRow ? crewStart.role : roleId ? start.roles[roleId] : undefined;
+        if (roleId && !crewStart?.startedCrewRow && !role?.enabled) {
+          return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
+        }
+        if (crewStart) {
+          const captured = captureRowPresetSecretBindingsV1(preset ?? crewStart.rowPreset, input.secretReferenceOverlay, ctx);
+          if (!captured.ok) return captured;
+          ctx = { ...captured.context, admittedSessionRolesV1: snapshotSessionRolesAtSpawnV1({
+            leadSessionId: start.caller.kind === 'session' ? start.caller.sessionId : undefined,
+            roles: start.roles, roleId: role?.roleId, notes: ctx.sessionRoleConfiguration?.notes,
+            crew: crewStart.crew, startedCrewRow: crewStart.startedCrewRow,
+          }) };
+        }
+        if (crewStart?.startedCrewRow && role?.roleId !== input.roleId) openedRoleOverride = { roleId: role?.roleId };
+        startDocuments = { preset, row: crewStart?.row, role, crewId, parent };
         ctx = { ...ctx, agentStartContext: start };
       } else if (preset) startDocuments = { preset };
     }
     // Replay and host children spend the Session selection that their parent admitted.
     let nestedStart: ApprovedLaunchProfileV1['nested'];
-    if (includesSessionStart && !carriesWorkflowSessionStart && !carriesReviewedPresetStart && !scopedStart) {
+    if (includesSessionStart && !carriesWorkflowSessionStart && !carriesReviewedPresetStart && !carriesReviewedCrewStart && !scopedStart) {
       const applyStartInput = (input: SessionSpawnNewActionAuthoringInputV2) => {
         if (discussionStart) {
-          nestedStart = { kind: 'discussion', selection: projectDiscussionProfileSelectionV1(admitSessionSpawnNewActionInputV2(input)) };
+          const selection = projectDiscussionProfileSelectionV1(admitSessionSpawnNewActionInputV2(input));
+          if (profileId !== undefined) nestedStart = { kind: 'discussion', selection };
+          else preparedInput = startOperand.withInput(applyDiscussionProfileSelectionV1(
+            SessionSpawnNewInputV2Schema.parse(parsedStart), selection));
         } else {
           if (!directSessionStart) nestedStart = { kind: 'copy' };
           preparedInput = startOperand.withInput(input);
@@ -3425,7 +3477,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const start = projectSessionSpawnStartV1(input, { documents: startDocuments, routingFor, managed: {} });
             if (!start.ok) return { ok: false as const, errorCode: start.refusal.code, error: start.refusal.code, details: start.refusal };
             applyStartInput(start.input);
-          } else if (startDocuments.preset || startDocuments.role) {
+          } else if (startDocuments.preset || startDocuments.role || startDocuments.row || input.keepRunningAsBot) {
             return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'selection_unavailable');
           } else if (startDocuments.parent) {
             const { agentTarget, executionTarget } = startDocuments.parent;
@@ -3440,14 +3492,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         if (spokenModelName) {
           const named = await prepareVoiceNamedModelSpawn(SessionSpawnNewMachineActionInputV2Schema.parse(preparedInput), spokenModelName,
-            ctx, prepare && ((input, context) => prepare(input, context, startDocuments)), (input, context) => executeHostChild('action.options.resolve', input, context));
+            ctx, prepare && ((input, context) => prepareSessionStartActionInvocationV1(prepare, input, context, deps, startDocuments)),
+            (input, context) => executeHostChild('action.options.resolve', input, context));
           if (!named.ok) return named;
           preparedInput = named.input;
           ctx = named.context;
         } else if (prepare) {
-          const prepared = await prepare(input, ctx, startDocuments);
+          const prepared = await prepareSessionStartActionInvocationV1(prepare, input, ctx, deps, startDocuments);
           applyStartInput(prepared.input);
-          if (directSessionStart) ctx = { ...ctx, sessionCreationDefaults: prepared.defaults };
+          ctx = prepared.context;
         }
       } catch (error) {
         const failure = parseActionExecuteFailure(error);
@@ -4364,15 +4417,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const roleSelected = typeof authoredStart.roleId === 'string'
       || actionId === 'review.start' && (admittedInput as ReviewStartInput).reviewers.some(reviewer =>
         reviewer.kind === 'engine' && reviewer.roleId !== undefined || reviewer.kind === 'model' && reviewer.launch.roleId !== undefined);
-    const userRoleStart = ctx.authority === 'present_user' && agentStartAction
-      && roleSelected
-      && Boolean(ctx.agentStartContext);
+    const crewRunAction = isCrewRowRunActionV1(actionId);
+    const explicitCrewRun = readCrewRunRowSelectorV1(actionId, authoredStart);
+    const personCrewRun = crewRunAction && explicitCrewRun && ctx.authority === 'present_user'
+      && (!ctx.actionCaller || ctx.actionCaller.kind === 'host');
+    const userRoleStart = ctx.authority === 'present_user' && agentStartAction && !personCrewRun
+      && (roleSelected && Boolean(ctx.agentStartContext));
     // Account automation resolves the same selected Role, while retaining its
     // authenticated ceiling and ordinary policy/depth admission. It is never
     // promoted to the present-user exemption.
     const automationRoleStart = ctx.authority === 'account_automation' && !isAgentCaller(ctx)
       && (!ctx.actionCaller || ctx.actionCaller.kind === 'host') && agentStartAction
-      && roleSelected
+      && (roleSelected || explicitCrewRun)
       && Boolean(ctx.agentStartContext);
     // One Agent-start decision per request: an upstream admission (Workflow
     // materialization or the source Session host before Home signed its origin)
@@ -4397,6 +4453,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (target.kind === 'session' && reach.machineId) ctx = { ...ctx, expectedSessionMachineId: reach.machineId };
       }
     }
+    if (personCrewRun && !ctx.startedCrewRunRow) {
+      const crew = await openCrewRunStartV1(actionId, authoredStart, deps, ctx, null);
+      if (crew && !crew.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crew);
+      if (crew?.ok) {
+        admittedInput = crew.input;
+        ctx = { ...ctx, startedCrewRunRow: crew.startedCrewRow, startedCrewRunRole: crew.role,
+          executionRunTargetMachineId: crew.machineId, expectedSessionMachineId: crew.machineId,
+          agentStartWorkspaceWrites: crew.role?.workspaceWrites };
+      }
+    }
     if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || selectorGoalMutation) && !sessionTargetGroup) || userRoleStart || automationRoleStart) {
       const targetSessionId = roleTargetAction || selectorGoalMutation || actionId === 'session.goal.set'
         ? readRecord(admittedInput).sessionId : undefined;
@@ -4407,10 +4473,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const ceiling = typeof caller.effectiveCallerMode === 'string'
         ? parseAgentPermissionIntentV1Alias(caller.effectiveCallerMode) : null;
       if (!ceiling) return classifyExecutionRunStartPreDispatchFailure(actionId, causalPermissionAuthorityFailure());
-      const request = readRecord(admittedInput);
-      // Forward the authored choice only for native Runs without Role selection.
+      let request = readRecord(admittedInput);
+      // Forward the authored choice only for native Runs without Role or Crew selection.
       // A Voice Run also launches a commit Agent with its own selection.
-      const roleFreeNativeRun = !roleSelected && agentStartAction && isAgentStartActionV1(actionId)
+      const roleFreeNativeRun = !roleSelected && !explicitCrewRun && agentStartAction && isAgentStartActionV1(actionId)
         && actionId !== 'session.spawn_new' && actionId !== 'voice_agent.start' && request.intent !== 'voice_agent'
         && (actionId !== 'review.start' || (admittedInput as ReviewStartInput).reviewers.every(reviewer => reviewer.kind === 'engine'));
       const explicitRunDefault = roleFreeNativeRun && (actionId === 'review.start'
@@ -4441,6 +4507,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!admission.ok) return admission.error;
         ctx = { ...ctx, agentStartContext: startContext ?? undefined };
       } else {
+        const crewRun = crewRunAction && (explicitCrewRun || roleSelected) && !ctx.startedCrewRunRow
+          ? await openCrewRunStartV1(actionId, request, deps, ctx, startContext) : undefined;
+        if (crewRun) {
+          if (!crewRun.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, crewRun);
+          ctx = { ...ctx, startedCrewRunRow: crewRun.startedCrewRow, startedCrewRunRole: crewRun.role };
+          request = crewRun.input;
+        }
         const starts = resolveActionAgentStartRequestsV1({ actionId, input: request, context: ctx,
           baseline: startContext?.baseline ?? { machineId: '', directory: '' } });
         if (!starts.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, {
@@ -4501,7 +4574,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // are known. Role projection still precedes downstream admission.
             const stampedInput = start.kind === 'spawn_new'
               ? stampAgentStartSelectionV1(startInput, admission.stamped, start.kind, startContext!)
-              : admission.stamped.roleId && admission.stamped.engine
+              : !ctx.startedCrewRunRow && admission.stamped.roleId && admission.stamped.engine
                 ? projectAgentStartSelectionV1(startInput, { ...admission.stamped, engine: admission.stamped.engine }, start.kind,
                     startContext!.caller.kind === 'session' ? startContext!.baseline
                       : { machineId: startContext!.baseline.machineId, directory: startContext!.baseline.directory })
@@ -4518,7 +4591,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               admittedInput = { ...starts.effectiveInput, reviewers: reviewRoster };
               ctx = { ...ctx, reviewReviewerLaunchInputs };
             } else admittedInput = nestedStartField ? { ...request, [nestedStartField]: stampedInput } : stampedInput;
-            if (!reviewRoster && !nestedStartField && actionId !== 'execution.run.start' && actionId !== 'session.spawn_new' && admission.stamped.roleId && admission.stamped.engine) {
+            if (!ctx.startedCrewRunRow && !reviewRoster && !nestedStartField && actionId !== 'execution.run.start' && actionId !== 'session.spawn_new' && admission.stamped.roleId && admission.stamped.engine) {
               admittedInput = { ...readRecord(admittedInput),
                 backendTargetKeys: [admission.stamped.engine.agentTargetKey] };
             }
@@ -4527,6 +4600,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             agentStartWorkspaceWrites: admission.stamped.workspaceWrites };
         }
       }
+    }
+    if (explicitCrewRun && !ctx.startedCrewRunRow) {
+      return classifyExecutionRunStartPreDispatchFailure(actionId, {
+        ok: false, error: 'crew_row_unavailable', errorCode: 'crew_row_unavailable',
+        details: { crewRowId: authoredStart.crewRowId }, effectAttempted: false,
+      });
     }
     // The Action ceiling was checked before target reads. Admit the concrete
     // operand after Role projection, so create grants see its effective Agent.
@@ -6551,6 +6630,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!deps.launchProfilePublish) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const input = (parsed.data as z.infer<typeof LaunchProfilePublishInputV1Schema>);
         return { ok: true, result: await deps.launchProfilePublish(input, { context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) }) };
+      }
+
+      if (isCrewActionIdV1(actionId)) {
+        if (!deps.artifactAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        const request = { actionId, input: parsed.data } as CrewActionRequestV1;
+        if (request.actionId === CREW_UPDATE_ACTION_ID_V1 && request.input.sessionId) {
+          const forwarded = await deps.forwardCrewUpdateToSession?.(request.input, ctx);
+          if (forwarded) return forwarded;
+        }
+        return await executeCrewActionV1(request, ctx, deps.artifactAction, deps.prepareCrewUpdateAcknowledgement);
       }
 
       if (isRoleActionIdV1(actionId)) {
@@ -9416,8 +9505,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(approvalRouting.deciderRequirement ? { deciderRequirement: approvalRouting.deciderRequirement } : {}),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
           ...(launchProfile ? { launchProfile } : {}),
-          ...(launchProfile && ctx.admittedPresetSecretBindingsV1
+          ...(startOperand && ctx.admittedPresetSecretBindingsV1
             ? { admittedPresetSecretBindingsV1: ctx.admittedPresetSecretBindingsV1 } : {}),
+          ...(startOperand && ctx.admittedSessionRolesV1 ? { admittedSessionRolesV1: ctx.admittedSessionRolesV1 } : {}),
+          ...(isCrewRowRunActionV1(targetActionId) && ctx.startedCrewRunRow
+            ? { startedCrewRunRow: ctx.startedCrewRunRow, startedCrewRunRole: ctx.startedCrewRunRole } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result },
           actionId: targetActionId,
           actionArgs: approvalActionArgs,
@@ -10507,7 +10599,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const prepared = await prepareInvocation(actionId, input, context, false, false, options);
     return prepared.kind === 'ready' ? { kind: 'ready', invocation: prepared.invocation,
       ...(options?.reviewOnly ? { operation: projectPreparedActionOperation(
-        prepared.admission.actionId, prepared.admission.input, prepared.admission.context, prepared.admission) } : {}) } : prepared;
+        prepared.admission.actionId, prepared.admission.input, prepared.admission.context, prepared.admission,
+        options.retainSessionBirth) } : {}) } : prepared;
   };
   const execute = (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
     executeInvocation(actionId, input, context);

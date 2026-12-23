@@ -1,3 +1,4 @@
+import { itCrews } from './features/crews.it';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -2349,6 +2350,7 @@ export const it: TranslationStructure = {
     pluginPermissions: pluginPermissionTranslations.it,
     sessionBoard: sessionBoardTranslations.it,
     sessionAgentActivity: sessionAgentActivityTranslations.it,
+    crews: itCrews,
     sessionWork: sessionWorkTranslations.it,
     entityDragDrop: entityDragDropTranslations.it,
     agentStart: agentStartTranslations.it,

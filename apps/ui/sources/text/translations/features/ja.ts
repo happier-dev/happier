@@ -13,6 +13,7 @@ import * as Shared_fileContentSearchTranslations from '../fileContentSearchTrans
 import * as Shared_promptPickerTranslations from '../promptPickerTranslations.shared';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import * as Shared_actionFamilyTranslations from '../actionFamilyTranslations.shared';
+import { jaCrews } from './crews.ja';
 import * as Shared_addFlowsTranslations from '../addFlowsTranslations.shared';
 import * as Shared_agentInstallJobTranslations from '../agentInstallJobTranslations.shared';
 import * as Shared_agentStartTranslations from '../agentStartTranslations.shared';
@@ -3436,6 +3437,7 @@ const actionFamilyTranslations = { ja: translated({
             find: '検索',
             app_shell: 'Workspace',
             roles: 'ロール',
+            crews: jaCrews.title,
             launch_profiles: '起動プロファイル',
             discovery: 'アクションの検出',
             computer: 'コンピューター操作',

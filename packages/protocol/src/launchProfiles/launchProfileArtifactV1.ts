@@ -1,3 +1,4 @@
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
@@ -41,7 +42,7 @@ export const PublishableLaunchProfileV1Schema = defineStoredReadProjection(
 );
 
 export const LaunchProfileArtifactV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('launch-profile.v1'),
+  kind: z.literal(LAUNCH_PROFILE_ARTIFACT_KIND_V1),
   profile: PublishableLaunchProfileV1Schema,
   secretBindings: z._default(z.record(EnvVarRequirementSchema.shape.name, z.string().check(z.refine((ref) => {
     if (!isCanonicalProviderSavedSecretIdV1(ref)) return false;
@@ -84,7 +85,7 @@ export const LaunchProfileArtifactReferenceV1Schema = defineStoredReadProjection
 
 function readArtifact(resource: ArtifactSharingResourceV1, schema: z.core.$ZodType<LaunchProfileArtifactV1>,
   requireReferenceCompleteness = false): LaunchProfileArtifactV1 | null {
-  if (resource.header.kind !== 'launch-profile.v1' || typeof resource.body !== 'string') return null;
+  if (resource.header.kind !== LAUNCH_PROFILE_ARTIFACT_KIND_V1 || typeof resource.body !== 'string') return null;
   try {
     const raw: unknown = JSON.parse(resource.body);
     const parsed = z.safeParse(schema, raw);
@@ -107,7 +108,7 @@ export function readLaunchProfileArtifactForReferenceCensusV1(resource: Artifact
 }
 
 export const launchProfileArtifactSharingAdapterV1 = {
-  kind: 'launch-profile.v1',
+  kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
   canShare: (resource: ArtifactSharingResourceV1) => readArtifact(resource, RetainedLaunchProfileArtifactForSharingSchema) !== null,
 } as const satisfies ArtifactSharingKindAdapterV1;
 

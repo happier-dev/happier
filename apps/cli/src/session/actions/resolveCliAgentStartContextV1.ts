@@ -144,7 +144,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
       ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),
     } } : {}) },
-    ledSubtreeSessionIds: [], roles, callerPermissionCeiling: ceiling,
+    ledSubtreeSessionIds: [], roles, crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
+    availableAgentTargetKeys: input.availableAgentTargetKeys,
     workDepthLimit: input.settings?.workDepthLimit ?? 4,
     allowLists: input.settings?.sessionAgentStartAllowListsV1,
   };

@@ -52,7 +52,7 @@ import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } fr
 import { resolveManagedControlControllerTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
-import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1, measureActionStartPhaseV1, openPersonSessionStartV1, prepareSessionStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -838,11 +838,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
     admitContributedSessionReadSet: base.admitContributedSessionReadSet,
     observeRecordedApprovalExecution: harness.observeRecordedApprovalExecution,
     prepareSessionSpawnNewInput: prepareSessionSpawn && (async (input, context) => {
-      const prepared = !context.sessionCreationDefaults && (input.profileId || input.roleId)
-        ? await openPersonSessionStartV1(input, harness.deps, context) : undefined;
-      if (prepared && !prepared.ok) throw createActionExecuteFailureError(prepared);
-      const requester = prepared?.context ?? context;
-      return { ...(await prepareSessionSpawn(input, requester, prepared?.documents)), context: requester };
+      const opened = context.sessionCreationDefaults ? undefined : await openPersonSessionStartV1(input, harness.deps, context);
+      if (opened && !opened.ok) throw createActionExecuteFailureError(opened);
+      return prepareSessionStartActionInvocationV1(prepareSessionSpawn, input, opened?.context ?? context, harness.deps, opened?.documents);
     }),
     quoteBoardDigest: async (input, context, budget) => {
       const quote = harness.deps.reportsBoardDigest?.quote;

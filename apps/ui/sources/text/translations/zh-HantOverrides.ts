@@ -1,3 +1,4 @@
+import { zhHantCrews } from './features/crews.zh-Hant';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -2113,6 +2114,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     pendingNavigation: pendingNavigationTranslations.zhHant,
     sessionDirectoryRecovery: sessionDirectoryRecoveryTranslations['zh-Hant'],
     sessionAgentActivity: sessionAgentActivityTranslations.zhHant,
+    crews: zhHantCrews,
     sessionWork: sessionWorkTranslations.zhHant,
     entityDragDrop: entityDragDropTranslations.zhHant,
     agentStart: agentStartTranslations.zhHant,

@@ -54,6 +54,7 @@ import { systemToolsProjectionFamily } from '../systemTools';
 import { workflowsProjectionFamily } from '../workflows';
 import { inputTypesProjectionFamily } from '../inputTypes';
 import { botTemplatesProjectionFamily } from '../botTemplates';
+import { crewsProjectionFamily } from '../crews';
 import { atmospherePicturesProjectionFamily } from '../atmospherePictures';
 import { soundsProjectionFamily } from '../sounds';
 import { themesProjectionFamily } from '../themes';
@@ -1244,6 +1245,7 @@ export function buildPluginProjectionV2(params: Readonly<{
         systemToolsProjectionFamily,
         workflowsProjectionFamily,
         botTemplatesProjectionFamily,
+        crewsProjectionFamily,
         inputTypesProjectionFamily,
         atmospherePicturesProjectionFamily,
         soundsProjectionFamily,

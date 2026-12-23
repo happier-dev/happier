@@ -716,6 +716,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         personStarterAccountId: _callerPersonStarterAccountId,
         admittedAccountId: _callerAdmittedAccountId,
         reviewVerification: _callerReviewVerification,
+        startedCrewRow: _callerStartedCrewRow,
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
         nativeSandbox,
@@ -750,6 +751,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const started = await params.manager.start({
         ...runStartRequest,
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
+        ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
         ...(caller?.reviewVerification ? { reviewVerification: caller.reviewVerification } : {}),
         ...(sessionId === null && nativeSandbox !== undefined ? { nativeSandbox } : {}),
@@ -769,7 +771,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ...(nativeRequester !== undefined ? { nativeRequester } : {}),
         // The accepted Action context supplies role content and write policy;
         // the public request carries identity only.
-        resolvedRole: parsed.data.roleId ? actionOptions?.agentStartContext?.roles[parsed.data.roleId] : undefined,
+        resolvedRole: parsed.data.roleId
+          ? actionOptions?.startedCrewRole ?? actionOptions?.agentStartContext?.roles[parsed.data.roleId]
+          : undefined,
         promptCredentials,
         admittedRunPromptBehaviorOverrides: admittedWorkflowRun ? codingPromptBehaviorOverrides : undefined,
         ...(attachedRequesterAuthorization ? { requesterExecutionAuthorization: attachedRequesterAuthorization } : {}),
@@ -1613,7 +1617,7 @@ export function createExecutionRunRpcActionExecutor(
       const hostRoleStart = context?.authority === 'present_user'
         || context?.authority === 'account_automation'
           && (context.actionCaller?.kind === 'host' || context.surface === 'rpc' && !context.actionCaller);
-      if (hostRoleStart && context && isAgentStartActionV1(actionId) && isRecord(input)) {
+      if (hostRoleStart && context && !context.startedCrewRunRow && isAgentStartActionV1(actionId) && isRecord(input)) {
         const prepared = await prepareRoleStartContext(context, input, params.context.resolveAgentStartContext);
         if (!prepared.ok) return prepared;
         context = prepared.context;

@@ -79,6 +79,8 @@ export type ManagedAgentSandboxAvailability =
   | Readonly<{ status: 'unavailable'; reason: 'not_available_in_sandbox_type' }>;
 export type ResolvedManagedSessionDefaults<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
   agentTarget: ManagedDefaultDecision<AgentExecutionTargetV1>;
+  startAsPresetId: ManagedDefaultDecision<string>;
+  subagentsCrewId: ManagedDefaultDecision<string>;
   approvalProfileId: ManagedDefaultDecision<string | null> & Readonly<{ teamOrGroupDerived: boolean }>;
   placement: ManagedDefaultDecision<ManagedSessionPlacementV1 | Placement>;
   permissionMode: ManagedDefaultDecision<AgentPermissionIntentV1>;
@@ -98,7 +100,8 @@ export type ResolvedInheritedManagedSessionDefaults = Readonly<{
 
 export type ManagedSessionDefaultsLayerV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
   source: 'explicit' | 'personal-project' | 'project' | 'member' | 'group' | 'team' | 'home' | 'policy';
-  defaults: ManagedSessionExplicitChoicesV1<ManagedSessionPlacementV1 | Placement> | null;
+  defaults: (ManagedSessionExplicitChoicesV1<ManagedSessionPlacementV1 | Placement>
+    & Pick<ProjectSessionDefaultsV1, 'startAsPresetId'>) | null;
 }>;
 
 export type ManagedSessionDefaultsLayerProjectionV1<Placement extends ManagedSessionRequestPlacementV1 = ManagedSessionPlacementV1> = Readonly<{
@@ -215,21 +218,22 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
 function createManagedSessionFieldDecision<Placement extends ManagedSessionRequestPlacementV1>(
   input: ResolveManagedSessionDefaultsInput<Placement>, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
 ) {
+  type Layer = ManagedSessionDefaultsLayerV1<Placement>;
   const groups = layers.filter(layer => layer.source === 'group').flatMap(layer => layer.defaults ? [layer.defaults] : []);
-  return function decide<T>(read: (defaults: ManagedSessionExplicitChoicesV1<ManagedSessionPlacementV1 | Placement>) => T | undefined,
+  return function decide<T>(read: (defaults: NonNullable<Layer['defaults']>, source: Layer['source']) => T | undefined,
     equal: (left: T, right: T) => boolean = sameStrictJsonValue): ManagedDefaultDecision<T> {
-    const groupValues = groups.flatMap(group => { const value = read(group); return value === undefined ? [] : [value]; });
+    const groupValues = groups.flatMap(group => { const value = read(group, 'group'); return value === undefined ? [] : [value]; });
     const first = groupValues[0];
     const groupConflict = first !== undefined && groupValues.some(value => !equal(first, value));
     const policy = input.policyDefaults;
-    const policyValue = policy ? read(policy.values) : undefined;
+    const policyValue = policy ? read(policy.values, 'policy') : undefined;
     if (policy?.locked && policyValue !== undefined) return {
       value: policyValue, source: 'policy', groupConflict,
       lock: { organization: policy.organization, ...(policy.supportUrl ? { supportUrl: policy.supportUrl } : {}) },
     };
     for (const layer of layers) {
       if (layer.source === 'group' && groupConflict) continue;
-      const value = layer.defaults ? read(layer.defaults) : undefined;
+      const value = layer.defaults ? read(layer.defaults, layer.source) : undefined;
       if (value !== undefined) return { value, source: layer.source, lock: null, groupConflict };
     }
     return { value: undefined, source: 'none', lock: null, groupConflict };
@@ -253,6 +257,9 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
   const approvalSource = approval.source === 'member' && input.memberApprovalProfileSource === 'machine' ? 'machine' : approval.source;
   return {
     agentTarget,
+    startAsPresetId: decide((defaults, source) => source === 'personal-project' || source === 'project'
+      ? defaults.startAsPresetId : undefined),
+    subagentsCrewId: decide((defaults, source) => source === 'policy' ? undefined : defaults.subagentsCrewId),
     approvalProfileId: { ...approval, source: approvalSource,
       teamOrGroupDerived: approvalSource === 'project' || approvalSource === 'team' || approvalSource === 'group' },
     placement: admittedPlacement ?? decide(defaults => defaults.placement),
@@ -279,6 +286,8 @@ export function resolveInheritedManagedSessionDefaults(input: ManagedSessionDefa
   const names = input.names;
   return {
     agentTarget: { ...resolved.agentTarget, names },
+    startAsPresetId: { ...resolved.startAsPresetId, names },
+    subagentsCrewId: { ...resolved.subagentsCrewId, names },
     approvalProfileId: { ...resolved.approvalProfileId, names },
     placement: { ...resolved.placement, names },
     permissionMode: { ...resolved.permissionMode, names },

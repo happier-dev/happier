@@ -775,8 +775,11 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (captured?.ok === false) return invalidInput(blockId);
     const admittedPresetSecretBindingsV1 = captured?.admitted;
     let role = existingRole;
-    if (!role && preset.startsAs) {
-      const roleId = preset.startsAs.roleId;
+    const startsAs = preset.startsAs;
+    // A fixed Workflow leaf can select one agent. An explicit Role pin still wins.
+    if (!role && startsAs?.kind === 'crew') return unavailable(blockId);
+    if (!role && startsAs?.kind === 'role') {
+      const roleId = startsAs.roleId;
       const result = resolveRoleSelectionV1({
         ...await readRoleSelection(roleId), roleId, workflowRoles, runOverrides: overrides.data,
       });

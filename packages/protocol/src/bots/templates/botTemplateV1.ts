@@ -9,11 +9,14 @@ import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBo
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
-import { MachineRecipeReferenceV1Schema } from '../../machines/setup/machineRecipeReferenceV1.js';
 import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
 import { PromptBundleActionEntryV1Schema, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
 import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageV1.js';
-import { BotTemplateMcpDefinitionV1Schema } from '../../mcp/servers/portableMcpDefinitionV1.js';
+import {
+  SetupNeedsV1Schema, SetupNeedV1Schema, SetupSoftwareNeedV1Schema as BotTemplateSoftwareNeedV1Schema,
+  SetupAccountNeedV1Schema as BotTemplateAccountNeedV1Schema, SetupMcpNeedV1Schema as BotTemplateMcpNeedV1Schema,
+} from '../../sessions/creation/setupNeedsV1.js';
+export { BotTemplateSoftwareNeedV1Schema, BotTemplateAccountNeedV1Schema, BotTemplateMcpNeedV1Schema };
 
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { AutomationScheduleTriggerInputSchema,
@@ -35,13 +38,8 @@ export const BotTemplateSkillV1Schema = lazyZodSchema(() => z.strictObject({
   body: { v: 1, entries: skill.entries, createdAtMs: 0, updatedAtMs: 0 } }).ok, 'Invalid portable skill bundle')));
 export type BotTemplateSkillV1 = z.infer<typeof BotTemplateSkillV1Schema>;
 
-const needFields = () => ({ key: text(), name: text(), requirement: z.enum(['required', 'optional']),
-  purpose: z.string(), skipConsequence: z.string() });
-export const BotTemplateSoftwareNeedV1Schema = lazyZodSchema(() => z.strictObject({ ...needFields(), recipe: MachineRecipeReferenceV1Schema }));
-export const BotTemplateAccountNeedV1Schema = lazyZodSchema(() => z.strictObject({ ...needFields(), serviceId: text() }));
-export const BotTemplateMcpNeedV1Schema = lazyZodSchema(() => z.strictObject({ ...needFields(), definition: BotTemplateMcpDefinitionV1Schema }));
-export const BotTemplateChannelNeedV1Schema = lazyZodSchema(() => z.strictObject({
-  ...needFields(), providerKinds: z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1),
+export const BotTemplateChannelNeedV1Schema = lazyZodSchema(() => z.safeExtend(SetupNeedV1Schema, {
+  providerKinds: z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1),
     z.refine(kinds => new Set(kinds).size === kinds.length, 'Conversation kinds must be unique')),
 }));
 export type BotTemplateChannelNeedV1 = z.infer<typeof BotTemplateChannelNeedV1Schema>;
@@ -94,15 +92,12 @@ export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof B
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), startsAs: BotTemplateStartsAsV1Schema,
   memoryRules: z.array(BotTemplateMemoryRuleV1Schema),
-  needs: z.strictObject({ software: z.array(BotTemplateSoftwareNeedV1Schema),
-    connectedAccounts: z.array(BotTemplateAccountNeedV1Schema), mcpServers: z.array(BotTemplateMcpNeedV1Schema),
-    channels: z.optional(z.array(BotTemplateChannelNeedV1Schema)) }),
+  needs: z.safeExtend(SetupNeedsV1Schema, { channels: z.optional(z.array(BotTemplateChannelNeedV1Schema)) }),
   pausedWorkflows: z.optional(z.array(pausedWorkflowStarter).check(z.refine(
     workflows => workflows.filter(workflow => workflow.kind === 'memoryUpkeep').length <= 1, 'Memory upkeep may be suggested once'))),
   workedExample: z.optional(z.strictObject({ request: text(), reply: text() })),
   firstTask: z.optional(z.string()),
-}).check(z.refine(value => [value.memoryRules, value.startsAs.skills, value.needs.software,
-  value.needs.connectedAccounts, value.needs.mcpServers, value.needs.channels ?? [], value.pausedWorkflows ?? []].every(uniqueKeys), 'Template item keys must be unique within their section')));
+}).check(z.refine(value => [value.memoryRules, value.startsAs.skills, value.needs.channels ?? [], value.pausedWorkflows ?? []].every(uniqueKeys), 'Template item keys must be unique within their section')));
 export type BotTemplateContentV1 = z.infer<typeof BotTemplateContentV1Schema>;
 /** Admission for draft/release authors; Artifact and preview reads remain structural. */
 const BotTemplateFaceV1AuthoringSchema = lazyZodSchema(() => SessionBotFaceV1AuthoringSchema.check(z.refine(

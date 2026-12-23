@@ -9,15 +9,17 @@ import type { Metadata } from '@/api/types';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createRoleActionExecutor as createOwnerRoleActionExecutor } from './roleActions';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
+import { parseRuntimeSessionClientDurableMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import type { RoleOverrideMutationV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RoleActionOutputSchemasV1, SessionRolesV1Schema, createRoleSourceReaderV1 } from '@happier-dev/protocol';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { writeSessionRoleConfigurationV1ToMetadata, writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata, writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
+import { stageSessionCrewUpdateAcknowledgement } from '@/session/roles/sessionRoleEdit';
 
 // Storage is the test boundary; production callers supply their retained reader.
 function createRoleActionExecutor(params: Parameters<typeof createOwnerRoleActionExecutor>[0]) {
@@ -28,6 +30,47 @@ function createRoleActionExecutor(params: Parameters<typeof createOwnerRoleActio
 }
 
 describe('role Action effects', () => {
+  it('only acknowledges the Crew edits that still equal the rows saved at the accepted revision', async () => {
+    const row = (rowId: string, job: string) => ({ rowId, as: 'session' as const, label: rowId, job });
+    const keeper = row('changed', 'New edit on another device');
+    const saved = row('saved', 'Original assignment');
+    const sessionId = 'owner';
+    const initial = createTestMetadata();
+    const roster = {
+      source: { kind: 'session_edit' as const, sessionId, crew: { kind: 'crew' as const, crewId: 'crew',
+        crewName: 'Crew', revision: { headerVersion: 1, bodyVersion: 1 } } },
+      rows: [{ ...saved, title: 'Captured display name' }, keeper],
+      editedRowIds: ['saved', 'changed', 'removed'],
+    };
+    const metadata: Metadata = { ...initial, work: { ...initial.work,
+      sessionRolesV1: SessionRolesV1Schema.parse({ overrides: {}, sessionRoles: {}, notes: '', crew: roster }),
+    } };
+    const revision = { headerVersion: 2, bodyVersion: 2 };
+    const staged: RegisteredSessionStateFieldMutationV1[] = [];
+    await stageSessionCrewUpdateAcknowledgement({
+      sessionId, metadata, source: 'ui', crewId: 'crew', revision,
+      saved: [{ rowId: 'saved', row: saved }, { rowId: 'changed', row: row('changed', 'Old edit') }, { rowId: 'removed', row: null }],
+      stageSessionStateMutation: async mutation => { staged.push(mutation); },
+    });
+    const mutation = staged[0];
+    if (!mutation) throw new Error('Expected one durable acknowledgement');
+    const parsed = parseRuntimeSessionClientDurableMutation(JSON.parse(JSON.stringify({
+      kind: 'registered_session_state_field', mutationId: mutation.mutationId, payload: mutation,
+    })), sessionId, true);
+    expect(parsed.deadLetters).toEqual([]);
+    const recovered = parsed.mutations[0];
+    if (recovered?.kind !== 'registered_session_state_field') throw new Error('Expected a recoverable Crew acknowledgement');
+    const concurrent: Metadata = { ...metadata, work: { ...metadata.work, sessionRolesV1: SessionRolesV1Schema.parse({
+      overrides: {}, sessionRoles: {}, notes: 'New notes',
+      crew: { ...roster, rows: [...roster.rows, row('added', 'New task')], editedRowIds: [...roster.editedRowIds, 'added'] },
+    }) } };
+    const next = applyRegisteredSessionStateFieldMutationToMetadata(concurrent, recovered.payload);
+    expect(readSessionRolesV1(next)).toMatchObject({
+      notes: 'New notes',
+      crew: { source: { crew: { revision } }, editedRowIds: ['changed', 'added'] },
+    });
+    expect(applyRegisteredSessionStateFieldMutationToMetadata(next, recovered.payload)).toBe(next);
+  });
   it.each([false, true])('reads only demanded Role bodies across scaled public edits (inherited snapshots: %s)', async inherited => {
     const currentRoleId = 'current-role';
     const requestedRoleId = 'requested-role';

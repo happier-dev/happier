@@ -35,6 +35,8 @@ import { MCP_SERVER_TEST_ACTION_ID_V1 } from '../../../../mcp/servers/serverActi
 import { PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '../../../../actions/specs/projectWorkersActionIdsV1.js';
 import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 
+import { CREW_UPDATE_ACTION_ID_V1 } from '../../../../sessions/crews/crewActionIdsV1.js';
+
 const WORKFLOW_RUN_START_METHOD = 'workflow.run.start' satisfies WorkflowActionIdV1;
 /** Applies review suggestions to files of one checkout: a repository write like commit (Coordination 2026-11-26 12:32Z). */
 const SCM_SUGGESTION_APPLY_METHOD = 'scm.suggestion.apply' satisfies ActionId;
@@ -42,6 +44,7 @@ const SCM_SUGGESTION_APPLY_METHOD = 'scm.suggestion.apply' satisfies ActionId;
 export type { MachineRpcGovernanceClassification } from './governanceV1.js';
 
 export type MachineRpcMethod =
+  | typeof CREW_UPDATE_ACTION_ID_V1
   | (typeof LOCAL_HISTORY_READ_ACTION_IDS)[number]
   | (typeof LOCAL_HISTORY_WRITE_ACTION_IDS)[number]
   | (typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1)[keyof typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1]
@@ -939,6 +942,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_ROLE_SET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  actionSpecServerRequired(CREW_UPDATE_ACTION_ID_V1, 'durable_session_write',
+    'Session-backed Crew updates use the addressed owner and its edit journal.', CREW_UPDATE_ACTION_ID_V1, 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_ROLES_OVERRIDE_SET, 'durable_session_write',

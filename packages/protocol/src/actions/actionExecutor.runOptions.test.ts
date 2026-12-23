@@ -124,14 +124,15 @@ const RUN_START_BASE = {
   ioMode: 'request_response',
 } as const;
 
-function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' }>) {
+function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only'; crewId?: string }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission } = fields();
+      const { agentTargetKey, permission, crewId } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
         definition: { kind: 'inline', profile: {
           v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checklist', createdAt: 1, updatedAt: 1,
+          ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
           ...(agentTargetKey ? { preferredAgentTargetKey: agentTargetKey,
             preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } },
             ...(permission ? { defaultPermissionModeByTargetKey: { [agentTargetKey]: permission } } : {}) } : {}),
@@ -154,6 +155,8 @@ it.each([
   { name: 'Preset missing backend target', target: false, permission: false, explicitPermission: 'read_only', issue: 'backendTarget' },
   { name: 'without a Preset', target: true, permission: true, omitPreset: true, issue: 'permissionMode' },
   { name: 'a Session Role', target: true, permission: true, roleId: 'session-role' },
+  { name: 'a Preset that starts a Crew', target: true, permission: true, crewId: 'release-crew' },
+  { name: 'a Preset and a Crew row', target: true, permission: true, crewRowId: 'builder', issue: 'crewRowId' },
   { name: 'a backend that is not an Agent', target: true, permission: true, otherBackend: true },
 ] as const)('admits a Present User Run start with $name', async testCase => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -163,6 +166,7 @@ it.each([
     profileActionExecute: createRunPresetActionPort(presetId, () => ({
       agentTargetKey: testCase.target ? agentTargetKey : undefined,
       permission: testCase.permission ? 'read-only' : undefined,
+      ...('crewId' in testCase ? { crewId: testCase.crewId } : {}),
     })),
     roleActionExecute: async () => ({ roleId: 'session-role', role: BUILT_IN_ROLES_V1.builder,
       shared: false, viewOnly: false, migratedFromV0_2: false }),
@@ -173,6 +177,7 @@ it.each([
     ...base, intent: 'agent',
     ...('omitPreset' in testCase ? {} : { presetId }),
     ...('roleId' in testCase ? { roleId: testCase.roleId } : {}),
+    ...('crewRowId' in testCase ? { crewRowId: testCase.crewRowId } : {}),
     ...('explicitPermission' in testCase ? { permissionMode: testCase.explicitPermission } : {}),
     ...(explicit ? { backendTarget: parseBackendTargetKeyV2(explicitTargetKey), permissionMode: 'default', modelId: 'explicit-model' } : {}),
     ...('otherBackend' in testCase ? { backendTarget: parseBackendTargetKeyV2('backend:review-bot') } : {}),
@@ -182,6 +187,12 @@ it.each([
       agentStartRefusal: { code: 'role_runs_as_mismatch', roleId: testCase.roleId },
       executionRunStart: { runCreation: 'noRunCreated' },
     } });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+    return;
+  }
+  if ('crewId' in testCase) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { executionRunStart: { runCreation: 'noRunCreated' } } });
     expect(deps.executionRunStart).not.toHaveBeenCalled();
     return;
   }

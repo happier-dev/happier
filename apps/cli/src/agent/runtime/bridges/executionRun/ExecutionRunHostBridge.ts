@@ -3051,7 +3051,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       try {
         if (params.intent === 'scm_diff_summary' && params.sessionId !== null && !params.workflowRunId) {
           const input = ExecutionRunScmDiffSummaryInputV1Schema.parse(params.intentInput ?? {});
-          const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle: 'attached' });
+          const lifecycle = params.startedCrewRow ? 'independent' : 'attached';
+          const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle });
           const parent = needsAppliedParent
             ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({ waitForReady: true }))
               .catch(() => ({ status: 'unavailable' as const })) ?? { status: 'unavailable' as const }
@@ -3073,7 +3074,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           const agentDefaultSelection = needsDefaultRoute
             ? resolveExecutionRunAgentDefaultSelection({ backendTarget: selectionTarget, accountSettings }) : null;
           summarySelection = resolveExecutionRunChildSelection({
-            backendTarget: selectionTarget, lifecycle: 'attached', parent,
+            backendTarget: selectionTarget, lifecycle, parent,
             ...(resolution.engineRegistry ? {
               agentCatalogEntry: resolution.engineRegistry.contributions.agentDefinitionsById
                 .get(resolveExecutionRunRuntimeBackendId(selectionTarget))?.catalogEntry ?? null,
@@ -3285,7 +3286,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(finalizeStartParamsForRuntime ? { finalizeStartParamsForRuntime } : {}),
         resolveAccountSettingsSnapshot: accountSnapshotResolver,
         childSelectionContext: {
-          lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId || usesBackgroundTaskRunner ? 'independent' : 'attached',
+          lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId
+            || preparedParams.startedCrewRow || usesBackgroundTaskRunner ? 'independent' : 'attached',
           readAppliedParentSelection: this.sessionInteractionHost?.readAppliedChildSelection,
           ...(summarySelection ? { resolvedSelection: summarySelection } : {}),
         },

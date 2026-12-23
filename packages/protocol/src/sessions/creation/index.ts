@@ -11,3 +11,4 @@ export * from './sessionCreateOriginV1.js';
 export * from './sessionDiscussionParticipantV1.js';
 export * from './sessionInitialTriggerAdmissionV1.js';
 export * from './sessionPreparedBirthV1.js';
+export { mergeSessionStartAutomationsV1 } from './resolveSessionStartV1.js';

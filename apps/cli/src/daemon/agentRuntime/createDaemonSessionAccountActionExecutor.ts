@@ -46,6 +46,7 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -116,6 +117,7 @@ export type SessionAccountActionAuthorizationPreparation = Readonly<{
   isCallerCurrent(): Promise<boolean>;
   sessionActionOrigin: SessionActionRpcOriginV1;
   admittedSessionOwnerRead?: AdmittedSessionOwnerRead;
+  admittedSessionBirth?: ActionPreparedOperation['admittedSessionBirth'];
   /** Selected by the existing host target owner, never by an author-provided authority field. */
   targetMachineId?: string;
   /** Caller workspace resolved under authenticated Session custody, before Home minting. */
@@ -515,6 +517,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     try { sessionActionOrigin = resolveSessionRoleRpcOrigin(context); }
     catch { return refuse('session_action_origin_invalid'); }
     let external: Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>;
+    let admittedSessionBirth: ActionPreparedOperation['admittedSessionBirth'];
     try {
       const credentials = params.credentials;
       if (credentials && isWorkspaceSyncStopAction(operation.actionId)) {
@@ -573,13 +576,15 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         const admissionContext = routedMachineId === undefined ? context
           : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
         const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
-          () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true }));
+          () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true, retainSessionBirth: true }));
         if (admitted.kind === 'settled') return admitted.result;
         if (agentStart) {
-          const agentStartAdmission = admitted.operation?.agentStartAdmission;
+          const preparedStart = admitted.operation;
+          const agentStartAdmission = preparedStart?.agentStartAdmission;
           // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
-          if (!agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
-          operation = { ...operation, input: StrictJsonValueSchema.parse(admitted.operation!.normalizedInput) };
+          if (!preparedStart || !agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
+          operation = { ...operation, input: StrictJsonValueSchema.parse(preparedStart.normalizedInput) };
+          admittedSessionBirth = preparedStart.admittedSessionBirth;
           sessionActionOrigin = { ...sessionActionOrigin, agentStartAdmission };
         }
       }
@@ -626,6 +631,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           () => readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? null
             : await prepare({ operation, authority, isCallerCurrent, sessionActionOrigin,
               admittedSessionOwnerRead: admitted.sessionOwnerRead,
+              ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
               ...(targetMachineId ? { targetMachineId } : {}),
               ...(pluginInvocation ? { pluginInvocation } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
@@ -759,6 +765,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           authority, isCallerCurrent, admittedSessionOwnerRead: sessionOwnerRead, accountEncryptionMode,
         }), authority.signal);
       } } : {}),
+      ...admittedSessionBirth,
       ...(source ? { defaultSessionMachineId: source.machineId } : {}),
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {

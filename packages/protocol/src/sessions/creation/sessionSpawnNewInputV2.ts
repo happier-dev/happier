@@ -99,6 +99,9 @@ export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => {
  */
 export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
   ...SessionSpawnNewSelectionV2BaseSchema.shape,
+  crewId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  crewRowId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  keepRunningAsBot: z.optional(z.boolean()),
   /** Opaque native Agent argv for this launch; the host never reparses these as control flags. */
   agentArgs: z.optional(z.array(z.string())),
   creationKey: zMini.optional(SessionCreationKeyV1Schema),

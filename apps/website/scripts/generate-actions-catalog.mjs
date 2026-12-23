@@ -168,6 +168,7 @@ const AREAS = [
       'providers',
       'connectedServices',
       'launch_profiles',
+      'crews',
       'agents',
       'models',
       'registries',

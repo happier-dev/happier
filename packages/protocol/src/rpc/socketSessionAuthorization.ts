@@ -1,4 +1,5 @@
 import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
+import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import type { SocketRpcSessionReadAuthorizationContext, SocketRpcSessionWriteAuthorizationContext } from './socket.js';
@@ -235,6 +236,8 @@ const ADDITIONAL_SESSION_RPC_AUTHORIZATION_ROWS = [
   { method: RPC_METHODS.APPROVAL_REQUEST_DECIDE, authority: 'submitAgentInput', actionId: 'approval.request.decide', machineScope: true, routeToSessionOwnerDaemon: true, serverMintedContext: 'session.permission.respond' },
   { method: 'abort', authority: 'submitAgentInput', actionId: 'session.turn.cancel', routeToSessionOwnerDaemon: true },
   { method: 'switch', authority: 'submitAgentInput', actionId: 'session.control.switch', routeToSessionOwnerDaemon: true },
+  { method: CREW_UPDATE_ACTION_ID_V1, authority: 'sessionOwner',
+    actionId: CREW_UPDATE_ACTION_ID_V1, routeToSessionOwnerDaemon: true },
   { method: 'skills.read', authority: 'readTranscript', actionId: 'skills.read', routeToSessionOwnerDaemon: true },
 ] as const satisfies readonly SocketRpcSessionWriteClassificationV1[];
 

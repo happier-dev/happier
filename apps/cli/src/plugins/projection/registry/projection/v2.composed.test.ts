@@ -139,6 +139,54 @@ describe('bundled first-party Settings projection', () => {
 });
 
 describe('buildPluginProjectionV2', () => {
+    it('projects a Crew copy and Bot template through the same daemon catalog', () => {
+        const pluginId = 'acme.starting-points';
+        const copy = {
+            v: 1,
+            crew: {
+                name: 'Release crew',
+                lead: { rowId: 'row-1', label: 'Coordinator', as: 'session', job: 'Coordinate the release' },
+                members: [{ rowId: 'row-2', label: 'Reviewer', as: 'subagent', job: 'Review the release' }],
+            },
+            roles: [],
+            presets: [],
+        };
+        const botPath = 'bots/release.json';
+        const loaded: LoadedPlugin = {
+            pluginId,
+            pluginRootPath: '/plugins/starting-points',
+            manifestPath: '/plugins/starting-points/.happier-plugin/plugin.json',
+            daemonEntryPath: null,
+            devDaemonEntryPath: null,
+            sourceSpec: { kind: 'path', locator: '/plugins/starting-points', trustPolicy: 'local_trusted', installPolicy: 'link' },
+            manifest: normalizePluginManifestV2({
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Starting points', runtime: { apiVersion: 1 },
+                contributes: {
+                    crews: [{ id: 'release-crew', copy }],
+                    botTemplates: [{ id: 'release-bot', path: botPath }],
+                },
+            }),
+        };
+        const registry = createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: { loadedPlugins: [loaded], diagnosticsByPluginId: {} }, provenance: 'external',
+        }));
+        const projection = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
+
+        expect(projection.diagnostics).toEqual([]);
+        expect(projection.familiesById.crews?.entriesById).toEqual({
+            [`${pluginId}/release-crew`]: {
+                id: `${pluginId}/release-crew`, pluginId, pluginVersion: '1.0.0',
+                definition: { id: 'release-crew', copy },
+            },
+        });
+        expect(projection.familiesById.botTemplates?.entriesById).toEqual({
+            [`${pluginId}/release-bot`]: {
+                id: `${pluginId}/release-bot`, pluginId, pluginVersion: '1.0.0',
+                definition: { id: 'release-bot', path: botPath },
+            },
+        });
+    });
+
     it('carries the authored scoped confirmation default through normalization and the strict UI projection', async () => {
         const { createCollectionDetailPlugin } = await import('../../../../../../../packages/plugin-sdk/fixtures/qa-plugin-authoring/qa-collection-detail/index');
         const { manifest: original } = createCollectionDetailPlugin();

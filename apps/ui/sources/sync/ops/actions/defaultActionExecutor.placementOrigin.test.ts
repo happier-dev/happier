@@ -195,6 +195,7 @@ describe('Session spawn first-dispatch placement origin', () => {
         const { readBuiltInSessionPreset } = await import('@happier-dev/protocol/profiles/visibilityV1');
         const work = readBuiltInSessionPreset('builtin:work');
         if (!work) throw new Error('Expected the Work Preset');
+        const roleId = work.startsAs?.kind === 'role' ? work.startsAs.roleId : undefined;
         const result = await createDefaultActionExecutor().execute('session.spawn_new', {
             creationKey: 'work-from-composer', profileId: work.id, agentTarget,
             executionTarget: { serverId, machineId: 'machine-a' },
@@ -203,7 +204,7 @@ describe('Session spawn first-dispatch placement origin', () => {
         expect(outgoing).toHaveLength(1);
         expect(outgoing[0]?.method).toBe(`machine-a:${RPC_METHODS.SESSION_SPAWN_NEW}`);
         expect(outgoing[0]?.params).toMatchObject({
-            profileId: work.id, agentTarget, directory: { kind: 'managed' }, roleId: work.startsAs?.roleId,
+            profileId: work.id, agentTarget, directory: { kind: 'managed' }, roleId,
             initialToolCalls: 'hidden',
         });
     });

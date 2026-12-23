@@ -272,17 +272,24 @@ export type ExecutionRunDisplay = z.infer<typeof ExecutionRunDisplaySchema>;
 export const ExecutionRunDraftCorrelationIdSchema = lazyZodSchema(() => DiscussionSelectionSourceV1Schema.shape.draftCorrelationId._zod.def.innerType);
 export type ExecutionRunDraftCorrelationId = z.infer<typeof ExecutionRunDraftCorrelationIdSchema>;
 
-export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('session'),
-    sessionId: z.string().check(z.trim(), z.minLength(1)),
-    draftCorrelationId: zMini.optional(ExecutionRunDraftCorrelationIdSchema),
-  }),
+const ExecutionRunSessionLaunchOriginSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('session'),
+  sessionId: z.string().check(z.trim(), z.minLength(1)),
+  draftCorrelationId: zMini.optional(ExecutionRunDraftCorrelationIdSchema),
+}));
+const ExecutionRunExternalLaunchOriginSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('external'),
+  source: z.optional(z.enum(['cli', 'mcp', 'action'])),
+}));
+const ExecutionRunAuthoredLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ExecutionRunSessionLaunchOriginSchema,
   DiscussionSelectionSourceV1Schema,
-  z.strictObject({
-    kind: z.literal('external'),
-    source: z.optional(z.enum(['cli', 'mcp', 'action'])),
-  }),
+  ExecutionRunExternalLaunchOriginSchema,
+]));
+export const ExecutionRunLaunchOriginSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.extend(ExecutionRunSessionLaunchOriginSchema, { crewRowId: z.optional(z.string().check(z.minLength(1))) }),
+  DiscussionSelectionSourceV1Schema,
+  ExecutionRunExternalLaunchOriginSchema,
 ]));
 export type ExecutionRunLaunchOrigin = z.infer<typeof ExecutionRunLaunchOriginSchema>;
 
@@ -453,7 +460,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   instructions: z.optional(z.string()),
   initialInput: z.optional(ExecutionRunInitialInputV1Schema),
   display: z.optional(ExecutionRunDisplaySchema),
-  launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
+  launchOrigin: z.optional(ExecutionRunAuthoredLaunchOriginSchema),
   permissionMode: z.string().check(z.minLength(1)),
   /** Reference only; null explicitly opts out of inherited selection. */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
@@ -576,7 +583,7 @@ type ExecutionRunStartRequestRefinementValue = Pick<
 export function refineExecutionRunStartRequest(
   value: ExecutionRunStartRequestRefinementValue,
   ctx: z.core.$RefinementCtx,
-  options?: Readonly<{ presetTargetPending?: boolean }>,
+  options?: Readonly<{ presetTargetPending?: boolean; sessionTargetPending?: boolean }>,
 ): void {
   if (Object.prototype.hasOwnProperty.call(value, 'prompt')) {
     ctx.addIssue({
@@ -607,7 +614,7 @@ export function refineExecutionRunStartRequest(
   const modelTargetKey = modelTarget ? buildBackendTargetKeyV2(modelTarget) : undefined;
   const task = readExecutionRunBackgroundTaskIdV1(value);
   const taskSelectsRunner = task !== undefined && task !== 'memory_hints';
-  if (!options?.presetTargetPending && !value.backendTarget && (
+  if (!options?.presetTargetPending && !options?.sessionTargetPending && !value.backendTarget && (
     (!taskSelectsRunner && (value.intent !== 'side_question' || value.sessionId === null)) || value.runnerAgentTarget !== undefined
     || value.modelId !== undefined || value.modelSelection !== undefined || value.teamCredentialModel !== undefined
   )) {

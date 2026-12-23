@@ -548,7 +548,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         readPage: (options) => account.listArtifacts({ ...options, includeStoredSize: true }), encodeCursor: account.encodeArtifactListCursor });
                     // Native document lists also carry retained body metadata. The ordinary
                     // Action publishes only its existing strict header projection.
-                    const items = page.items.map(projectArtifactHeaderV1);
+                    const items = page.items.map(item => projectArtifactHeaderV1(item));
                     return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                         ...(args.sharedFolderId === undefined ? {} : { sharedFolder: { id: args.sharedFolderId, coverage: page.coverage } }) };
                 }

@@ -29,9 +29,9 @@ import type { AgentStartContextV1 } from '../../account/settings/admitAgentStart
 import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
 
 type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
-  'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'discussionParticipant'>;
+  'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'crewId' | 'crewRowId' | 'discussionParticipant'>;
 
-function selectsNewSessionProject(input: SpawnConfigurationInput): boolean {
+export function selectsNewSessionProject(input: Pick<SpawnConfigurationInput, 'projectContext' | 'sourceContext' | 'configuration'>): boolean {
   return (input.projectContext?.projectRef !== undefined || input.projectContext?.sourceRef !== undefined)
     && input.sourceContext === undefined && readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) === undefined;
 }
@@ -46,7 +46,7 @@ export function readSessionSpawnConfigurationSource(
   input: Pick<SpawnConfigurationInput, 'sourceContext' | 'configuration'> & Partial<SpawnConfigurationInput>, parentSessionId?: string | null,
 ): 'retained' | 'parent' | 'defaults' {
   if (input.sourceContext !== undefined || readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) !== undefined) return 'retained';
-  return parentSessionId && !selectsNewSessionProject(input) && !input.roleId && !input.discussionParticipant ? 'parent' : 'defaults';
+  return parentSessionId && !selectsNewSessionProject(input) && !input.roleId && !input.crewId && !input.crewRowId && !input.discussionParticipant ? 'parent' : 'defaults';
 }
 
 /** An omitted choice can inherit. Automatic and an authored model slot both occupy the model facet. */
@@ -66,7 +66,7 @@ export function readSessionSpawnModelChoice(
 
 const capturedModelOperand = lazyZodSchema(() => z.object(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
   agentTarget: true, sourceContext: true, configuration: true, projectContext: true, roleId: true,
-  discussionParticipant: true, modelSelection: true, teamCredentialBindings: true,
+  discussionParticipant: true, crewId: true, crewRowId: true, modelSelection: true, teamCredentialBindings: true,
 }).shape));
 
 /** Freeze the current applied parent model into the admitted operand, including Machine RPC replay. */
@@ -239,7 +239,9 @@ export function buildSessionSpawnNewArgs(
   };
   const leadSessionId = normalizeId(ctx.defaultSessionId);
   const roleId = typeof data.roleId === 'string' ? data.roleId : undefined;
-  if (ctx.agentStartContext && (leadSessionId || roleId)) {
+  if (ctx.admittedSessionRolesV1) {
+    args.initialSessionRolesV1 = ctx.admittedSessionRolesV1;
+  } else if (ctx.agentStartContext && (leadSessionId || roleId)) {
     args.initialSessionRolesV1 = snapshotSessionRolesAtSpawnV1({
       leadSessionId, roleId,
       roles: ctx.agentStartContext.roles,

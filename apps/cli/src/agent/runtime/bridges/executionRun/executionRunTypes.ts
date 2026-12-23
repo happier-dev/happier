@@ -95,6 +95,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   launchProfileId?: string;
   /** Host-resolved prompt choices. An empty object means the Preset supplied no overrides. */
   admittedRunPromptBehaviorOverrides?: import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorOverridesV1;
+  /** Assignment projected by the existing Crew start admission. */
+  startedCrewRow?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').StartedCrewRowV1;
   /** Host-resolved admission snapshot, never a caller-authored RPC field. */
   resolvedRole?: import('@happier-dev/protocol').ResolvedRoleV1;
   roleSessionMetadata?: unknown;

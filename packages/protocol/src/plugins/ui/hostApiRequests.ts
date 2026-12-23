@@ -33,6 +33,7 @@ import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../../actions/notificationConfigurationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionIdentityAdditionsV1Schema } from '../../sessions/identity/sessionBotV1.js';
+import { SessionStartsAsCrewV1Schema } from '../../sessions/creation/sessionSetupBodyV1.js';
 import { SessionPromptStackV1Schema } from '../../sessions/context/sessionContextV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from '../../sessions/control/sessionCompactionAvailabilityV1.js';
@@ -880,6 +881,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
     { message: 'Descriptive evidence must fit the Composer attachment value contract.' },
   ))),
   profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** Qualified by the draft's Home and opened by Session admission when sent. */
+  crewId: z.optional(SessionStartsAsCrewV1Schema.shape.crewId),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   /** Initial authoring choice; the Session default/policy owner keeps later choices and locks. */
   permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),
@@ -911,7 +914,9 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
   { message: 'Seeded attachments must fit the Composer attachment instance contract.' }),
   z.refine(seed => !seed.directoryIntent || seed.placement?.directory === undefined
     && (seed.directoryIntent.kind !== 'managed' || seed.checkoutIntent === undefined || seed.checkoutIntent === 'none'),
-  { message: 'A directory intent cannot compete with a placement path or request a managed checkout.' })));
+  { message: 'A directory intent cannot compete with a placement path or request a managed checkout.' }),
+  z.refine(seed => seed.crewId === undefined || seed.profileId === undefined,
+    { message: 'Select either a Crew or a Preset for this draft.' })));
 export const PluginUiNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(SessionAuthoringOpenSeedV1Schema, {
   postCreateAction: z.optional(PluginUiNewSessionPostCreateActionV1Schema),
   creationReview: z.optional(PluginUiNewSessionCreationReviewV1Schema),

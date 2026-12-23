@@ -284,6 +284,7 @@ export function isPluginRetainedInputActionIdV1(actionId: string): boolean {
 export const MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 = 'machines.add.local.cancel' as const;
 export const MACHINE_LIST_ACTION_ID_V1 = 'machines.list' as const;
 export const MACHINE_DETAIL_ACTION_ID_V1 = 'machines.detail' as const;
+export const SUBAGENTS_DELEGATE_START_ACTION_ID_V1 = 'subagents.delegate.start';
 export const SESSION_SPAWN_NEW_ACTION_ID_V1 = 'session.spawn_new' as const;
 /** A verified new-Session invocation is accepted input before the Session exists. */
 export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeof SESSION_SPAWN_NEW_ACTION_ID_V1 {
@@ -400,6 +401,7 @@ import { MACHINE_GUARD_ACTION_IDS } from '../machines/guard/actionIdsV1.js';
 import { MACHINE_TERMINAL_ACTION_IDS } from './specs/machineTerminalActionIdsV1.js';
 import { SCOPE_ACTION_IDS } from './scopeActionIdsV1.js';
 import { DIAGNOSTICS_ACTION_IDS } from './diagnosticsActionIdsV1.js';
+import { CREW_ACTION_IDS_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import { ROLE_ACTION_IDS_V1 } from '../prompts/roles/roleActionIdsV1.js';
 import { WORK_BOARD_ACTION_IDS_V1 } from '../boards/actionIdsV1.js';
 import { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
@@ -787,6 +789,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   boards: WORK_BOARD_ACTION_IDS_V1,
   widgets: [...WIDGET_INSTANCE_ACTION_IDS_V1, ...WIDGET_DEFINITION_ACTION_IDS_V1, ...WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1],
   roles: ROLE_ACTION_IDS_V1,
+  crews: CREW_ACTION_IDS_V1,
   launch_profiles: ['launch_profiles.publish', ...PROFILE_ACTION_IDS_V1],
   mcp_servers: MCP_SERVER_ACTION_IDS_V1,
   mcp_apps: MCP_APP_ACTION_IDS_V1,
@@ -1009,7 +1012,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'review.walkthrough',
     'review.explain_findings',
     'subagents.plan.start',
-    'subagents.delegate.start',
+    SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
     SIDE_QUESTION_START_ACTION_ID,
     'voice_agent.start',
   ],
@@ -1581,6 +1584,11 @@ const RUNTIME_ACTION_ID_V1_SET: ReadonlySet<string> = new Set(RUNTIME_ACTION_IDS
 
 export function isActionSpecReadActionIdV1(value: string): boolean {
   return value === ACTION_SPEC_SEARCH_ACTION_ID_V1 || value === ACTION_SPEC_GET_ACTION_ID_V1;
+}
+
+/** Run starts that carry a Crew row through admission and approval. */
+export function isCrewRowRunActionV1(actionId: string): actionId is 'execution.run.start' | typeof SUBAGENTS_DELEGATE_START_ACTION_ID_V1 {
+  return actionId === 'execution.run.start' || actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
 }
 
 /** Run creation/recovery Actions that perform passive protocol preflight. */

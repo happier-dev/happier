@@ -1,3 +1,4 @@
+import { jaCrews } from './features/crews.ja';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -2516,6 +2517,7 @@ export const ja: TranslationStructure = {
     pluginPermissions: pluginPermissionTranslations.ja,
     sessionBoard: sessionBoardTranslations.ja,
     sessionAgentActivity: sessionAgentActivityTranslations.ja,
+    crews: jaCrews,
     sessionWork: sessionWorkTranslations.ja,
     entityDragDrop: entityDragDropTranslations.ja,
     agentStart: agentStartTranslations.ja,

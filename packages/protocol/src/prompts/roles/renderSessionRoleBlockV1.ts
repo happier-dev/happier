@@ -1,4 +1,6 @@
 import type { ResolvedRoleV1 } from './rolesV1.js';
+import { readSessionCrewRowTitleV1, type SessionCrewRowV1, type StartedCrewRowV1 } from './sessionRolesSnapshot.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { readRoleInlineInstructionsV1 } from './roleInstructionsV1.js';
 
 export type SessionRolePromptContextV1 = Readonly<{
@@ -8,6 +10,8 @@ export type SessionRolePromptContextV1 = Readonly<{
   originKind?: string;
   availableRoles?: readonly ResolvedRoleV1[];
   notes?: string;
+  crewRows?: readonly SessionCrewRowV1[];
+  startedCrewRow?: StartedCrewRowV1;
   worker?: Readonly<{ leadSessionId: string; taskBoundary: string }>;
 }>;
 
@@ -19,12 +23,22 @@ function data(value: unknown): string {
   return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 }
 
+function describeRowSetup(row: SessionCrewRowV1): string {
+  const setup = row.setup;
+  if (!setup) return row.roleId ? 'Role default' : 'Current Session’s Agent';
+  if (setup.kind === 'preset') return `Setup: ${setup.presetName}`;
+  if (setup.kind === 'crew') return `Leads Crew: ${setup.crewName}`;
+  const target = setup.setup.preferredAgentTargetKey ?? setup.setup.preferredModelSelection?.ref.agentTargetKey;
+  const model = setup.setup.preferredModelSelection?.ref.modelId;
+  return [target, model].filter(Boolean).join(' · ') || 'Custom agent';
+}
+
 /** Descriptive host context, never admission or permission authority. FIN uses
  * this same renderer for its initial step input rather than dispatch injection. */
 export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): string {
   if (context.originKind === 'run_step' && context.source !== 'workflow_step') return '';
   const role = context.role;
-  if (!role && !context.worker && !context.notes) return '';
+  if (!role && !context.worker && !context.notes && !context.startedCrewRow && !context.crewRows?.length) return '';
   const voice = context.modality === 'voice';
   const lines = ['<happier_role v="1">'];
   if (role) {
@@ -44,6 +58,19 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
     }
     if (!voice) lines.push('Use the current Agent\'s native subagent facility by default for generic delegation. Use Happier-managed work only when explicitly requested or when the requested Agent, model, account, or service cannot be served by native subagents. Do not silently substitute execution topology after a native failure.',
       'Discover Actions through action.spec.search and action.spec.get before invoking them. Omit sessionId for current-session work. Use event-driven waits; a wait timeout does not imply the work stopped.');
+  }
+  if (context.startedCrewRow) {
+    const started = context.startedCrewRow;
+    if (!voice) lines.push(`Crew assignment: ${data({ crewRowId: started.rowId, title: started.title })}`);
+    if (started.job) lines.push(`Job: ${escape(started.job)}`);
+    if (started.instructions) lines.push(escape(started.instructions));
+  }
+  if (!voice && context.crewRows?.length) {
+    lines.push('Available crew rows (discover the Action schema before calling):');
+    for (const row of context.crewRows) {
+      const actionId = row.as === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
+      lines.push(`${escape(row.job)} → ${escape(readSessionCrewRowTitleV1(row))} on ${escape(describeRowSetup(row))} (${row.as}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
+    }
   }
   if (context.notes) lines.push(`Orchestration notes: ${escape(context.notes)}`);
   if (!voice && context.originKind !== 'run_step') lines.push('Post progress, results, blockers, or failure through session.update.post. This persists an update on your current session even when no manager is attached; follow policy determines delivery to observers.');

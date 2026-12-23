@@ -1,3 +1,4 @@
+import { zhHansCrews } from './features/crews.zh-Hans';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -2347,6 +2348,7 @@ export const zhHans: TranslationStructure = {
     pluginPermissions: pluginPermissionTranslations['zh-Hans'],
     sessionBoard: sessionBoardTranslations['zh-Hans'],
     sessionAgentActivity: sessionAgentActivityTranslations.zhHans,
+    crews: zhHansCrews,
     sessionWork: sessionWorkTranslations.zhHans,
     entityDragDrop: entityDragDropTranslations.zhHans,
     agentStart: agentStartTranslations.zhHans,

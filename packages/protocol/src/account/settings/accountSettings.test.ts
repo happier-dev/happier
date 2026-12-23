@@ -706,6 +706,15 @@ describe('accountSettings', () => {
     expect(accountSettingsParse({ executionRunsGuidanceEnabled: false }).executionRunsGuidanceEnabled).toBe(false);
   });
 
+  it('retains the deliberate MCP binding from a Crew entry with obsolete software progress', () => {
+    expect(accountSettingsParse({ crewRecipientChoicesV1: { crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+      software: [{ machineId: 'machine', choices: [{ key: 'lint', action: 'skip' }] }],
+    } } }).crewRecipientChoicesV1).toEqual({ crew: {
+      mcpServers: [{ key: 'search', serverId: 'account-server' }],
+    } });
+  });
+
   it('keeps valid machine-bound recent paths, including long predecessor values, when sibling rows are malformed', () => {
     const longRetainedPath = 'x'.repeat(16 * 1024 + 1);
     const recentMachinePaths = [

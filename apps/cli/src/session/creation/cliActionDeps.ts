@@ -1,7 +1,7 @@
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
-import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -60,7 +60,7 @@ import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplayS
 import type { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
-import { readRequesterAccountActionContext, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
@@ -90,7 +90,7 @@ import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProvid
 import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 
 type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'prepareSessionSpawnNewInput'>
-  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview'>>;
+  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview' | 'readCrewRunSetupConnectedServiceFacts' | 'readCrewRecipientChoices'>>;
 
 function captureSpawnIsolation(resolve: () => SessionSpawnIsolationDecision | null) {
   try { return { ok: true as const, value: resolve() }; }
@@ -352,6 +352,35 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       return { ...placementReview, prepareExecutionContext: async (execution): Promise<SpawnIsolationContext> => ({
         ...execution, [admittedSpawnIsolation]: { metadata, decision },
       }) };
+    },
+    readCrewRecipientChoices: async (crewId, context) => {
+      if (!params.credentials || !canReadPrivateSessionDefaults(params.credentials, context)) return undefined;
+      const { credentials, operation } = resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
+        authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      const snapshot = operation ? operation.readSnapshot()
+        : await runWithServerHttpBaseUrl(machineReferenceServerUrl, () => bootstrapAccountSettingsContext({
+          credentials, mode: 'blocking', publication: 'invocation', deps: { applySideEffects: () => undefined }, signal: context.signal,
+        }));
+      return snapshot ? readCrewRecipientChoicesForIdV1(snapshot.settings.crewRecipientChoicesV1, crewId) : undefined;
+    },
+    readCrewRunSetupConnectedServiceFacts: async ({ choices, agentTarget, machineId, context }) => {
+      if (!params.credentials || !canReadPrivateSessionDefaults(params.credentials, context)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
+      }
+      const { credentials, operation } = resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
+        authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      const [{ readSessionCreationAgentTarget }, { readSessionStartConnectedServiceFacts }] = await Promise.all([
+        import('./resolveSessionCreationAgentTarget'), import('./readSessionStartConnectedServiceFacts'),
+      ]);
+      const agent = await readSessionCreationAgentTarget({ agentTarget, executionTarget: { serverId: projectHomeId, machineId },
+        context, readMachineAgentProjection, localMachineId: params.machineActionDirectTargetTransport?.machineId });
+      if (!agent) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+        details: { reason: 'agent_contribution_unavailable' }, effectAttempted: false });
+      return await readSessionStartConnectedServiceFacts({ choices, agentId: agent.agentId, credentials, operationContext: operation,
+        context, executionMachineId: machineId, serverId: projectHomeId, serverHttpBaseUrl: operation?.serverHttpBaseUrl ?? machineReferenceServerUrl,
+        serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+        externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey });
     },
     prepareSessionSpawnNewInput: async (...args) => {
       const { createPrepareSessionSpawnInput } = await import('./prepareSessionSpawnInput');

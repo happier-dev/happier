@@ -167,6 +167,7 @@ export const ArtifactHeaderV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniO
   hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema,
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   header: ArtifactHeaderMetadataV1Schema, headerVersion: z.number().check(z.int(), z.positive()),
+  bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion),
   seq: z.number().check(z.int(), z.nonnegative()), createdAt: z.number().check(z.int(), z.nonnegative()), updatedAt: z.number().check(z.int(), z.nonnegative()),
 })));
 
@@ -178,11 +179,14 @@ function projectArtifactActionOwner(value: unknown): unknown {
   return projection;
 }
 
-/** Project admitted native document rows onto the ordinary Action's strict header DTO. */
-export function projectArtifactHeaderV1(value: unknown): z.output<typeof ArtifactHeaderV1Schema> {
-  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactHeaderV1Schema).parse(projectArtifactActionOwner(value));
+const ArtifactInventoryHeaderV1Schema = lazyZodSchema(() => z.omit(ArtifactHeaderV1Schema, { bodyVersion: true }));
+
+/** An addressed read can carry the body revision needed by its mutation caller. */
+export function projectArtifactHeaderV1(value: unknown, options?: Readonly<{ includeBodyVersion: true }>): z.output<typeof ArtifactHeaderV1Schema> {
+  const schema = options?.includeBodyVersion ? ArtifactHeaderV1Schema : ArtifactInventoryHeaderV1Schema;
+  return (<T extends z.ZodMiniObject>(input: T) => z.core.clone(input, { ...input._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(schema).parse(projectArtifactActionOwner(value));
 }
-export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactHeaderV1Schema, { headerVersion: true }), {
+export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactHeaderV1Schema, { headerVersion: true, bodyVersion: true }), {
   body: z.nullable(ArtifactBodyV1Schema), revision: ArtifactRevisionV1Schema,
   provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
   /** Diagnostic projection from an admitted current audience, not caller authority. */

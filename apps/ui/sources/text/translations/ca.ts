@@ -1,3 +1,4 @@
+import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
@@ -2370,6 +2371,7 @@ export const ca: TranslationStructure = {
     pluginPermissions: pluginPermissionTranslations.ca,
     sessionBoard: sessionBoardTranslations.ca,
     sessionAgentActivity: sessionAgentActivityTranslations.ca,
+    crews: caCrews,
     sessionWork: sessionWorkTranslations.ca,
     entityDragDrop: entityDragDropTranslations.ca,
     agentStart: agentStartTranslations.ca,

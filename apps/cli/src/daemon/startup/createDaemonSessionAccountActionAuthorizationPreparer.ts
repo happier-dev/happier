@@ -21,6 +21,7 @@ import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/ma
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { resolveExternalActionMachineTarget } from '../externalActions/reconcileExternalActionTarget';
@@ -93,7 +94,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
   params: SessionAccountActionAuthorizationParams,
 ): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
   const { credentials, requesterRuntime, serverHttpBaseUrl } = params;
-  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, targetMachineId, workflowTarget,
+  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, admittedSessionBirth, targetMachineId, workflowTarget,
     pluginInvocation }) => {
     const refused = (phase: ExternalActionIssuerRefusal['phase'], requiredFact: string) =>
       projectSessionActionIssuerRefusal({ ok: false, phase, requiredFact }, params.machineId, authority.signal);
@@ -104,6 +105,11 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         .success
     )
       return undefined;
+    const invocation = admittedSessionBirth ? projectExternalActionRequesterInvocationContextV1({
+      surface: operation.surface ?? 'agent', authority: 'account_automation',
+      actionCaller: sessionActionOrigin.caller, ...admittedSessionBirth,
+    }) : undefined;
+    if (invocation === null) return refused('requester_bootstrap', 'admitted_session_birth_projection');
     const installation = readInstallationIdentityIfExistsSync();
     const origin =
       await params.resolveCurrentMachineExecutionOriginContext?.(
@@ -322,11 +328,13 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
           authorization,
           origin.serverIdentityId,
           authority.signal,
+          invocation,
         );
     else if (authorization) {
       const custody = await readOrdinarySessionActionCustody(params, { authority, admittedSessionOwnerRead }, origin, isCurrent);
       authorization = custody ? await projectRequesterAccountActionAuthorization({ authorization,
         serverIdentityId: origin.serverIdentityId, bootstrap: custody,
+        ...(invocation ? { invocation } : {}),
         ...(authority.signal ? { signal: authority.signal } : {}),
       }) : null;
     }
