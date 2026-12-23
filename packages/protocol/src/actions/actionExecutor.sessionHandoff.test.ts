@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { PUBLIC_ACTION_INPUT_SCHEMAS, PLUGIN_ACTION_INPUT_SCHEMAS } from './actionSpecs.js';
-import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   return {
@@ -88,7 +87,7 @@ describe('createActionExecutor (session.handoff)', () => {
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
-      details: { issues: [{ code: 'custom', path: ['workspaceAction'] }] },
+      details: { issues: [expect.objectContaining({ code: 'custom', path: ['workspaceAction'] })] },
     });
   });
 
@@ -102,7 +101,7 @@ describe('createActionExecutor (session.handoff)', () => {
       sessionId: 'session_1', targetMachineId: 'target', stateTransfer: 'existing', workspaceAction: { kind: 'none' },
     }, { surface, authority: 'present_user' });
     expect(result).toEqual({ ok: false, errorCode: 'existing_session_state_unavailable', error: 'Turn on session data transfer' });
-    expect(sessionHandoffStart).toHaveBeenCalledWith(expect.objectContaining({ stateTransfer: 'existing' }));
+    expect(sessionHandoffStart).toHaveBeenCalledWith(expect.objectContaining({ stateTransfer: 'existing' }), expect.objectContaining({ surface }));
   });
 
   it('returns unsupported_action when the handoff dependency is unavailable', async () => {
@@ -145,7 +144,7 @@ describe('createActionExecutor (session.handoff)', () => {
       targetMachineId: 'machine_2',
       serverId: 'server_a',
       signal,
-    });
+    }, expect.objectContaining({ surface }));
   });
 
   it('rejects caller-named WorkspaceRefs and settings versions outside the canonical workspace action', async () => {
@@ -189,12 +188,13 @@ describe('createActionExecutor (session.handoff)', () => {
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
-      details: { issues: [{ code: 'unrecognized_keys', path: [] }] },
+      requestId: 'handoff-action-copy-1',
+      details: { issues: [expect.objectContaining({ code: 'unrecognized_keys', path: [] })] },
     });
     expect(sessionHandoffStart).not.toHaveBeenCalled();
   });
 
-  it('routes a newly discovered non-empty target replacement after native Confirm and replays only its exact host proof', async () => {
+  it('asks the person before a Handoff from a program replaces a non-empty target and replays only that exact proof', async () => {
     const contentPolicy = {
       v: 1 as const,
       selection: 'all_files' as const,
@@ -249,16 +249,12 @@ describe('createActionExecutor (session.handoff)', () => {
     };
 
     await expect(executor.execute('session.handoff', actionInput, {
-      surface: 'ui',
-      authority: 'present_user',
-      actionCaller: { kind: 'host' },
+      surface: 'cli',
+      authority: 'account_automation',
       runtimeAccountId: 'owner',
       serverId: 'server_a',
       defaultSessionMachineId: 'machine_1',
       actionRequestId: 'handoff-action-1',
-      presentUserConfirmation: { actionId: 'session.handoff', accountId: 'owner', serverId: 'server_a',
-        requestId: 'handoff-action-1', target: null,
-        inputDigest: computeActionInputApprovalDigestV1('session.handoff', PUBLIC_ACTION_INPUT_SCHEMAS['session.handoff'].parse(actionInput)) },
     })).resolves.toEqual({
       ok: true,
       result: {
@@ -287,7 +283,7 @@ describe('createActionExecutor (session.handoff)', () => {
       handoffTargetReplacementApproval: approval,
       handoffTargetReplacementApprovalReceiptId: 'handoff-target-approval-1',
       handoffTargetReplacementApprovalActionInput: actionInput,
-    }));
+    }), expect.objectContaining({ surface: 'cli' }));
     await expect(executor.execute('approval.request.decide', {
       artifactId: 'handoff-target-approval-1',
       decision: 'approve',
@@ -362,8 +358,8 @@ describe('createActionExecutor (session.handoff)', () => {
         flushBeforeCommit: true as const,
       },
     }, {
-      surface: 'ui',
-      authority: 'present_user',
+      surface: 'cli',
+      authority: 'account_automation',
       serverId: 'server_a',
       defaultSessionMachineId: 'machine_1',
       actionRequestId: 'handoff-action-mirror-1',
@@ -409,7 +405,7 @@ describe('createActionExecutor (session.handoff)', () => {
       targetMachineId: 'machine_2',
       workspaceAction,
       serverId: 'server_a',
-    });
+    }, expect.objectContaining({ surface: 'ui' }));
   });
 
   it('fails when the target machine id is missing', async () => {
@@ -541,6 +537,6 @@ describe('createActionExecutor (session.handoff)', () => {
     );
 
     expect(result).toEqual({ ok: true, result: { handoffId: 'handoff_1', status: 'pending' } });
-    expect(sessionHandoffStatusGet).toHaveBeenCalledWith({ handoffId: 'handoff_1' });
+    expect(sessionHandoffStatusGet).toHaveBeenCalledWith({ handoffId: 'handoff_1' }, expect.objectContaining({ surface: 'rpc' }));
   });
 });
