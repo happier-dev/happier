@@ -19,7 +19,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
+const { useApprovalReferenceLookup, useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 
 describe('approval principal names', () => {
@@ -102,6 +102,15 @@ describe('approval principal names', () => {
         const account = await captureLazyActionAccountContext(home);
         try { expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject(reads); }
         finally { account.dispose(); }
+        await hook.unmount();
+    });
+
+    it('looks nothing up when a request clears the profile, so Approve never waits for it', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://cleared-profile.test', accountId: 'viewer' });
+        const waits: boolean[] = [];
+        const reference = { kind: 'approvalProfile' as const, id: null, unset: 'accountSettings' as const };
+        const hook = await renderHook(() => { waits.push(useApprovalReferenceLookup(reference, home).resolving); }, { flushOptions: { cycles: 25 } });
+        expect(waits).not.toContain(true);
         await hook.unmount();
     });
 

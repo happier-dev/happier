@@ -531,9 +531,10 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
             read: account => readMachineCatalogReferenceName(reference, account) };
     }
     if (isTeamDomainReference(reference)) return { key, read: account => readTeamDomainReference(reference, account) };
-    if (reference.kind !== 'approvalProfile' || getBuiltInApprovalProfileV1(reference.id)) return null;
-    return { key: JSON.stringify([reference.kind, reference.id]),
-        read: async account => (await readApprovalProfileDescriptor(account, reference.id))?.name ?? null };
+    // No profile, or a built-in one, has its name already.
+    const profileId = reference.kind === 'approvalProfile' && !getBuiltInApprovalProfileV1(reference.id) ? reference.id : null;
+    return profileId === null ? null : { key: JSON.stringify([reference.kind, profileId]),
+        read: async account => (await readApprovalProfileDescriptor(account, profileId))?.name ?? null };
 }
 
 /** That one read. It always settles, named or not, so a review can hold Approve until it has. */
