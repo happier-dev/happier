@@ -747,6 +747,8 @@ function createTestApp(options: Readonly<{
         // accountRoutes.authAuthority integration suite.
         request.authAuthority = "present_user";
         request.authTokenKind = "account";
+        request.authTokenLegacy = false;
+        request.authMachineId = null;
         if (options.accountStoredContentCaller !== "legacy") {
             Object.assign(
                 request.headers,
