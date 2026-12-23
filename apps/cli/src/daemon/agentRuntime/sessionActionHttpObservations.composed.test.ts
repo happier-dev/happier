@@ -104,6 +104,7 @@ import { createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTe
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -2282,6 +2283,9 @@ it('admits cont6 inherited spawn through MCP, daemon custody and signed Home min
   process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE = path;
   const backendTarget = resolveBackendTargetFromSessionMetadata({ flavor: 'codex' });
   if (!backendTarget) throw new Error('Missing native Agent target fixture');
+  const inheritedAgentKey = inheritedCodexInput.modelSelection.ref.agentTargetKey;
+  const inheritedAgentTarget = parseBackendTargetKeyV2(inheritedAgentKey);
+  if (inheritedAgentTarget.kind !== 'agent') throw new Error('Expected an Agent target');
   const startContext = resolveCliAgentStartContextV1({ sessionId, machineId: storage.state.machineId,
     directory: '/tmp', backendTarget,
     metadata: {}, starterDepth: 0, turnDepth: 0, callerPermissionMode: 'default', settings: accountSettingsParse({}),
@@ -2305,6 +2309,8 @@ it('admits cont6 inherited spawn through MCP, daemon custody and signed Home min
     },
     createExecutor: () => {
       const executor = createActionExecutor({ sessionSpawnNew: spawn, observeActionExecution: async () => {},
+        // The Machine offers the one Agent this Session runs; a start by Role resolves its target there.
+        readSessionStartAgentRouting: key => key === inheritedAgentKey ? { target: inheritedAgentTarget, key } : undefined,
         actionAutomations: createActionAutomationHttpPortV1({ accountId: storage.account.id, async request(path, init) {
           const response = await f.app.inject({ method: init.method, url: path,
             headers: { authorization: `Bearer ${f.credentials.token}` } });
