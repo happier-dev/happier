@@ -6554,8 +6554,7 @@ describe('installed deployment storage and target composition', () => {
                 await runStorage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: 0, checkpointEnvelope: '{}',
                     invocations: [{ id: invocationId, sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
                         contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding, progress })) }] });
-                const reader = createWorkflowApprovedOperationReader({ storage: runStorage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
-                    readSavedTriggerConsent: input => triggerOwner.readSavedConsent(input, input.context) });
+                const reader = createWorkflowApprovedOperationReader({ storage: runStorage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }) });
                 const admissions: { phase: 'prepare' | 'dispatch'; input: unknown; semanticInput: unknown }[] = [];
                 const triggerOperations = createHostActionOperationRuntime({ machineId: 'machine-a',
                     resolveAccountId: async () => 'owner', generateOperationId: () => `trigger-native-${randomBytes(8).toString('hex')}` });
@@ -6610,7 +6609,7 @@ describe('installed deployment storage and target composition', () => {
                 })]);
                 pendingPhase = 'trigger-controls';
                 stored.triggers[0]!.enabled = false;
-                expect(await reader({ ...request, phase: 'dispatch' })).toBeNull();
+                expect(await reader({ ...request, phase: 'dispatch' })).toMatchObject({ steps: [{ input: nativePrepared.input }] });
                 const createsAfterNative = posts.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts')).length;
                 for (const [invalid, selectedTrigger] of [[{ ...operation, approvedBy: { accountId: 'other-owner' } }, triggerId],
                     [operation, 'other-trigger']] as const) {
@@ -6623,24 +6622,10 @@ describe('installed deployment storage and target composition', () => {
                 expect(await reader({ ...request, semanticInput: { ...originalInput, whenBusy: 'refuse' }, phase: 'dispatch' })).toBeNull();
                 expect(nativePreparation).toHaveBeenCalledOnce();
                 expect(posts.mock.calls.filter(([url]) => url.endsWith('/v1/artifacts'))).toHaveLength(createsAfterNative);
-                // Withdrawal applies to a fresh admission, whose context has no retained proof.
-                stored.triggers[0]!.enabled = false;
-                const admissionsBeforeWithdrawal = admissions.length;
-                const deployRequestsBeforeWithdrawal = triggerDeployRequests.length;
-                const activationsBeforeWithdrawal = (await docker.readInvocations())
-                    .filter(call => call.args.includes('up')).length;
-                const withdrawn = await triggerExecutor.prepare('deployments.deploy',
-                    DeploymentDeployIntentInputV1Schema.parse(originalInput), workflowContext);
-                const withdrawnResult = withdrawn.kind === 'ready' ? await withdrawn.invocation.run() : withdrawn.result;
-                expect(withdrawnResult).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
-                expect(admissions[admissionsBeforeWithdrawal]).toMatchObject({ phase: 'prepare', semanticInput: originalInput });
-                expect(triggerDeployRequests).toHaveLength(deployRequestsBeforeWithdrawal);
-                expect((await docker.readInvocations()).filter(call => call.args.includes('up')))
-                    .toHaveLength(activationsBeforeWithdrawal);
                 // Run the registered starter through production executeActionBlock,
                 // with real saved consent/native preparation and opaque Run storage.
                 // The HTTP boundary settles each admitted deployment receipt.
-                stored.triggers[0]!.enabled = true;
+                const deployRequestsBeforeJourneys = triggerDeployRequests.length;
                 const completedInputs: unknown[] = [];
                 for (const [ordinal, sha] of [receipt.content.sourceIntent.sha, pushedSha].entries()) {
                     const journeyRunId = `00000000-0000-4000-8000-${String(ordinal + 10).padStart(12, '0')}`;
@@ -6653,8 +6638,7 @@ describe('installed deployment storage and target composition', () => {
                     const storage = createWorkflowRunStorageTestkit({ runId: journeyRunId, machineId: 'machine-a', accountId: 'owner',
                         state: 'claimed', origin: { kind: 'automation', automationId, cause: journeyCause } });
                     const readApprovedOperation = createWorkflowApprovedOperationReader({ storage,
-                        resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
-                        readSavedTriggerConsent: input => triggerOwner.readSavedConsent(input, input.context) });
+                        resolveEncryption: async () => ({ witness: { mode: 'plain' } }) });
                     let nativeContext: ActionExecutorContext | undefined;
                     const journeyExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...sourceDeps, ...deps,
                         actionAutomations: triggerActionAutomations,
@@ -6695,7 +6679,7 @@ describe('installed deployment storage and target composition', () => {
                         materializedLeaves: [{ actionInput: { sha, requestKey: journeyCause.kind === 'trigger' ? journeyCause.occurrenceKey : '', whenBusy: 'supersede' } }] } });
                 }
                 expect(completedInputs).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
-                expect(triggerDeployRequests).toHaveLength(deployRequestsBeforeWithdrawal + 2);
+                expect(triggerDeployRequests).toHaveLength(deployRequestsBeforeJourneys + 2);
                 // The same template has no default person consent on Production.
                 const productionSaved = await triggerOwner.add(saveInput, personContext);
                 expect(productionSaved.set.context?.actionApprovals).toBeUndefined();

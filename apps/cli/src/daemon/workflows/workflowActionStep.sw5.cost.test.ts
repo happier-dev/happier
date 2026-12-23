@@ -22,7 +22,7 @@ import {
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createProductionWorkflowRunCoordinator } from './production';
-import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
+import { createWorkflowApprovedOperationReader, readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'account-sw5-workflow';
@@ -385,7 +385,10 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
       approvedBy: { accountId },
       steps,
     });
-    const acceptedSnapshot = { ...mat.snapshot, approvedOperation };
+    let savedApprovals = [{ triggerId, operation: approvedOperation }];
+    const admittedApproval = params.savedTrigger
+      ? readTriggerApprovedOperationForRun(savedApprovals, triggerId, accountId) : approvedOperation;
+    const acceptedSnapshot = { ...mat.snapshot, approvedOperation: admittedApproval };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: params.runId },
@@ -410,22 +413,13 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
       },
     };
 
-    let triggerEnabled = true;
     let resolveEncryptionCalls = 0;
-    let savedTriggerConsentCalls = 0;
-    let savedTriggerConsentPrepareCalls = 0;
-    let currentPhase: 'prepare' | 'dispatch' = 'prepare';
     const approvedOpReader = createWorkflowApprovedOperationReader({
       storage: readerStorage,
       nativeAccountId: accountId,
       resolveEncryption: async () => {
         resolveEncryptionCalls += 1;
         return plainReadEncryption;
-      },
-      readSavedTriggerConsent: async (input) => {
-        savedTriggerConsentCalls += 1;
-        if (currentPhase === 'prepare') savedTriggerConsentPrepareCalls += 1;
-        return triggerEnabled ? input.operation : null;
       },
     });
 
@@ -438,7 +432,6 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
       listContributedActionDefinitions: () => [targetDef],
       readContributedActionSchemas: async () => ({ inputSchema: targetDef.inputSchema, outputSchema: targetDef.outputSchema }),
       readApprovedOperation: async (req) => {
-        currentPhase = req.phase;
         readApprovedOpPhases.push(req.phase);
         return req.runId ? await approvedOpReader({ ...req, runId: req.runId }) : null;
       },
@@ -461,7 +454,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
         }
         effects += 1;
         if (params.revokeAfterLeaf !== undefined && effects === params.revokeAfterLeaf) {
-          triggerEnabled = false;
+          savedApprovals = [];
         }
         return { ok: true, result: { ok: true } };
       },
@@ -531,8 +524,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
       readApprovedOpPhases,
       readerStorageOps,
       resolveEncryptionCalls,
-      savedTriggerConsentCalls,
-      savedTriggerConsentPrepareCalls,
+      nextClaimApproval: readTriggerApprovedOperationForRun(savedApprovals, triggerId, accountId),
       coordinatorStorageCalls,
       firstDispatchContext,
       approvedOpReader,
@@ -540,7 +532,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
     };
   }
 
-  it('eliminates +2N reader storage.get + invocations.get on saved-trigger preapproved Action leaves while keeping server revocation checks', async () => {
+  it('consumes admitted saved-trigger approval without rereading consent on Action leaves', async () => {
     const N = 5;
     const res = await runPreapprovedActionWorkflow({
       runId: 'run-sw5-cand3-n5',
@@ -551,12 +543,9 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
     expect(res.outcome.state).toBe('succeeded');
     expect(res.effects).toBe(N);
     expect(res.approvalsRequired).toBe(0);
-    // Prepare phase still skips with unpersisted_prepare (0 HTTP / 0 consent reads).
+    // Unpersisted preparation and in-frame dispatch share the admitted approval.
     expect(res.readApprovedOpPhases.filter(p => p === 'prepare')).toHaveLength(N);
     expect(res.readApprovedOpPhases.filter(p => p === 'dispatch')).toHaveLength(N);
-    expect(res.savedTriggerConsentPrepareCalls).toBe(0);
-    // Server-side saved-trigger consent check still runs once per dispatched leaf.
-    expect(res.savedTriggerConsentCalls).toBe(N);
     // In-frame step_witness eliminates ALL redundant reader storage.get, invocations.get, and encryption reads.
     expect(res.readerStorageOps.filter(op => op === 'get')).toHaveLength(0);
     expect(res.readerStorageOps.filter(op => op === 'invocations.get')).toHaveLength(0);
@@ -565,7 +554,7 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
     expect(res.coordinatorStorageCalls).toHaveLength(2 + 2 * N);
   });
 
-  it('still interrupts mid-Run on leaf 3 with approval_required when saved-trigger consent is revoked after leaf 2', async () => {
+  it('finishes admitted work when saved-trigger consent is revoked after leaf 2', async () => {
     const res = await runPreapprovedActionWorkflow({
       runId: 'run-sw5-cand3-revoked',
       leafCount: 5,
@@ -573,12 +562,10 @@ describe('P-SW5-WORKFLOW: deferred Action approval target prep & local daemon st
       revokeAfterLeaf: 2,
     });
 
-    expect(res.outcome.state).toBe('interrupted');
-    expect('reason' in res.outcome ? res.outcome.reason : undefined).toBe('approval_required');
-    expect(res.effects).toBe(2);
-    expect(res.approvalsRequired).toBe(1);
-    expect(res.savedTriggerConsentCalls).toBe(3);
-    expect(res.savedTriggerConsentPrepareCalls).toBe(0);
+    expect(res.outcome.state).toBe('succeeded');
+    expect(res.effects).toBe(5);
+    expect(res.approvalsRequired).toBe(0);
+    expect(res.nextClaimApproval).toBeUndefined();
     expect(res.readerStorageOps.filter(op => op === 'get')).toHaveLength(0);
     expect(res.readerStorageOps.filter(op => op === 'invocations.get')).toHaveLength(0);
     expect(res.resolveEncryptionCalls).toBe(0);

@@ -288,9 +288,6 @@ export interface WorkflowTriggerActions {
   }>, caller: Caller) => Promise<WorkflowActorConsentReference>;
   readWorkflowTriggerEvents: (input: Readonly<{ workflow: string; intendedTriggers?: readonly WorkflowIntendedTriggerV1[] }>)
     => Promise<readonly WorkflowTriggerEventDeclarationV1[]>;
-  readSavedConsent: (input: Readonly<{ automationId: string; triggerId: string; ownerAccountId: string;
-    operation: WorkflowApprovedOperationV1;
-  }>, caller: Caller) => Promise<WorkflowApprovedOperationV1 | null>;
   runNow: (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
   readWorkflowSummaries: (workflowDefinitionIds: readonly string[]) => Promise<ReadonlyMap<string, Readonly<{
     triggers: readonly WorkflowTriggerSummaryInputV1[]; nextRunAt: number | null;
@@ -1495,18 +1492,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (!trigger) refuse('content_unavailable');
       return { automationId: saved.id, triggerId: trigger.id,
         triggerRevision: trigger.revision, workflowRevision: input.workflowRevision };
-    },
-    readSavedConsent: async (input: Parameters<WorkflowTriggerActions['readSavedConsent']>[0], caller: Caller): Promise<WorkflowApprovedOperationV1 | null> => {
-      const row = await read(input.automationId);
-      if (!row.enabled || row.executionRecipe?.v !== 2 || !row.triggers.some(item => item.id === input.triggerId && item.enabled)) return null;
-      const value = await opened(row, false, caller);
-      if (input.operation.parent.actionId !== 'workflow.trigger.add' && input.operation.parent.actionId !== 'workflow.trigger.update'
-        && !(value.context.actorConsent && input.operation.parent.actionId === 'approval.request.decide')) return null;
-      const approval = value.context.actionApprovals?.find(item => item.triggerId === input.triggerId);
-      const operation = approval?.operation;
-      if (!operation || operation.approvedBy.accountId !== input.ownerAccountId) return null;
-      // Exact authored and concrete effect matching remains with the Run reader.
-      return sameStrictJsonValue(operation, input.operation) ? operation : null;
     },
     runNow: async (raw: WorkflowTriggerRunNowRequestV1, caller?: Caller): Promise<AutomationV3RunMutationResponse> => {
       const input = WorkflowTriggerRunNowRequestV1Schema.parse(raw);

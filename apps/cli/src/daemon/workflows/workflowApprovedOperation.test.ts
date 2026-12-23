@@ -288,8 +288,7 @@ describe('Workflow approved operation private custody', () => {
         origin: { kind: 'automation', automationId: row.id, cause }, keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }),
         acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
           mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: id }, acceptedSnapshot: accepted })) });
-      readApprovedOperation = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
-        readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
+      readApprovedOperation = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }) });
       const caller = (invocationId: string): ActionExecutorContext => ({ surface: 'agent', authority: 'account_automation', serverId: 'home',
         runtimeAccountId: accountId, executionRunWorkflowRunId: id, actionRequestId: `${id}/${invocationId}/0`,
         actionCaller: { kind: 'workflowRun', runId: id, authorization: accepted.authorization },
@@ -359,23 +358,6 @@ describe('Workflow approved operation private custody', () => {
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
       inputs: {}, actionApproval: 'automatic',
     } }, approvedBy: { accountId }, steps: [{ actionId, input }] };
-    // The persisted Account trigger and Run are transport/storage boundaries;
-    // their real consent reader, exact invocation reader and Action policy run.
-    const row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: 'Fleet updates', description: null,
-      enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-      assignments: [{ machineId: 'host', enabled: true, priority: 0, updatedAt: 1 }],
-      triggers: [{ id: triggerId, revision: 0, kind: 'schedule', enabled: true, createdAt: 1, updatedAt: 1,
-        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null }, nextRunAt: 2, triggerDefinitionEnvelope: null }],
-      executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
-        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: definition,
-        inputs: {}, actionApprovals: [{ triggerId, operation }],
-      } } },
-    });
-    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation mutation'); };
-    const triggers = createAccountWorkflowTriggerActions({ automations: { get: async () => row,
-      list: unavailable, listDetails: unavailable, create: unavailable, reconcile: unavailable, delete: unavailable },
-      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-      resolveWorkflow: unavailable, randomBytes: size => new Uint8Array(size), newId: () => 'unused' });
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
       occurredAt: 1, evidence: { scheduledFor: 1 } });
@@ -392,8 +374,7 @@ describe('Workflow approved operation private custody', () => {
         attempt: '0', logicalInvocationRecordId: invocationId } }));
     await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: 0, parentAttempt: 0, checkpointEnvelope: '{}',
       invocations: [{ id: invocationId, sequence: '1', parentRecordId: 'root', memberOrdinal: '0', contentEnvelope }] });
-    const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => h.encryption,
-      readSavedTriggerConsent: request => triggers.readSavedConsent(request, request.context) });
+    const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => h.encryption });
     let produced: WorkflowApprovedOperationV1 | undefined;
     let starts = 0;
     const executor = createActionExecutor({ readApprovedOperation: request => request.runId ? reader({ ...request, runId: request.runId }) : Promise.resolve(null),
@@ -450,21 +431,6 @@ describe('Workflow approved operation private custody', () => {
       { actionId: 'deployments.environments.get', input: { ...address, backupPolicy: policy } },
       { actionId: 'deployments.backups.run', input: {}, binding: { kind: 'producer_result', references } },
     ] };
-    const row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: 'Nightly backups', description: null,
-      enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-      assignments: [{ machineId: 'host', enabled: true, priority: 0, updatedAt: 1 }],
-      triggers: [{ id: triggerId, revision: 0, kind: 'schedule', enabled: true, createdAt: 1, updatedAt: 1,
-        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null }, nextRunAt: 2, triggerDefinitionEnvelope: null }],
-      executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
-        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: currentDefinition,
-        inputs: { backupEnvironment: address, backupPolicy: policy }, actionApprovals: [{ triggerId, operation }],
-      } } },
-    });
-    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation mutation or inventory'); };
-    const triggers = createAccountWorkflowTriggerActions({ automations: { get: async () => row,
-      list: unavailable, listDetails: unavailable, create: unavailable, reconcile: unavailable, delete: unavailable },
-      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-      resolveWorkflow: unavailable, randomBytes: size => new Uint8Array(size), newId: () => 'unused' });
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
       occurredAt: 1, evidence: { scheduledFor: 1 } });
@@ -507,8 +473,7 @@ describe('Workflow approved operation private custody', () => {
           contentEnvelope: seal(invocationId, '2', 'root', '1', { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'backup', scope: [] }, attempt: '0', logicalInvocationRecordId: invocationId }) },
       ] });
-      const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => h.encryption,
-        readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
+      const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => h.encryption });
       const proof = await reader({ runId, actionId: 'deployments.backups.run', input: target,
         context: { ...h.context, ...(scenario === 'account' ? { runtimeAccountId: 'other-account' } : {}) }, phase: 'prepare' });
       const changed = scenario !== 'capture-a' && scenario !== 'capture-b' && scenario !== 'configRevision';
@@ -552,20 +517,6 @@ describe('Workflow approved operation private custody', () => {
         ...saved, context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
           runtimeAccountId: accountId, serverId: 'home', actionRequestId: 'arm-f16' },
         nativeAccount: { accountId, serverId: 'home', isCurrent: async () => true } });
-      const row = AutomationDefinitionDetailSchema.parse({ id: automationId, workflowDefinitionId: workflow,
-        name: 'Check deployment regressions', description: null, enabled: true, targetType: null, existingSessionId: null,
-        templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-        assignments: [{ machineId: 'host', enabled: true, priority: 0, updatedAt: 1 }],
-        triggers: [{ ...parentTrigger, id: triggerId, revision: 0, createdAt: 1, updatedAt: 1,
-          nextRunAt: 2, triggerDefinitionEnvelope: null }],
-        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
-          ...context, actionApprovals: [{ triggerId, operation }],
-        } } },
-      });
-      const triggers = createAccountWorkflowTriggerActions({ automations: { get: async () => row,
-        list: unavailable, listDetails: unavailable, create: unavailable, reconcile: unavailable, delete: unavailable },
-        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-        resolveWorkflow: unavailable, randomBytes: size => new Uint8Array(size), newId: () => 'unused' });
       const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
         occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
         occurredAt: 1, evidence: { scheduledFor: 1 } });
@@ -610,8 +561,7 @@ describe('Workflow approved operation private custody', () => {
         { id: invocationId, sequence: '2', parentRecordId: 'root', memberOrdinal: '1',
           contentEnvelope: seal(invocationId, '2', 'root', '1', stepProgress) },
       ] });
-      const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
-        readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
+      const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => ({ witness: { mode: 'plain' } }) });
       const input = { workflow: scenario === 'other-workflow' ? 'b897bf71-5d73-4649-935e-a0cbd6b22f04' : workflow, project, trigger: produced };
       const caller: ActionExecutorContext = { actionRequestId, runtimeAccountId: accountId, executionRunWorkflowRunId: runId,
         actionCaller: { kind: 'workflowRun', runId, authorization: accepted.authorization } };
@@ -969,8 +919,7 @@ describe('Workflow approved operation private custody', () => {
         ...result, acceptedEnvelope, run: { ...WorkflowRunSummaryV1Schema.parse(result.run),
           origin: { kind: 'automation', automationId, cause } },
       } : result;
-    } }, resolveEncryption: async () => h.encryption,
-      readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
+    } }, resolveEncryption: async () => h.encryption });
     const context: ActionExecutorContext = { ...h.context, surface: 'agent', authority: 'account_automation', serverId: 'home',
       newSessionApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, interactivePresentation: 'unavailable' };
     const read = (actualSemanticInput: unknown, input: unknown = preparedInput) => reader({ runId,
@@ -994,7 +943,7 @@ describe('Workflow approved operation private custody', () => {
       if (changed === null) expect(result.kind).toBe('ready');
       else expect(result).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'action_interactive_review_required' } });
     }
-    expect(triggerReads.every(id => id === automationId)).toBe(true);
+    expect(triggerReads).toEqual([]);
     await h.storage.execute({ operation: 'invocations.fact', runId, invocationId, invocationAttempt: '0',
       expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'admitting',
       contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
@@ -1038,7 +987,8 @@ describe('Workflow approved operation private custody', () => {
     expect(effects).toBe(1);
     if (!row) throw new Error('Stored Save required');
     row = { ...row, enabled: false };
-    expect(await dispatch()).toBeNull();
+    expect(await dispatch()).toMatchObject({ approvedBy: { accountId } });
+    expect(triggerReads).toEqual([]);
   });
 
   it('requires exact completed parent approval rather than frozen Workflow policy or an approval bypass', async () => {
@@ -1166,24 +1116,6 @@ describe('Workflow approved operation private custody', () => {
     const accepted = { ...h.approved, approvedOperation: operation };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted }));
-    let row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: 'Scheduled command', description: null,
-      enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
-      createdAt: 1, updatedAt: 1, assignments: [{ machineId: 'host', enabled: true, priority: 0, updatedAt: 1 }],
-      triggers: [{ id: triggerId, revision: 0, kind: 'schedule', enabled: true, createdAt: 1, updatedAt: 1,
-        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null }, nextRunAt: 2, triggerDefinitionEnvelope: null }],
-      executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
-        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: currentDefinition,
-        actionApprovals: [{ triggerId, operation }],
-      } } },
-    });
-    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation mutation or inventory'); };
-    const triggerReads: string[] = [];
-    const triggers = createAccountWorkflowTriggerActions({
-      automations: { get: async id => { triggerReads.push(id); return id === automationId ? row : null; },
-        list: unavailable, listDetails: unavailable, create: unavailable, reconcile: unavailable, delete: unavailable },
-      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-      resolveWorkflow: unavailable, randomBytes: size => new Uint8Array(size), newId: () => 'unused',
-    });
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
       triggerRevision: 0, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
         evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }), occurredAt: 1, evidence: { scheduledFor: 1 } });
@@ -1193,8 +1125,7 @@ describe('Workflow approved operation private custody', () => {
         ...result, acceptedEnvelope, run: { ...WorkflowRunSummaryV1Schema.parse(result.run),
           origin: { kind: 'automation', automationId, cause } },
       } : result;
-    } }, resolveEncryption: async () => h.encryption,
-      readSavedTriggerConsent: input => triggers.readSavedConsent(input, input.context) });
+    } }, resolveEncryption: async () => h.encryption });
     for (const phase of ['prepare', 'dispatch'] as const) {
       if (kind === 'app-command') expect(await reader({ runId, actionId,
         input: { ...input, argv: ['app', 'jobs:delete'] }, context: h.context, phase })).toBeNull();
@@ -1236,9 +1167,6 @@ describe('Workflow approved operation private custody', () => {
       expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: true, result: { exitCode: 0 } });
       expect(effects).toBe(1);
     }
-    expect(triggerReads.every(id => id === automationId)).toBe(true);
-    row = { ...row, enabled: false };
-    expect(await reader({ runId, actionId, input: input, context: h.context, phase: 'dispatch' })).toBeNull();
   });
 
   it.each(['deploy-request-a', 'deploy-request-b'])('spends saved structured Action-event consent only on the exact accepted shell invocation (%s)', async requestId => {
@@ -1274,24 +1202,6 @@ describe('Workflow approved operation private custody', () => {
     const h = await fixture(false, false, initial, true);
     const triggerId = 'event-shell-check';
     const automationId = 'event-shell-automation';
-    const { enabled: _enabled, ...triggerDefinition } = trigger;
-    const row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: 'Shell check', description: null,
-      enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-      assignments: [{ machineId: 'host', enabled: true, priority: 0, updatedAt: 1 }],
-      triggers: [{ ...trigger, id: triggerId, revision: 0, createdAt: 1, updatedAt: 1,
-        triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-          binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision: 0, triggerKind: 'action' },
-          definition: StrictJsonValueSchema.parse(triggerDefinition) })) }],
-      executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
-        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: definition,
-        actionApprovals: [{ triggerId, operation }],
-      } } },
-    });
-    const unavailable = async (): Promise<never> => { throw new Error('Unexpected Automation mutation or inventory'); };
-    const triggers = createAccountWorkflowTriggerActions({ automations: { get: async () => row,
-      list: unavailable, listDetails: unavailable, create: unavailable, reconcile: unavailable, delete: unavailable },
-      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-      resolveWorkflow: unavailable, randomBytes: size => new Uint8Array(size), newId: () => 'unused' });
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'action', triggerId, triggerRevision: 0,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'action', occurredAt: 1,
         subjects: [], ...evidence } }), occurredAt: 1, evidence });
@@ -1303,8 +1213,7 @@ describe('Workflow approved operation private custody', () => {
           ...h.mode, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })),
         run: { ...WorkflowRunSummaryV1Schema.parse(result.run), origin: { kind: 'automation', automationId, cause } },
       } : result;
-    } }, resolveEncryption: async () => h.encryption, nativeAccountId: accountId,
-      readSavedTriggerConsent: request => triggers.readSavedConsent(request, request.context) });
+    } }, resolveEncryption: async () => h.encryption, nativeAccountId: accountId });
     const input = { command: 'cat; exit 7', stdin: { actionId: evidence.actionId, requestId, literal }, env: { HAPPIER_PHASE: 'before' } };
     for (const phase of ['prepare', 'dispatch'] as const) {
       if (phase === 'dispatch') await h.admit(input);
@@ -1643,8 +1552,8 @@ describe('Workflow approved operation private custody', () => {
       const revokedResult = revoked.kind === 'ready' ? await revoked.invocation.run() : revoked.result;
       expect(revokedResult).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
 
-      // Direct reader with step_witness: savedTrigger consent check STILL executes once per step and rejects revoked triggers;
-      // mismatched witness identity is ignored.
+      // An exact step witness can reuse the loaded Run but cannot turn an ordinary
+      // deployment approval into saved-trigger consent for these authored leaves.
       const { createWorkflowActionAdmissionReader, withWorkflowStepAdmissionWitness } = await import('./workflowActionAdmission');
       const { readWorkflowActionPolicyAdmissionContext } = await import('./workflowActionContext');
       const stepContext: ActionExecutorContext = {
@@ -1706,27 +1615,20 @@ describe('Workflow approved operation private custody', () => {
           structure: trigPolicy!.structure, ancestorRowsById: trigPolicy!.ancestorRowsById,
         },
       );
-      let triggerReads = 0;
       const trigReader = createWorkflowApprovedOperationReader({
         storage: trigStorage, nativeAccountId: accountId, resolveEncryption: async () => h.encryption,
-        readSavedTriggerConsent: async () => {
-          triggerReads++;
-          return null;
-        },
       });
       const trigCallsBefore = trigStorage.calls.length;
       expect(await trigReader({ runId, actionId: deployActionId, input: deployInput, semanticInput: deployInput, context: trigContext, phase: 'prepare' })).toBeNull();
-      expect(triggerReads).toBe(1);
-      // Witness prevented redundant get / invocations.get on revoked read:
+      // Witness prevented redundant get / invocations.get for the admitted step:
       expect(trigStorage.calls.slice(trigCallsBefore).filter(c => c.operation === 'get' || c.operation === 'invocations.get')).toHaveLength(0);
 
-      // Mismatched witness identity (different actionCaller instance) falls back cleanly to fresh admission read and still enforces revocation:
+      // Mismatched witness identity (different actionCaller instance) falls back cleanly to fresh admission read and checks the admitted invocation:
       const mismatchedCallsBefore = trigStorage.calls.length;
       expect(await trigReader({
         runId, actionId: deployActionId, input: deployInput, semanticInput: deployInput,
         context: { ...trigContext, actionCaller: { ...trigPolicy!.policy.actionCaller } }, phase: 'prepare',
       })).toBeNull();
-      expect(triggerReads).toBe(2);
       expect(trigStorage.calls.slice(mismatchedCallsBefore).some(c => c.operation === 'get')).toBe(true);
     } finally {
       postSpy.mockRestore();

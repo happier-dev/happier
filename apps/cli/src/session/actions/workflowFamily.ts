@@ -460,7 +460,6 @@ export function createCliWorkflowFamily(
         workflowApprovedOperationReader ??= createWorkflowApprovedOperationReader({
           nativeAccountId: readAccountIdFromToken(workflowCredentials.token) ?? undefined,
           storage: workflowRunStorage,
-          readSavedTriggerConsent: input => workflowTriggers?.readSavedConsent(input, input.context) ?? Promise.resolve(null),
           resolveEncryption: createCredentialedWorkflowRunEncryptionResolver({ credentials: workflowCredentials,
             serverHttpBaseUrl: workflowRunServerHttpBaseUrl }),
         });

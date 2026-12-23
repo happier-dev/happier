@@ -1534,7 +1534,6 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     readActorConsent: (input, caller) => withOperationHistory(owner => owner.readActorConsent(input, caller)),
     saveActorConsent: (input, caller) => withOperationHistory(owner => owner.saveActorConsent(input, caller)),
     readWorkflowTriggerEvents: input => withOperationHistory(owner => owner.readWorkflowTriggerEvents(input)),
-    readSavedConsent: (input, caller) => withOperationHistory(owner => owner.readSavedConsent(input, caller)),
     runNow: (input, caller) => withOperationHistory(owner => owner.runNow(input, caller)),
     readWorkflowSummaries: ids => withOperationHistory(owner => owner.readWorkflowSummaries(ids)),
     removeForWorkflow: (workflow, caller) => withOperationHistory(owner => owner.removeForWorkflow(workflow, caller)),

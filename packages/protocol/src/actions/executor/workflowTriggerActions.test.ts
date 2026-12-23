@@ -2058,16 +2058,7 @@ describe('person-saved exact-input trigger consent', () => {
       operation: { approvedBy: { accountId: 'owner' }, parent: { actionId: 'workflow.trigger.add', input: request },
         steps: [{ actionId: 'machines.services.exec', input: command }] } }] });
     const approval = saved.set.context?.actionApprovals?.[0];
-    const savedTriggerId = saved.triggerId;
-    if (!approval || !savedTriggerId) throw new Error('Exact saved operation required');
-    const current = async (operation = approval.operation, triggerId = savedTriggerId) => await actions.readSavedConsent({
-      automationId: saved.set.automationId, triggerId, ownerAccountId: 'owner', operation,
-    }, caller) !== null;
-    expect(await current()).toBe(true);
-    expect(await current({ ...approval.operation, steps: [{ actionId: 'machines.services.exec',
-      input: { ...command, argv: ['app', 'different-task'] } }] })).toBe(false);
-    expect(await current({ ...approval.operation, steps: [{ actionId: 'machines.services.control', input: command }] })).toBe(false);
-    expect(await current(approval.operation, AutomationTriggerIdSchema.parse('another-trigger'))).toBe(false);
+    if (!approval) throw new Error('Exact saved operation required');
     expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...request, actionApprovals: [approval] }).success).toBe(false);
     expect(f.rows.size).toBe(1);
     await expect(actions.add(request, { ...caller, authority: 'account_automation' }))
@@ -2076,14 +2067,12 @@ describe('person-saved exact-input trigger consent', () => {
     const ask = await actions.update(Object.assign({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: saved.set.revision }, { patch: { actionApproval: 'ask' } }), caller);
     expect(ask.set.context).not.toHaveProperty('actionApprovals');
-    expect(await current()).toBe(false);
     const again = await actions.update(Object.assign({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: ask.set.revision }, { patch: { actionApproval: 'automatic' } }), caller);
     expect(again.set.context).toHaveProperty('actionApprovals');
     const disabled = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: again.set.revision, patch: { enabled: false } }, caller);
     expect(disabled.set.context).not.toHaveProperty('actionApprovals');
-    expect(await current()).toBe(false);
   });
 });
 
@@ -2859,54 +2848,10 @@ describe('person-saved deployment trigger consent', () => {
     const ask = await actions.add(request, caller);
     expect(ask.set.context?.actionApprovals?.some(row => row.triggerId === ask.triggerId)).not.toBe(true);
     expect(reads).toHaveLength(2);
-    const sourceReads = f.definitionReads();
-    for (let phase = 0; phase < 2; phase++) expect(await actions.readSavedConsent({ automationId: automatic.set.automationId,
-      triggerId: automatic.triggerId, ownerAccountId: 'owner', operation: approval.operation }, caller)).toEqual(approval.operation);
-    expect(reads).toHaveLength(2);
-    expect(f.definitionReads()).toBe(sourceReads);
+    expect(ask.set.context?.actionApprovals?.find(row => row.triggerId === automatic.triggerId)).toEqual(approval);
     const explicit = await actions.add({ ...request, actionApproval: 'automatic' }, caller);
     expect(explicit.set.context?.actionApprovals?.some(row => row.triggerId === explicit.triggerId)).toBe(true);
     expect(reads).toHaveLength(2);
-  });
-
-  it.each(['omitted-default', 'nested-update'] as const)('refuses the intermediate 0.3 %s saved proof', async legacyShape => {
-    const base = deploymentWorkflowDefinition();
-    const source = WorkflowDefinitionV1Schema.parse({ ...base,
-      inputs: [...base.inputs, { name: 'link', valueType: 'string', required: true }],
-      blocks: base.blocks.map(block => block.kind === 'action' ? { ...block,
-        input: { ...block.input, targetLinkId: { kind: 'input', name: 'link' } } } : block) });
-    const f = fixture(source);
-    const nativeAccount = { accountId: 'owner', serverId: 'home', isCurrent: async () => true };
-    const actions = createWorkflowTriggerActions({ ...f.deps, nativeAccount });
-    const caller: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'legacy-trigger-save' };
-    let saved = await actions.add({ workflow, project, trigger: deploymentEventTrigger, deployment: {},
-      inputs: { link: 'runtime' }, actionApproval: 'automatic' }, caller);
-    const triggerId = saved.triggerId;
-    if (!triggerId || !saved.set.context) throw new Error('Saved trigger required');
-    if (legacyShape === 'nested-update') saved = await actions.update({ automationId: saved.set.automationId,
-      triggerId, expectedRevision: saved.set.revision, patch: { actionApproval: 'automatic' } }, caller);
-    const produced = saved.set.context?.actionApprovals?.find(row => row.triggerId === triggerId)?.operation;
-    if (!produced) throw new Error('Real person Save required');
-    // Provenance: the pre-O4 workflowDeploymentConsent producer emitted these
-    // raw stored forms. Current public authoring no longer parses its renamed
-    // input, so keep that historical representation at the persistence boundary.
-    // Its update did not repeat inherited inputs; ordinary input edits withdrew proof.
-    const { actionApproval: _currentChoice, ...omittedDefault } = produced.parent.input;
-    const legacy = { ...produced, steps: [], parent: legacyShape === 'nested-update'
-      ? { actionId: 'workflow.trigger.update', input: { ...produced.parent.input, patch: { deployApproval: 'automatic' } } }
-      : { actionId: 'workflow.trigger.add', input: omittedDefault } };
-    const row = f.rows.get(saved.set.automationId)!;
-    if (row.executionRecipe?.v !== 2) throw new Error('Workflow recipe required');
-    const { actionApprovals: _currentRepresentation, ...legacyContext } = saved.set.context!;
-    row.executionRecipe = { ...row.executionRecipe, workflow: { t: 'plain', v: { ...legacyContext,
-      deploymentTriggers: [{ triggerId, approval: { savedFor: { automationId: row.id, triggerId },
-        savedBy: { kind: 'person', accountId: 'owner' }, operation: legacy,
-        basis: { variables: { LOG_LEVEL: 'before-change' }, protection: 'nonProduction' },
-        program: { definition: source, children: {} } } }],
-    } } };
-    const read = () => actions.readSavedConsent({ automationId: row.id, triggerId, ownerAccountId: 'owner', operation: legacy }, caller);
-    expect(await read()).toBeNull();
   });
 
   it('reconciles an Automatic-to-Ask deployment edit with the full editor patch', async () => {
@@ -2968,7 +2913,7 @@ describe('person-saved deployment trigger consent', () => {
       .toMatchObject({ kind: 'existing', managedGithubRepositoryId: '123' });
   });
 
-  it('saves only the selected exact operation, varies its SHA, and holds changed non-SHA operands', async () => {
+  it('saves only the selected deployment template and binds its SHA to the trigger occurrence', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     let accountCurrent = true;
     const actions = createWorkflowTriggerActions({ ...f.deps,
@@ -2989,18 +2934,6 @@ describe('person-saved deployment trigger consent', () => {
         steps: [{ actionId: 'deployments.deploy', input: exactInput, binding: { kind: 'deployment_sha' } }] } }],
     });
     expect(saved.set.context?.deploymentTriggers?.[0]).not.toHaveProperty('approval');
-    const current = async (operation = approval.operation) => await actions.readSavedConsent({
-      automationId: saved.set.automationId, triggerId, ownerAccountId: 'owner', operation }, caller) !== null;
-    expect(await current()).toBe(true);
-    for (const changed of [
-      { targetLinkId: 'another-link' }, { environmentId: 'another-environment' },
-      { serverId: 'another-home' }, { whenBusy: 'refuse' },
-    ]) expect(await current({ ...approval.operation, steps: [{ ...approval.operation.steps[0]!,
-      input: { ...exactInput, ...changed } }] })).toBe(false);
-    expect(await actions.readSavedConsent({ automationId: saved.set.automationId, triggerId,
-      ownerAccountId: 'another-owner', operation: approval.operation }, caller)).toBeNull();
-    expect(await actions.readSavedConsent({ automationId: saved.set.automationId, triggerId: 'foreign-trigger',
-      ownerAccountId: 'owner', operation: approval.operation }, caller)).toBeNull();
     expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...request, actionApprovals: [approval] }).success).toBe(false);
     expect(WorkflowTriggerAddRequestV1Schema.safeParse({ ...request, deployApproval: 'automatic' }).success).toBe(false);
     for (const untrusted of [
@@ -3019,13 +2952,11 @@ describe('person-saved deployment trigger consent', () => {
       expectedRevision: saved.set.revision, patch: { actionApproval: 'ask' } }, caller);
     expect(ask.set.context).not.toHaveProperty('actionApprovals');
     expect(ask.set.context?.deploymentTriggers).toEqual([{ triggerId, branch: 'main' }]);
-    expect(await current()).toBe(false);
     const again = await actions.update({ automationId: saved.set.automationId, triggerId,
       expectedRevision: ask.set.revision, patch: { actionApproval: 'automatic' } }, caller);
     const disabled = await actions.update({ automationId: saved.set.automationId, triggerId,
       expectedRevision: again.set.revision, patch: { enabled: false } }, caller);
     expect(disabled.set.context).not.toHaveProperty('actionApprovals');
-    expect(await current()).toBe(false);
     const { actionApproval: _choice, ...ordinarySave } = request;
     const ordinary = await actions.add({ ...ordinarySave, actionApproval: 'ask' }, caller);
     expect(ordinary.set.context?.actionApprovals).toBeUndefined();
@@ -3053,8 +2984,6 @@ describe('person-saved deployment trigger consent', () => {
     const renewed = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: changed.set.revision, patch: { actionApproval: 'automatic' } }, caller);
     expect(renewed.set.context?.actionApprovals).toHaveLength(1);
-    expect(await actions.readSavedConsent({ automationId: saved.set.automationId, triggerId: saved.triggerId!,
-      ownerAccountId: 'owner', operation: renewed.set.context!.actionApprovals![0]!.operation }, caller)).not.toBeNull();
   });
 
   it('retires saved proof when trigger execution operands or deployment routing change', async () => {
@@ -3132,14 +3061,10 @@ describe('person-saved deployment trigger consent', () => {
     await expect(reloaded.add(request, caller)).rejects.toMatchObject({ code: 'currentness_conflict' });
     expect(f.rows.size).toBe(1);
     failSave = false;
-    expect(await reloaded.readSavedConsent({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-      ownerAccountId: 'owner', operation: approval.operation }, caller)).toEqual(approval.operation);
     const ask = await reloaded.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: saved.set.revision, patch: { actionApproval: 'ask' } }, caller);
     expect(ask.set.context).not.toHaveProperty('actionApprovals');
     expect(ask.set.context?.deploymentTriggers).toEqual([{ triggerId: saved.triggerId }]);
-    expect(await reloaded.readSavedConsent({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-      ownerAccountId: 'owner', operation: approval.operation }, caller)).toBeNull();
   });
 });
 

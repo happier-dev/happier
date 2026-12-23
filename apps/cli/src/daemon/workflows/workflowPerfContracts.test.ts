@@ -671,7 +671,7 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
     }
   });
 
-  it('DP1-7 & W3B-02b: absent approvedOperation costs 0 reader RTTs and no action.spec.get executor call, while present nested approvedOperation + trigger check runs 1x per step and still enforces revocation', async () => {
+  it('DP1-7 & W3B-02b: absent approval skips reader calls and nested trigger approval uses the existing step admission', async () => {
     const action = { pluginId: 'acme.deploy', localId: 'publish' };
     const qualifiedId = formatQualifiedPluginActionId(action);
     const makeDefinitionSpec = (safety: 'safe' | 'danger') => ActionDefinitionV1Schema.parse({
@@ -823,19 +823,13 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
           return storage.execute(req, opts);
         },
       };
-      let triggerEnabled = true;
       let encryptionReads = 0;
-      let triggerConsentReads = 0;
       const reader = createWorkflowApprovedOperationReader({
         storage: readerStorage,
         nativeAccountId: accountId,
         resolveEncryption: async () => {
           encryptionReads++;
           return encryption;
-        },
-        readSavedTriggerConsent: async req => {
-          triggerConsentReads++;
-          return triggerEnabled ? req.operation : null;
         },
       });
       let actionSpecGets = 0;
@@ -897,12 +891,10 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
         storage,
         coordinator,
         reader,
-        setTriggerEnabled: (next: boolean) => { triggerEnabled = next; },
         counts: () => ({
           storageGets: readerCalls.filter(c => c.operation === 'get').length,
           invocationsGets: readerCalls.filter(c => c.operation === 'invocations.get').length,
           encryptionReads,
-          triggerConsentReads,
           actionSpecGets,
           effects,
         }),
@@ -930,7 +922,6 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       storageGets: 0,
       invocationsGets: 0,
       encryptionReads: 0,
-      triggerConsentReads: 0,
       actionSpecGets: 0,
       effects: 1,
     });
@@ -957,37 +948,8 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       storageGets: 1,
       invocationsGets: 1,
       encryptionReads: 1,
-      triggerConsentReads: 1,
       actionSpecGets: 0,
       effects: 1,
-    });
-
-    // Verify authorization & revocation still enforce on fresh runs/steps when trigger consent is revoked.
-    const approvedRevokedRunId = '00000000-0000-4000-8000-000000000303';
-    const approvedRevoked = await buildWorkflowFixture(true, approvedRevokedRunId);
-    approvedRevoked.setTriggerEnabled(false);
-    const revokedResult = await approvedRevoked.coordinator.run({
-      runId: approvedRevokedRunId,
-      definition: approvedRevoked.accepted.definition,
-      authoredDefinition: approvedRevoked.accepted.authoredDefinition,
-      inputs: approvedRevoked.accepted.inputs,
-      authorization: approvedRevoked.accepted.authorization,
-      executionTarget: approvedRevoked.accepted.executionTarget,
-      materializedLeaves: approvedRevoked.accepted.materializedLeaves,
-      frozenChildren: approvedRevoked.accepted.frozenChildren,
-      workDepth: approvedRevoked.accepted.workDepth,
-      source: approvedRevoked.accepted.source,
-      origin: { kind: 'automation', automationId: 'auto-1', cause: approvedRevoked.storage.run().origin.kind === 'automation' ? approvedRevoked.storage.run().origin.cause! : undefined },
-      hasApprovedOperation: true,
-    });
-    expect(revokedResult).toMatchObject({ state: 'interrupted', reason: 'approval_required' });
-    expect(approvedRevoked.counts()).toEqual({
-      storageGets: 1,
-      invocationsGets: 0,
-      encryptionReads: 1,
-      triggerConsentReads: 1,
-      actionSpecGets: 0,
-      effects: 0,
     });
   });
 
@@ -1131,7 +1093,6 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       },
       nativeAccountId: accountId,
       resolveEncryption: async () => encryption,
-      readSavedTriggerConsent: async req => req.operation,
     });
     let directEffects = 0;
     const directExecutor = createActionExecutor({

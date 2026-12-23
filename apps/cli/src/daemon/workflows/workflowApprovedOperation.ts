@@ -46,7 +46,7 @@ function workflowActionOperand(actionId: string | undefined, input: unknown) {
 }
 
 /**
- * Fresh optional approval evidence, never a credential or a read grant.
+ * The accepted Run's approval evidence, scoped to the current step.
  * Storage owns current access and Account mode; its existing key/envelope owner
  * opens only this Run. No result is cached between preparation and dispatch.
  */
@@ -54,10 +54,6 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
   storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>;
   nativeAccountId?: string;
   resolveEncryption: (context: ActionExecutorContext) => Promise<WorkflowRunReadEncryptionV1 | null>;
-  /** Fresh selected private record; the Account trigger owner retains its mode and lifecycle checks. */
-  readSavedTriggerConsent?: (input: Readonly<{ automationId: string; triggerId: string; ownerAccountId: string;
-    operation: WorkflowApprovedOperationV1; context: ActionExecutorContext;
-  }>) => Promise<WorkflowApprovedOperationV1 | null>;
 }>): (request: Readonly<{ runId: string; actionId?: string; input?: unknown; semanticInput?: unknown;
   context: ActionExecutorContext; phase: 'prepare' | 'dispatch' }>) => Promise<ActionApprovedOperationAdmissionV1 | null> {
   const readAdmission = createWorkflowActionAdmissionReader(params);
@@ -97,14 +93,8 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       let operation = admission.accepted.approvedOperation;
       const savedTrigger = operation.parent.actionId === 'workflow.trigger.add' || operation.parent.actionId === 'workflow.trigger.update'
         || operation.parent.actionId === 'approval.request.decide';
-      if (savedTrigger) {
-        const origin = admission.run.origin;
-        if (origin.kind !== 'automation' || origin.cause?.kind !== 'trigger' || !params.readSavedTriggerConsent) return null;
-        const selected = await params.readSavedTriggerConsent({ automationId: origin.automationId,
-          triggerId: origin.cause.triggerId, ownerAccountId: admission.run.ownerAccountId, operation, context });
-        if (!selected) return null;
-        operation = selected;
-      }
+      const origin = admission.run.origin;
+      if (savedTrigger && (origin.kind !== 'automation' || origin.cause?.kind !== 'trigger')) return null;
       // The native Automation coordinator runs under its credentialed Account.
       // A signed or attributed requester must keep its own authenticated identity.
       const caller = context.actionCaller;
