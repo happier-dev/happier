@@ -44,8 +44,13 @@ describe('metro.config.js (kokoro)', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const config = require('../../metro.config.js');
 
+    const thirdPartyImport = {
+      originModulePath: resolve(process.cwd(), 'node_modules/@huggingface/transformers/dist/transformers.js'),
+      resolveRequest: () => ({ type: 'empty' }),
+    };
+
     const resPath = config.resolver.resolveRequest(
-      { resolveRequest: () => ({ type: 'empty' }) },
+      thirdPartyImport,
       'node:path',
       'ios',
     );
@@ -53,7 +58,7 @@ describe('metro.config.js (kokoro)', () => {
     expect(String(resPath?.filePath)).toBe(resolve(process.cwd(), 'sources/platform/nodeShims/nodePathShim.ts'));
 
     const resFs = config.resolver.resolveRequest(
-      { resolveRequest: () => ({ type: 'empty' }) },
+      thirdPartyImport,
       'node:fs',
       'android',
     );
@@ -61,7 +66,7 @@ describe('metro.config.js (kokoro)', () => {
     expect(String(resFs?.filePath)).toBe(resolve(process.cwd(), 'sources/platform/nodeShims/nodeFsShim.ts'));
 
     const resFsPromises = config.resolver.resolveRequest(
-      { resolveRequest: () => ({ type: 'empty' }) },
+      thirdPartyImport,
       'node:fs/promises',
       'ios',
     );
@@ -71,7 +76,7 @@ describe('metro.config.js (kokoro)', () => {
     );
 
     const resOs = config.resolver.resolveRequest(
-      { resolveRequest: () => ({ type: 'empty' }) },
+      thirdPartyImport,
       'node:os',
       'ios',
     );
@@ -79,7 +84,7 @@ describe('metro.config.js (kokoro)', () => {
     expect(String(resOs?.filePath)).toBe(resolve(process.cwd(), 'sources/platform/nodeShims/nodeOsShim.ts'));
 
     const resBareOs = config.resolver.resolveRequest(
-      { resolveRequest: () => ({ type: 'empty' }) },
+      thirdPartyImport,
       'os',
       'android',
     );
@@ -87,7 +92,7 @@ describe('metro.config.js (kokoro)', () => {
     expect(String(resBareOs?.filePath)).toBe(resolve(process.cwd(), 'sources/platform/nodeShims/nodeOsShim.ts'));
 
     const resChildProcess = config.resolver.resolveRequest(
-      { resolveRequest: () => ({ type: 'empty' }) },
+      thirdPartyImport,
       'node:child_process',
       'ios',
     );
@@ -95,6 +100,13 @@ describe('metro.config.js (kokoro)', () => {
     expect(String(resChildProcess?.filePath)).toBe(
       resolve(process.cwd(), 'sources/platform/nodeShims/nodeEmptyBuiltinShim.ts'),
     );
+
+    // Happier's own code gets no stub: an empty builtin only fails once the App runs.
+    expect(() => config.resolver.resolveRequest(
+      { ...thirdPartyImport, originModulePath: resolve(process.cwd(), 'sources/index.ts') },
+      'node:path',
+      'ios',
+    )).toThrow(expect.objectContaining({ type: 'NotFoundError' }));
   });
 
   it('normalizes the monorepo web entry request back to the UI workspace entry file', () => {
