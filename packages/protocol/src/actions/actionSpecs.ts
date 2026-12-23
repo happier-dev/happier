@@ -2008,10 +2008,18 @@ function createSignedRootActionIds() {
 
 export const SIGNED_ROOT_ACTION_IDS: ReturnType<typeof createSignedRootActionIds> = lazyActionSpecArray(createSignedRootActionIds);
 
-const SIGNED_ROOT_ACTION_ID_SET = memoizeActionSpecValue(() => new Set<string>(SIGNED_ROOT_ACTION_IDS));
+function readNormalizedPublicExposureActionSpec(actionId: string): NormalizedActionSpec | undefined {
+  if (!KNOWN_ACTION_IDS().has(actionId)) return undefined;
+  const declaration = readActionSpecDeclaration(actionId as ActionId);
+  return declaration ? readActionSpecWithPublicExposure(declaration) : undefined;
+}
 
 export const SignedRootActionIdSchema = lazyZodSchema(() => z.custom<SignedRootActionId>(
-  (actionId) => typeof actionId === 'string' && SIGNED_ROOT_ACTION_ID_SET().has(actionId),
+  (actionId) => {
+    if (typeof actionId !== 'string') return false;
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec !== undefined && isSignedRootActionSpec(spec);
+  },
   { message: 'Action is not available to the signed interactive root' },
 ));
 
@@ -2032,11 +2040,13 @@ function createPublicActionIds() {
 
 export const PUBLIC_ACTION_IDS: ReturnType<typeof createPublicActionIds> = lazyActionSpecArray(createPublicActionIds);
 
-const PUBLIC_ACTION_ID_SET = memoizeActionSpecValue(() => new Set<string>(PUBLIC_ACTION_IDS));
-
 /** Runtime parser for the ActionSpec rows explicitly surfaced to authenticated API callers. */
 export const PublicActionIdSchema = lazyZodSchema(() => z.custom<PublicActionId>(
-  (actionId) => typeof actionId === 'string' && PUBLIC_ACTION_ID_SET().has(actionId),
+  (actionId) => {
+    if (typeof actionId !== 'string') return false;
+    const spec = readNormalizedPublicExposureActionSpec(actionId);
+    return spec !== undefined && isSignedRootActionSpec(spec) && spec.surfaces.api === true;
+  },
   { message: 'Action is not available on the public API surface' },
 ));
 
@@ -2103,12 +2113,15 @@ type ExternalRequesterContentDemandInput = Readonly<{
 export function readExternalActionRequesterAccountContentDemandV1(
   request: ExternalRequesterContentDemandInput,
 ): RequesterAccountContentDemand {
-  const actionId = PublicActionIdSchema.safeParse(request.actionId);
-  if (!actionId.success) return false;
-  const inputSchema: z.ZodMiniType = PUBLIC_ACTION_INPUT_SCHEMAS[actionId.data];
+  const spec = readNormalizedPublicExposureActionSpec(request.actionId);
+  if (!spec || !isSignedRootActionSpec(spec) || spec.surfaces.api !== true) return false;
+  if (!spec.requesterAccountContentDemandForInput) return false;
+  const surfaceBindings = 'surfaceBindings' in spec ? spec.surfaceBindings : undefined;
+  const apiBinding = surfaceBindings && 'api' in surfaceBindings ? surfaceBindings.api : undefined;
+  const inputSchema: z.ZodMiniType = apiBinding?.inputSchema ?? spec.inputSchema;
   const input = inputSchema.safeParse(request.input);
   if (!input.success) return false;
-  return getActionSpec(actionId.data).requesterAccountContentDemandForInput?.(input.data, {
+  return spec.requesterAccountContentDemandForInput(input.data, {
     ...(request.target ? { externalActionTarget: request.target } : {}),
     ...(request.target?.kind === 'session' ? { defaultSessionId: request.target.sessionId } : {}),
   }) ?? false;
