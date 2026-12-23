@@ -16,8 +16,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
 import type { probeHomeMonitor } from './homeMonitorProbe';
-import { BUNDLED_HOME_MONITOR_DAEMON_SUBJECT, BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere,
-    homeMonitorPresenceMachineWhere, isMachineBoundHomeMonitor, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
+import { configuredHomeMonitorWhere, homeMonitorPresenceMachineWhere, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 import { subscribeHomeMonitorWake } from './homeMonitorWake';
 
 const activeHomeMonitorWhere = { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
@@ -111,7 +110,7 @@ export function startHomeMonitorWorker(options: Readonly<{
 
     const triggerSelect = {
         id: true, automationId: true, revision: true, scheduledAt: true, kind: true,
-        eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true, subjectKind: true, subjectKey: true,
+        eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true,
         automation: { select: { accountId: true, scopeSessionId: true } },
     } as const;
 
@@ -150,18 +149,11 @@ export function startHomeMonitorWorker(options: Readonly<{
         observations: ReturnType<typeof homeMonitorWaveObservations>,
     ): Promise<{ parked: boolean }> {
         const accountId = trigger.automation.accountId;
-        const bundled = BUNDLED_HOME_MONITOR_SUBJECT_KINDS.some(kind => kind === trigger.subjectKind);
-        const bundledMachineId = bundled ? trigger.subjectKey ?? undefined : undefined;
-        if (bundled && (trigger.subjectKind !== BUNDLED_HOME_MONITOR_DAEMON_SUBJECT
-            || !bundledMachineId || !isMachineBoundHomeMonitor(state.definition, bundledMachineId))) {
-            await db.automationTrigger.updateMany({ where: claimed, data: { scheduledAt: null } });
-            return { parked: true };
-        }
-        // Self-hosted servers (no paid plans configured) with non-bundled monitors admit in 0 DB queries.
-        if (!selfHostedUnlimited || bundledMachineId !== undefined) {
+        // Self-hosted servers (no paid plans configured) admit in 0 DB queries.
+        if (!selfHostedUnlimited) {
             const probeAdmission = await inTx(async tx => {
                 const result = await admitServerMonitorProbeInTx(tx, accountId, waveEnv, new Date(checkedAt),
-                    { bundledMachineId, pendingTransition: state.pending !== undefined });
+                    { pendingTransition: state.pending !== undefined });
                 if (!result.ok && result.park) {
                     await tx.automationTrigger.updateMany({ where: claimed, data: { scheduledAt: null } });
                 }
@@ -177,7 +169,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0 || fence.status !== 'ready') return;
-                const result = await admitHomeMonitorTransitionInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition, bundledMachineId,
+                const result = await admitHomeMonitorTransitionInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), transition: pending.transition, now: new Date(checkedAt) });
                 if (!result || result.kind === 'ineligible') {
                     if (!state.pending) warn({ module: 'home-monitor', triggerId: trigger.id,

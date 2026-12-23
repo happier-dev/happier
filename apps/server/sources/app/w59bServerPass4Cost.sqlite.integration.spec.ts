@@ -381,7 +381,7 @@ describe("W59-B Server Scale-to-500k SQL N+1, Duplicate TX Reads & SQLite P2029 
             expect(addOns.size).toBe(1_050);
             const monitors = await countAccountsServerMonitorsInTx(tx, manyIds);
             expect(monitors.size).toBe(0);
-            await resumeParkedHomeMonitorsInTx(tx, manyIds, manyIds);
+            await resumeParkedHomeMonitorsInTx(tx, manyIds);
         });
     });
 

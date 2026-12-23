@@ -116,7 +116,7 @@ export async function admitHomeMonitorTransitionInTx(params: {
     tx: Tx; accountId: string; trigger: {
         id: string; automationId: string; kind: string; eventPluginId: string | null;
         eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
-    }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; bundledMachineId?: string; transition: 'failed' | 'recovered'; due: Date; now: Date;
+    }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; transition: 'failed' | 'recovered'; due: Date; now: Date;
 }) {
     const { tx, accountId, trigger, definition, transition, due, now } = params;
     if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor transition requires a Home trigger');
@@ -126,7 +126,7 @@ export async function admitHomeMonitorTransitionInTx(params: {
     const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
         eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
         occurrenceId: `${trigger.revision}:${due.getTime()}`,
-        occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, transition, params.bundledMachineId),
+        occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, transition),
     });
     const [result] = await admitAutomationRunsTx({
         tx, accountId, admissions: [{ automationId: trigger.automationId, now,

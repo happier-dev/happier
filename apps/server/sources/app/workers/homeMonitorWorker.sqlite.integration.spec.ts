@@ -160,21 +160,17 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         const timing = { intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 };
         const health = { ...timing, kind: 'http' as const, target: { endpoint: 'https://example.com/health', expectStatus: 200 } };
         const daemonId = AutomationTriggerIdSchema.parse(randomUUID());
-        const place = (definition: typeof health | (typeof timing & { kind: 'daemon_offline'; target: { machineId: string } }), bundledMachineId?: string,
+        const place = (definition: typeof health | (typeof timing & { kind: 'daemon_offline'; target: { machineId: string } }),
             triggerId = AutomationTriggerIdSchema.parse(randomUUID())) =>
             setHomeMonitor({ accountId: account.id, now, input: { placement: 'server', automationId: automation.id,
-                triggerId, expectedRevision: null, definition,
-                ...(bundledMachineId ? { bundledMachineId } : {}) } });
-        const enroll = (enabled: boolean) => inTx(tx => setManagedServerEnrollmentInTx(tx, account.id, { machineIds: [machineId], enabled }));
-        expect(await enroll(true)).toBeNull();
-        for (let index = 0; index < 25; index++) expect(await place(health)).toMatchObject({ ok: true });
+                triggerId, expectedRevision: null, definition } });
+        for (let index = 0; index < 24; index++) expect(await place(health)).toMatchObject({ ok: true });
+        expect(await place({ ...timing, kind: 'daemon_offline', target: { machineId } }, daemonId)).toMatchObject({ ok: true });
         expect(await place(health)).toMatchObject({ ok: false, error: 'server_monitor_limit', current: 25 });
-        expect.soft(await place(health, machineId)).toMatchObject({ ok: false, error: 'bundled_monitor_unavailable' });
-        expect(await place({ ...timing, kind: 'daemon_offline', target: { machineId } }, machineId, daemonId)).toMatchObject({ ok: true });
         const daemon = () => db.automationTrigger.findUniqueOrThrow({ where: { id: daemonId }, select: { scheduledAt: true, enabled: true } });
         await worker.settled();
         expect(await inTx(tx => countAccountServerMonitorsInTx(tx, account.id))).toBe(25);
-        const probe = () => inTx(tx => admitServerMonitorProbeInTx(tx, account.id, process.env, now, { bundledMachineId: machineId }));
+        const probe = () => inTx(tx => admitServerMonitorProbeInTx(tx, account.id, process.env, now));
         await expect(probe()).resolves.toMatchObject({ ok: true });
         await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { planEndsAt: new Date(clock - 1) }));
         await expect(probe()).resolves.toMatchObject({ ok: false, error: 'server_monitor_probe_limit', limit: 0 });
@@ -184,13 +180,7 @@ it('admits the enrolled Machine check at capacity and parks and resumes monitors
         const probesBeforeRenewal = http.mock.calls.length;
         await inTx(tx => writeAccountPlanStateInTx(tx, account.id, { planEndsAt: null }));
         await worker.settled();
-        expect(http.mock.calls.length - probesBeforeRenewal).toBe(25);
-        expect((await daemon()).scheduledAt).toBeInstanceOf(Date);
-        await expect(enroll(false)).resolves.toBeNull();
-        await worker.settled();
-        expect(await daemon()).toEqual({ scheduledAt: null, enabled: true });
-        await expect(enroll(true)).resolves.toBeNull();
-        await worker.settled();
+        expect(http.mock.calls.length - probesBeforeRenewal).toBe(24);
         expect((await daemon()).scheduledAt).toBeInstanceOf(Date);
         await expect(db.machine.findUnique({ where: { id: machineId }, select: { active: true } })).resolves.toEqual({ active: true });
     } finally {

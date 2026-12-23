@@ -8,7 +8,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
-import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
+import { configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
 import { countAccountServerMonitorsInTx } from './accountPlanEntitlement';
 import { previewPlanConfigImpactInTx } from './planConfigImpact';
 
@@ -87,8 +87,6 @@ it('returns one aggregate per Account in the monitor capacity preview', async ()
         {},
         {},
         { enabled: false },
-        { subjectKind: BUNDLED_HOME_MONITOR_SUBJECT_KINDS[0], subjectKey: watcher.id },
-        { subjectKind: BUNDLED_HOME_MONITOR_SUBJECT_KINDS[1], subjectKey: watcher.id },
         {
             watcherMachineId: watcher.id,
             watcherMachineInstallationId: 'fixture-installation',
@@ -108,7 +106,7 @@ it('returns one aggregate per Account in the monitor capacity preview', async ()
         ...variant,
     })) });
     const configured = await db.automationTrigger.count({
-        where: { ...configuredHomeMonitorWhere, automationId: automation.id, subjectKind: null },
+        where: { ...configuredHomeMonitorWhere, automationId: automation.id },
     });
     expect(configured).toBe(3);
     await expect(inReadSnapshot(tx => countAccountServerMonitorsInTx(tx, owner.id))).resolves.toBe(configured);

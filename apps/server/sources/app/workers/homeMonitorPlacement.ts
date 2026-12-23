@@ -20,15 +20,13 @@ import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import {
-    alwaysOnLimitFailure, countAccountServerMonitorsInTx, hasManagedServerEnrollmentInTx,
-    readAccountAlwaysOnCapacityInTx,
+    alwaysOnLimitFailure, countAccountServerMonitorsInTx, readAccountAlwaysOnCapacityInTx,
 } from '@/app/plans/accountPlanEntitlement';
 import { queuedArmedWorkflowRunsWhere } from '@/app/automations/automationArmingGrant';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { inTx } from '@/storage/inTx';
 
-import { BUNDLED_HOME_MONITOR_DAEMON_SUBJECT, BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere,
-    homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, isMachineBoundHomeMonitor, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
+import { homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 
 export async function setHomeMonitor(params: Readonly<{
     accountId: string; input: HomeMonitorPlacementSetInputV1; authentication?: DeploymentAuthentication; now?: Date;
@@ -60,7 +58,7 @@ export async function setHomeMonitor(params: Readonly<{
             throw error;
         }
         const table = input.placement === 'server' ? resolveLimitTable(await readHomeEffectiveEnv({ tx })) : null;
-        if (table?.ok && (table.plans.size > 0 || (input.placement === 'server' && input.bundledMachineId))) {
+        if (table?.ok && table.plans.size > 0) {
             await lockAlwaysOnCapacityInTx(tx, [accountId]);
         }
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [input.automationId],
@@ -72,7 +70,7 @@ export async function setHomeMonitor(params: Readonly<{
         if (!owner) return { ok: false, error: 'not_found' };
         const current = await tx.automationTrigger.findUnique({ where: { id: input.triggerId },
             select: { automationId: true, kind: true, eventPluginId: true, eventLocalId: true, deletedAt: true, enabled: true,
-                revision: true, subjectKind: true },
+                revision: true },
         });
         const currentlyHome = current !== null && isHomeMonitorTrigger(current);
         const machineCheck = current?.kind === 'pluginEvent' && current.eventPluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
@@ -123,19 +121,7 @@ export async function setHomeMonitor(params: Readonly<{
             if (!capacity.selfHosted && input.definition.intervalSeconds < 60) {
                 return { ok: false, error: 'monitor_interval_too_short' };
             }
-            const { bundledMachineId, definition } = input;
-            const subjectKind = bundledMachineId ? BUNDLED_HOME_MONITOR_DAEMON_SUBJECT : null;
-            if (bundledMachineId) {
-                if (capacity.managedServers.effective === 0 || !isMachineBoundHomeMonitor(definition, bundledMachineId)
-                    || !await hasManagedServerEnrollmentInTx(tx, accountId, bundledMachineId)
-                    || await tx.automationTrigger.findFirst({
-                        where: { ...configuredHomeMonitorWhere, id: { not: input.triggerId }, subjectKind,
-                            subjectKey: bundledMachineId, automation: { accountId, deletedAt: null } }, select: { id: true },
-                    })) return { ok: false, error: 'bundled_monitor_unavailable' };
-            }
-            const currentlyStandalone = currentlyHome && current?.enabled
-                && !BUNDLED_HOME_MONITOR_SUBJECT_KINDS.some(kind => kind === current.subjectKind);
-            if (!bundledMachineId && !currentlyStandalone && capacity.serverMonitors.effective !== null) {
+            if (!(currentlyHome && current?.enabled) && capacity.serverMonitors.effective !== null) {
                 const active = await countAccountServerMonitorsInTx(tx, accountId);
                 if (active >= capacity.serverMonitors.effective) return alwaysOnLimitFailure(capacity, 'serverMonitors', active);
             }
@@ -154,7 +140,7 @@ export async function setHomeMonitor(params: Readonly<{
             const state: StoredHomeMonitor = { v: 1, definition: input.definition, consecutiveFailures: 0, ...(machineTrigger && { machineTrigger }) };
             const value = { definitionEnvelope: JSON.stringify(state), enabled: true, scheduledAt: now, revision, updatedAt: now,
                 eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
-                subjectKind, subjectKey: bundledMachineId ?? null,
+                subjectKind: null, subjectKey: null,
                 sourceContractVersion: 1, observationTransport: 'checkpointedPull',
                 webhookEndpointId: null, observationStartsAt: null,
                 watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,

@@ -1,7 +1,6 @@
 import { storageSql } from '@/storage/storageSql';
 import { z } from 'zod/mini';
 import { HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
-import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HEALTH_CHECK_STATUS_VALUES, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 const storedMonitorSchema = z.strictObject({
@@ -35,15 +34,6 @@ export function configuredHomeMonitorSqlPredicate() {
         return sql.sql`${column} = ${value}`;
     });
     return sql.join(clauses, ' AND ');
-}
-
-export const BUNDLED_HOME_MONITOR_DAEMON_SUBJECT = 'managedServerDaemon';
-// Existing unbound network checks can be edited into standalone checks.
-export const BUNDLED_HOME_MONITOR_SUBJECT_KINDS = ['managedServerHealth', BUNDLED_HOME_MONITOR_DAEMON_SUBJECT] as const;
-
-/** Network targets carry no authoritative association with a Machine. */
-export function isMachineBoundHomeMonitor(definition: HomeMonitorDefinitionV1, machineId: string): boolean {
-    return definition.kind === 'daemon_offline' && definition.target.machineId === machineId;
 }
 
 export function homeMonitorPresenceMachineWhere(accountId: string, machineId: string) {

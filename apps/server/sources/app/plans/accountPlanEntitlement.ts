@@ -4,15 +4,14 @@ import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AlwaysOnAddOnV1, type AlwaysOnLim
 import { CLOUD_TEAM_MEMBER_LIMITS } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { Prisma } from '@prisma/client';
 
-import { afterTx, type Tx } from '@/storage/inTx';
+import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readManagedWakeTargetBindingsInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
-import { BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorSqlPredicate, configuredHomeMonitorWhere } from '@/app/workers/homeMonitorStorage';
-import { publishHomeMonitorWake, resumeParkedHomeMonitorsInTx } from '@/app/workers/homeMonitorWake';
+import { configuredHomeMonitorSqlPredicate } from '@/app/workers/homeMonitorStorage';
 
 import { isSandboxPlanSource, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
@@ -294,15 +293,6 @@ export function managedServerEnrollmentKey(accountId: string, machineId: string)
     return `${managedServerEnrollmentPrefix(accountId)}${machineId}`;
 }
 
-export async function hasManagedServerEnrollmentInTx(tx: Tx, accountId: string, machineId: string): Promise<boolean> {
-    const enrolled = await tx.simpleCache.findUnique({
-        where: { key: managedServerEnrollmentKey(accountId, machineId) }, select: { key: true },
-    });
-    return enrolled !== null && await tx.machine.count({ where: {
-        id: machineId, accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-    } }) > 0;
-}
-
 export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: string): Promise<void> {
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
 }
@@ -400,7 +390,7 @@ export async function countAccountServerMonitorsInTx(tx: Tx, accountId: string):
     return (await countAccountsServerMonitorsInTx(tx, [accountId])).get(accountId) ?? 0;
 }
 
-/** Count standalone Home monitors in storage for the Account and Plans impact views. */
+/** Count Home monitors in storage for the Account and Plans impact views. */
 export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     const uniqueAccountIds = [...new Set(accountIds)];
     const counts = new Map<string, number>();
@@ -408,15 +398,13 @@ export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readon
     const { sql, identifier: id } = storageSql();
     const monitor = configuredHomeMonitorSqlPredicate();
     for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1,
-        fixedBindings: monitor.values.length + BUNDLED_HOME_MONITOR_SUBJECT_KINDS.length })) {
+        fixedBindings: monitor.values.length })) {
         const rows = await tx.$queryRaw<{ accountId: string; current: bigint | number }[]>(sql.sql`
             SELECT automation.${id('accountId')} AS ${id('accountId')}, COUNT(*) AS ${id('current')}
             FROM ${id('AutomationTrigger')} trigger_row
             JOIN ${id('Automation')} automation ON automation.${id('id')} = trigger_row.${id('automationId')}
             WHERE automation.${id('accountId')} IN (${sql.join([...chunk])}) AND automation.${id('deletedAt')} IS NULL
               AND ${monitor}
-              AND (trigger_row.${id('subjectKind')} IS NULL
-                   OR trigger_row.${id('subjectKind')} NOT IN (${sql.join([...BUNDLED_HOME_MONITOR_SUBJECT_KINDS])}))
             GROUP BY automation.${id('accountId')}`);
         for (const row of rows) counts.set(row.accountId, Number(row.current));
     }
@@ -536,17 +524,6 @@ export async function setManagedServerEnrollmentInTx(
         for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
             await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
         }
-        let parkedCount = 0;
-        for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 12 })) {
-            const parked = await tx.automationTrigger.updateMany({
-                where: { ...configuredHomeMonitorWhere, scheduledAt: { not: null },
-                    automation: { accountId, deletedAt: null }, subjectKind: { in: [...BUNDLED_HOME_MONITOR_SUBJECT_KINDS] },
-                    subjectKey: { in: [...chunk] } },
-                data: { scheduledAt: null },
-            });
-            parkedCount += parked.count;
-        }
-        if (parkedCount > 0) afterTx(tx, publishHomeMonitorWake);
         return null;
     }
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
@@ -573,7 +550,6 @@ export async function setManagedServerEnrollmentInTx(
     for (const chunk of portableQueryChunks({ values: missingKeys, bindingsPerValue: 2 })) {
         await tx.simpleCache.createMany({ data: chunk.map(key => ({ key, value: 'alwaysOn' })) });
     }
-    await resumeParkedHomeMonitorsInTx(tx, [accountId], machineIds);
     return null;
 }
 
@@ -1028,25 +1004,20 @@ export async function admitServerMonitorProbeInTx(
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
-    monitor: Readonly<{ bundledMachineId?: string; pendingTransition?: boolean }> = {},
+    monitor: Readonly<{ pendingTransition?: boolean }> = {},
 ): Promise<HostedCapAdmissionResult & Readonly<{ park?: true }>> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    if (monitor.bundledMachineId || table.plans.size > 0) await lockAlwaysOnCapacityInTx(tx, [accountId]);
-    if (monitor.bundledMachineId && !await hasManagedServerEnrollmentInTx(tx, accountId, monitor.bundledMachineId)) {
-        return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
-    }
     if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
+    await lockAlwaysOnCapacityInTx(tx, [accountId]);
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false, includeAlwaysOn: true });
     if (!hosted.ok) return hosted;
-    const monitorsAllowance = monitor.bundledMachineId
-        ? (hosted.allowances.managedServers.kind !== 'disabled' ? hosted.allowances.managedServers : hosted.allowances.includedManagedServers)
-        : hosted.allowances.serverMonitors.kind !== 'disabled' ? hosted.allowances.serverMonitors : hosted.allowances.includedServerMonitors;
+    const monitorsAllowance = hosted.allowances.serverMonitors.kind !== 'disabled'
+        ? hosted.allowances.serverMonitors : hosted.allowances.includedServerMonitors;
     if (monitorsAllowance.kind === 'disabled') {
         return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
     }
-    // Managed-server own health/daemon checks are included in the Managed Server slot and do NOT spend the standalone probe budget.
-    if (monitor.bundledMachineId || monitor.pendingTransition || hosted.limits.serverMonitorProbesPerMonth === undefined) {
+    if (monitor.pendingTransition || hosted.limits.serverMonitorProbesPerMonth === undefined) {
         return { ok: true, allowance: monitorsAllowance };
     }
     const allowance = hosted.allowances.serverMonitorProbesPerMonth;

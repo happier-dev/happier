@@ -368,7 +368,6 @@ export const HomeMonitorStoredDefinitionV1Schema = lazyZodSchema(() => z.object(
 export function buildHomeMonitorIncidentPayloadV1(
   definition: HomeMonitorDefinitionV1,
   transition: 'failed' | 'recovered',
-  bundledMachineId?: string,
 ): HomeMonitorIncidentPayloadV1 {
   const monitorKind = definition.kind;
   if (transition === 'recovered') return { monitorKind, transition };
@@ -377,6 +376,6 @@ export function buildHomeMonitorIncidentPayloadV1(
     { kind: 'deterministicRemediation', actionId: MACHINE_STORAGE_DOCKER_PRUNE_ACTION_ID, approval: 'required',
       selection: { kind: MACHINE_STORAGE_DOCKER_PRUNE_UNUSED_SELECTION },
       target: definition.kind === 'daemon_offline' ? { kind: 'machine', machineId: definition.target.machineId }
-        : bundledMachineId ? { kind: 'machine', machineId: bundledMachineId } : { kind: 'chooseMachine' } },
+        : { kind: 'chooseMachine' } },
   ] };
 }

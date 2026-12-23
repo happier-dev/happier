@@ -963,17 +963,10 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
             expect(teamVoiceBlocked.voiceBillingBlocked).toBe(true);
         }
 
-        // 3. Managed-server own health/daemon checks (bundledMachineId) require active enrollment + Pro capacity and do NOT spend standalone probe budget
+        // 3. A plan without probes left refuses the next check
         const proAccount = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}`, plan: "pro", planSource: "polar", planEndsAt: new Date(now.getTime() + 10 * DAY_MS) },
             select: { id: true },
-        });
-        const managedMachine = await db.machine.create({
-            data: { id: `m-${randomUUID().slice(0, 8)}`, accountId: proAccount.id, metadata: "{}", kind: "persistent" },
-            select: { id: true },
-        });
-        await db.simpleCache.create({
-            data: { key: `deployment.managed-server-enrollment.v1:${proAccount.id}:${managedMachine.id}`, value: "alwaysOn" },
         });
         const proZeroStandaloneEnv: NodeJS.ProcessEnv = {
             ...CLOUD_ENV,
@@ -985,12 +978,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
                 supporter: null,
             }),
         };
-        expect(await inTx((tx) => admitServerMonitorProbeInTx(tx, freeAccount.id, proZeroStandaloneEnv, now, { bundledMachineId: managedMachine.id }))).toMatchObject({
-            ok: false,
-            error: "server_monitor_probe_limit",
-        });
         expect((await inTx((tx) => admitServerMonitorProbeInTx(tx, proAccount.id, proZeroStandaloneEnv, now))).ok).toBe(false);
-        expect((await inTx((tx) => admitServerMonitorProbeInTx(tx, proAccount.id, proZeroStandaloneEnv, now, { bundledMachineId: managedMachine.id }))).ok).toBe(true);
 
         // 4. Atomic HostedUsageBucket reserve -> settle -> release -> cap refusal
         const bucketKey = {

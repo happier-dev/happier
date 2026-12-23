@@ -1877,7 +1877,6 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
     expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorDefinitionV1Schema,
-    bundledMachineId: z.optional(DeploymentIdentifierV1Schema),
   }),
   z.strictObject({
     placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
@@ -1939,6 +1938,5 @@ export const HomeMonitorPlacementSetFailureV1Schema = lazyZodSchema(() => z.unio
   AlwaysOnLimitFailureV1Schema,
   z.strictObject({ ok: z.literal(false), error: z.enum(['not_found', 'revision_conflict', 'plan_config_unavailable',
     'monitor_interval_too_short', 'heartbeat_endpoint_unavailable', 'environment_unavailable',
-    'machine_monitor_unavailable', 'machine_monitor_requires_separate_source', 'observation_monitor_requires_machine',
-    'bundled_monitor_unavailable']) }),
+    'machine_monitor_unavailable', 'machine_monitor_requires_separate_source', 'observation_monitor_requires_machine']) }),
 ]));
