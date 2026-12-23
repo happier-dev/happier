@@ -27,6 +27,11 @@ export type SessionRunnerRespawnManager = Readonly<{
   ) => void;
 }>;
 
+export type SessionRunnerRespawnAdmission = Readonly<{
+  isCurrent: () => boolean;
+  trackReplacement: (tracked: TrackedSession) => void;
+}>;
+
 export type SessionRunnerRespawnOptionsResolver = (input: Readonly<{
   sessionId: string;
   previousPid: number;
@@ -151,7 +156,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   maxDelayMs: number;
   jitterMs: number;
   isSessionAlreadyRunning: (sessionId: string) => boolean | Promise<boolean>;
-  spawnSession: (opts: SpawnSessionOptions, isCurrent: () => boolean) => Promise<unknown>;
+  spawnSession: (opts: SpawnSessionOptions, admission: SessionRunnerRespawnAdmission) => Promise<unknown>;
   resolveRespawnOptions?: SessionRunnerRespawnOptionsResolver;
   onRespawnSuccess?: (input: Readonly<{
     sessionId: string;
@@ -169,9 +174,10 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   logWarn: (message: string) => void;
 }>): SessionRunnerRespawnManager {
   const stopRequestedBySessionId = new Map<string, StopRequest>();
+  type PendingRespawn = { timer: NodeJS.Timeout; previousPid: number; replacement?: TrackedSession };
   const stateBySessionId = new Map<
     string,
-    { controller: RestartController; pending: { timer: NodeJS.Timeout; previousPid: number } | null; intended: boolean }
+    { controller: RestartController; pending: PendingRespawn | null; intended: boolean }
   >();
 
   const getOrCreateController = (sessionId: string): RestartController => {
@@ -316,7 +322,12 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         );
 
         void params
-          .spawnSession(respawnOptions, isCurrent)
+          .spawnSession(respawnOptions, {
+            isCurrent,
+            trackReplacement: (replacement) => {
+              if (isCurrent()) pending.replacement = replacement;
+            },
+          })
           .then((result) => {
             if (!isCurrent()) return;
             if (result && typeof result === 'object' && (result as any).type === 'success') {
@@ -396,7 +407,8 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       });
     }, delayMs);
     timer.unref?.();
-    existing.pending = { timer, previousPid };
+    const pending: PendingRespawn = { timer, previousPid };
+    existing.pending = pending;
   };
 
   return {
@@ -436,13 +448,14 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       }
 
       const pending = stateBySessionId.get(sessionId)?.pending;
-      if (pending && pending.previousPid !== trackedSession.pid) {
+      const retryingOwnReplacement = pending?.replacement === trackedSession;
+      if (pending && !retryingOwnReplacement && pending.previousPid !== trackedSession.pid) {
         clearTimer(sessionId);
         endRespawnCycle(sessionId);
         params.onRespawnTerminal?.({ sessionId, previousPid: pending.previousPid, reason: 'superseded_waiter' });
       }
 
-      if (!params.enabled && !forceRestart) return;
+      if (!params.enabled && !forceRestart && !retryingOwnReplacement) return;
       const spawnOptions = trackedSession.spawnOptions;
       if (!spawnOptions || typeof (spawnOptions as any).directory !== 'string' || !String((spawnOptions as any).directory).trim()) {
         if (forceRestart) {
@@ -452,6 +465,10 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       }
 
       const vendorResumeId = normalizeOptionalString(trackedSession.vendorResumeId);
+      if (retryingOwnReplacement) {
+        scheduleRetryFromTermination(sessionId, spawnOptions, vendorResumeId, toTerminationEvent(exit), pending.previousPid);
+        return;
+      }
       const controller = getOrCreateController(sessionId);
       if (forceRestart) {
         // Mark this as an intended (connected-service-initiated) restart cycle so its whole storm —

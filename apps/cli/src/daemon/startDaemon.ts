@@ -200,6 +200,7 @@ import { reapCurrentLifecycleDaemonOrphansBeforeStart } from './multiDaemon';
 import {
   createSessionRunnerRespawnManager,
   SessionRunnerRespawnSuppressedError,
+  type SessionRunnerRespawnAdmission,
   type SessionRunnerRespawnTerminalReason,
 } from './processSupervision/sessionRunnerRespawn';
 import {
@@ -3184,7 +3185,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 const spawnSessionNow = async (
                   options: SpawnSessionOptions,
                   acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
-                  respawn?: Readonly<{ isCurrent: () => boolean; markLaunchAdmitted: () => void }>,
+                  respawn?: SessionRunnerRespawnAdmission & Readonly<{ markLaunchAdmitted: () => void }>,
                 ): Promise<SpawnSessionResult> => {
           const assertRespawnCurrent = () => {
             if (respawn && !respawn.isCurrent()) {
@@ -4156,6 +4157,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             ): Promise<Readonly<{ acceptedResult: SpawnSessionResult; webhookCompletion: Promise<SpawnSessionResult> }>> => {
               const pid = trackedSession.pid;
               pidToTrackedSession.set(pid, trackedSession);
+              respawn?.trackReplacement(trackedSession);
               if (spawnResourceCleanupOnExit) {
                 spawnResourceCleanupByPid.set(pid, spawnResourceCleanupOnExit);
                 spawnResourceCleanupArmed = true;
@@ -5005,12 +5007,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         const spawnSession = async (
           options: SpawnSessionOptions,
           acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks,
-          isCurrentRespawn?: () => boolean,
+          respawnAdmission?: SessionRunnerRespawnAdmission,
         ): Promise<SpawnSessionResult> => {
           const resumeSessionId = typeof options.existingSessionId === 'string' ? options.existingSessionId.trim() : '';
           let automaticLaunchAdmitted = false;
-          const spawn = spawnSessionNow(options, acceptanceHooks, isCurrentRespawn ? {
-            isCurrent: isCurrentRespawn,
+          const spawn = spawnSessionNow(options, acceptanceHooks, respawnAdmission ? {
+            ...respawnAdmission,
             markLaunchAdmitted: () => { automaticLaunchAdmitted = true; },
           } : undefined);
           if (!resumeSessionId) return await spawn;
@@ -5249,7 +5251,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           maxDelayMs: sessionRespawnMaxDelayMs,
           jitterMs: sessionRespawnJitterMs,
           isSessionAlreadyRunning,
-          spawnSession: (options, isCurrent) => spawnSession(options, undefined, isCurrent),
+          spawnSession: (options, admission) => spawnSession(options, undefined, admission),
           resolveRespawnOptions: async (input) => {
             return await resolveRespawnSessionRuntimeSnapshot({
               ...input,

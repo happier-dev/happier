@@ -801,13 +801,55 @@ describe('createSessionRunnerRespawnManager', () => {
       if (reason === 'superseded_waiter') {
         expect(spawnSession).toHaveBeenCalledTimes(1);
         expect(spawnSession).toHaveBeenCalledWith(
-          expect.objectContaining({ resume: 'successor-resume' }), expect.any(Function),
+          expect.objectContaining({ resume: 'successor-resume' }), expect.objectContaining({ isCurrent: expect.any(Function) }),
         );
       } else {
         expect(spawnSession).not.toHaveBeenCalled();
       }
     },
   );
+
+  it('keeps the original planned restart when its own replacement exits before startup', async () => {
+    vi.useFakeTimers();
+    const onRespawnTerminal = vi.fn();
+    const onRespawnSuccess = vi.fn();
+    const tracked: TrackedSession = {
+      startedBy: 'daemon', pid: 111, happySessionId: 'sess-1',
+      spawnOptions: { directory: '/tmp', resume: 'thread-1' },
+    };
+    const failedReplacement = { ...tracked, pid: 222 };
+    const spawnSession = vi.fn()
+      .mockImplementationOnce(async (_options, admission: import('./sessionRunnerRespawn').SessionRunnerRespawnAdmission) => {
+        admission.trackReplacement(failedReplacement);
+        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK };
+      })
+      .mockResolvedValueOnce({ type: 'success', pid: 333 });
+    const manager = createSessionRunnerRespawnManager({
+      enabled: false,
+      maxRestarts: 0,
+      maxIntendedRestarts: 2,
+      baseDelayMs: 50,
+      maxDelayMs: 50,
+      jitterMs: 0,
+      isSessionAlreadyRunning: () => false,
+      spawnSession,
+      onRespawnTerminal,
+      onRespawnSuccess,
+      random: () => 0,
+      logDebug: () => {},
+      logWarn: () => {},
+    });
+
+    manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
+    await vi.advanceTimersByTimeAsync(0);
+    manager.handleUnexpectedExit(failedReplacement, { reason: 'process-exited', code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(onRespawnTerminal).not.toHaveBeenCalled();
+    expect(onRespawnSuccess).toHaveBeenCalledWith({
+      sessionId: 'sess-1', previousPid: 111, result: { type: 'success', pid: 333 },
+    });
+  });
 
   it('resets restart state when a replacement session is already running before the timer fires', async () => {
     vi.useFakeTimers();

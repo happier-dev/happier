@@ -574,7 +574,7 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
       handleUnexpectedExit: ReturnType<typeof vi.fn>;
       __params: {
         enabled: boolean;
-        spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions, isCurrent: () => boolean) => Promise<unknown>;
+        spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions, admission: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnAdmission) => Promise<unknown>;
         resolveRespawnOptions?: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnOptionsResolver;
         onRespawnSuccess?: (input: { sessionId: string; previousPid: number; result: unknown }) => void;
         onRespawnTerminal?: (input: {
@@ -587,7 +587,7 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
     }>,
     createSessionRunnerRespawnManager: vi.fn((params: {
       enabled: boolean;
-      spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions, isCurrent: () => boolean) => Promise<unknown>;
+      spawnSession: (options: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionOptions, admission: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnAdmission) => Promise<unknown>;
       resolveRespawnOptions?: import('./processSupervision/sessionRunnerRespawn').SessionRunnerRespawnOptionsResolver;
       onRespawnSuccess?: (input: { sessionId: string; previousPid: number; result: unknown }) => void;
       onRespawnTerminal?: (input: {
@@ -1566,7 +1566,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         directory: '/tmp', existingSessionId: 'sess_plain',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         codexBackendMode: 'acp', windowsRemoteSessionConsole: 'visible',
-      }, () => current);
+      }, { isCurrent: () => current, trackReplacement: () => {} });
       await Promise.race([
         launchObserved,
         spawn.then((result) => { throw new Error(`Session spawn settled before adapter launch: ${JSON.stringify(result)}`); }),
