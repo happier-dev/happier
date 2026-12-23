@@ -150,8 +150,12 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     'tar -xf "$archive_path" -C "$extract_root" || exit $?',
     'payload_root="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)" || exit $?',
     'if [ -z "$payload_root" ]; then echo "release payload root not found" >&2; exit 1; fi',
-    ...(managedGuestStaged && params.os === 'linux'
-      ? [`if [ "$(id -u)" -eq 0 ]; then ${buildLinuxGuestCliLibrarySetupCommand()}; fi`]
+    ...(params.componentId === 'happier-cli' && params.os === 'linux'
+      ? [
+          `if [ "$(id -u)" -eq 0 ]; then ${buildLinuxGuestCliLibrarySetupCommand()}; `
+          + 'elif LC_ALL=C ldd "$payload_root"/happier 2>/dev/null | grep -Fq "libatomic.so.1 => not found"; then '
+          + 'echo "Happier needs the system library libatomic, which this machine doesn\'t have. Install it (on Debian or Ubuntu: sudo apt-get install -y libatomic1), then run this command again." >&2; exit 1; fi',
+        ]
       : []),
     buildRemoteFirstPartyPromotionCommand({
       layout,

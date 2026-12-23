@@ -2963,6 +2963,35 @@ section "Verify"
 run_installer_step "Verifying archive checksum" verify_archive_checksum
 run_installer_step "Verifying release signature" verify_release_signature
 
+# Happier's Linux binary needs libatomic, which minimal servers leave out. Without this the first run ends in the
+# loader's own error.
+ensure_linux_libatomic() {
+  [[ "${OS}" == "linux" ]] || return 0
+  LC_ALL=C ldd "$1" 2>/dev/null | grep -Fq 'libatomic.so.1 => not found' || return 0
+  local command=""
+  if command -v apt-get >/dev/null 2>&1; then
+    command="apt-get update && apt-get install -y libatomic1"
+  elif command -v dnf >/dev/null 2>&1; then
+    command="dnf install -y libatomic"
+  elif command -v yum >/dev/null 2>&1; then
+    command="yum install -y libatomic"
+  elif command -v zypper >/dev/null 2>&1; then
+    command="zypper --non-interactive install libatomic1"
+  fi
+  if [[ -n "${command}" && "$(id -u)" == "0" ]]; then
+    run_installer_step "Installing libatomic" bash -c "${command}"
+    return 0
+  fi
+  echo "Happier needs the system library libatomic, which this machine doesn't have." >&2
+  if [[ -n "${command}" ]]; then
+    echo "Install it, then run this installer again:" >&2
+    echo "  sudo sh -c '${command}'" >&2
+  else
+    echo "Install libatomic with your system's package manager, then run this installer again." >&2
+  fi
+  exit 1
+}
+
 section "Install"
 EXTRACT_DIR="${TMP_DIR}/extract"
 mkdir -p "${EXTRACT_DIR}"
@@ -2979,6 +3008,8 @@ if [[ ! -x "${PAYLOAD_BINARY_PATH}" ]]; then
   echo "Failed to find extracted ${EXE_NAME} binary." >&2
   exit 1
 fi
+
+ensure_linux_libatomic "${PAYLOAD_BINARY_PATH}"
 
 mkdir -p "${INSTALL_DIR}/bin" "${BIN_DIR}"
 TARGET_BIN="${INSTALL_DIR}/bin/${EXE_NAME}"

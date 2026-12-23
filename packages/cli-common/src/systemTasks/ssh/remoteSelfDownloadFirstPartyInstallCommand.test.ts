@@ -18,6 +18,33 @@ import {
 } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
 describe('remote self-download first-party installer command', () => {
+  it('tells an ordinary user how to add the missing libatomic before the payload runs', async () => {
+    if (process.platform === 'win32') return; // The command runs in a POSIX shell on the person's machine.
+    const root = await mkdtemp(join(tmpdir(), 'happier-libatomic-'));
+    try {
+      const payload = join(root, 'payload', 'guest-payload');
+      const tools = join(root, 'tools');
+      await mkdir(payload, { recursive: true });
+      await mkdir(tools);
+      await writeFile(join(payload, 'happier'), '#!/bin/sh\necho "error while loading shared libraries: libatomic.so.1" >&2\nexit 127\n', { mode: 0o755 });
+      await writeFile(join(tools, 'id'), '#!/bin/sh\necho 1000\n', { mode: 0o755 });
+      await writeFile(join(tools, 'ldd'), '#!/bin/sh\necho "libatomic.so.1 => not found"\n', { mode: 0o755 });
+      const archivePath = join(root, 'archive.tar.gz');
+      await promisify(execFile)('tar', ['-czf', archivePath, '-C', dirname(payload), basename(payload)]);
+      const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
+        componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3', os: 'linux', archivePath,
+        expectedSha256: createHash('sha256').update(await readFile(archivePath)).digest('hex'),
+      });
+      const failure = await promisify(execFile)('/bin/bash', ['-c', command], {
+        env: { ...process.env, HOME: root, PATH: `${tools}:${process.env.PATH}` },
+      }).catch((error: unknown) => error);
+      expect(failure).toMatchObject({ code: 1, stderr: expect.stringContaining('sudo apt-get install -y libatomic1') });
+      expect(failure).not.toMatchObject({ stderr: expect.stringContaining('error while loading') });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([403, 429])('preserves the API %s rate-limit refusal for task and managed bootstrap consumers', async status => {
     const failure = await resolveRemoteSelfDownloadFirstPartyInstallPlan({
       componentId: 'happier-cli', channel: 'stable', os: 'linux', arch: 'x64',
