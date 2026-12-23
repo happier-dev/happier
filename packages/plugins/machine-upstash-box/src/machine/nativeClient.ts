@@ -1,6 +1,6 @@
 import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { encodeBase64, defineProtocolArray, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeCauseV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { decodeBase64, encodeBase64, defineProtocolArray, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, runMachineProvisionerCommandWithUploadedInput, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeCauseV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, UpstashBoxLaunchSchema, UpstashBoxOperationSchema, UpstashBoxResourceSchema, ROLE_SCHEMAS, reference, type UpstashBoxLaunch, type UpstashBoxOperation, type UpstashBoxResource } from './schemas.js';
 
 // Public REST v2; official @upstash/box 0.8.0, checked 2026-11-16.
@@ -90,17 +90,20 @@ export function createUpstashBoxNativeClient(request: typeof fetch, signal?: Abo
         ? { kind: 'absent' } : { kind: 'unknown', reason: code(error) });
     }); }
   }
-  async function execute(value: UpstashBoxResource, argv: readonly string[], inputBase64 = '') {
+  async function execute(value: UpstashBoxResource, argv: readonly string[]) {
     // The native exec DTO is text. Encode inside the guest to preserve arbitrary bytes and separate channels.
-    const command = buildMachineProvisionerShellCommand(argv, inputBase64);
+    const command = buildMachineProvisionerShellCommand(argv);
     const parsed = executionSchema.safeParse(await http(path(value.boxId) + '/exec', 'POST', { command: ['sh', '-c', command] }));
     if (!parsed.success) throw new NativeError('upstash_box_exec_unconfirmed');
     const result = parsed.data;
     if (result.exit_code !== 0) throw new NativeError('upstash_box_exec_unconfirmed');
     try { return outputSchema.parse(JSON.parse(result.output)); } catch { throw new NativeError('upstash_box_exec_unconfirmed'); }
   }
-  async function put(value: UpstashBoxResource, guestPath: string, bytesBase64: string, mode?: number) {
+  async function upload(value: UpstashBoxResource, guestPath: string, bytesBase64: string) {
     await http(path(value.boxId) + '/files/write', 'POST', { path: guestPath, content: bytesBase64, encoding: 'base64' });
+  }
+  async function put(value: UpstashBoxResource, guestPath: string, bytesBase64: string, mode?: number) {
+    await upload(value, guestPath, bytesBase64);
     const changed = await execute(value, ['chmod', (mode ?? 0o600).toString(8), guestPath]);
     if (changed.exitCode !== 0) throw new NativeError('upstash_box_file_unconfirmed');
   }
@@ -124,7 +127,9 @@ export function createUpstashBoxNativeClient(request: typeof fetch, signal?: Abo
       if (start.exitCode !== 0) throw new NativeError('upstash_box_boot_unconfirmed');
       return { kind: 'process-configured' };
     }
-    const output = await execute(parsed.resource, parsed.argv, parsed.inputBase64);
+    const output = await runMachineProvisionerCommandWithUploadedInput({ argv: parsed.argv, stdin: decodeBase64(parsed.inputBase64 ?? ''),
+      run: argv => execute(parsed.resource, argv), upload: (guestPath, bytes) => upload(parsed.resource, guestPath, encodeBase64(bytes)),
+      stagingFailure: () => new NativeError('upstash_box_exec_unconfirmed') });
     return { termination: { observed: { kind: 'exit', exitCode: output.exitCode }, requestedBy: { kind: 'none' } },
       stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
   }

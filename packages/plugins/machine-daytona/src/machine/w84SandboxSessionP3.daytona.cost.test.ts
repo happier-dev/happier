@@ -12,8 +12,8 @@ function summarize(times: number[]) {
   return { median: Number(s[Math.floor(s.length / 2)]!.toFixed(2)), min: Number(s[0]!.toFixed(2)), max: Number(s[s.length - 1]!.toFixed(2)) };
 }
 
-describe('W84-P3 Daytona cloud sandbox putFile 1-RTT cost contract', () => {
-  it('P2: putFile <= 48 KiB executes in 1 toolbox HTTP RTT (was 2) with exact bytes & mode, and falls back > 48 KiB', async () => {
+describe('W84-P3 Daytona cloud sandbox putFile cost contract', () => {
+  it('putFile <= 48 KiB stages privately in 3 toolbox requests with exact bytes & mode, and uploads in place > 48 KiB', async () => {
     const home = mkdtempSync(join(tmpdir(), 'w84-daytona-'));
     try {
       const makeVendor = (latencyMs: number) => {
@@ -49,13 +49,12 @@ describe('W84-P3 Daytona cloud sandbox putFile 1-RTT cost contract', () => {
       const v1 = makeVendor(0);
       const res = await v1.client.putFile({ resource, guestPath, bytesBase64: Buffer.from(payload).toString('base64'), mode: 0o600 });
       expect(res).toEqual({ kind: 'confirmed' });
-      // Must be 1 single /process/execute call (0 /files/upload-v2 calls)
-      expect(v1.calls).toHaveLength(1);
-      expect(v1.calls[0]).toContain('/process/execute');
+      // The bytes travel in the upload, never in a command: private folder, upload, write.
+      expect(v1.calls.map(path => path.split('/').at(-1))).toEqual(['execute', 'upload-v2', 'execute']);
       expect(new Uint8Array(readFileSync(guestPath))).toEqual(payload);
       expect(statSync(guestPath).mode & 0o777).toBe(0o600);
 
-      // Large payload > 48 KiB falls back to /files/upload-v2 + chmod (2 calls)
+      // Large payload > 48 KiB uses /files/upload-v2 + chmod (2 calls)
       const bigPath = join(home, 'big.bin');
       const bigPayload = Buffer.alloc(48 * 1024 + 1, 0x42);
       const v2 = makeVendor(0);

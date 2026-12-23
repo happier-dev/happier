@@ -52,7 +52,7 @@ it('machine-upstash-box native fixture preserves guest bytes through its text ex
     const { fixture } = await loadProviderFixture('machine-upstash-box');
     const vendor = createMachineProvisionerConformanceFixture({ pluginId: 'happier.machine.upstash-box', contribution: 'upstash-box', fixture });
     try {
-        const command = buildMachineProvisionerShellCommand(['sh', '-c', 'printf "\\000\\377"; printf guest-stderr >&2; exit 7'], '');
+        const command = buildMachineProvisionerShellCommand(['sh', '-c', 'printf "\\000\\377"; printf guest-stderr >&2; exit 7']);
         const response = await vendor.services.http!.request!({ url: 'https://us-east-1.box.upstash.com/v2/box/box-owned/exec',
             method: 'POST', headers: {}, body: new TextEncoder().encode(JSON.stringify({ command: ['sh', '-c', command] })) });
         const native = JSON.parse(new TextDecoder().decode(response.body));

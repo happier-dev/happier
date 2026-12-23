@@ -29,7 +29,7 @@ it('builds, restores and retires a credential-free snapshot through public prepa
       if (url.origin === 'https://sandbox.superserve.ai') {
         expect(headers.has('x-api-key')).toBe(false);
         if (url.pathname === '/files') return response(200, { path: url.searchParams.get('path'), size: input.body?.length });
-        return response(200, { exit_code: 0, stdout: JSON.stringify({ exitCode: 0, stdoutBase64: '', stderrBase64: '' }), stderr: '' });
+        return response(200, { exit_code: 0, stdout: JSON.stringify({ exitCode: 0, stdoutBase64: Buffer.from('/tmp/staged').toString('base64'), stderrBase64: '' }), stderr: '' });
       }
       if (url.pathname === '/sandboxes' && input.method === 'POST') {
         if (body && typeof body === 'object' && 'from_snapshot' in body) return response(201, {

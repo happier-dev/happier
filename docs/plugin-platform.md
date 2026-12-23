@@ -5601,8 +5601,11 @@ remain in each leaf. Neither bridge adds retries, polling or permission checks.
 retains the acquisition reference, and a vendor adapter can identify additional
 statuses that leave allocation uncertain.
 `buildMachineProvisionerShellCommand` owns the shared private binary-output
-shell envelope for text-only native exec APIs; vendors with a separate stdin
-channel omit its optional base64 stdin argument.
+shell envelope for text-only native exec APIs. It never carries stdin, because
+guest process lists and vendor command logs show command text. Vendors without a
+stdin channel use `runMachineProvisionerCommandWithUploadedInput`, which sends it
+through their file upload into a private file and unlinks that file before the
+command starts.
 `buildMachineProvisionerDaemonStartScript` renders the host-provided environment
 and argv for retained startup files; native staging and startup registration
 stay with the vendor adapter.

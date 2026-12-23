@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -107,6 +107,37 @@ describe('Superserve thin HTTP qualification', () => {
       expect(v.calls.some(c => c.body?.timeout_s === 120)).toBe(true);
       expect(await client.exec({ resource, argv: ['true'], processConfig: { environment: { HOME: v.home, HAPPIER_HOME_DIR: join(v.home, '.happier') }, detachedDaemonStartArgv: ['sh', '-c', 'printf started > "$HOME/daemon-started"'] } })).toEqual({ kind: 'process-configured' });
       expect(readFileSync(join(v.home, 'daemon-started'), 'utf8')).toBe('started');
+    } finally { v.cleanup(); }
+  });
+  it('uploads stdin privately and keeps it out of every command, also when the command fails', async () => {
+    const v = vendor(), uploads: { path: string; file: number; directory: number }[] = [];
+    const request: typeof fetch = async (input, init) => {
+      const response = await v.request(input, init);
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/files')) {
+        const path = url.searchParams.get('path')!;
+        uploads.push({ path, file: statSync(path).mode & 0o777, directory: statSync(dirname(path)).mode & 0o777 });
+      }
+      return response;
+    };
+    try {
+      const client = createSuperserveNativeClient(request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing native resource');
+      const resource = acquired.resource.value;
+      const secret = 'guest sign-in secret', inputBase64 = Buffer.from(secret).toString('base64');
+      for (const exitCode of [0, 9]) {
+        expect(await client.exec({ resource, argv: ['sh', '-c', 'cat; exit ' + exitCode], inputBase64 }))
+          .toMatchObject({ termination: { observed: { kind: 'exit', exitCode } }, stdoutBase64: inputBase64 });
+      }
+      const commands = JSON.stringify(v.calls.filter(call => call.url.pathname === '/exec').map(call => call.body));
+      expect(commands).not.toContain(secret);
+      expect(commands).not.toContain(inputBase64);
+      expect(uploads).toMatchObject([{ file: 0o600, directory: 0o700 }, { file: 0o600, directory: 0o700 }]);
+      for (const upload of uploads) expect(existsSync(dirname(upload.path))).toBe(false);
+      const before = v.calls.length;
+      await client.exec({ resource, argv: ['cat'], inputBase64: '' });
+      expect(v.calls.length - before).toBe(1);
     } finally { v.cleanup(); }
   });
   it('retains paused memory/disk, never wakes on inspect, and deletes only on confirmed native evidence', async () => {

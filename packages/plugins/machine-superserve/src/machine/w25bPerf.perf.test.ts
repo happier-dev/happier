@@ -35,7 +35,7 @@ describe('machine-superserve W25-B cost contracts', () => {
         if (location.pathname === '/exec') {
           return Response.json({
             exit_code: 0,
-            stdout: JSON.stringify({ exitCode: 0, stdoutBase64: '', stderrBase64: '' }),
+            stdout: JSON.stringify({ exitCode: 0, stdoutBase64: Buffer.from('/tmp/staged').toString('base64'), stderrBase64: '' }),
             stderr: '',
           });
         }

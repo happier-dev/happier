@@ -106,5 +106,5 @@ export {
   assertMachineProvisionerGuestCommandSucceeded, buildMachineProvisionerShellCommand, buildMachineProvisionerDaemonStartScript,
   buildMachineProvisionerPosixLifetimeArgv, buildMachineProvisionerPreparationInstallScript,
   projectMachineProvisionerGuestCommandFailure, quoteMachineProvisionerShellArgument,
-  runMachineProvisionerPosixCommandWithEofLifetime, type RunMachineProvisionerPosixCommandWithEofLifetimeInput,
+  runMachineProvisionerCommandWithUploadedInput, runMachineProvisionerPosixCommandWithEofLifetime, type RunMachineProvisionerPosixCommandWithEofLifetimeInput,
 } from './guestShell.js';

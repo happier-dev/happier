@@ -1,5 +1,5 @@
 /** @moduleRealm any */
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectMachineProvisionerGuestCommandFailure } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { PluginError } from '../errors.js';
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '../exec.js';
@@ -224,11 +224,35 @@ export function assertMachineProvisionerGuestCommandSucceeded(
 }
 
 /** Preserve binary stdout/stderr and exit status over a native text-only exec API.
- * Omit inputBase64 when the vendor already carries stdin separately. */
-export function buildMachineProvisionerShellCommand(argv: readonly string[], inputBase64?: string): string {
+ * Stdin never belongs in this text: guest process lists and vendor command logs show it. */
+export function buildMachineProvisionerShellCommand(argv: readonly string[]): string {
   return 'umask 077; d=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; '
-      + (inputBase64 === undefined ? '' : 'printf %s ' + quote(inputBase64) + ' | base64 -d | ') + argv.map(quote).join(' ') + ' >"$d/out" 2>"$d/err"; s=$?; '
+      + argv.map(quote).join(' ') + ' >"$d/out" 2>"$d/err"; s=$?; '
       + 'printf \'{"exitCode":%s,"stdoutBase64":"%s","stderrBase64":"%s"}\\n\' "$s" "$(base64 <"$d/out" | tr -d \'\\n\')" "$(base64 <"$d/err" | tr -d \'\\n\')"';
+}
+
+/** Give a command its stdin over a native API that has no stdin channel. The vendor's own file
+ * upload fills a private file, which is unlinked once opened and before the command starts. */
+export async function runMachineProvisionerCommandWithUploadedInput<
+  Result extends Readonly<{ exitCode: number; stdoutBase64: string }>,
+>(input: Readonly<{
+  argv: readonly string[];
+  stdin: Uint8Array;
+  run: (argv: readonly string[]) => Promise<Result>;
+  upload: (guestPath: string, bytes: Uint8Array) => Promise<unknown>;
+  stagingFailure: () => Error;
+}>): Promise<Result> {
+  if (input.stdin.byteLength === 0) return await input.run(['sh', '-c', '"$@" </dev/null', 'happier-exec', ...input.argv]);
+  const staged = await input.run(['sh', '-c', 'umask 077; d=$(mktemp -d) && : >"$d/in" && printf %s "$d"']);
+  const directory = new TextDecoder().decode(decodeBase64(staged.stdoutBase64));
+  if (staged.exitCode !== 0 || !directory.startsWith('/')) throw input.stagingFailure();
+  try {
+    await input.upload(directory + '/in', input.stdin);
+    return await input.run(['sh', '-c', '{ rm -rf -- "${0%/*}" 2>/dev/null; "$@"; } <"$0"', directory + '/in', ...input.argv]);
+  } catch (error) {
+    try { await input.run(['rm', '-rf', '--', directory]); } catch { /* The primary failure stays the result. */ }
+    throw error;
+  }
 }
 
 /** Render the host-provided daemon recipe for native vendors that retain a startup file.

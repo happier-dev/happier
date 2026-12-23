@@ -36,10 +36,11 @@ describe('machine-superserve preparation performance cost contracts', () => {
         if (location.pathname === '/exec') {
           const body = await req.json() as { args?: string[] };
           const cmd = body.args?.[1] ?? '';
-          if (cmd.includes('mkdir')) mkdirExecCalls++;
+          // Each file write also ensures its own parent; only the shared directory step counts here.
+          if (cmd.includes('mkdir') && !cmd.includes('happier-put-file')) mkdirExecCalls++;
           return Response.json({
             exit_code: 0,
-            stdout: JSON.stringify({ exitCode: 0, stdoutBase64: '', stderrBase64: '' }),
+            stdout: JSON.stringify({ exitCode: 0, stdoutBase64: Buffer.from('/tmp/staged').toString('base64'), stderrBase64: '' }),
             stderr: '',
           });
         }

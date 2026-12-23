@@ -53,7 +53,7 @@ function createGuestVendor() {
 }
 
 describe('W87 Superserve putFile RTT cost contract', () => {
-  it('inlines small files (<= 48 KiB) into 1 guest HTTP RTT while preserving binary bytes and mode', async () => {
+  it('stages small files (<= 48 KiB) privately in 3 guest requests while preserving binary bytes and mode', async () => {
     const v = createGuestVendor();
     try {
       const client = createSuperserveNativeClient(v.request);
@@ -69,8 +69,8 @@ describe('W87 Superserve putFile RTT cost contract', () => {
         mode: 0o640,
       });
       expect(result).toEqual({ kind: 'confirmed' });
-      expect(v.guestCalls.slice(before)).toHaveLength(1);
-      expect(v.guestCalls.slice(before)[0]?.pathname).toBe('/exec');
+      // The bytes travel in the upload, never in a command: private folder, upload, write.
+      expect(v.guestCalls.slice(before).map((c) => c.pathname)).toEqual(['/exec', '/files', '/exec']);
       expect(readFileSync(targetPath)).toEqual(payload);
       expect(statSync(targetPath).mode & 0o777).toBe(0o640);
     } finally {

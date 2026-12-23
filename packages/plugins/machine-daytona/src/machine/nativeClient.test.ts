@@ -1,8 +1,8 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createDaytonaNativeClient } from './nativeClient.js';
 
@@ -116,6 +116,37 @@ describe('Daytona HTTP leaf qualification', () => {
       const output = await client.exec({ resource, argv: ['sh', '-c', 'cat; printf err >&2; exit 17'], inputBase64: Buffer.from('\uFEFF秘密\n').toString('base64') });
       expect(output).toMatchObject({ termination: { observed: { kind: 'exit', exitCode: 17 } }, stdoutBase64: Buffer.from('\uFEFF秘密\n').toString('base64'), stderrBase64: Buffer.from('err').toString('base64') });
       expect(v.calls.filter(call => call.path.endsWith('/process/execute')).every(call => (call.body as { timeout: number }).timeout === 0)).toBe(true);
+    } finally { v.cleanup(); }
+  });
+  it('uploads stdin privately and keeps it out of every command, also when the command fails', async () => {
+    const v = vendor(), uploads: { path: string; file: number; directory: number }[] = [];
+    const request: typeof fetch = async (input, init) => {
+      const response = await v.request(input, init);
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/files/upload-v2')) {
+        const path = url.searchParams.get('path')!;
+        uploads.push({ path, file: statSync(path).mode & 0o777, directory: statSync(dirname(path)).mode & 0o777 });
+      }
+      return response;
+    };
+    try {
+      const client = createDaytonaNativeClient(request);
+      const acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing native resource');
+      const resource = acquired.resource.value;
+      const secret = 'guest sign-in secret', inputBase64 = Buffer.from(secret).toString('base64');
+      for (const exitCode of [0, 9]) {
+        expect(await client.exec({ resource, argv: ['sh', '-c', 'cat; exit ' + exitCode], inputBase64 }))
+          .toMatchObject({ termination: { observed: { kind: 'exit', exitCode } }, stdoutBase64: inputBase64 });
+      }
+      const commands = JSON.stringify(v.calls.filter(call => call.path.endsWith('/process/execute')).map(call => call.body));
+      expect(commands).not.toContain(secret);
+      expect(commands).not.toContain(inputBase64);
+      expect(uploads).toMatchObject([{ file: 0o600, directory: 0o700 }, { file: 0o600, directory: 0o700 }]);
+      for (const upload of uploads) expect(existsSync(dirname(upload.path))).toBe(false);
+      const before = v.calls.length;
+      await client.exec({ resource, argv: ['cat'], inputBase64: '' });
+      expect(v.calls.length - before).toBe(1);
     } finally { v.cleanup(); }
   });
   it('preserves stopped storage and confirms power/deletion only from native state; failures stay unavailable', async () => {

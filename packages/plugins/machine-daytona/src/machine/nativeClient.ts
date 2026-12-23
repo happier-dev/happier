@@ -1,5 +1,5 @@
 import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, runMachineProvisionerCommandWithUploadedInput, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { isAllowedDaytonaToolboxProxyUrl } from '../account.js';
 import { BILLING, CONTRIBUTION, DaytonaLaunchSchema, DaytonaOperationSchema, DaytonaResourceSchema, ROLE_SCHEMAS, reference, type DaytonaLaunch, type DaytonaOperation, type DaytonaResource } from './schemas.js';
 
@@ -115,27 +115,34 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
         ? { kind: 'absent' } : { kind: 'unknown', reason: code(error) });
     }); }
   }
-  async function execute(value: DaytonaResource, argv: readonly string[], inputBase64 = '', timeoutMs?: number | null) {
+  async function execute(value: DaytonaResource, argv: readonly string[], timeoutMs?: number | null) {
     // Toolbox merges stdout/stderr. A private shell envelope preserves bytes, channels and status.
-    const command = buildMachineProvisionerShellCommand(argv, inputBase64);
+    const command = buildMachineProvisionerShellCommand(argv);
     const result = executionSchema.parse(await http(toolbox(value, '/process/execute'), 'POST', { command, timeout: timeoutMs == null ? 0 : Math.ceil(timeoutMs / 1000) }));
     if (result.exitCode !== 0) throw new NativeError('daytona_exec_unconfirmed');
     try { return outputSchema.parse(JSON.parse(result.result)); } catch { throw new NativeError('daytona_exec_unconfirmed'); }
   }
-  // Matches Linux MAX_ARG_STRLEN/pipe-safe inline threshold used by sibling cloud sandbox plugins.
-  const INLINE_PUT_MAX_BYTES = 48 * 1024;
-  async function put(value: DaytonaResource, guestPath: string, bytes: Uint8Array, bytesBase64: string, mode?: number) {
+  async function upload(value: DaytonaResource, guestPath: string, bytes: Uint8Array) {
+    await http(toolbox(value, '/files/upload-v2') + '?' + new URLSearchParams({ path: guestPath }), 'POST', undefined, bytes);
+  }
+  async function executeWithInput(value: DaytonaResource, argv: readonly string[], stdin: Uint8Array, timeoutMs?: number | null) {
+    return await runMachineProvisionerCommandWithUploadedInput({ argv, stdin, run: command => execute(value, command, timeoutMs),
+      upload: (guestPath, bytes) => upload(value, guestPath, bytes), stagingFailure: () => new NativeError('daytona_exec_unconfirmed') });
+  }
+  // Credential-sized files are never readable by others; larger payloads upload in place, without a second copy.
+  const PRIVATE_PUT_MAX_BYTES = 48 * 1024;
+  async function put(value: DaytonaResource, guestPath: string, bytes: Uint8Array, mode?: number) {
     const modeOctal = (mode ?? 0o600).toString(8);
-    if (bytes.byteLength <= INLINE_PUT_MAX_BYTES) {
-      const written = await execute(
+    if (bytes.byteLength <= PRIVATE_PUT_MAX_BYTES) {
+      const written = await executeWithInput(
         value,
         ['sh', '-c', 'umask 077; cat > "$1" && chmod "$2" -- "$1"', 'happier-put-file', guestPath, modeOctal],
-        bytesBase64,
+        bytes,
       );
       if (written.exitCode !== 0) throw new NativeError('daytona_file_unconfirmed');
       return;
     }
-    await http(toolbox(value, '/files/upload-v2') + '?' + new URLSearchParams({ path: guestPath }), 'POST', undefined, bytes);
+    await upload(value, guestPath, bytes);
     const changed = await execute(value, ['chmod', modeOctal, guestPath]);
     if (changed.exitCode !== 0) throw new NativeError('daytona_file_unconfirmed');
   }
@@ -149,17 +156,17 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       const home = environment.HAPPIER_HOME_DIR;
       if (!home.startsWith('/')) throw new NativeError('invalid_request');
       const script = buildMachineProvisionerDaemonStartScript(environment, detachedDaemonStartArgv);
-      const start = await execute(parsed.resource, ['sh', '-c', script], '', parsed.timeoutMs);
+      const start = await execute(parsed.resource, ['sh', '-c', script], parsed.timeoutMs);
       if (start.exitCode !== 0) throw new NativeError('daytona_boot_unconfirmed');
       return { kind: 'process-configured' };
     }
-    const output = await execute(parsed.resource, parsed.argv, parsed.inputBase64, parsed.timeoutMs);
+    const output = await executeWithInput(parsed.resource, parsed.argv, decodeBase64(parsed.inputBase64 ?? ''), parsed.timeoutMs);
     return { termination: { observed: { kind: 'exit', exitCode: output.exitCode }, requestedBy: { kind: 'none' } },
       stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
   }
   async function putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
     const parsed = ROLE_SCHEMAS.putFileInput.parse(input);
-    try { await put(parsed.resource, parsed.guestPath, decodeBase64(parsed.bytesBase64), parsed.bytesBase64, parsed.mode); return { kind: 'confirmed' }; }
+    try { await put(parsed.resource, parsed.guestPath, decodeBase64(parsed.bytesBase64), parsed.mode); return { kind: 'confirmed' }; }
     catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }
   }
   async function power(value: DaytonaResource, intent: string): Promise<MachineProvisionerPowerResultV1> {

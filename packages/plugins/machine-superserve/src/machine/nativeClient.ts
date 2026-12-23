@@ -1,5 +1,5 @@
 import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/plugin-sdk/protocol';
-import { isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerShellCommand, runMachineProvisionerCommandWithUploadedInput, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { API_ORIGIN, GUEST_ORIGIN, SUPERSERVE_ACCESS_PROBE_URL } from '../account.js';
 import { BILLING, CONTRIBUTION, SuperserveLaunchSchema, SuperserveOperationSchema, SuperserveResourceSchema, ROLE_SCHEMAS, reference, type SuperserveLaunch, type SuperserveOperation, type SuperserveResource } from './schemas.js';
 import { createSuperserveHttp, NativeError } from './transport.js';
@@ -145,13 +145,21 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       return await run(await guest(resource, allowWake).promise);
     }
   }
-  async function execute(headers: Record<string, string>, argv: readonly string[], inputBase64 = '', timeoutMs?: number | null, environment?: Readonly<Record<string, string>>) {
-    // The REST command is text-only; a private shell envelope retains binary stdin/output and separate channels.
-    const command = buildMachineProvisionerShellCommand(argv, inputBase64);
+  async function execute(headers: Record<string, string>, argv: readonly string[], timeoutMs?: number | null, environment?: Readonly<Record<string, string>>) {
+    // The REST command is text-only; a private shell envelope retains binary output and separate channels.
+    const command = buildMachineProvisionerShellCommand(argv);
     const parsed = executionSchema.safeParse((await http(GUEST_ORIGIN + '/exec', 'POST', { command: 'sh', args: ['-c', command], user: 'root',
       ...(environment ? { env: environment } : {}), ...(timeoutMs != null && timeoutMs > 0 ? { timeout_s: Math.ceil(timeoutMs / 1000) } : {}) }, headers)).value);
     if (!parsed.success || parsed.data.exit_code !== 0 || parsed.data.truncated) throw new NativeError('superserve_exec_unconfirmed');
     try { return outputSchema.parse(JSON.parse(parsed.data.stdout)); } catch { throw new NativeError('superserve_exec_unconfirmed'); }
+  }
+  async function upload(headers: Record<string, string>, guestPath: string, bytes: Uint8Array) {
+    const result = (await http(GUEST_ORIGIN + '/files?' + new URLSearchParams({ path: guestPath }), 'POST', undefined, headers, bytes)).value;
+    if (result === null || typeof result !== 'object' || !('path' in result) || result.path !== guestPath || !('size' in result) || result.size !== bytes.length) throw new NativeError('superserve_file_unconfirmed');
+  }
+  async function executeWithInput(headers: Record<string, string>, argv: readonly string[], stdin: Uint8Array, timeoutMs?: number | null) {
+    return await runMachineProvisionerCommandWithUploadedInput({ argv, stdin, run: command => execute(headers, command, timeoutMs),
+      upload: (guestPath, bytes) => upload(headers, guestPath, bytes), stagingFailure: () => new NativeError('superserve_exec_unconfirmed') });
   }
   async function bootstrap(_resource: SuperserveResource): Promise<MachineProvisionerBootstrapCarrierV1> {
     return { kind: 'native', transport: { contributionRef: CONTRIBUTION, schemaVersion: 1 }, daemonStartup: 'native-process' };
@@ -161,32 +169,32 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
     return await withGuestHeaders(parsed.resource, parsed.allowWake, async headers => {
       if (parsed.processConfig) {
         const { environment, detachedDaemonStartArgv } = parsed.processConfig;
-        const started = await execute(headers, detachedDaemonStartArgv, '', parsed.timeoutMs, environment);
+        const started = await execute(headers, detachedDaemonStartArgv, parsed.timeoutMs, environment);
         if (started.exitCode !== 0) throw new NativeError('superserve_boot_unconfirmed');
         return { kind: 'process-configured' as const };
       }
-      const output = await execute(headers, parsed.argv, parsed.inputBase64, parsed.timeoutMs);
+      const output = await executeWithInput(headers, parsed.argv, decodeBase64(parsed.inputBase64 ?? ''), parsed.timeoutMs);
       return { termination: { observed: { kind: 'exit' as const, exitCode: output.exitCode }, requestedBy: { kind: 'none' as const } }, stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
     });
   }
-  const INLINE_PUT_FILE_MAX_BYTES = 48 * 1024;
+  // Credential-sized files are never readable by others; larger payloads upload in place, without a second copy.
+  const PRIVATE_PUT_FILE_MAX_BYTES = 48 * 1024;
   async function putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
     const parsed = ROLE_SCHEMAS.putFileInput.parse(input);
     try {
       const bytes = decodeBase64(parsed.bytesBase64);
       const modeOctal = (parsed.mode ?? 0o600).toString(8);
       return await withGuestHeaders(parsed.resource, parsed.allowWake, async headers => {
-        if (bytes.byteLength <= INLINE_PUT_FILE_MAX_BYTES) {
-          const written = await execute(
+        if (bytes.byteLength <= PRIVATE_PUT_FILE_MAX_BYTES) {
+          const written = await executeWithInput(
             headers,
             ['sh', '-c', 'mkdir -p -- "$(dirname -- "$1")" && umask 077 && cat > "$1" && chmod "$2" -- "$1"', 'happier-put-file', parsed.guestPath, modeOctal],
-            parsed.bytesBase64,
+            bytes,
           );
           if (written.exitCode !== 0) throw new NativeError('superserve_file_unconfirmed');
           return { kind: 'confirmed' as const };
         }
-        const result = (await http(GUEST_ORIGIN + '/files?' + new URLSearchParams({ path: parsed.guestPath }), 'POST', undefined, headers, bytes)).value;
-        if (result === null || typeof result !== 'object' || !('path' in result) || result.path !== parsed.guestPath || !('size' in result) || result.size !== bytes.length) throw new NativeError('superserve_file_unconfirmed');
+        await upload(headers, parsed.guestPath, bytes);
         const changed = await execute(headers, ['chmod', modeOctal, parsed.guestPath]);
         if (changed.exitCode !== 0) throw new NativeError('superserve_file_unconfirmed');
         return { kind: 'confirmed' as const };

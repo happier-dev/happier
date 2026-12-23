@@ -10,6 +10,7 @@ import {
   buildMachineProvisionerPreparationInstallScript,
   buildMachineProvisionerPosixLifetimeArgv,
   quoteMachineProvisionerShellArgument,
+  runMachineProvisionerCommandWithUploadedInput,
   runMachineProvisionerPosixCommandWithEofLifetime,
 } from './index.public.js';
 
@@ -177,6 +178,22 @@ function resolveShell(name: string): string | null {
     return null;
   }
 }
+
+it('removes staged stdin after a lost upload and keeps that failure when the removal fails too', async () => {
+  const lost = new Error('upload lost');
+  const commands: (readonly string[])[] = [];
+  await expect(runMachineProvisionerCommandWithUploadedInput({
+    argv: ['cat'], stdin: new Uint8Array([1]),
+    run: async argv => {
+      commands.push(argv);
+      if (argv[0] === 'rm') throw new Error('removal lost');
+      return { exitCode: 0, stdoutBase64: Buffer.from('/tmp/staged').toString('base64') };
+    },
+    upload: async () => { throw lost; },
+    stagingFailure: () => new Error('not staged'),
+  })).rejects.toBe(lost);
+  expect(commands.at(-1)).toEqual(['rm', '-rf', '--', '/tmp/staged']);
+});
 
 describe('POSIX EOF-watched process-group cancel supervisor', () => {
   it('omits sudo kill fallback by default and puts plain kill before sudo when allowSudoKillFallback is true', () => {

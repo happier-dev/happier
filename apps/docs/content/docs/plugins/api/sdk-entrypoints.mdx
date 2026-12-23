@@ -348,6 +348,7 @@ import {
   createMachineProvisionerMaterializedFetch,
   buildMachineProvisionerShellCommand,
   buildMachineProvisionerDaemonStartScript,
+  runMachineProvisionerCommandWithUploadedInput,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 
 const request = createMachineProvisionerFetch(context, {
@@ -365,7 +366,12 @@ const capturedRequest = createMachineProvisionerMaterializedFetch(context, {
 });
 
 // Native text-only exec APIs can carry separate binary streams and exit status.
-const command = buildMachineProvisionerShellCommand(argv, stdinBase64);
+const command = buildMachineProvisionerShellCommand(argv);
+// Without a native stdin field, send stdin through the vendor's file upload.
+const result = await runMachineProvisionerCommandWithUploadedInput({
+  argv, stdin, run: executeInGuest, upload: uploadToGuest,
+  stagingFailure: () => new Error('guest_stdin_unavailable'),
+});
 const startupFile = buildMachineProvisionerDaemonStartScript(environment, detachedDaemonStartArgv);
 ```
 
@@ -378,8 +384,9 @@ bytes, refuse redirects and combine role cancellation with request cancellation.
 They do not add retries or native lifecycle decisions.
 
 The shell command returns JSON with `exitCode`, `stdoutBase64` and
-`stderrBase64`. Omit the second argument when the native API carries stdin in
-its own field. The vendor adapter still interprets native transport errors and
+`stderrBase64`. It never carries stdin, because guest process lists and vendor
+command logs show command text. The upload helper stages non-empty stdin in a
+private guest file and unlinks it before the command starts. The vendor adapter still interprets native transport errors and
 parses this command result; it never treats command acceptance as success.
 The startup-file builder renders the host-provided environment and argv; the
 native adapter still owns private staging, publication and startup registration.
