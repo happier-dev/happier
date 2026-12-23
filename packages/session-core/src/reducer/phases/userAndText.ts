@@ -7,7 +7,7 @@ import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndAppl
 import { readStreamSegmentMetaV1 } from "../helpers/streamSegmentMeta.js";
 import { upsertStreamSegmentSnapshotMessage } from "../helpers/upsertStreamSegmentSnapshotMessage.js";
 import { hasSyntheticNoResponseMeta } from "../../messages/syntheticNoResponseMessageMeta.js";
-import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex } from "../../messages/transcriptOrdering.js";
+import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex, type TranscriptOrderFields } from "../../messages/transcriptOrdering.js";
 import { createTranscriptToolCallProjection } from "../helpers/toolCallProjection.js";
 import { isRecoveredHistoryTranscriptObservation } from "../../messages/transcriptObservationProvenance.js";
 
@@ -16,7 +16,7 @@ export function runUserAndTextPhase(params: Readonly<{
     nonSidechainMessages: TracedMessage[];
     changed: Set<string>;
     allocateId: () => string;
-    processUsageData: (state: ReducerState, usage: UsageData, timestamp: number) => void;
+    processUsageData: (state: ReducerState, usage: UsageData, row: TranscriptOrderFields) => void;
     lastMainThinkingMessageId: string | null;
     lastMainStreamMessageId: string | null;
     lastMainStreamKey: string | null;
@@ -144,7 +144,7 @@ export function runUserAndTextPhase(params: Readonly<{
 
             // Process usage data if present
             if (msg.usage && !isRecoveredHistory) {
-                processUsageData(state, msg.usage, msg.createdAt);
+                processUsageData(state, msg.usage, msg);
             }
 
 	            // Process text and thinking content (tool calls handled in Phase 2)

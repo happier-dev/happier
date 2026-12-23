@@ -136,7 +136,7 @@ import type { OrphanToolResultBucket } from "./helpers/orphanToolResults.js";
 import type { ReducerStoredPermission } from "./helpers/toolCallProjection.js";
 import { isDebugFlagEnabled } from "./helpers/debugFlags.js";
 import { readStreamSegmentMetaV1 } from "./helpers/streamSegmentMeta.js";
-import { compareIncomingTranscriptRowsOldestFirst, normalizeTranscriptSeq } from "../messages/transcriptOrdering.js";
+import { compareIncomingTranscriptRowsOldestFirst, compareTranscriptMessagesOldestFirst, normalizeTranscriptSeq, type TranscriptOrderFields } from "../messages/transcriptOrdering.js";
 import { SessionContextUsageSnapshotV1Schema } from '@happier-dev/protocol/usage/contextUsage';
 import type { MessageStructuredPresentationV1, SessionContextUsageSnapshotV1 } from '@happier-dev/protocol';
 import {
@@ -253,6 +253,13 @@ export type ReducerState = {
         contextSnapshot: SessionContextUsageSnapshotV1;
         contextSnapshotStale: boolean;
         timestamp: number;
+    };
+    latestUsageObservations?: {
+        totals?: TranscriptOrderFields;
+        contextSize?: TranscriptOrderFields & { usedTokens: number };
+        contextWindow?: TranscriptOrderFields & { windowTokens: number | null };
+        provider?: TranscriptOrderFields;
+        reset?: TranscriptOrderFields;
     };
 };
 
@@ -672,6 +679,7 @@ export function reducer(
         nonSidechainMessages,
         changed,
         allocateId,
+        processUsageData,
         enableLogging: ENABLE_LOGGING,
     });
     nonSidechainMessages = conversion.nonSidechainMessages.filter((message) => (
@@ -915,59 +923,79 @@ function buildDerivedContextSnapshot(params: Readonly<{
     };
 }
 
-function processUsageData(state: ReducerState, usage: UsageData, timestamp: number) {
-    // Only update if this is newer than the current latest usage
-    if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
-        const reportedContextWindowTokens = readContextWindowTokensFromUsage(usage);
-        const contextWindowTokens = reportedContextWindowTokens ?? state.latestUsage?.contextWindowTokens ?? null;
-        const derivedContextSize = (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens;
-        const contextSize =
-            readContextUsedTokensFromUsage(usage) ??
-            (reportedContextWindowTokens !== null ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
-        const incomingProviderSnapshot = readContextSnapshotFromUsage(usage);
-        const previousProviderSnapshot = state.latestUsage && state.latestUsage.contextSnapshot.source !== 'derived_estimate'
-            ? state.latestUsage.contextSnapshot
-            : null;
-        // Prefer the snapshot the provider observed most recently. Record timestamps and
-        // snapshot observedAtMs ride the same monotonic clock, but a transport reorder of a
-        // turn-end vs on-demand snapshot could otherwise let a newer-arriving-but-staler
-        // reading overwrite a fresher one. Tiebreak on observedAtMs (R-L2 F-R-L2-1).
-        const providerSnapshot = incomingProviderSnapshot
-            && (!previousProviderSnapshot
-                || incomingProviderSnapshot.observedAtMs >= previousProviderSnapshot.observedAtMs)
-            ? incomingProviderSnapshot
-            : null;
-        const contextSnapshot = providerSnapshot
-            ?? previousProviderSnapshot
-            ?? buildDerivedContextSnapshot({
-                usedTokens: contextSize,
-                windowTokens: contextWindowTokens,
-                observedAtMs: timestamp,
-            });
-        // Context-only records (Claude on-demand/live `getContextUsage()`)
-        // carry no token counts; keep the previous turn's totals and update
-        // only the context truth.
-        const isContextOnly = asRecord(usage)?.context_only === true;
-        state.latestUsage = {
-            inputTokens: isContextOnly ? state.latestUsage?.inputTokens ?? 0 : usage.input_tokens,
-            outputTokens: isContextOnly ? state.latestUsage?.outputTokens ?? 0 : usage.output_tokens,
-            cacheCreation: isContextOnly ? state.latestUsage?.cacheCreation ?? 0 : usage.cache_creation_input_tokens || 0,
-            cacheRead: isContextOnly ? state.latestUsage?.cacheRead ?? 0 : usage.cache_read_input_tokens || 0,
-            contextSize: contextSnapshot.usedTokens,
-            ...(contextSnapshot.windowTokens !== null
-                ? { contextWindowTokens: contextSnapshot.windowTokens }
-                : contextWindowTokens !== null
-                    ? { contextWindowTokens }
-                    : {}),
-            contextSnapshot,
-            contextSnapshotStale: providerSnapshot
-                ? false
-                : previousProviderSnapshot
-                    ? state.latestUsage?.contextSnapshotStale === true
-                    : false,
-            timestamp: timestamp
-        };
-    }
+function processUsageData(state: ReducerState, usage: UsageData | null, row: TranscriptOrderFields) {
+    const previousUsage = state.latestUsage;
+    const observations = state.latestUsageObservations ?? {};
+    const observation = { id: row.id, seq: row.seq, createdAt: row.createdAt };
+    const isNewerThan = (previous?: TranscriptOrderFields) => (
+        !previous || compareTranscriptMessagesOldestFirst(observation, previous) > 0
+    );
+
+    const isReset = usage === null;
+    const hasTotals = asRecord(usage)?.context_only !== true;
+    const reportedContext = usage ? readContextUsedTokensFromUsage(usage) : null;
+    const reportedWindow = usage ? readContextWindowTokensFromUsage(usage) : null;
+    const inputTokens = usage?.input_tokens ?? 0;
+    const cacheCreation = usage?.cache_creation_input_tokens ?? 0;
+    const cacheRead = usage?.cache_read_input_tokens ?? 0;
+    const canDeriveContext = hasTotals && reportedWindow === null && usage?.context_usage_scope !== 'turn_aggregate';
+    const usedTokens = reportedContext ?? (canDeriveContext ? inputTokens + cacheCreation + cacheRead : null);
+
+    // Keep provider observations authoritative and order them by the provider's
+    // observation time. A historical snapshot cannot cross a context reset.
+    const incomingSnapshot = usage ? readContextSnapshotFromUsage(usage) : null;
+    const previousProvider = previousUsage?.contextSnapshot.source !== 'derived_estimate'
+        ? previousUsage?.contextSnapshot ?? null
+        : null;
+    const acceptProvider = incomingSnapshot !== null
+        && isNewerThan(observations.reset)
+        && (!previousProvider || incomingSnapshot.observedAtMs > previousProvider.observedAtMs
+            || (incomingSnapshot.observedAtMs === previousProvider.observedAtMs && isNewerThan(observations.provider)));
+    const clearProvider = isReset && isNewerThan(observations.provider);
+    const providerSnapshot = acceptProvider ? incomingSnapshot : clearProvider ? null : previousProvider;
+    const windowTokens = (acceptProvider ? incomingSnapshot.windowTokens : null) ?? reportedWindow;
+
+    // History pages may arrive newest first. A partial record only advances
+    // the fields it actually supplies.
+    const updateReset = isReset && isNewerThan(observations.reset);
+    const updateTotals = hasTotals && isNewerThan(observations.totals);
+    const updateContext = usedTokens !== null && isNewerThan(observations.contextSize);
+    const updateWindow = (isReset || windowTokens !== null) && isNewerThan(observations.contextWindow);
+    if (!updateReset && !updateTotals && !updateContext && !updateWindow && !acceptProvider) return;
+
+    const contextSizeObservation = updateContext ? { ...observation, usedTokens } : observations.contextSize;
+    const contextWindowObservation = updateWindow ? { ...observation, windowTokens } : observations.contextWindow;
+    const contextWindowTokens = contextWindowObservation?.windowTokens ?? null;
+    const contextSnapshot = providerSnapshot ?? buildDerivedContextSnapshot({
+        usedTokens: contextSizeObservation?.usedTokens ?? 0,
+        windowTokens: contextWindowTokens,
+        observedAtMs: Math.max(contextSizeObservation?.createdAt ?? 0, contextWindowObservation?.createdAt ?? 0),
+    });
+    const effectiveWindow = contextSnapshot.windowTokens ?? contextWindowTokens;
+    const updatedObservations = {
+        totals: updateTotals ? observation : observations.totals,
+        contextSize: contextSizeObservation,
+        contextWindow: contextWindowObservation,
+        provider: acceptProvider ? observation : clearProvider ? undefined : observations.provider,
+        reset: updateReset ? observation : observations.reset,
+    };
+    state.latestUsage = {
+        inputTokens: updateTotals ? inputTokens : previousUsage?.inputTokens ?? 0,
+        outputTokens: updateTotals ? usage?.output_tokens ?? 0 : previousUsage?.outputTokens ?? 0,
+        cacheCreation: updateTotals ? cacheCreation : previousUsage?.cacheCreation ?? 0,
+        cacheRead: updateTotals ? cacheRead : previousUsage?.cacheRead ?? 0,
+        contextSize: contextSnapshot.usedTokens,
+        ...(effectiveWindow !== null ? { contextWindowTokens: effectiveWindow } : {}),
+        contextSnapshot,
+        contextSnapshotStale: providerSnapshot !== null && !acceptProvider && previousUsage?.contextSnapshotStale === true,
+        timestamp: Math.max(
+            updatedObservations.totals?.createdAt ?? -Infinity,
+            updatedObservations.contextSize?.createdAt ?? -Infinity,
+            updatedObservations.contextWindow?.createdAt ?? -Infinity,
+            updatedObservations.provider?.createdAt ?? -Infinity,
+        ),
+    };
+    state.latestUsageObservations = updatedObservations;
 }
 
 

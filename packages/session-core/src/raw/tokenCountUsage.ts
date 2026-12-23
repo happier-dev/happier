@@ -54,12 +54,17 @@ function pickContextSnapshotFromRecords(
 }
 
 function withContextTelemetry(usage: UsageData, records: readonly (Record<string, unknown> | null)[]): UsageData {
+    const rawKey = records[0]?.key;
+    const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+    // These legacy ACP records aggregate model calls within a turn.
+    const isTurnAggregate = key === 'acp-prompt-usage' || key === 'acp-session-update-usage';
     const contextUsedTokens = pickUsageNumberFromRecords(records, 'context_used_tokens', 'contextUsedTokens', 'used');
     const contextWindowTokens = pickUsageNumberFromRecords(records, 'context_window_tokens', 'contextWindowTokens', 'contextWindow', 'size');
     const contextSnapshot = pickContextSnapshotFromRecords(records);
 
     return {
         ...usage,
+        ...(isTurnAggregate ? { context_usage_scope: 'turn_aggregate' } : {}),
         ...(contextUsedTokens != null ? { context_used_tokens: contextUsedTokens } : {}),
         ...(contextWindowTokens != null ? { context_window_tokens: contextWindowTokens } : {}),
         ...(contextSnapshot !== undefined ? { contextSnapshot } : {}),

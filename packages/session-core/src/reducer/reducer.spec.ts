@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { NormalizedMessage } from "../raw/index.js";
+import { normalizeRawMessage, type NormalizedMessage } from "../raw/index.js";
 import { createReducer } from "./reducer.js";
 import { reducer } from "./reducer.js";
 import { AgentState } from '../state/index.js';
@@ -995,6 +995,32 @@ describe('reducer', () => {
     });
 
     describe('live usage projection', () => {
+        it.each(['acp-prompt-usage', 'acp-session-update-usage'])('does not use a historical %s total as context occupancy', (key) => {
+            const state = createReducer();
+            const reportedContext = normalizeRawMessage('reported-context', null, 1000, {
+                role: 'agent',
+                content: { type: 'acp', provider: 'gemini', data: {
+                    type: 'token-count', key: 'acp-usage-update', tokens: { used: 25_000, size: 100_000 },
+                } },
+            });
+            const measuredTotals = normalizeRawMessage('measured-totals', null, 2000, {
+                role: 'agent',
+                content: { type: 'acp', provider: 'gemini', data: {
+                    type: 'token_count', key, tokens: { input: 90_000, output: 9_000, total: 99_000 },
+                } },
+            });
+            if (!reportedContext || !measuredTotals) throw new Error('Expected both usage records to normalize');
+
+            expect(reducer(createReducer(), [measuredTotals]).usage).toMatchObject({ contextSize: 0 });
+            reducer(state, [measuredTotals]);
+            expect(reducer(state, [reportedContext]).usage).toMatchObject({
+                inputTokens: 90_000,
+                outputTokens: 9_000,
+                contextSize: 25_000,
+                contextWindowTokens: 100_000,
+            });
+        });
+
         it('projects a canonical provider snapshot and prefers it over scalar context telemetry', () => {
             const state = createReducer();
             const contextSnapshot = {
@@ -1260,6 +1286,107 @@ describe('reducer', () => {
                 contextSize: 1_200,
                 contextWindowTokens: 258_400,
             });
+        });
+
+        it('replays measured usage behind a newer Gemini window update regardless of page order', () => {
+            const measured = normalizeRawMessage('measured-tokens', null, 1000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: {
+                        type: 'token-count',
+                        key: 'acp-prompt-usage',
+                        tokens: { input: 700, output: 250, used: 1_200, size: 80_000 },
+                    },
+                },
+            });
+            const window = normalizeRawMessage('context-window', null, 2000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: { type: 'token_count', key: 'acp-usage-update', tokens: { size: 100_000 } },
+                },
+            });
+            if (!measured || !window) throw new Error('Expected both usage records to normalize');
+
+            const state = createReducer();
+            reducer(state, [window]);
+            const backfilled = reducer(state, [measured]);
+
+            expect(backfilled.usage).toEqual(reducer(createReducer(), [measured, window]).usage);
+            expect(backfilled.usage).toMatchObject({
+                inputTokens: 700,
+                outputTokens: 250,
+                contextSize: 1_200,
+                contextWindowTokens: 100_000,
+            });
+
+            const reopenedAfterReset = createReducer();
+            reducer(reopenedAfterReset, [window, {
+                id: 'reset-context',
+                localId: null,
+                createdAt: 3000,
+                role: 'event',
+                content: { type: 'message', message: 'Context was reset' },
+                isSidechain: false,
+            }]);
+            const afterReset = reducer(reopenedAfterReset, [measured]).usage;
+            expect(afterReset).toMatchObject({ inputTokens: 0, outputTokens: 0, contextSize: 0 });
+            expect(afterReset).not.toHaveProperty('contextWindowTokens');
+        });
+
+        it('reports the timestamp of surviving usage observations when transcript order differs from wall time', () => {
+            const older: NormalizedMessage = {
+                id: 'older-seq',
+                seq: 1,
+                createdAt: 3000,
+                localId: null,
+                role: 'agent',
+                isSidechain: false,
+                content: [],
+                usage: { input_tokens: 100, output_tokens: 10, context_used_tokens: 200, context_window_tokens: 500 },
+            };
+            const newer = { ...older, id: 'newer-seq', seq: 2, createdAt: 1000 };
+            const chronological = createReducer();
+            const paged = createReducer();
+
+            reducer(chronological, [older, newer]);
+            reducer(paged, [newer]);
+            reducer(paged, [older]);
+
+            expect(chronological.latestUsage).toMatchObject({ timestamp: 1000 });
+            expect(paged.latestUsage).toEqual(chronological.latestUsage);
+        });
+
+        it('orders a context reset and usage recorded in the same millisecond by transcript sequence', () => {
+            const reset: NormalizedMessage = {
+                id: 'reset',
+                seq: 2,
+                localId: null,
+                createdAt: 1000,
+                role: 'event',
+                content: { type: 'message', message: 'Context was reset' },
+                isSidechain: false,
+            };
+            const before: NormalizedMessage = {
+                id: 'usage-before-reset',
+                seq: 1,
+                localId: null,
+                createdAt: 1000,
+                role: 'agent',
+                isSidechain: false,
+                content: [],
+                usage: { input_tokens: 100, output_tokens: 10 },
+            };
+            const after = { ...before, id: 'usage-after-reset', seq: 3 };
+
+            const state = createReducer();
+            reducer(state, [before]);
+            expect(reducer(state, [reset]).usage).toMatchObject({ inputTokens: 0, contextSize: 0 });
+            expect(reducer(state, [after]).usage).toMatchObject({ inputTokens: 100, contextSize: 100 });
+            expect(reducer(createReducer(), [before, reset, after]).usage).toEqual(reducer(state, []).usage);
         });
 
         it('does not derive active context from context-window-only cumulative telemetry', () => {

@@ -1,8 +1,8 @@
-import type { AgentEvent, NormalizedMessage } from "../../raw/index.js";
+import type { AgentEvent, NormalizedMessage, UsageData } from "../../raw/index.js";
 import type { ReducerState } from "../reducer.js";
 import { parseMessageAsEvent } from "../messageToEvent.js";
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
-import { normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
+import { normalizeTranscriptSeq, type TranscriptOrderFields } from "../../messages/transcriptOrdering.js";
 import { isRecoveredHistoryTranscriptObservation } from "../../messages/transcriptObservationProvenance.js";
 
 export function runMessageToEventConversion({
@@ -10,12 +10,14 @@ export function runMessageToEventConversion({
   nonSidechainMessages,
   changed,
   allocateId,
+  processUsageData,
   enableLogging,
 }: {
   state: ReducerState;
   nonSidechainMessages: NormalizedMessage[];
   changed: Set<string>;
   allocateId: () => string;
+  processUsageData: (state: ReducerState, usage: UsageData | null, row: TranscriptOrderFields) => void;
   enableLogging: boolean;
 }): {
   nonSidechainMessages: NormalizedMessage[];
@@ -75,68 +77,9 @@ export function runMessageToEventConversion({
       continue;
     }
 
-    // Handle context reset events - reset state and let the message be shown
-    if (
-      !isRecoveredHistory &&
-      msg.role === 'event' &&
-      msg.content.type === 'message' &&
-      msg.content.message === 'Context was reset'
-    ) {
-      // A context reset returns the usage snapshot to zero.
-      state.latestUsage = {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheCreation: 0,
-        cacheRead: 0,
-        contextSize: 0,
-        contextSnapshot: {
-          v: 1,
-          modelId: null,
-          usedTokens: 0,
-          windowTokens: null,
-          totalProcessedTokens: null,
-          baselineTokens: null,
-          isAutoCompactEnabled: null,
-          categories: null,
-          observedAtMs: msg.createdAt,
-          source: 'derived_estimate',
-        },
-        contextSnapshotStale: false,
-        timestamp: msg.createdAt, // Use message timestamp to avoid blocking older usage data
-      };
-      // Don't continue - let the event be processed normally to create a message
-    }
-
-    // Handle compaction completed events - reset context but keep todos
-    if (
-      !isRecoveredHistory &&
-      msg.role === 'event' &&
-      msg.content.type === 'message' &&
-      msg.content.message === 'Compaction completed'
-    ) {
-      // Reset usage/context to zero but keep todos unchanged
-      state.latestUsage = {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheCreation: 0,
-        cacheRead: 0,
-        contextSize: 0,
-        contextSnapshot: {
-          v: 1,
-          modelId: null,
-          usedTokens: 0,
-          windowTokens: null,
-          totalProcessedTokens: null,
-          baselineTokens: null,
-          isAutoCompactEnabled: null,
-          categories: null,
-          observedAtMs: msg.createdAt,
-          source: 'derived_estimate',
-        },
-        contextSnapshotStale: false,
-        timestamp: msg.createdAt, // Use message timestamp to avoid blocking older usage data
-      };
-      // Don't continue - let the event be processed normally to create a message
+    if (!isRecoveredHistory && msg.role === 'event' && msg.content.type === 'message'
+      && (msg.content.message === 'Context was reset' || msg.content.message === 'Compaction completed')) {
+      processUsageData(state, null, msg);
     }
 
     // Try to parse message as event

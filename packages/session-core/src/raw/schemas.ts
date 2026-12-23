@@ -12,6 +12,8 @@ export const rawRecordSchema: z.ZodMiniType<TranscriptRawRecordV1WithMeta<Messag
 export type RawRecord = TranscriptRawRecordV1;
 export type RawAgentContent = TranscriptRawAgentContentV1;
 export type AgentEvent = TranscriptRawAgentEventV1;
-export type UsageData = TranscriptRawUsageDataV1;
+export type UsageData = TranscriptRawUsageDataV1 & {
+    context_usage_scope?: 'turn_aggregate';
+};
 
 export const RawRecordSchema: typeof rawRecordSchema = rawRecordSchema;
