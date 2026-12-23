@@ -7831,9 +7831,8 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => {
       await agentInput.props.onSend();
     });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('toolView.pending.unknownTitle', 'toolView.pending.unknownDescription', expect.any(Array)));
-    // Action settlement can precede React's subscribed draft projection commit.
-    expect(readCurrentSessionDraftDocument()?.composer.text.value ?? '').toBe('');
+    // The Home has the message; only its confirmation was lost, so the composer clears without a dialog.
+    await waitForHomeGovernance(() => expect(readCurrentSessionDraftDocument()?.composer.text.value ?? '').toBe(''));
     await settleDirectSessionView();
 
     agentInput = findAgentInput(screen);
@@ -7847,7 +7846,7 @@ describe('SessionView (direct sessions)', () => {
       expect.objectContaining({ localId: outboundLocalId, source: 'server_pending', text: 'ambiguous but committed' }),
     ]));
     expect(readComposerText(agentInput)).toBe('');
-    expect(modalAlertSpy).toHaveBeenCalledWith('toolView.pending.unknownTitle', 'toolView.pending.unknownDescription', expect.any(Array));
+    expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
   it('restores composer custody when only recovered history shares the outbound local id', async () => {
@@ -9003,6 +9002,7 @@ describe('SessionView (direct sessions)', () => {
     expect(deliveryOptions.map((option: { id: string }) => option.id)).toEqual([
       'enqueue',
       'steer_if_active',
+      'steer_now',
       'send_now',
     ]);
     expect(deliveryChip?.collapsedOptionsPopover?.selectedOptionId).toBe('send_now');
