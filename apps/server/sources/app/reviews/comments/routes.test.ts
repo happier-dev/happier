@@ -33,7 +33,7 @@ import { registerReviewCommentRoutes } from "./routes";
 // Prisma is the persistent database boundary; authorization and receipt crypto stay real.
 const database = vi.hoisted(() => ({
     account: { findUnique: vi.fn() },
-    artifact: { findMany: vi.fn() },
+    artifact: { findUnique: vi.fn() },
     reviewMetadata: { findUnique: vi.fn() },
     automationRun: { findFirst: vi.fn() },
     machine: { findFirst: vi.fn() },
@@ -42,11 +42,16 @@ const database = vi.hoisted(() => ({
     teamMembership: { findFirst: vi.fn() },
 }));
 vi.mock("@/storage/db", () => ({ db: database }));
+// Shared folder lookups build their SQL with the provider's real values.
+vi.mock("@/storage/prisma", async importOriginal => {
+    const actual = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); vi.unstubAllEnvs(); });
 
 function createDefaultPrincipalHarness() {
     database.account.findUnique.mockResolvedValue({ publicKey: null, seq: 1, encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null });
-    database.artifact.findMany.mockResolvedValue([{ id: "review-1", kind: "v1:other:review.v1", accountId: "user-1", account: { encryptionMode: "plain" }, grants: [] }]);
+    database.artifact.findUnique.mockResolvedValue({ id: "review-1", kind: "v1:other:review.v1", accountId: "user-1", ownerTeamId: null, sharedFolderId: null, account: { encryptionMode: "plain" }, grants: [] });
     database.reviewMetadata.findUnique.mockResolvedValue({ artifactId: "review-1" });
     const operations = createReviewCommentOperations(createInMemoryReviewCommentStore(), { now: Date.now, createId: prefix => `${prefix}-${randomBytes(8).toString("hex")}` });
     const app = createFakeRouteApp();
@@ -122,7 +127,7 @@ describe("review comment routes", () => {
         try {
             await vi.waitFor(() => {
                 expect(database.automationRun.findFirst).toHaveBeenCalledTimes(1);
-                expect(database.artifact.findMany).toHaveBeenCalledTimes(1);
+                expect(database.artifact.findUnique).toHaveBeenCalledTimes(1);
                 expect(database.workflowRunInvocation.findFirst).toHaveBeenCalledTimes(2);
             }, { timeout: 200 });
         } finally {

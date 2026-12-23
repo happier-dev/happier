@@ -20,7 +20,7 @@ describe('composed admitted Review read', () => {
         let metadataQueries = 0;
         let artifactQueries = 0;
         const artifact = {
-            id: 'review', kind: null, accountId: 'owner', sharedFolderId: null, account: { encryptionMode: 'plain' },
+            id: 'review', kind: null, accountId: 'owner', ownerTeamId: null, sharedFolderId: null, account: { encryptionMode: 'plain' },
             createdAt: new Date(1), updatedAt: new Date(2),
             grants: [{ id: 'grant', principalKind: 'account', accountId: 'person', teamId: null, teamGroupId: null,
                 accessLevel: 'edit', account: { status: 'active' }, team: null, teamGroup: null }],
@@ -64,7 +64,7 @@ describe('composed admitted Review read', () => {
 
     it('executes counts, requested reviewers, and verdicts serially in tx on review.get without redundant Zod parses', async () => {
         const artifact = {
-            id: 'review', kind: null, accountId: 'owner', sharedFolderId: null, account: { encryptionMode: 'plain' },
+            id: 'review', kind: null, accountId: 'owner', ownerTeamId: null, sharedFolderId: null, account: { encryptionMode: 'plain' },
             createdAt: new Date(1), updatedAt: new Date(2),
             grants: [{ id: 'grant', principalKind: 'account', accountId: 'person', teamId: null, teamGroupId: null,
                 accessLevel: 'edit', account: { status: 'active' }, team: null, teamGroup: null }],

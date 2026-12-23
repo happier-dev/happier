@@ -451,13 +451,13 @@ describe('Review requested-person HTTP flow', () => {
                 let audienceReads = 0;
                 let artifactRows = 0;
                 const stop = observePrismaRequests(db, { after: ({ model, action, args }, result) => {
-                    if (model !== 'Artifact' || action !== 'findMany' || !args || typeof args !== 'object') return;
+                    if (model !== 'Artifact' || (action !== 'findMany' && action !== 'findUnique') || !args || typeof args !== 'object') return;
                     const select: unknown = Reflect.get(args, 'select');
                     if (!select || typeof select !== 'object') return;
                     const grants: unknown = Reflect.get(select, 'grants');
                     if (!grants || typeof grants !== 'object' || Reflect.has(grants, 'where')) return;
                     audienceReads++;
-                    artifactRows += Array.isArray(result) ? result.length : 0;
+                    artifactRows += Array.isArray(result) ? result.length : result ? 1 : 0;
                 } });
                 const measured = await captureSqlTelemetry(effect).finally(stop);
                 return { response: measured.result, cost: { audienceReads, artifactRows, statements: measured.summary?.sqlCount } };

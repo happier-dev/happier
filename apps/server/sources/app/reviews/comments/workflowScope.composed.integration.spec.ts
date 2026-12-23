@@ -16,6 +16,7 @@ import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/revie
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentCreateResponseV1Schema, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -23,6 +24,7 @@ import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actio
 import { createCliReviewCommentActionExecutorFromCredentials } from '../../../../../cli/src/agent/reviews/comments/executor';
 import { createReviewRunCommentService } from '../../../../../cli/src/agent/executionRuns/profiles/review/reviewComments';
 import { materializeWorkflowSessionReview, type WorkflowSessionReviewInput } from '../../../../../cli/src/daemon/workflows/reviewSessionStep';
+import { createEncryptedWorkflowRunKeyCensusFixture } from '../../../../../cli/src/daemon/workflows/workflowRunStorage.testkit';
 import { createWorkflowSessionStepExecutor } from '../../../../../cli/src/daemon/workflows/sessionStepExecutor';
 import { createCredentialedAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '../../../../../cli/src/api/artifacts/accountArtifactStore';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -406,12 +408,15 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
         const targetOwner = await db.account.create({ data: { ...(mode === 'e2ee'
             ? createSignedAccountContentBinding() : { publicKey: randomUUID() }), encryptionMode: mode } });
         const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-            material: { type: 'dataKey', machineKey: accountKeys.secretKey }, dataKeyPublicKey: accountKeys.publicKey });
+            material: { type: 'dataKey', machineKey: accountKeys.secretKey, contentRoot: deriveAccountContentRootV2(accountKeys.secretKey) }, dataKeyPublicKey: accountKeys.publicKey });
         const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
             ? { kind: 'available', witness: { mode: 'plain', version: account.seq, contentKeyFingerprint: null } }
             : { kind: 'available', witness: { mode: 'e2ee', version: account.seq,
                 contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
-        const runKeys = await prepareWorkflowRunDataKeyV1({ accountId: account.id, encryption, randomBytes });
+        const runKeys = await prepareWorkflowRunDataKeyV1({ accountId: account.id, encryption, randomBytes,
+            // The Home publishes the owner's write recipient with the Run census.
+            census: mode === 'plain' ? undefined : await createEncryptedWorkflowRunKeyCensusFixture({ accountId: account.id, runId: randomUUID(),
+                witness: encryption.witness, recoverySecret: accountKeys.secretKey, randomBytes }) });
         const runSealMode = runKeys.runCrypto.mode === 'plain' ? { mode: 'plain' as const }
             : { mode: 'e2ee' as const, runDataKey: runKeys.runCrypto.runDataKey, randomBytes };
         const machineId = randomUUID();

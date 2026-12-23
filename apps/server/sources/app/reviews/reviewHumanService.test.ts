@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Tx } from '@/storage/inTx';
 import { readAdmittedReviewHumanStateInTx, readAdmittedReviewNeedsYouInTx, submitAdmittedReviewVerdictInTx } from './reviewHumanService';
+
+// The Tx is the database boundary. Its raw reads still need the provider's real SQL values.
+vi.mock('@/storage/prisma', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/storage/prisma')>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 
 describe('admitted Review attention inventory', () => {
     it('executes verdict admission reads serially in tx and reuses the admitted round on replay', async () => {
@@ -32,8 +38,8 @@ describe('admitted Review attention inventory', () => {
                 findUnique: () => track('previous', () => verdict),
                 findMany: () => track('previous', () => [verdict]),
             },
-            artifact: { findMany: () => track('audiences', () => [{ id: 'review', kind: 'v1:other:review.v1', accountId: 'person',
-                sharedFolderId: null, account: { encryptionMode: 'plain' }, grants: [] }]) },
+            artifact: { findUnique: () => track('audiences', () => ({ id: 'review', kind: 'v1:other:review.v1', accountId: 'person',
+                ownerTeamId: null, sharedFolderId: null, account: { encryptionMode: 'plain' }, grants: [] })) },
             $queryRaw: () => track('counts', () => []),
         } as unknown as Tx;
         const result = await submitAdmittedReviewVerdictInTx(tx, { actorAccountId: 'person',
@@ -98,7 +104,7 @@ describe('admitted Review attention inventory', () => {
             access: { reviewId: 'review', ownerAccountId: 'owner', level: 'edit', encryptionMode: 'plain' },
         });
         expect(maxConcurrent).toBe(1);
-        expect(reads).toEqual(['counts', 'metadata', 'request-state']);
+        expect(reads).toEqual(['counts', 'metadata', 'requests', 'verdicts']);
         expect(audienceReads).toBe(0);
         expect(state.needsYou).toMatchObject({ reviewId: 'review', roundOrdinal: 2, pendingDecisions: true, needsYou: true });
     });
