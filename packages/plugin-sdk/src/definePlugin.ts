@@ -2954,11 +2954,45 @@ function assertDefinePluginOwnKeys(input: object): void {
     }
 }
 
+const RUNTIME_RECEIVER_PATHS_BY_AUTHOR_KEY: ReadonlyMap<string, readonly (readonly string[])[]> = (() => {
+    const map = new Map<string, (readonly string[])[]>();
+    for (const adapter of DEFINE_PLUGIN_AUTHOR_ADAPTERS) {
+        if (!adapter.runtimeReceiverPaths?.length) continue;
+        const existing = map.get(adapter.authorKey);
+        if (existing) existing.push(...adapter.runtimeReceiverPaths);
+        else map.set(adapter.authorKey, [...adapter.runtimeReceiverPaths]);
+    }
+    return map;
+})();
+
+function matchesRuntimeReceiverPath(
+    receiverPaths: readonly (readonly string[])[],
+    path: readonly string[],
+): boolean {
+    const tailLen = path.length - 1;
+    for (let p = 0; p < receiverPaths.length; p += 1) {
+        const receiverPath = receiverPaths[p]!;
+        if (receiverPath.length !== tailLen) continue;
+        let matched = true;
+        for (let i = 0; i < tailLen; i += 1) {
+            const segment = receiverPath[i]!;
+            if (segment !== '*' && segment !== path[i + 1]) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) return true;
+    }
+    return false;
+}
+
 function captureDefinePluginAuthorValue(
     value: unknown,
     seen = new WeakMap<object, unknown>(),
-    path: readonly string[] = [],
+    path: string[] = [],
+    receiverPaths: readonly (readonly string[])[] | undefined = undefined,
 ): unknown {
+    if (value === null || typeof value !== 'object') return value;
     // Protocol already captured and recursively froze this schema. Keep its
     // admitted identity across author graphs rather than copying and then
     // re-admitting a complete schema for each plugin definition.
@@ -2966,24 +3000,26 @@ function captureDefinePluginAuthorValue(
         || isOwnedContributionPointDefinition(value)) return value;
     // Declaration data is captured here; executable receiver identity remains
     // untouched until the single registration-commit snapshot boundary.
-    if (DEFINE_PLUGIN_AUTHOR_ADAPTERS.some((adapter) => (
-        adapter.authorKey === path[0]
-        && adapter.runtimeReceiverPaths?.some((receiverPath) => (
-            receiverPath.length === path.length - 1
-            && receiverPath.every((segment, index) => segment === '*' || segment === path[index + 1])
-        ))
-    ))) return value;
+    if (receiverPaths !== undefined && matchesRuntimeReceiverPath(receiverPaths, path)) return value;
     if (Array.isArray(value)) {
         const incumbent = seen.get(value);
         if (incumbent !== undefined) return incumbent;
-        const captured: unknown[] = [];
+        const len = value.length;
+        const captured = new Array<unknown>(len);
         seen.set(value, captured);
-        for (const [index, entry] of value.entries()) {
-            captured.push(captureDefinePluginAuthorValue(entry, seen, [...path, String(index)]));
+        if (receiverPaths !== undefined) {
+            for (let index = 0; index < len; index += 1) {
+                path.push(String(index));
+                captured[index] = captureDefinePluginAuthorValue(value[index], seen, path, receiverPaths);
+                path.pop();
+            }
+        } else {
+            for (let index = 0; index < len; index += 1) {
+                captured[index] = captureDefinePluginAuthorValue(value[index], seen, path, undefined);
+            }
         }
         return Object.freeze(captured);
     }
-    if (value === null || typeof value !== 'object') return value;
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) {
         // Executable class instances are opaque author receivers. Their methods
@@ -2994,9 +3030,21 @@ function captureDefinePluginAuthorValue(
     if (incumbent !== undefined) return incumbent;
     const captured: Record<string, unknown> = Object.create(prototype);
     seen.set(value, captured);
-    for (const key of Object.keys(value)) {
+    const keys = Object.keys(value);
+    const atRoot = path.length === 0;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const nextReceiverPaths = atRoot ? RUNTIME_RECEIVER_PATHS_BY_AUTHOR_KEY.get(key) : receiverPaths;
+        let childValue: unknown;
+        if (nextReceiverPaths !== undefined) {
+            path.push(key);
+            childValue = captureDefinePluginAuthorValue(Reflect.get(value, key), seen, path, nextReceiverPaths);
+            path.pop();
+        } else {
+            childValue = captureDefinePluginAuthorValue(Reflect.get(value, key), seen, path, undefined);
+        }
         Object.defineProperty(captured, key, {
-            value: captureDefinePluginAuthorValue(Reflect.get(value, key), seen, [...path, key]),
+            value: childValue,
             enumerable: true,
             configurable: true,
             writable: true,
