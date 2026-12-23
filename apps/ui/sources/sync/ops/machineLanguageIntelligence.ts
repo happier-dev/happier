@@ -119,6 +119,15 @@ function projectFilesystemCustodyFailure(failure: ActionExecuteFailure) {
         ...(details.success ? { details: details.data } : {}) };
 }
 
+/** The Action settles the Machine's own refusal as a failure and keeps that refusal whole in its details. */
+function readMachineRefusal<T extends Readonly<{ status: string }>>(
+    schema: Readonly<{ safeParse(value: unknown): Readonly<{ success: true; data: T }> | Readonly<{ success: false }> }>,
+    failure: ActionExecuteFailure,
+): T | null {
+    const parsed = schema.safeParse(failure.details);
+    return parsed.success && parsed.data.status === 'error' ? parsed.data : null;
+}
+
 export async function machineLanguageIntelligencePreviewAction(machineId: string, actionId: CodeIntelligencePreviewActionId,
     input: Readonly<Record<string, unknown>>, options?: MachineLanguageIntelligenceOptions,
 ): Promise<LanguageIntelligenceQueryResult | Readonly<{ status: 'refused'; errorCode: string }>> {
@@ -127,7 +136,7 @@ export async function machineLanguageIntelligencePreviewAction(machineId: string
         surface: 'ui', authority: 'present_user', ...(options?.serverId ? { serverId: options.serverId } : {}),
         ...(options?.accountId ? { expectedAccountId: options.accountId } : {}), ...(options?.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) return projectFilesystemCustodyFailure(response)
+    if (!response.ok) return readMachineRefusal(DaemonLspQueryResponseSchema, response) ?? projectFilesystemCustodyFailure(response)
         ?? { status: 'refused', errorCode: response.errorCode ?? 'failed' };
     const parsed = DaemonLspQueryResponseSchema.safeParse(response.result);
     return parsed.success ? parsed.data : { status: 'unavailable', reason: 'invalid_response' };
@@ -139,7 +148,7 @@ export async function machineLanguageIntelligenceRestartAction(machineId: string
         surface: 'ui', authority: 'present_user', ...(options?.serverId ? { serverId: options.serverId } : {}),
         ...(options?.accountId ? { expectedAccountId: options.accountId } : {}), ...(options?.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) return projectFilesystemCustodyFailure(response)
+    if (!response.ok) return readMachineRefusal(DaemonLspRestartResponseSchema, response) ?? projectFilesystemCustodyFailure(response)
         ?? { status: 'unavailable', reason: classifyWorkspaceFileRpcUnavailable(response.errorCode) ?? 'session_unavailable' };
     const parsed = DaemonLspRestartResponseSchema.safeParse(response.result);
     return parsed.success ? parsed.data : { status: 'unavailable', reason: 'invalid_response' };
