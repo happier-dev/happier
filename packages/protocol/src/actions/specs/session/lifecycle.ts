@@ -436,7 +436,7 @@ function createSessionLifecycleActionSpecs() {
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'danger',
     title: 'Rollback conversation',
-    description: 'Roll back conversation state in the selected session.',
+    description: 'Roll back conversation state in the selected session when the Agent supports native rewind.',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_ROLLBACK },
@@ -450,7 +450,7 @@ function createSessionLifecycleActionSpecs() {
     },
     inputHints: {
       title: 'Rollback a session conversation',
-      description: 'Rewinds conversation state for the selected session.',
+      description: 'Rewinds the selected conversation when its Agent supports native rewind.',
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' }],
     },
     outputSchema: SessionRollbackRpcResultSchema,
@@ -490,7 +490,7 @@ function createSessionLifecycleActionSpecs() {
     sideEffectClass: 'write',
     approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Create checkpoint',
-    description: 'Create a source-qualified checkpoint for the selected session.',
+    description: 'Create a source-qualified checkpoint when the selected Session supports the requested source and scopes.',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_CHECKPOINT },
@@ -504,7 +504,7 @@ function createSessionLifecycleActionSpecs() {
     },
     inputHints: {
       title: 'Create a session checkpoint',
-      description: 'Creates a checkpoint through a selected provider or Happier SCM source.',
+      description: 'Creates a checkpoint for a source and scopes supported by the selected Session.',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
         { path: 'scopes', title: 'Scopes', widget: 'multiselect', options: CHECKPOINT_SCOPE_INPUT_OPTIONS, required: true },
@@ -518,7 +518,7 @@ function createSessionLifecycleActionSpecs() {
     irreversible: true,
     sideEffectClass: 'danger',
     title: 'Restore checkpoint',
-    description: 'Restore a selected session checkpoint source.',
+    description: 'Restore a selected checkpoint when the Session supports restoring from its source.',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_RESTORE },
@@ -532,7 +532,7 @@ function createSessionLifecycleActionSpecs() {
     },
     inputHints: {
       title: 'Restore a session checkpoint',
-      description: 'Restores from an explicit provider or Happier SCM checkpoint source.',
+      description: 'Restores from an explicit checkpoint source supported by the selected Session.',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
         { path: 'scopes', title: 'Scopes', widget: 'multiselect', options: CHECKPOINT_SCOPE_INPUT_OPTIONS, required: true },

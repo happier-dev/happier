@@ -38,9 +38,12 @@ export function resolveSessionRollbackRuntimeFacet(runtime: unknown): SessionRol
 }
 
 /** A runner without its runtime asks for another try; a bound runtime without the method does not offer it. */
-function rewindMethodUnavailable(facet: SessionRollbackRuntimeFacet | null) {
+function rewindMethodUnavailable(
+  facet: SessionRollbackRuntimeFacet | null,
+  operation: 'rewind this conversation' | 'create a checkpoint' | 'restore a checkpoint',
+) {
   const refusal = facet === null || facet.runtimeBound === false ? buildSessionRunnerUnavailableRefusal()
-    : { error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+    : { error: `This Agent cannot ${operation}.`, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
   return { ok: false as const, ...refusal };
 }
 
@@ -62,7 +65,7 @@ export function registerSessionRollbackRpcHandler(
         'session.rollback': async (request: unknown) => {
           const runtimeFacet = resolveRuntimeFacet();
           if (!runtimeFacet?.rollbackConversation) {
-            const { error: errorMessage, ...refusal } = rewindMethodUnavailable(runtimeFacet);
+            const { error: errorMessage, ...refusal } = rewindMethodUnavailable(runtimeFacet, 'rewind this conversation');
             return { ...refusal, errorMessage } satisfies SessionRollbackRpcResult;
           }
           return await runtimeFacet.rollbackConversation(request as SessionRollbackRpcParams);
@@ -97,7 +100,7 @@ export function registerSessionRollbackRpcHandler(
         'session.checkpoint': async (request: unknown) => {
           const runtimeFacet = resolveRuntimeFacet();
           if (!runtimeFacet?.sessionCheckpoint) {
-            return rewindMethodUnavailable(runtimeFacet) satisfies ActionExecuteFailure;
+            return rewindMethodUnavailable(runtimeFacet, 'create a checkpoint') satisfies ActionExecuteFailure;
           }
           return await runtimeFacet.sessionCheckpoint(request as SessionCheckpointRequestV1);
         },
@@ -127,7 +130,7 @@ export function registerSessionRollbackRpcHandler(
         'session.restore': async (request: unknown) => {
           const runtimeFacet = resolveRuntimeFacet();
           if (!runtimeFacet?.sessionRestore) {
-            return rewindMethodUnavailable(runtimeFacet) satisfies ActionExecuteFailure;
+            return rewindMethodUnavailable(runtimeFacet, 'restore a checkpoint') satisfies ActionExecuteFailure;
           }
           return await runtimeFacet.sessionRestore(request as SessionRestoreRequestV1);
         },
