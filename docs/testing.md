@@ -984,7 +984,7 @@ and sampling semantics.
 A completed job sampled at least every two seconds records its peak working set
 as its price: anonymous, shared and unreclaimable kernel memory. A job with a
 larger gap records the cgroup's lifetime peak, which includes page cache.
-Working-set prices use successful completions only once a class has one, keeping failed and unterminated observations in the log and using them for pricing only while the class has no successful samples.
+Working-set prices use measured completions only once a class has one: a run that finished on its own, test failures included (exit below 128). Runs stopped by a signal, an OOM kill or cancellation stay in the log and price the class only while it has no measured sample.
 
 In 0.3 development, `completedAt` records when the slot was released. Join
 memory rows to grant provenance by host and `executionId`. When `admittedAt`
@@ -1796,7 +1796,7 @@ keeps its script (`pnpm run test`), a script runner (`node`, `tsx`, `bash`) its 
 and any other program is identified by its name alone, so `pnpm exec vitest run
 <files>` is `apps/ui` + `vitest` whatever the file list.
 
-The broker keeps up to 20 successful job-scope peak readings per resource
+The broker keeps up to 20 measured job-scope peak readings (exit below 128) per resource
 class in `identity-kernel-peaks.json`, alongside its working-set and CPU
 history. A reading is the scope's peak working set when no gap between samples
 exceeded twice the catch-up interval, and the cgroup `memory.peak` otherwise.

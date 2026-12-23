@@ -2039,7 +2039,7 @@ test('the admitted task credits resident pages from inside its real payload', li
   assert.equal(result, 0);
 });
 
-test('Playwright reserves the largest successful class peak and falls back until the first success', linux, async t => {
+test('Playwright reserves the largest measured class peak and falls back until the first measured run', linux, async t => {
   const gib = 1024 * 1024;
   const peak = 107005496;
   const { root, broker, memoryReaders } = await fixture(t, {
@@ -2076,16 +2076,17 @@ test('Playwright reserves the largest successful class peak and falls back until
   })).admit();
   assert.equal(ready.reserved.floorKiB, 11.5 * gib);
   await ready.report({ kind: 'slot-working-set', ...identity, entry: 'node playwright fresh.mjs', peakKiB: peak });
-  await ready.report({ kind: 'slot-completed', status: 1 });
+  // An OOM-killed run stopped early and does not price the class.
+  await ready.report({ kind: 'slot-completed', status: 137 });
   await ready.release();
   while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
   await broker.close();
   const successor = createAdmissionBroker({ root, ...memoryReaders });
   assert.equal(successor.recordedIdentityFloorKiB({ ...identity, entry, floorKiB: 8 * gib }), 11.5 * gib);
-  assert.match(await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8'), /"exitCode":1/);
+  assert.match(await readFile(join(root, 'completed-slot-memory.jsonl'), 'utf8'), /"exitCode":137/);
 });
 
-test('legacy Playwright history prices only completed successes across entry points', linux, async t => {
+test('legacy Playwright history prices only measured completions across entry points', linux, async t => {
   const { root, broker } = await fixture(t);
   const identity = { className: 'validation', resourceClass: 'playwright-ui', component: 'packages/tests', projects: ['.'] };
   const key = command => JSON.stringify([identity.resourceClass, identity.component, command, identity.projects]);
@@ -2094,7 +2095,7 @@ test('legacy Playwright history prices only completed successes across entry poi
     [key('playwright')]: [77596240, 11571440],
   }));
   await writeFile(join(root, 'completed-slot-memory.jsonl'), [
-    { ...identity, peakWorkingSetKiB: 107005496, exitCode: 1 },
+    { ...identity, peakWorkingSetKiB: 107005496, exitCode: 137 },
     { ...identity, peakWorkingSetKiB: 77596240 },
     { ...identity, peakWorkingSetKiB: 11571440, exitCode: 0 },
   ].map(row => JSON.stringify(row)).join('\n'));
@@ -2458,6 +2459,31 @@ test('job-scope kernel peak sizes the next command in its class, across a broker
   const grant = await (await acquire(root, next.floorKiB, t, { ...next, noWait: true })).admit();
   assert.equal(grant.reserved.floorKiB, sample.identityFloorKiB);
   await grant.release();
+});
+
+// ITERATION 2026-12-23: whole-suite App runs exit 1 on known test failures and
+// still use their full memory. Only a killed, signalled or OOM run (>= 128) is not a measurement.
+test('a run that finished on its own with test failures is a memory measurement; a killed run is not', linux, async t => {
+  const gib = 1024 * 1024;
+  let peakKiB = 11 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const identity = { className: 'source-bundle', component: 'apps/ui', entry: 'vitest', projects: ['apps/ui'] };
+  const complete = async status => {
+    const slot = await (await acquire(root, 2 * gib, t, identity)).admit();
+    await slot.report({ kind: 'slot-completed', status });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  };
+  const floor = async () => (await requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...identity, resourceClass: identity.className, floorKiB: 2 * gib } })).identityFloorKiB;
+  await complete(1);
+  assert.equal(await floor(), 11 * gib);
+  peakKiB = 40 * gib;
+  await complete(137);
+  assert.equal(await floor(), 11 * gib);
 });
 
 test('full coherence sizes the admitted project set independently of smaller comparisons', linux, async t => {

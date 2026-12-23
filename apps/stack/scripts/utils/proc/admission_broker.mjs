@@ -325,6 +325,10 @@ function resolveOldLockPath(root, legacyRoot) {
 }
 
 const diskClassFor = request => request.resourceClass === 'gate-entry-loads' ? request.resourceClass : request.className;
+// A run that finished on its own measures its memory, test failures included
+// (ITERATION 2026-12-23: whole-suite App runs exit 1). A signal, OOM kill or
+// cancellation (>= 128, or no terminal status) may have stopped it early.
+const measuredExit = code => Number.isSafeInteger(code) && code >= 0 && code < 128;
 const requestsDiskWrite = request => Boolean(request.cacheBaseDir)
   && requiresAdmissionDiskWrite(diskClassFor(request), request.requiredAdditionalBytes, request.resourceClass);
 const canClaimFocusedSource = item => item.noWait && !item.capacityHeadWatch && item.focusedWorktree
@@ -437,7 +441,7 @@ export function createAdmissionBroker({ root,
       if (!line) continue;
       let row;
       try { row = JSON.parse(line); } catch { continue; }
-      if (row?.exitCode !== 0 || !(row.peakWorkingSetKiB > 0)) continue;
+      if (!measuredExit(row?.exitCode) || !(row.peakWorkingSetKiB > 0)) continue;
       const name = row.resourceClass ?? row.className;
       if (!successes.has(name)) successes.set(name, new Set());
       successes.get(name).add(row.peakWorkingSetKiB);
@@ -666,7 +670,7 @@ export function createAdmissionBroker({ root,
   function recordIdentityResources(slot) {
     const resourceClass = slot.resourceClass ?? slot.className;
     // A killed or interrupted workload may have reached only its startup peak.
-    const scopeKey = slot.exitCode === 0 && slot.floorKiB > 0 && Number.isSafeInteger(slot.cgroupMemoryPeakBytes) && slot.cgroupMemoryPeakBytes > 0
+    const scopeKey = measuredExit(slot.exitCode) && slot.floorKiB > 0 && Number.isSafeInteger(slot.cgroupMemoryPeakBytes) && slot.cgroupMemoryPeakBytes > 0
       && Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) && scopePeakKey(slot);
     const memoryKey = slot.workingSetIdentity && identityKey(slot.workingSetIdentity);
     const cpuKey = slot.exitCode === 0 && slot.cpuMilliCores && cpuHistoryKey(slot.identityKey);
@@ -689,8 +693,8 @@ export function createAdmissionBroker({ root,
       const focusedKey = focusedPeakKey(slot);
       if (focusedKey) append(focusedKey, peak);
     }
-    if (memoryKey && (slot.exitCode === 0 || !successfulWorkingSetClasses.has(resourceClass))) {
-      if (slot.exitCode === 0 && !successfulWorkingSetClasses.has(resourceClass)) {
+    if (memoryKey && (measuredExit(slot.exitCode) || !successfulWorkingSetClasses.has(resourceClass))) {
+      if (measuredExit(slot.exitCode) && !successfulWorkingSetClasses.has(resourceClass)) {
         // The first successful payload supersedes fallback prices for all
         // entries in this class, including after a broker succession.
         for (const [key, row] of peaks) if (row.identity[0] === resourceClass) peaks.delete(key);
