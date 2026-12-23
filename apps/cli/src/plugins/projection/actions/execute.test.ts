@@ -2272,7 +2272,7 @@ describe('executeContributedAction', () => {
       actions: [],
       expectedActions: [{ pluginId: 'acme.action.plugin', localId: action.definition.id }],
     });
-    const diagnostics = [{ code: 'plugin_activation_failed', message: 'Activation failed for Acme' }];
+    const diagnostics = [{ code: 'plugin_activation_failed' as const, message: 'Activation failed for Acme' }];
     const registry: ResolvedExecutablePluginRuntimeRegistry = {
       ...await createExecutableRegistry({
         action,
