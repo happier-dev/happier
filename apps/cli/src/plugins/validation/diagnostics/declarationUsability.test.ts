@@ -24,6 +24,13 @@ describe('plugin diagnostic declaration usability', () => {
         expect(classifyPluginDiagnosticUsability('plugin_account_execution_artifact_unavailable')).toBe('runtime');
     });
 
+    it.each(['collection_quota_incompatible', 'database_transaction_timeout'])(
+        'keeps the plugin declaration usable after %s',
+        (code) => {
+            expect(classifyPluginDiagnosticUsability(code)).toBe('runtime');
+        },
+    );
+
     it('fails closed for malformed and declaration-owning diagnostics', () => {
         expect(classifyPluginDiagnosticUsability('plugin_manifest_invalid')).toBe('declaration');
         expect(classifyPluginDiagnosticUsability('future_unknown_diagnostic')).toBe('declaration');

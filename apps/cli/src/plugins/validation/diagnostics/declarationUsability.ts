@@ -66,6 +66,8 @@ const PLUGIN_DIAGNOSTIC_USABILITY_CLASS: Readonly<Record<
     // The Agent's declaration is intact; only its runtime provider leaf
     // refused this configured source, possibly transiently.
     plugin_external_session_source_refused: 'runtime',
+    collection_quota_incompatible: 'runtime',
+    database_transaction_timeout: 'runtime',
     plugin_agent_runtime_duplicate_agent_id: 'runtime',
     plugin_daemon_auth_bridge_invalid_service_id: 'runtime',
     plugin_daemon_auth_bridge_duplicate_service_id: 'runtime',
