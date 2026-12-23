@@ -507,21 +507,35 @@ describe('Environment Telemetry tabs', () => {
       expect(details).toContain('Effect attempted: false');
     } finally { await screen.unmount(); alert.mockRestore(); }
   });
-  it('localizes the mounted Capture table headers and summaries with the App language', async () => {
+  it('reads the Capture words of the installed Telemetry plugin in the App language', async () => {
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
     const previousLanguage = getPreferredLanguage();
     await preloadTranslationsForSettings('de');
     setPreferredLanguageFromSettings('en');
+    // Words the App's own copy doesn't have, so only the installed plugin can supply them.
+    const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: { 'happier.telemetry': { bundles: {
+      en: { 'plugins.telemetry.capture.errorRate': 'Failure share' },
+      de: { 'plugins.telemetry.capture.errorRate': 'Fehleranteil' },
+    } } } };
+    const value = {
+      pluginUiProjection, pluginBrowserProjection: null, phase: 'current' as const, interactionEnabled: true,
+      machineId: null, serverId: null, platform: 'web' as const, accountLifetime: null, connectedAccountProjectionRevision: 1,
+      clientExecutableActivation: { status: 'ready' as const }, reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
+    };
     const { invoke } = collector(answers);
-    const screen = await mount(invoke);
+    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={value}>
+      {panel(invoke, setUpDetail())}
+    </AppShellPluginUiProjectionValueProvider>);
     try {
+      await settle();
       await reportCollectionLayout(screen, 'telemetry.capture.endpoints');
-      expect(screen.getTextContent()).toContain('Error rate');
+      expect(screen.getTextContent()).toContain('Failure share');
       await act(async () => setPreferredLanguageFromSettings('de'));
       await settle();
       const text = screen.getTextContent();
-      expect(text).toContain('Fehlerrate');
-      expect(text).toContain('Anfragen');
-      expect(text).not.toContain('Error rate');
+      expect(text).toContain('Fehleranteil');
+      expect(text).not.toContain('Failure share');
       expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
     } finally {
       await screen.unmount();

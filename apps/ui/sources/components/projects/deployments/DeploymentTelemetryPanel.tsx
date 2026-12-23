@@ -299,7 +299,7 @@ function HostedProductAnalyticsPanel(
           />
           {props.onOpenSettings ? <TelemetryMenu onOpenSettings={props.onOpenSettings} onClear={null} /> : null}
         </View>
-        <CoreCollectionScope translationNamespace="plugins.telemetry">
+        <CoreCollectionScope translationPluginId="happier.telemetry">
           <ProductAnalyticsTab
             reads={reads}
             active={active}
@@ -866,7 +866,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
       ) : null}
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
-      <CoreCollectionScope translationNamespace="plugins.telemetry">{body}</CoreCollectionScope>
+      <CoreCollectionScope translationPluginId="happier.telemetry">{body}</CoreCollectionScope>
       {setupLeads ? null : readinessSection}
       {addingCheck && checkSetup ? (
         <AddCheckSetup

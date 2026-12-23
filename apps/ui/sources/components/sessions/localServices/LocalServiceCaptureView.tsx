@@ -570,7 +570,7 @@ export function LocalServiceCaptureView(
         {view === 'logs' && bodyKind === 'list' && openedLogTrace === null ? <SelectionListFilterChips placement="inline"
           filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>
-      <CoreCollectionScope translationNamespace="plugins.telemetry">
+      <CoreCollectionScope translationPluginId="happier.telemetry">
         {openedLogTrace && reads ? (
           <TelemetryRequestDetail key={openedLogTrace.id} reads={reads} lifetime={lifetime} active={active} request={openedLogTrace}
             locale={locale} onBack={() => setLogTrace(null)} backLabel={t('deploymentTelemetry.tabs.logs')} />
