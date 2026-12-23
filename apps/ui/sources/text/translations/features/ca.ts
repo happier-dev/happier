@@ -3179,6 +3179,7 @@ const ca: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "No s’ha pogut obrir l’historial de recuperació xifrat. Conserva la còpia actual i torna-ho a provar.",
     rotateRecoveryKeyUnavailable: "Ara mateix no es pot canviar la clau de recuperació d’aquest compte.",
     accountEncryptionSetupModuleLoadFailed: "No s’ha pogut completar la configuració del xifratge del compte. Happier ho tornarà a provar el pròxim cop que l’obris.",
+    keyAddedInAnotherTab: "El xifratge s’ha activat en una altra pestanya i aquesta encara fa servir l’inici de sessió antic. Copia el text i torna a carregar la pestanya per desar-lo.",
 };
 
 const accountEncryptionRecoveryTranslations = { ca } as const;

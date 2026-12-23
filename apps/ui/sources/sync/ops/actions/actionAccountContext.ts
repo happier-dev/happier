@@ -4,7 +4,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { pick } from 'zod/mini';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { TokenStorage, areCredentialsEqual, isTokenOnlyAuthCredentials, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, areCredentialsEqual, isSignInHeldForNewKey, isTokenOnlyAuthCredentials, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { AccountKeyAddedInAnotherTabError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -719,6 +720,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             const { mode: accountMode, pqEnrollmentAvailable, identity } = admittedIdentity
                 ? { mode: admittedIdentity.mode, pqEnrollmentAvailable: admittedIdentity.pqEnrollmentAvailable, identity: admittedIdentity }
                 : await resolveAccountModeWitness(operationSignal);
+            if (accountMode !== 'plain' && isTokenOnlyAuthCredentials(credentials)) {
+                const current = await TokenStorage.getCredentialsForServerUrl(endpointUrl, { serverId });
+                if (current && isSignInHeldForNewKey(current)) throw new AccountKeyAddedInAnotherTabError();
+            }
             const encryption = accountMode === 'plain' ? null : identity?.rotatedContentKeyFingerprint
                 ? await resolveScopedAccountEncryption({ serverId, serverUrl: endpointUrl, credentials, observedIdentity: identity })
                 : await createEncryptionFromAuthCredentials(credentials);

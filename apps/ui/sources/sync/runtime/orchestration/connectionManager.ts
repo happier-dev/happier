@@ -1,6 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
-import { TokenStorage, areCredentialsEqual, holdsAccountE2eeMaterial, homeAccountCredentialScope, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
+import { TokenStorage, areCredentialsEqual, holdsAccountE2eeMaterial, homeAccountCredentialScope, isSignInHeldForNewKey, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHomeCarrierDescriptor } from '@/sync/domains/server/serverProfiles';
@@ -16,6 +16,7 @@ import { ServerScopedTransportUnavailableError } from './serverScopedRpc/resolve
 import {
     admitHomeCredential,
     captureHomeCredentialReadSuccessor,
+    publishRecoveredHomeCredential,
     readHomeCredentialObservation,
     readObservedHomeCredential,
     registerAppliedActiveServerCredentialAuthorityRetirer,
@@ -281,6 +282,17 @@ function observeAppliedSignInRefusal(): void {
 async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>, credentials: AuthCredentials): Promise<boolean> {
     const target = capturePreparedSyncTarget(snapshot);
     if (!target) return false;
+    if (isSignInHeldForNewKey(credentials)) {
+        // This tab waits for a key and only the tab that holds it renews. The refused bearer may be the one before that
+        // renewal, or may have expired without one. Any other refusal is about the sign-in itself.
+        const applied = readHomeCredentialObservation(snapshot.serverId);
+        if (applied && applied.token !== credentials.token) {
+            publishRecoveredHomeCredential(snapshot.serverId, applied, credentials);
+            return false;
+        }
+        const { tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
+        return !tokenExpiresSoon(credentials.token);
+    }
     try {
         const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
         const renewed = await refreshStoredCredentialsForServer({

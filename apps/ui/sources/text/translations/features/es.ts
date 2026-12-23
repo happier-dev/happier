@@ -3074,6 +3074,7 @@ const es: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "No se pudo abrir tu historial de recuperación cifrado. Conserva la copia actual e inténtalo de nuevo.",
     rotateRecoveryKeyUnavailable: "Ahora mismo no se puede cambiar la clave de recuperación de esta cuenta.",
     accountEncryptionSetupModuleLoadFailed: "No se pudo completar la configuración del cifrado de la cuenta. Happier volverá a intentarlo la próxima vez que lo abras.",
+    keyAddedInAnotherTab: "El cifrado se activó en otra pestaña y esta sigue con el inicio de sesión anterior. Copia tu texto y vuelve a cargar esta pestaña para guardarlo.",
 };
 
 const accountEncryptionRecoveryTranslations = { es } as const;

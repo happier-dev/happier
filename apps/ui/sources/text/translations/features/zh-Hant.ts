@@ -3103,6 +3103,7 @@ const zhHant: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "無法開啟加密的復原記錄。請保留目前的備份，再試一次。",
     rotateRecoveryKeyUnavailable: "此帳號暫時無法更換復原金鑰。",
     accountEncryptionSetupModuleLoadFailed: "未能完成帳號加密設定。下次開啟 Happier 時會再試一次。",
+    keyAddedInAnotherTab: "另一個分頁已開啟加密，而此分頁仍在使用舊的登入狀態。請複製你的文字，然後重新載入此分頁再儲存。",
 };
 
 const accountEncryptionRecoveryTranslations = { 'zh-Hant': zhHant } as const;

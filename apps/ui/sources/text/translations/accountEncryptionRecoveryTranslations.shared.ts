@@ -45,6 +45,7 @@ export const en = {
     rotateRecoveryKeyHistoryUnavailable: "Your encrypted recovery history could not be opened. Keep your current backup and try again.",
     rotateRecoveryKeyUnavailable: "This account’s recovery key can’t be replaced right now.",
     accountEncryptionSetupModuleLoadFailed: "Account encryption setup didn’t finish. Happier will try again next time you open it.",
+    keyAddedInAnotherTab: "Encryption was turned on in another tab, and this tab is still on the old sign-in. Copy your text, then reload this tab to save it.",
 };
 
 

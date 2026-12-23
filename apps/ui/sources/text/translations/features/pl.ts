@@ -3191,6 +3191,7 @@ const pl: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "Nie udało się otworzyć zaszyfrowanej historii odzyskiwania. Zachowaj bieżącą kopię zapasową i spróbuj ponownie.",
     rotateRecoveryKeyUnavailable: "Obecnie nie można zmienić klucza odzyskiwania tego konta.",
     accountEncryptionSetupModuleLoadFailed: "Nie udało się dokończyć konfiguracji szyfrowania konta. Happier spróbuje ponownie przy następnym uruchomieniu.",
+    keyAddedInAnotherTab: "Szyfrowanie włączono w innej karcie, a ta karta nadal używa starego logowania. Skopiuj tekst, a potem odśwież tę kartę, aby go zapisać.",
 };
 
 const accountEncryptionRecoveryTranslations = { pl } as const;

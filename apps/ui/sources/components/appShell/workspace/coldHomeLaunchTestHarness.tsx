@@ -68,10 +68,11 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
 ) {
+    const isSecondTabKey = connection === 'second-tab-key' || connection === 'second-tab-key-revoked';
     const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || isSecondTabKey || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
         || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
@@ -140,11 +141,13 @@ export async function expectColdHomeLaunch(
                 ...layout.items.filter(item => item.kind !== 'widget' || item.instance.id !== machineWidgetId)] });
     }
     let machineResponses = 0;
-    const token = createAccountTokenForTests(accountId);
+    // Both tabs share one named sign-in, so a renewed bearer still belongs to it.
+    const secondTabSignIn = { currentAccount: true, signInId: 'this-browser' } as const;
+    const token = createAccountTokenForTests(accountId, isSecondTabKey ? secondTabSignIn : undefined);
     const liveOptIn = connection === 'token-only-live-opt-in';
     const firstKey = connection === 'interrupted-first-key'
         ? await (await import('@/dev/testkit/fixtures/accountEncryptionFirstKey')).createAccountEncryptionFirstKeyFixture({ accountId }) : null;
-    const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || connection === 'second-tab-key' || (typeof connection === 'object' && connection.tokenOnly)
+    const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || isSecondTabKey || (typeof connection === 'object' && connection.tokenOnly)
         ? { token }
         : connection === 'refused-paired' ? {
             token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'paired-device' }), refreshCredential: 'hpr1.paired-device.secret',
@@ -238,7 +241,7 @@ export async function expectColdHomeLaunch(
                 navigation={{ push() {}, replace() {}, back() {} }}>
                 <WorkspaceDestinationBody target={target} pathname={route.pathname}
                     renderSession={renderSession} renderSessionDetails={() => null} />
-                {connection === 'second-tab-key' || connection === 'second-tab-home-list' || refusedSignIn ? <Editor /> : null}
+                {isSecondTabKey || connection === 'second-tab-home-list' || refusedSignIn ? <Editor /> : null}
             </DestinationInstanceHost>
         </>;
     }
@@ -249,7 +252,7 @@ export async function expectColdHomeLaunch(
                     <AppShellPluginUiProjectionProvider>
                         <WorkspaceAppShellProvider>
                             <MainAppTabStateProvider>
-                                {machineBoundary || refusedSignIn || connection === 'second-tab-home-list' ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
+                                {machineBoundary || refusedSignIn || isSecondTabKey || connection === 'second-tab-home-list' ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
                             </MainAppTabStateProvider>
                         </WorkspaceAppShellProvider>
                     </AppShellPluginUiProjectionProvider>
@@ -293,7 +296,7 @@ export async function expectColdHomeLaunch(
     // What the Home answers after opt-in, the same as the change it announces.
     let encryptedCurrentness: Record<string, unknown> | null = null;
     let socketDials = 0;
-    let liveAnswer: ((path: string) => Response | Promise<Response>) | null = null;
+    let liveAnswer: ((path: string, authorization: string | null) => Response | Promise<Response>) | null = null;
     let publicFeatures: unknown = null;
     let socketRefused = false;
     if (firstKey) {
@@ -354,7 +357,7 @@ export async function expectColdHomeLaunch(
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
-            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential' || path === '/v1/auth/challenge')) return liveAnswer(path);
+            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential' || path === '/v1/auth/challenge')) return liveAnswer(path, new Headers(init?.headers).get('Authorization'));
             if (publicFeatures && path === '/v1/features') return Response.json(publicFeatures);
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
             if (typeof connection === 'object' && connection.keepsSignIn && path === '/v1/auth/challenge') {
@@ -891,7 +894,7 @@ export async function expectColdHomeLaunch(
             expect(admit()).toBe(1);
             return;
         }
-        if (connection === 'second-tab-key') {
+        if (isSecondTabKey) {
             const secret = Buffer.alloc(32, 7).toString('base64url');
             const answers = vi.spyOn(Modal, 'alert').mockImplementation(() => 'unsaved');
             const editor = () => screen.root.findByType('Editor');
@@ -956,6 +959,54 @@ export async function expectColdHomeLaunch(
             expect(getCurrentAuth()?.credentials).toEqual({ token });
             await readSignIn();
             expect(editor().props.text, 'a read after Keep editing').toBe('half a sentence, and more');
+            // Saving needs the key this tab has not loaded, so the person is told how to keep the text.
+            const { createArtifactActionsClient } = await import('@/components/artifacts/artifactActionsClient');
+            const { presentArtifactActionFailure } = await import('@/components/artifacts/artifactActionFailure');
+            const { t } = await import('@/text');
+            const saved = await createArtifactActionsClient({ serverId: restore.serverId, accountId })
+                .createArtifact({ header: { title: 'Draft' }, body: 'half a sentence, and more' });
+            if (!('failure' in saved)) throw new Error('A tab without the key must not save');
+            expect(presentArtifactActionFailure(saved.failure, 'generic').reason).toBe(t('settingsAccount.keyAddedInAnotherTab'));
+            // This tab knows of no key, so signing out here must not take the saved one with it.
+            await act(async () => {
+                await expect(getCurrentAuth()!.logout({ target: { serverId: restore.serverId, serverUrl }, expectedCredentials: { token } }))
+                    .rejects.toThrow('Failed to remove active Home credentials');
+            });
+            expect(JSON.parse(area.getItem(key) ?? 'null')).toMatchObject({ token, secret });
+            const { invalidateAllServerReachabilitySupervisors, peekServerReachabilityState } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+            const recheck = async (answer: typeof liveAnswer) => {
+                liveAnswer = answer;
+                await act(async () => { await invalidateAllServerReachabilitySupervisors(); });
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+            };
+            const refusesAll = () => Response.json({ error: 'invalid_token' }, { status: 401 });
+            const signInCard = () => screen.findHostByTestId('home-admission-restore');
+            if (connection === 'second-tab-key-revoked') {
+                await recheck(refusesAll);
+                await vi.waitFor(() => expect(signInCard()).not.toBeNull(), { timeout: 8000 });
+                expect(admit()).toBe(0);
+                expect(JSON.parse(area.getItem(key) ?? 'null')).toMatchObject({ token, secret });
+                answers.mockRestore();
+                return;
+            }
+            // Only the other tab renews. A sign-in that expired first closes nothing here.
+            const { parseTokenPayload } = await import('@/utils/auth/parseToken');
+            const expired = vi.spyOn(Date, 'now').mockReturnValue(Number(parseTokenPayload(token).exp) * 1000 + 1);
+            try {
+                await recheck(refusesAll);
+                expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('auth_failed');
+                expect(signInCard(), 'an expired sign-in').toBeNull();
+                expect(editor().props.text, 'an expired sign-in').toBe('half a sentence, and more');
+            } finally { expired.mockRestore(); }
+            // Then the other tab renews: this one goes on with the renewed sign-in, still without the key.
+            const renewedToken = createAccountTokenForTests(accountId, { ...secondTabSignIn, expiresAtSeconds: Number(parseTokenPayload(token).exp) + 60 });
+            area.setItem(key, JSON.stringify({ token: renewedToken, secret }));
+            await recheck((_path, authorization) => authorization === `Bearer ${renewedToken}` ? Response.json({ ok: true }) : refusesAll());
+            await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toEqual({ token: renewedToken }), { timeout: 8000 });
+            await vi.waitFor(() => expect(peekServerReachabilityState(serverUrl, token)?.phase).toBe('online'), { timeout: 8000 });
+            expect(signInCard(), 'a renewed sign-in').toBeNull();
+            expect(editor().props.text, 'a renewed sign-in').toBe('half a sentence, and more');
+            liveAnswer = null;
 
             await hearOfKey();
             await vi.waitFor(() => expect(answers).toHaveBeenCalledTimes(2), { timeout: 8000 });

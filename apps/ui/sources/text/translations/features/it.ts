@@ -3186,6 +3186,7 @@ const it: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "Impossibile aprire la cronologia di recupero cifrata. Conserva il backup attuale e riprova.",
     rotateRecoveryKeyUnavailable: "Al momento non è possibile cambiare la chiave di recupero di questo account.",
     accountEncryptionSetupModuleLoadFailed: "La configurazione della crittografia dell’account non è stata completata. Happier riproverà la prossima volta che lo apri.",
+    keyAddedInAnotherTab: "La crittografia è stata attivata in un’altra scheda e questa usa ancora il vecchio accesso. Copia il testo, poi ricarica questa scheda per salvarlo.",
 };
 
 const accountEncryptionRecoveryTranslations = { it } as const;

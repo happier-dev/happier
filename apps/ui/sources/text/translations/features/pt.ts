@@ -3173,6 +3173,7 @@ const pt: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "Não foi possível abrir o histórico de recuperação criptografado. Guarde o backup atual e tente novamente.",
     rotateRecoveryKeyUnavailable: "Não é possível trocar a chave de recuperação desta conta no momento.",
     accountEncryptionSetupModuleLoadFailed: "A configuração da criptografia da conta não foi concluída. O Happier tentará novamente na próxima vez que você abrir o app.",
+    keyAddedInAnotherTab: "A criptografia foi ativada em outra aba, e esta aba ainda usa o login antigo. Copie seu texto e recarregue esta aba para salvá-lo.",
 };
 
 const accountEncryptionRecoveryTranslations = { pt } as const;

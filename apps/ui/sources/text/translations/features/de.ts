@@ -3192,6 +3192,7 @@ const de: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "Der verschlüsselte Wiederherstellungsverlauf konnte nicht geöffnet werden. Behalte deine aktuelle Sicherung und versuche es erneut.",
     rotateRecoveryKeyUnavailable: "Der Wiederherstellungsschlüssel dieses Kontos kann derzeit nicht geändert werden.",
     accountEncryptionSetupModuleLoadFailed: "Die Einrichtung der Kontoverschlüsselung konnte nicht abgeschlossen werden. Happier versucht es beim nächsten Öffnen erneut.",
+    keyAddedInAnotherTab: "Die Verschlüsselung wurde in einem anderen Tab aktiviert, und dieser Tab nutzt noch die alte Anmeldung. Kopiere deinen Text und lade diesen Tab neu, um ihn zu speichern.",
 };
 
 const accountEncryptionRecoveryTranslations = { de } as const;

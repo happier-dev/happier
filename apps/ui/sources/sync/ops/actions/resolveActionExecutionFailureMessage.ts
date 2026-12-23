@@ -381,6 +381,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const prerequisite = describeActionExecutionPrerequisite(code);
     if (prerequisite) return record.kind === 'refused' && prerequisite.recovery === 'access'
         ? t('files.transfers.failureReasons.accessRefused') : prerequisite.message;
+    if (code === 'account_key_added_in_another_tab') return t('settingsAccount.keyAddedInAnotherTab');
     if (code === 'contributed_action_unavailable') return t('pluginRuntime.actionUnavailable');
     if (code === 'session_input_target_unavailable' || code === 'requester_session_not_current') return t('session.pendingMessages.admissionRejected.targetUnavailable');
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');

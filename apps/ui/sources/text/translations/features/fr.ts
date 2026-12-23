@@ -3216,6 +3216,7 @@ const fr: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "Impossible d’ouvrir ton historique de récupération chiffré. Garde ta sauvegarde actuelle et réessaie.",
     rotateRecoveryKeyUnavailable: "Le remplacement de la clé de récupération est actuellement indisponible pour ce compte.",
     accountEncryptionSetupModuleLoadFailed: "La configuration du chiffrement de ton compte n’a pas abouti. Happier réessaiera la prochaine fois que tu l’ouvriras.",
+    keyAddedInAnotherTab: "Le chiffrement a été activé dans un autre onglet et celui-ci utilise encore l’ancienne connexion. Copie ton texte, puis recharge cet onglet pour l’enregistrer.",
 };
 
 const accountEncryptionRecoveryTranslations = { fr } as const;

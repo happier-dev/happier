@@ -3190,6 +3190,7 @@ const ru: Copy = {
     rotateRecoveryKeyHistoryUnavailable: "Не удалось открыть зашифрованную историю восстановления. Сохраните текущую резервную копию и попробуйте ещё раз.",
     rotateRecoveryKeyUnavailable: "Сейчас для этого аккаунта недоступна замена ключа восстановления.",
     accountEncryptionSetupModuleLoadFailed: "Не удалось завершить настройку шифрования аккаунта. Happier повторит попытку при следующем запуске.",
+    keyAddedInAnotherTab: "Шифрование включено в другой вкладке, а эта вкладка всё ещё использует старый вход. Скопируйте текст и перезагрузите вкладку, чтобы сохранить его.",
 };
 
 const accountEncryptionRecoveryTranslations = { ru } as const;
