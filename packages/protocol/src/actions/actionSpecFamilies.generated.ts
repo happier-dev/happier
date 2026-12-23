@@ -2066,3 +2066,33 @@ export const ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS = {
   agent: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.tasks.set","session.needs_you.raise"],
   mcp: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.message.send","session.tasks.set","session.needs_you.raise","session.list","session.activity.get","approval.request.list","approval.request.decide"],
 } as const;
+
+/** Registered Action input optionsSourceId values, available without evaluating Action families. */
+export const ACTION_SPEC_OPTIONS_SOURCE_IDS: readonly string[] = [
+  "agents.backends.enabled",
+  "agents.config_options.available",
+  "agents.models.available",
+  "agents.session_modes.available",
+  "artifact.folders.available",
+  "browser.profiles.available",
+  "deployments.targets.machines.available",
+  "execution.backends.enabled",
+  "execution.runs.ids",
+  "machines.setup.software.available",
+  "notifications.channels.available",
+  "review.engines.available",
+  "session.config_option.ids",
+  "session.config_option.values",
+  "session.connected_services_auth.available",
+  "session.modes.available",
+  "sessions",
+  "sessions.ids",
+  "sessions.spawn.capabilities.preview",
+  "sessions.spawn.connected_services.available",
+  "sessions.spawn.machines.available",
+  "sessions.spawn.paths.recent",
+  "sessions.spawn.profiles.available",
+  "sessions.spawn.servers.available",
+  "teams.credential_models.available",
+  "workflows.references.available",
+];

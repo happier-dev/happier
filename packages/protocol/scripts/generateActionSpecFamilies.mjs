@@ -157,7 +157,7 @@ function renderAsyncModule({ familyEntries }, idsByFamily, resolveSpecifier = (s
   ].join('\n');
 }
 
-function renderModule({ readers, imports }, idsByFamily, uiPlacementIds = {}, mcpToolBindings = [], directToolIds = {}) {
+function renderModule({ readers, imports }, idsByFamily, uiPlacementIds = {}, mcpToolBindings = [], directToolIds = {}, optionsSourceIds = []) {
   const bySpecifier = new Map();
   for (const [local, { specifier, imported }] of imports) {
     if (!bySpecifier.has(specifier)) bySpecifier.set(specifier, []);
@@ -196,6 +196,11 @@ function renderModule({ readers, imports }, idsByFamily, uiPlacementIds = {}, mc
     'export const ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS = {',
     ...['agent', 'mcp'].map(surface => `  ${surface}: ${JSON.stringify(directToolIds[surface] ?? [])},`),
     '} as const;',
+    '',
+    '/** Registered Action input optionsSourceId values, available without evaluating Action families. */',
+    'export const ACTION_SPEC_OPTIONS_SOURCE_IDS: readonly string[] = [',
+    ...optionsSourceIds.map((id) => `  ${JSON.stringify(id)},`),
+    '];',
     '',
   ].join('\n');
 }
@@ -258,11 +263,18 @@ function readFamilyIds(families) {
       directToolIds[surface] = specs.filter(spec => spec.bindings?.mcpToolName?.trim()
         && getDefaultActionToolExposureMode(spec, surface) === 'direct').map(spec => spec.id);
     }
+    const optionsSourceIdSet = new Set();
+    for (const spec of specs) {
+      for (const field of spec.inputHints?.fields ?? []) {
+        if (field.optionsSourceId) optionsSourceIdSet.add(field.optionsSourceId);
+      }
+    }
+    const optionsSourceIds = [...optionsSourceIdSet].sort((a, b) => a.localeCompare(b));
     const rpcRegistrations = declarations.flatMap(({ id, surfaces, bindings }) =>
       surfaces.rpc && typeof bindings?.rpcMethod === 'string' && bindings.rpcMethod.length ? [[id, bindings]] : []);
     console.log(JSON.stringify({
       families: ACTION_SPEC_FAMILY_READERS.map(read => read().map(row => row.id)),
-      placements, mcpToolBindings, directToolIds, rpcRegistrations,
+      placements, mcpToolBindings, directToolIds, optionsSourceIds, rpcRegistrations,
     }));
   `;
   // Bundle the exact sources before starting the isolated catalog evaluation.
@@ -284,7 +296,7 @@ export function renderCatalogOutputs() {
   const families = readActionSpecCatalogFamilies();
   const facts = readFamilyIds(families);
   return new Map([
-    [OUTPUT_PATH, renderModule(families, facts.families, facts.placements, facts.mcpToolBindings, facts.directToolIds)],
+    [OUTPUT_PATH, renderModule(families, facts.families, facts.placements, facts.mcpToolBindings, facts.directToolIds, facts.optionsSourceIds)],
     [ASYNC_OUTPUT_PATH, renderAsyncModule(families, facts.families)],
     [RPC_OUTPUT_PATH, renderRpcRegistrations(facts.rpcRegistrations)],
   ]);
