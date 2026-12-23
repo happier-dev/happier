@@ -845,7 +845,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const message = failureLabelKey
                 ? t(failureLabelKey)
                 : cause instanceof Error ? cause.message : t('errors.failedToSendMessage');
-            setError(message);
+            setError(readActionFailureEnvelope(cause) ?? message);
             throw new ParticipantComposerSubmissionHeld();
         } finally {
             submitInFlightRef.current = false;

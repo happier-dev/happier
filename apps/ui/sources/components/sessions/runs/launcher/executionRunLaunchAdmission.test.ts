@@ -1074,6 +1074,25 @@ describe('real execution Run launch admission', () => {
         };
     }
 
+    it('keeps the typed startup refusal when Run admission resumes a stopped host Session', async () => {
+        const { input } = await launchFixture();
+        const errorDetail = { kind: 'launch_error', code: 'SESSION_WEBHOOK_TIMEOUT', message: 'Agent startup timed out' };
+        boundary.rpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return supportedDescribeCapabilities;
+            if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+                return { type: 'error', errorCode: errorDetail.code, errorMessage: errorDetail.message, errorDetail };
+            }
+            throw new Error(`Unexpected network method: ${request.method}`);
+        });
+
+        await expect(admitExecutionRunLaunchTarget(input)).rejects.toMatchObject({
+            ok: false,
+            errorCode: 'SESSION_WEBHOOK_TIMEOUT',
+            details: { errorDetail },
+        });
+        expect(boundary.sessionRpc).not.toHaveBeenCalled();
+    });
+
     it('preflights Secret and Team on the exact Machine and waits for stopped rejoined Session readiness', async () => {
         const { input, home } = await launchFixture();
         const readiness = createDeferred<unknown>();

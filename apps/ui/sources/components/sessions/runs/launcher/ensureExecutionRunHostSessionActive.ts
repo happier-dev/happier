@@ -11,13 +11,15 @@ import {
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { resumeSession } from '@/sync/ops/sessions';
+import { resumeSession, type ResumeSessionResult } from '@/sync/ops/sessions';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type EnsureExecutionRunHostSessionActiveResult =
     | Readonly<{ ok: true }>
-    | Readonly<{ ok: false; reason: 'machine_offline' | 'not_resumable' | 'resume_failed'; error?: string }>;
+    | Readonly<{ ok: false; reason: 'machine_offline' | 'not_resumable' }>
+    | Readonly<{ ok: false; reason: 'resume_failed'; error: string }>
+    | Readonly<{ ok: false; reason: 'resume_failed'; refusal: Extract<ResumeSessionResult, { type: 'error' }> }>;
 
 /**
  * One resume-before-Run-start owner shared by the bounded launcher and the
@@ -89,6 +91,6 @@ export async function ensureExecutionRunHostSessionActive(input: Readonly<{
             : {}),
     });
     return result.type === 'error'
-        ? { ok: false, reason: 'resume_failed', error: result.errorMessage }
+        ? { ok: false, reason: 'resume_failed', refusal: result }
         : { ok: true };
 }

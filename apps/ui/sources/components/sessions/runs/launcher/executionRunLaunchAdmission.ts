@@ -11,6 +11,8 @@ import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogS
 import { createSessionInputFailureError } from '@/components/sessions/pending/pendingMessageVisualState';
 import { createUiExecutionRunActionDeps } from '@/sync/ops/actions/executionRunActionDeps';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import type { DetachedExecutionRunProtocolObservation } from './useDetachedExecutionRunProtocolSupport';
 import { t } from '@/text';
@@ -110,8 +112,17 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
         readinessOperationId: input.readinessOperationId,
         ...(admittedMachineId ? { expectedMachineId: admittedMachineId } : {}) });
     input.signal?.throwIfAborted();
-    if (!active.ok) throw new Error(active.reason === 'machine_offline'
-        ? t('session.machineOfflineCannotResume') : active.error ?? t('session.resumeFailed'));
+    if (!active.ok) {
+        if ('refusal' in active) {
+            const refusal = readActionFailureEnvelope({
+                ...active.refusal, ok: false, errorCode: active.refusal.rpcErrorCode ?? active.refusal.errorCode,
+            });
+            if (refusal) throw createActionExecuteFailureError(refusal);
+            throw new Error(active.refusal.errorMessage || t('session.resumeFailed'));
+        }
+        throw new Error(active.reason === 'machine_offline'
+            ? t('session.machineOfflineCannotResume') : 'error' in active ? active.error : t('session.resumeFailed'));
+    }
     if (!accountLifetime.isCurrent()) throw new Error(t('common.unavailable'));
     assertConfiguredAcpTargetsCurrent(accountLifetime.scope, targets);
     if (!isExecutionRunSessionProfileReady(session, getProfileCatalogSnapshot(accountLifetime.scope)?.catalog)) {
