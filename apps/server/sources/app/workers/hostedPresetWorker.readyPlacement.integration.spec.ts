@@ -149,6 +149,13 @@ afterEach(async () => {
     }
 });
 
+const hostedSandboxLaunch = {
+    provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+    schemaVersion: 1,
+    name: 'Hosted Ready Sandbox',
+    choices: {},
+};
+
 async function createHostedPreset(
     accountId: string, presetId: string, effect: 'stop' | 'delete' = 'stop',
     controller?: Readonly<{ machineId: string; installationId: string }>,
@@ -174,12 +181,7 @@ async function createHostedPreset(
                     v: {
                         v: 1,
                         name: 'Hosted Ready Sandbox',
-                        launch: {
-                            provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
-                            schemaVersion: 1,
-                            name: 'Hosted Ready Sandbox',
-                            choices: {},
-                        },
+                        launch: hostedSandboxLaunch,
                     },
                 },
                 recipients: [],
@@ -1742,7 +1744,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const row = await db.managedMachine.create({ data: {
             homeId, custodianAccountId: account.accountId, controllerMachineId: controller.machineId,
             controllerInstallationId: controller.installationId, admittedActionRequestId: requestId,
-            admittedInput: {}, allocation: 'bound', launch: {}, retention: { kind: 'until-delete' },
+            admittedInput: {}, allocation: 'bound', launch: hostedSandboxLaunch, retention: { kind: 'until-delete' },
             wakeOnAcceptedMessage: false,
         } });
         const prepare = () => inTx(tx => readRestrictedControllerEnrollmentInTx(tx, row, requestId, controller));
@@ -1903,7 +1905,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const row = await tx.managedMachine.create({ data: {
                     homeId, presetId, custodianAccountId: account.accountId, controllerMachineId: controller.id,
                     controllerInstallationId, admittedActionRequestId: requestId, admittedInput: {},
-                    allocation: 'bound', launch: {}, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                    allocation: 'bound', launch: hostedSandboxLaunch, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
                 } });
                 return () => inTx(startTx => readRestrictedControllerEnrollmentInTx(startTx, row, requestId, {
                     machineId: controller.id, installationId: controllerInstallationId,
@@ -2137,7 +2139,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     homeId, custodianAccountId: account.accountId, controllerMachineId: controller.id,
                     controllerInstallationId, presetId, presetRevision: 1, admittedActionRequestId: admitted.run.id,
                     admittedInput: {}, allocation: 'bound', enrolledMachineId: guest.id,
-                    launch: {}, retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+                    launch: hostedSandboxLaunch, retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
                 } });
                 expect(await inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
                     custodianAccountId: account.accountId, homeId,
