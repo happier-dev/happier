@@ -15,3 +15,9 @@ export type PluginMachineExecutionChipFit = Parameters<RenderNavigationActions>[
 }>;
 
 export const PluginMachineExecutionChipFitContext = createContext<PluginMachineExecutionChipFit>(undefined);
+
+/**
+ * The page is still loading, so where its chip will stand isn't known yet (the page's header, its list's toolbar): the
+ * chip is drawn once, when it is, instead of moving there. A chip that needs the person is drawn at once.
+ */
+export const PluginMachineExecutionChipPlacePendingContext = createContext(false);

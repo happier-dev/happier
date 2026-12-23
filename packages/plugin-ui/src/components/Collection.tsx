@@ -4324,7 +4324,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     </PageColumn>
   );
 
-  return (
+  const list = (
     <HappierPageLargeTitleDrawnContext.Provider value={largeTitle !== null}>
     <HappierCollectionRowActionsAtRestContext.Provider value={props.rowActionsAtRest === true}>
     <CollectionVirtualizerContext.Provider value={props.virtualizer}>
@@ -4536,6 +4536,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     </HappierCollectionRowActionsAtRestContext.Provider>
     </HappierPageLargeTitleDrawnContext.Provider>
   );
+  return <>{pageChrome?.renderListScope?.(list, { answered: !loadingGroups }) ?? list}</>;
 }
 
 function hasKeyModifier(event: unknown): boolean {

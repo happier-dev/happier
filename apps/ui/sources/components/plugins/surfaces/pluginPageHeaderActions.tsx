@@ -10,7 +10,7 @@ import {
 } from '@/components/navigation/stackHeaderActions';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
-import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext, type PluginMachineExecutionChipFit } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { NavigationHeaderActions } from '@/components/ui/layout/NavigationHeaderActions';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { usePluginSurfaceInteractionAvailable } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
@@ -49,6 +49,11 @@ export function renderPluginNavigationActions(actions: React.ReactNode, placemen
   more?: PluginPageLentMenu, routeActionFit?: PluginMachineExecutionChipFit, yieldsRouteActions?: boolean) {
   return <PluginPageHeaderActions actions={actions} placement={placement} more={more ?? null} routeActionFit={routeActionFit}
     yieldsRouteActions={yieldsRouteActions === true} />;
+}
+
+/** The host's `renderListScope`: until a page's list answers, its toolbar can still change shape around the route's chip. */
+export function renderPluginListScope(list: React.ReactNode, state: Readonly<{ answered: boolean }>) {
+  return <PluginMachineExecutionChipPlacePendingContext.Provider value={!state.answered}>{list}</PluginMachineExecutionChipPlacePendingContext.Provider>;
 }
 
 /**

@@ -5,6 +5,7 @@ import { HappierSkeletonRows } from '@happier-dev/plugin-ui/presentation';
 import { CollectionLoadingRows } from '@happier-dev/plugin-ui/components';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { PluginSurfacePageHeaderContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { PluginAppPageEntryLoading } from '@/components/plugins/shared/PluginAppPageEntryLoading';
 import { usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
@@ -173,16 +174,19 @@ export function PluginSurfaceFallback(props: Readonly<{
                 shape={pageIdentity?.loadingFrame ?? (placementSize === 'line' ? 'line' : 'column')}
             />
         );
+        const loadingHeader = pageHeader ? <PluginMachineExecutionChipPlacePendingContext.Provider value>
+            {pageIdentity?.loadingHeader ?? pageHeader}
+        </PluginMachineExecutionChipPlacePendingContext.Provider> : null;
         if (pageIdentity?.loadingFrame === 'collection-detail') {
-            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={pageIdentity.loadingHeader ?? pageHeader}>
+            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={loadingHeader}>
                 {skeleton}
             </PluginAppPageEntryLoading>;
         }
         if (!pageHeader) return skeleton;
         // A Collection page fills its content area under its toolbar; every other page sits in the page column.
         return pageIdentity?.loadingFrame === 'collection'
-            ? <View style={{ flex: 1 }}>{pageHeader}{skeleton}</View>
-            : <PageFrame content="column" style={{ flex: 1 }}>{pageHeader}{skeleton}</PageFrame>;
+            ? <View style={{ flex: 1 }}>{loadingHeader}{skeleton}</View>
+            : <PageFrame content="column" style={{ flex: 1 }}>{loadingHeader}{skeleton}</PageFrame>;
     }
     if (hostNotice?.replacement) return <>{pageHeader}{hostNotice.replacement}</>;
     return (

@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import {
     PluginSurfaceCompanionContext,
     PluginSurfaceInteractionAvailabilityContext,
@@ -152,7 +153,7 @@ export function PluginSurfaceInteractionBoundary(
                     )}
                 </div>
             </div>
-            {offlineNotice.nothingLoaded && !companion ? pageIdentity?.header : null}
+            {offlineNotice.nothingLoaded && !companion ? <PluginMachineExecutionChipPlacePendingContext.Provider value={resolving}>{pageIdentity?.header}</PluginMachineExecutionChipPlacePendingContext.Provider> : null}
             {offlineNotice.nothingLoaded && companion ? null : offlineNotice.nothingLoaded ? (
                 <SurfaceStateCard
                     testID={`plugin-surface-offline-state:${props.surfaceId}`}

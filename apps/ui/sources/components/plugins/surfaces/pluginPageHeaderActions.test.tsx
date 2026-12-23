@@ -149,6 +149,53 @@ describe('plugin page header actions', () => {
     await screen.unmount();
   });
 
+  it('draws the Machine chip once, when the page and its list have loaded', async () => {
+    const { Collection, CollectionToolbar, useHappierCollection } = await import('@happier-dev/plugin-ui');
+    const { HappierPageChromeProvider } = await import('@happier-dev/plugin-ui/presentation');
+    const { CoreCollectionScope } = await import('@/components/ui/lists/collection/CoreCollectionScope');
+    const { HeaderActionsScope, useStackHeaderActionsPublisher } = await import('@/components/navigation/stackHeaderActions');
+    const { PluginMachineExecutionChipPlacePendingContext } = await import('@/components/settings/machines/pluginMachineExecutionChipFit');
+    const { PluginPageIdentityHeaderProvider } = await import('@/components/plugins/shared/PluginPageIdentityHeader');
+    const { PluginSurfaceFallback } = await import('@/components/sessions/panes/PluginSurfaceFallback');
+    const { renderPluginListScope } = await import('./pluginPageHeaderActions');
+    // Reads its place as the real chip does (PluginMachineExecutionOriginSelector.test.tsx).
+    function Chip() { return React.useContext(PluginMachineExecutionChipPlacePendingContext) ? null : <button data-testid="run-on-chip">Run on</button>; }
+    const renderChip = () => <Chip />;
+    const chrome = { showsTitle: false, renderNavigationActions: renderPluginNavigationActions, renderListScope: renderPluginListScope };
+    function List(props: Readonly<{ loading: boolean }>) {
+      const model = useHappierCollection<{ id: string }>({ items: [], keyOf: row => row.id, openKey: null, onOpenChange: () => {} });
+      return <Collection model={model} presentation="list" detail="none" minListWidth={300} minDetailWidth={300}
+        preferredListRatio={0.5} accessibilityLabel="Entries" loading={props.loading}
+        anatomy={{ title: () => 'Entry', accessibilityLabel: () => 'Entry', glyph: () => null, columnTitles: { title: 'Entry' } }}
+        header={slots => <CollectionToolbar testID="list-toolbar" slots={slots}
+          more={{ label: 'More', items: [{ id: 'organize', label: 'Organize' }], onSelect: () => {} }} />} />;
+    }
+    function Page(props: Readonly<{ step: 'page loading' | 'page failed' | 'list loading' | 'list answered' }>) {
+      useStackHeaderActionsPublisher('cold-page', renderChip);
+      return (
+        <HeaderActionsScope scopeKey="cold-page">
+          {props.step === 'page loading' || props.step === 'page failed'
+            ? <PluginPageIdentityHeaderProvider pluginId="acme" title="Entries" headerStyle="toolbar">
+              <PluginSurfaceFallback testID="page-state" state={props.step === 'page loading' ? 'loading' : 'unavailable'} />
+            </PluginPageIdentityHeaderProvider>
+            : <CoreCollectionScope><HappierPageChromeProvider chrome={chrome}><List loading={props.step === 'list loading'} /></HappierPageChromeProvider></CoreCollectionScope>}
+        </HeaderActionsScope>
+      );
+    }
+    const screen = await renderScreen(<Page step="page loading" />);
+    const places = () => screen.root.findAllByProps({ 'data-testid': 'run-on-chip' });
+    expect(places()).toHaveLength(0);
+    await screen.update(<Page step="list loading" />);
+    expect(places()).toHaveLength(0);
+    await screen.update(<Page step="list answered" />);
+    expect(places()).toHaveLength(1);
+    expect(isInside(places()[0]!, 'list-toolbar')).toBe(true);
+    // A page that could not load has settled too: its own row has the chip.
+    await screen.update(<Page step="page failed" />);
+    expect(places()).toHaveLength(1);
+    await screen.unmount();
+  });
+
   /**
    * D3: the page's UI could not be hosted on the Account. It still works here, so the outcome is one
    * quiet chip in the page's own header row, never a strip above the page; a surface that draws no

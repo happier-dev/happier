@@ -73,6 +73,11 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    */
   renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit, yieldsRouteActions?: boolean) => ReactNode;
   /**
+   * Wraps the page's list. `answered` turns true with its first answer: until then its toolbar can still change shape,
+   * so the host can wait before it draws a control there.
+   */
+  renderListScope?: (list: ReactNode, state: Readonly<{ answered: boolean }>) => ReactNode;
+  /**
    * The navigation's own Back is showing and would return the page to a step it declared rather than leave it,
    * so a pushed detail draws no Back of its own beside it.
    */

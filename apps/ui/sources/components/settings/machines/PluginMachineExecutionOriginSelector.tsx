@@ -26,7 +26,7 @@ import type {
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { ServerScopedMachineSelector } from '@/components/sessions/new/components/ServerScopedMachineSelector';
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
-import { PluginMachineExecutionChipFitContext } from './pluginMachineExecutionChipFit';
+import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext } from './pluginMachineExecutionChipFit';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -363,6 +363,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const { theme } = useUnistyles();
     const localPickerState = React.useState(false);
     const toolbarFit = React.useContext(PluginMachineExecutionChipFitContext);
+    const placePending = React.useContext(PluginMachineExecutionChipPlacePendingContext);
     const railFit = toolbarFit && 'rail' in toolbarFit ? toolbarFit : undefined;
     const rail = railFit !== undefined;
     const publishLeading = railFit?.publishLeading;
@@ -481,7 +482,8 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
         const valueLabel = rail && current.needsPerson ? attentionLabel : chipName ?? attentionLabel;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
         const showsChip = canvasFit ? pickerOpen : rail ? current.needsPerson || pickerOpen
-            : chipName !== undefined || hasCandidates || Boolean(storedTarget);
+            : (!placePending || current.needsPerson || pickerOpen)
+                && (chipName !== undefined || hasCandidates || Boolean(storedTarget));
         return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
             {...(canvasFit ? { externalAnchor: canvasFit.anchor } : rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{
             id: 'plugin-execution',

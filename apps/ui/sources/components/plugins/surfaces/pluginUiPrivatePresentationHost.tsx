@@ -223,6 +223,7 @@ type PluginPageLentMenu = import('./pluginPageHeaderActions').PluginPageLentMenu
 
 type PluginUiPrivatePageChrome = HappierPageChrome & Readonly<{
     renderNavigationActions?: (actions: React.ReactNode, placement?: 'navigation' | 'page', more?: PluginPageLentMenu) => React.ReactNode;
+    renderListScope?: (list: React.ReactNode, state: Readonly<{ answered: boolean }>) => React.ReactNode;
 }>;
 
 const MATCHING_PLUGIN_POPOVER_PORTAL_OPTIONS = Object.freeze({

@@ -3,6 +3,7 @@ import { AccessibilityInfo, StyleSheet, TextInput, View } from 'react-native';
 
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import {
     PluginSurfaceCompanionContext,
     PluginSurfaceInteractionAvailabilityContext,
@@ -153,7 +154,7 @@ export function PluginSurfaceInteractionBoundary(
             </View>
             {offlineNotice.nothingLoaded && !companion ? (
                 <>
-                    {pageIdentity?.header}
+                    <PluginMachineExecutionChipPlacePendingContext.Provider value={resolving}>{pageIdentity?.header}</PluginMachineExecutionChipPlacePendingContext.Provider>
                     <SurfaceStateCard
                         testID={`plugin-surface-offline-state:${props.surfaceId}`}
                         kind={offlineNotice.kind}

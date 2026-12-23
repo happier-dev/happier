@@ -18,7 +18,7 @@ import type {
 import type { PluginMachineExecutionOriginSelectionV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 
 import { installNewSessionComponentsCommonModuleMocks } from '../../sessions/new/components/newSessionComponentsTestHelpers';
-import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionChipFit } from './pluginMachineExecutionChipFit';
+import { PluginMachineExecutionChipFitContext, PluginMachineExecutionChipPlacePendingContext, type PluginMachineExecutionChipFit } from './pluginMachineExecutionChipFit';
 
 type PresentedOrigin = ServerScopedMachinePresentation & Readonly<{
     candidate: PluginMachineExecutionOriginCandidateV1;
@@ -576,6 +576,24 @@ it('names the unavailable Run-on state on the chip while the body keeps the fail
     const filter = screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
     expect(filter?.label).toBeTruthy();
     expect(filter?.valueLabel).toBe('settingsPlugins.surfaces.runOnAutoUnavailable');
+    await screen.unmount();
+});
+
+it('waits for its place while the page loads, unless a person must choose', async () => {
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const chosen = selection({ candidates: [machine], state: { kind: 'selected', candidate: machine, selectionSource: 'auto', origin: { serverIdentityId: 'srv_one',
+        materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } } } });
+    const unavailable = selection({ candidates: [machine], state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    const page = (pending: boolean, value: typeof chosen.value) => <PluginMachineExecutionChipPlacePendingContext.Provider value={pending}>
+        <PluginMachineExecutionOriginSelectorView selection={value} presentation="chip" testIDPrefix="run-on" />
+    </PluginMachineExecutionChipPlacePendingContext.Provider>;
+    const screen = await renderScreen(page(true, chosen.value));
+    const chips = () => screen.root.findAll(node => node.props.filter?.id === 'plugin-execution');
+    expect(chips()).toHaveLength(0);
+    await screen.update(page(false, chosen.value));
+    expect(chips().length).toBeGreaterThan(0);
+    await screen.update(page(true, unavailable.value));
+    expect(chips().length).toBeGreaterThan(0);
     await screen.unmount();
 });
 

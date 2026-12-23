@@ -250,7 +250,7 @@ import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBac
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
 import { usePluginPageBar } from './pluginPageBar';
 import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
-import { PluginArtifactHostingStatusProvider, renderPluginNavigationActions, renderPluginSearchToggle } from './pluginPageHeaderActions';
+import { PluginArtifactHostingStatusProvider, renderPluginListScope, renderPluginNavigationActions, renderPluginSearchToggle } from './pluginPageHeaderActions';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import {
     createPluginSurfaceComposerMountContext,
@@ -1340,6 +1340,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         renderBack: BackControl ? (style: StyleProp<ViewStyle>) => <BackControl style={style} /> : null,
         columnMaxWidthPx,
         renderNavigationActions: renderPluginNavigationActions,
+        renderListScope: renderPluginListScope,
         navigationBackSpendsStep,
         ...(publishBack === undefined ? {} : { publishBack }),
         ...(publishTitle === undefined ? {} : { publishTitle }),
