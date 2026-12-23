@@ -2050,7 +2050,9 @@ export function describeApprovalRequestFields(
     ...(request.status === undefined ? {} : { status: request.status }),
     ...(request.preview === undefined ? {} : { preview: request.preview }),
   });
-  const pluginInstallDisclosure = describePluginInstallApprovalDisclosure(request);
+  const settled = request.status && ['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(request.status);
+  // A finished install request drops its evaluated review on purpose. That is not missing context.
+  const pluginInstallDisclosure = settled && request.preview === undefined ? null : describePluginInstallApprovalDisclosure(request);
   const presentation = pluginInstallDisclosure
     ? {
         rows: [...actionPresentation.rows, ...pluginInstallDisclosure.rows],
@@ -2059,7 +2061,7 @@ export function describeApprovalRequestFields(
     : actionPresentation;
   // A consumed request is history, not another admission attempt. Missing historical
   // operands remain visibly unavailable; never offer rejection/re-submission as its next action.
-  if (request.status && ['executed', 'failed', 'outcome_unknown', 'rejected', 'canceled'].includes(request.status)) {
+  if (settled) {
     return { rows: presentUsageResetOutcome(request, presentation.rows).map(row => row.kind === 'unrepresentable'
       ? { kind: 'value' as const, path: row.path, title: row.title, value: '', valueFormat: 'unavailable' as const } : row),
       unrepresentable: null };

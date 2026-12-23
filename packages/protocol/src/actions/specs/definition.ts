@@ -388,7 +388,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
     referenceForField: z.optional(z.custom<(path: string, value: unknown, input: unknown, parent?: unknown) => ApprovalActionReference | undefined>((value) => typeof value === 'function')),
     /** Private review field labels may declare strict descendants under a declared JSON parent. */
     inputHints: z.optional(ApprovalReviewInputHintsSchema),
-    /** Private history may retain this declared review after replay; live-only custody still wins. */
+    /** Private history keeps this review (or the input itself, without `projectInput`) after replay. Only for operands
+     * that hold no secret; live-only custody still wins. */
     retainInputOnSettlement: z.optional(z.literal(true)),
   })),
   /** Host-private output projection for observers; never changes the intentional caller result. */

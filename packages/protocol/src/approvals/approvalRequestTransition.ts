@@ -94,10 +94,9 @@ function isSettled(status: ApprovalRequestStatus): boolean {
 }
 
 /**
- * The operands a settled approval durably keeps: the Action's declared
- * private `approvalPresentation.projectInput` when its spec declares
- * `retainInputOnSettlement`, or otherwise `projectObservationInput`,
- * of the admitted input. Review history keeps exactly the declared operands people approved,
+ * The operands a settled approval durably keeps: when the Action's spec declares
+ * `retainInputOnSettlement`, its private `approvalPresentation.projectInput` of the
+ * admitted input, or that input itself without one; otherwise `projectObservationInput`. Review history keeps exactly the declared operands people approved,
  * without widening what shared Action observations disclose. Existing history is
  * read as written. A current input without a declared projection is discarded.
  */
@@ -108,9 +107,9 @@ export function settleApprovalRequestActionArgs(request: ApprovalRequest): unkno
   const spec = getActionSpec(actionId);
   if (actionId === SECRET_REQUEST_ACTION_ID_V1) return null;
   if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
-  if (spec.approvalPresentation?.retainInputOnSettlement && spec.approvalPresentation.projectInput
-    && spec.inputSchema.safeParse(request.actionArgs).success) {
-    const review = spec.approvalPresentation.projectInput(request.actionArgs, readUsageCoachReviewFacts(request.preview));
+  if (spec.approvalPresentation?.retainInputOnSettlement && spec.inputSchema.safeParse(request.actionArgs).success) {
+    const review = spec.approvalPresentation.projectInput
+      ? spec.approvalPresentation.projectInput(request.actionArgs, readUsageCoachReviewFacts(request.preview)) : request.actionArgs;
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
   return spec.projectObservationInput?.(request.actionArgs) ?? null;

@@ -116,6 +116,7 @@ function createSessionCapabilitiesActionSpecsV1() {
     contextualDefaults: { sessionId: 'current_session' },
     approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     bindings: { mcpToolName: 'session_capabilities_set', rpcMethod: 'session.capabilities.set' },
     inputSchema: lazyZodSchema(() => z.extend(SessionCapabilitiesSetInputV1Schema, { sessionId: SessionTargetV1Schema })),
     outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionCapabilitiesSetOutputV1Schema)),

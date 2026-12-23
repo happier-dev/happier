@@ -125,6 +125,7 @@ function machineSkillSpec<TId extends Exclude<SkillMachineActionIdV1, 'skills.fo
   return {
     id, title, approval: { result: 'required' },
     approvalPolicy: id === 'skills.machine.uninstall' ? { uiConfirmation: 'policy' } : { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     safety: 'danger', sideEffectClass: 'write',
     requiredAuthority: 'account_automation', executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },

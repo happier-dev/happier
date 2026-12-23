@@ -268,6 +268,7 @@ function createAgentCatalogActionSpecs() {
   return Object.freeze([
   {
     id: 'machines.agents.signIn.start', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     title: 'Sign in to an agent',
     description: 'Connect an accepted account, or open the agent native login on the selected machine.',
     sideEffectClass: 'write', safety: 'danger', placements: [],
@@ -301,6 +302,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.signIn.cancel', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     title: 'Cancel agent sign-in', sideEffectClass: 'write', safety: 'danger', placements: [],
     bindings: { mcpToolName: 'machines_agents_sign_in_cancel', voiceClientToolName: 'machines_agents_sign_in_cancel' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -314,6 +316,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.signIn.restart', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     title: 'Restart agent sign-in', sideEffectClass: 'write', safety: 'danger', placements: [],
     bindings: { mcpToolName: 'machines_agents_sign_in_restart', voiceClientToolName: 'machines_agents_sign_in_restart' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -343,6 +346,7 @@ function createAgentCatalogActionSpecs() {
       referenceForField: (path: string, value: unknown) => path === 'agentId' && typeof value === 'string' && value.trim()
         ? { kind: 'agent' as const, id: value.trim() } : undefined,
       technicalInputPaths: ['intent', 'consent'],
+      retainInputOnSettlement: true,
     },
     sideEffectClass: 'danger',
     description: 'Start a daemon-owned agent install or update job.',
@@ -378,6 +382,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.uninstall', approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'policy' },
+    approvalPresentation: { retainInputOnSettlement: true },
     confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' },
     title: 'Remove an agent from a machine',
     sideEffectClass: 'danger', description: 'Remove a Happier-managed agent installation through the daemon job owner.',
@@ -436,6 +441,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.install.cancel', executionPlacement: 'machine', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPresentation: { retainInputOnSettlement: true },
     originalExecution: { requesterCredentials: 'none', daemonIngressSurfaces: ['ui'] },
     title: 'Cancel agent install',
     sideEffectClass: 'danger',
@@ -838,6 +844,7 @@ function createAcpBackendActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.acp.backends.delete', executionPlacement: 'account', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' },
+    approvalPresentation: { retainInputOnSettlement: true },
     sideEffectClass: 'write',
     title: 'Delete custom ACP agent',
     description: 'Remove one custom ACP agent from the Account agent catalog.',

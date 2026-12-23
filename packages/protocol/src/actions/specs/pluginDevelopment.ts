@@ -466,7 +466,9 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     ...PLUGIN_DEV_LOOP_ACTION_PRESENTATION[actionId],
     ...(actionId === 'plugins.uninstall' ? { confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' }, irreversible: true as const }
       : actionId === 'plugins.trust.forget' ? { confirmVerb: { key: 'settingsPlugins.forgetTrust', fallback: 'Forget trust' }, irreversible: true as const }
-        : actionId === 'plugins.install' ? { confirmVerb: { key: 'common.install', fallback: 'Install' } } : {}),
+        : actionId === 'plugins.install' ? { confirmVerb: { key: 'common.install', fallback: 'Install' },
+          // A finished request still names the source and Machine the person reviewed.
+          approvalPresentation: { retainInputOnSettlement: true as const } } : {}),
     description: PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS[actionId],
     ...(describeApproval ? { approvalPresentation: { summary: (input: unknown) => {
       const subject = readPluginDevLoopApprovalSubject(input);
