@@ -97,8 +97,16 @@ it('retains source inventory but withdraws execution from machines with locked c
   ];
   // Presence is unknown until answered (canonical presence owner); answer both rows so only availability differs.
   publishMachineActivityForTest(machines);
-  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online]))
-    .toEqual([['ready', true], ['locked', false]]);
+  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' }).map(machine => [machine.id, machine.online, machine.locked]))
+    .toEqual([['ready', true, undefined], ['locked', null, true]]);
+});
+
+it('does not call a machine offline before its presence has arrived', () => {
+  const waiting = createMachineFixture({ id: 'waiting', activeAt: Date.now() });
+  const machines = [{ ...waiting, activity: undefined }, createMachineFixture({ id: 'off', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })];
+  publishMachineActivityForTest([machines[1]!]);
+  expect(projectUsageSourcesMachines(machines, Date.now(), { serverId: 'home', accountId: 'account' })
+    .map(machine => [machine.id, machine.online])).toEqual(expect.arrayContaining([['waiting', null], ['off', false]]));
 });
 
 const confirm = vi.fn<(title: string, message?: string) => Promise<boolean>>();
@@ -602,6 +610,25 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('sources.offline')).toBeFalsy();
     expect(screen.findByTestId('sources.happier.offline')?.props.children)
       .toBe('usage.board.sources.happierLive · usage.board.sources.machinesOffline');
+  });
+  // Usage Home, December 23: 6 of 20 first loads after sign-up read "1 machine offline" while the Home called it active.
+  it('waits for a machine whose state is not known yet instead of calling it offline', async () => {
+    const boundary = machineBoundary();
+    const card = (online: boolean | null) => <UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'Laptop', online }]} />;
+    const screen = await renderScreen(card(null));
+    expect(screen.findByTestId('sources.happier.offline')).toBeFalsy();
+    expect(screen.findByTestId('sources.machinesLoading')).toBeTruthy();
+    expect(boundary.calls).toEqual([]);
+    await screen.update(card(true));
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy());
+    expect(screen.findByTestId('sources.machinesLoading')).toBeFalsy();
+    // One this device can't open says so and offers Retry: neither offline nor loading without end.
+    await screen.update(<UsageSourcesMachines lifetime={lifetime} serverId="home" executor={boundary.executor}
+      testID="sources" input={{ agents: [], machines: [], sources: [] }} machines={[{ id: 'mac', name: 'Laptop', online: null, locked: true }]} />);
+    expect(screen.findByTestId('sources.machinesLoading')).toBeFalsy();
+    expect(screen.findByTestId('sources.happier.offline')).toBeFalsy();
+    expect(screen.findByTestId('sources.unreadableMachines')).toBeTruthy();
   });
   it('discovers only resolved machines and hides inventory outside the resolved Agent scope', async () => {
     const codex: UsageSourceV1 = { ...found, sourceId: 'codex-default',

@@ -41,9 +41,10 @@ import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToH
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { useReportUsageBodySettled } from './usageBodyHeightMemory';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
-import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
+import { resolveFleetMachineAvailability } from '@/sync/domains/machines/administration/fleetUnion';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { usePlanText } from './plans/UsagePlanParts';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -119,7 +120,10 @@ export function UsageSourcesWidget(
 export type UsageSourcesMachine = Readonly<{
   id: string;
   name: string;
-  online: boolean;
+  /** `null`: not known yet (its presence has not arrived), which is never offline. */
+  online: boolean | null;
+  /** This device can't open its content, so its sources can't be read whether it is online or not. */
+  locked?: true;
   homeDir?: string;
 }>;
 
@@ -127,8 +131,12 @@ export type UsageSourcesMachine = Readonly<{
 export function projectUsageSourcesMachines(machines: readonly Pick<Machine, 'id' | 'metadata' | 'active' | 'activeAt' | 'revokedAt' | 'replacedByMachineId' | 'availability'>[], nowMs: number, scope: ServerAccountScope | null): readonly UsageSourcesMachine[] {
   const current = machines.filter(machine => !machine.revokedAt && !isMachineReplaced(machine));
   const names = resolveMachineDisplayNames(current);
-  return current.map((machine): UsageSourcesMachine => ({ id: machine.id, online: isMachineSelectableForFleet(scope, machine, nowMs), name: names.get(machine.id)!,
-    ...(machine.metadata?.homeDir ? { homeDir: machine.metadata.homeDir } : {}) }))
+  return current.map((machine): UsageSourcesMachine => {
+    const availability = resolveFleetMachineAvailability(scope, machine, nowMs);
+    return { id: machine.id, online: availability === 'unknown' || availability === 'locked' ? null : availability === 'online', name: names.get(machine.id)!,
+      ...(availability === 'locked' ? { locked: true as const } : {}),
+      ...(machine.metadata?.homeDir ? { homeDir: machine.metadata.homeDir } : {}) };
+  })
     .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
 }
 
@@ -152,9 +160,11 @@ export function UsageSourcesMachines(
   const machines = React.useMemo(() => [...new Map(props.machines
     .filter(machine => !props.input.machines.length || props.input.machines.includes(machine.id))
     .map(machine => [machine.id, machine])).values()], [props.machines, props.input.machines]);
-  const online = machines.filter(machine => machine.online);
-  const offlineCount = machines.length - online.length;
-  const offlineById = React.useMemo(() => new Map(machines.filter(machine => !machine.online)
+  const online = machines.filter(machine => machine.online === true);
+  const offlineCount = machines.filter(machine => machine.online === false).length;
+  const locked = machines.filter(machine => machine.locked);
+  const waiting = machines.some(machine => machine.online === null && !machine.locked);
+  const offlineById = React.useMemo(() => new Map(machines.filter(machine => machine.online === false)
     .map(machine => [machine.id, machine])), [machines]);
   // The Account read takes the selected scope once. Presence only chooses which
   // rows replace disconnected Machine RPCs, so a reconnect does not query again.
@@ -195,13 +205,15 @@ export function UsageSourcesMachines(
   // remembers its height. A machine inventory still loading is not an empty fleet: settling on it recorded a 104 px
   // room that the next cold load held before growing by the whole list (#6).
   const inventoryLoading = props.machines.length === 0 && inventoryStatus === 'loading';
-  useReportUsageBodySettled(!inventoryLoading && !importsLooking && (online.length === 0 || states !== null && countIn('looking') === 0));
+  useReportUsageBodySettled(!inventoryLoading && !waiting && !importsLooking && (online.length === 0 || states !== null && countIn('looking') === 0));
   const unreadable = online.filter(machine => states?.get(machine.id)?.state === 'unreadable');
   // The server disclosure is said once for the page, beside the sources it governs.
   const consentable = online.some(machine => states?.get(machine.id)?.consentable === true);
-  const commands = useCurrentUiContextLocalCommands(!props.compact && unreadable.length ? [{ key: 'retry',
+  const unreadableCount = unreadable.length + locked.length;
+  const commands = useCurrentUiContextLocalCommands(!props.compact && unreadableCount ? [{ key: 'retry',
     title: `${t('usage.board.sources.machinesUnreadable')}: ${t('common.retry')}`,
     invoke: async (_input, context) => {
+      if (locked.length) await sync.refreshMachines({ serverId: props.serverId, machineIds: locked.map(machine => machine.id) });
       const results = await Promise.all(unreadable.map(machine => retries.current.get(machine.id)?.(context)));
       const unsettled = results.find(result => result !== undefined && (!result.ok || isDeferredApprovalResult(result)));
       if (unsettled) return projectActionResultForCurrentUiCommand(unsettled);
@@ -244,7 +256,7 @@ export function UsageSourcesMachines(
             key={machine.id}
             machineId={machine.id}
             machineName={machine.name}
-            online={machine.online}
+            online
             homeDir={machine.homeDir}
             lifetime={props.lifetime}
             serverId={props.serverId}
@@ -257,6 +269,7 @@ export function UsageSourcesMachines(
           />
         ))}
       </OutsideBrowsePage>}
+      {waiting ? <ItemLoadStateRows state={{ kind: 'loading' }} testID={`${props.testID}.machinesLoading`} /> : null}
       {importsLooking ? <ItemLoadStateRows state={{ kind: 'loading' }} rows={3} lines={2} testID={`${props.testID}.importsLoading`} /> : null}
       {importCoverage === 'unavailable'
         ? <SurfaceFreshnessLine testID={`${props.testID}.importCoverageUnavailable`} tone="warning"
@@ -278,12 +291,12 @@ export function UsageSourcesMachines(
             </View>
           </View>;
         })}
-      {unreadable.length + emptyCount > 0 ? <View style={styles.groups}>
-        {unreadable.length > 0 ? (
+      {unreadableCount + emptyCount > 0 ? <View style={styles.groups}>
+        {unreadableCount > 0 ? (
           <SurfaceFreshnessLine
             testID={`${props.testID}.unreadableMachines`}
             tone="warning"
-            reason={`${t('projects.identity.machineCount', { count: unreadable.length })} · ${t('usage.board.sources.machinesUnreadable')}`}
+            reason={`${t('projects.identity.machineCount', { count: unreadableCount })} · ${t('usage.board.sources.machinesUnreadable')}`}
             action={{ label: t('common.retry'), onPress: () => { void commands.invoke('retry'); } }}
           />
         ) : null}
