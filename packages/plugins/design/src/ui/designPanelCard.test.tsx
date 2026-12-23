@@ -115,6 +115,20 @@ describe('Design panel card', () => {
         await card.unmount();
     });
 
+    it('keeps the open design’s tab whole in a narrow strip when its count of selected parts appears', async () => {
+        const selecting = { onToggle: vi.fn(), onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };
+        const card = await mount({ selecting });
+        const strip = card.container.querySelector<HTMLElement>('.dpc-tabs')!;
+        const layout = (element: Element, values: Record<string, number>) => {
+            for (const [name, value] of Object.entries(values)) Object.defineProperty(element, name, { configurable: true, value });
+        };
+        layout(strip, { clientWidth: 200, scrollWidth: 320 });
+        layout(tabs(card.container)[1]!, { offsetLeft: 90, offsetWidth: 134 });
+        await card.render({ selecting, mixParts: [designMixPart(WORK, 'f2', WORK.frames.f2!.layerTree.roots[0]!, 2)] });
+        expect(strip.scrollLeft).toBe(24);
+        await card.unmount();
+    });
+
     it('picks parts in the preview from the keyboard and keeps them between designs', async () => {
         const onToggle = vi.fn();
         const selecting = { onToggle, onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };

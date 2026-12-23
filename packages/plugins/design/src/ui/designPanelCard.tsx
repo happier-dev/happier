@@ -488,7 +488,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
           style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
           {box.label ? (
             <b style={box.top < (box.id === ringLayer ? 26 : 12) ? { top: 4 } : undefined}>
-              {box.id === ringLayer ? null : <DesignIcon name="check" size={11} />}{box.label}
+              {box.id === ringLayer ? null : <DesignIcon name="check" size={11} />}<span>{box.label}</span>
             </b>
           ) : null}
         </span>
@@ -665,7 +665,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const from = tab.offsetLeft - strip.offsetLeft;
     if (from < strip.scrollLeft) strip.scrollLeft = from;
     else if (from + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = from + tab.offsetWidth - strip.clientWidth;
-  }, [tabInView]);
+  }, [tabInView, props.mixParts]);
   const stylesheet = <DesignStylesheet css={panelCardStylesheet()} />;
   if (props.tooLarge) {
     return (
@@ -1238,6 +1238,8 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-pick{position:absolute;pointer-events:none;border-radius:6px;box-shadow:0 0 0 1.5px var(--dce-sel);background:color-mix(in srgb,var(--dce-sel) 6%,transparent)}
 .dpc-pick.at{background:none;box-shadow:0 0 0 1.5px color-mix(in srgb,var(--dce-sel) 45%,transparent)}
 .dpc-pick>b{position:absolute;right:12px;top:-9px;max-width:calc(100vw - 24px);height:18px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;border-radius:5px;background:color-mix(in srgb,var(--dce-sel) 14%,var(--dce-base));box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-sel) 40%,transparent);color:var(--dce-sel);font-size:var(--dce-micro-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap}
+.dpc-pick>b>svg{flex:none}
+.dpc-pick>b>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dpc-pick.on{pointer-events:auto;background:none;box-shadow:0 0 0 2px var(--dce-sel)}
 /* A review note's part: the part menu's ring and solid name tag, without the menu. */
 .dpc-pick.ring{background:none;box-shadow:0 0 0 2px var(--dce-sel)}
@@ -1350,7 +1352,7 @@ export const DESIGN_PANEL_CARD_CSS = `
 }
 /* A phone's Board widget (about 330 px): the foot keeps its actions on one line; Refine and Implement drop their glyphs. */
 @container (width < 360px){
-.dpc-acts .dce-btn:is(.secondary,.primary)>svg{display:none}
+.dpc-acts:not(.selecting,.mix,.stale) .dce-btn:is(.secondary,.primary)>svg{display:none}
 .dpc-head{gap:4px;padding:0 4px}
 .dpc-tabs button{gap:4px;padding:0 7px}
 .dpc-tabs small{display:none}
