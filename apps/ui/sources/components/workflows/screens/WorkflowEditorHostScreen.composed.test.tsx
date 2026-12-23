@@ -6,6 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { collectNodeText } from '@/dev/testkit/harness/toolViewTestHelpers';
 import { renderScreen as renderHostScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
@@ -915,6 +916,39 @@ it('types in a step and in the name without re-rendering the page header, Add me
         .toEqual({ header: 0, valueLine: 0, addMenus: 0, otherSteps: 0 });
     expect({ valueLine: name.valueLine, addMenus: name.addMenus, otherSteps: name.otherSteps })
         .toEqual({ valueLine: 0, addMenus: 0, otherSteps: 0 });
+    await screen.unmount();
+});
+
+it('redraws the canvas cards that a rename, a moved step and Undo concern', async () => {
+    const step = (id: string, name: string) => ({ kind: 'step' as const, id, name, document: { text: name, references: [], attachments: [] },
+        input: [], result: { kind: 'text' as const } });
+    const seedId = storeWorkflowDefinitionDraftSeed({ name: 'Redraw', definition: createWorkflowDefinitionFixture({
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        blocks: [step('first', 'Analyze'), step('second', 'Summarize'), step('third', 'Report')] }) });
+    const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: seedId }} />);
+    const card = (id: string) => {
+        const label = screen.findHostByTestId(`workflow-editor-flow-node-${id}-label`);
+        if (!label) throw new Error(`No canvas card for ${id}`);
+        return label.findAllByType('Text').flatMap(collectNodeText).join(' ').replace(/\s+/g, ' ').trim();
+    };
+    const edit = async (blocks: (current: WorkflowEditorDraft['blocks']) => WorkflowEditorDraft['blocks'], label: string) => act(async () => {
+        const draft = readBodyProps()!.draftStore.get();
+        readBodyProps()!.onChange({ ...draft, blocks: blocks(draft.blocks) }, label);
+    });
+    const undo = async () => act(async () => { readBodyProps()!.history!.undo(); });
+    const cards = () => ['first', 'second', 'third'].map(card);
+    const original = cards();
+    expect(original).toEqual(['Analyze 1', 'Summarize 2', 'Report 3']);
+
+    await edit(blocks => blocks.map(block => block.id === 'second' ? { ...block, name: 'Condense' } : block), 'Rename step');
+    expect(cards()).toEqual(['Analyze 1', 'Condense 2', 'Report 3']);
+    await undo();
+    expect(cards()).toEqual(original);
+
+    await edit(([first, second, third]) => [first!, third!, second!], 'Move step');
+    expect(cards()).toEqual(['Analyze 1', 'Summarize 3', 'Report 2']);
+    await undo();
+    expect(cards()).toEqual(original);
     await screen.unmount();
 });
 

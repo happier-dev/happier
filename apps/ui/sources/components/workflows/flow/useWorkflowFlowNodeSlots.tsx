@@ -1,4 +1,5 @@
 import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable, resolveHappierWorkflowMapNodePresentation, type HappierWorkMapNodePresentation } from '@happier-dev/plugin-ui/presentation';
@@ -176,7 +177,7 @@ type FlowNodeInputs = Readonly<{
     hasRunStates: boolean;
     onSelectOccurrence: ((invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void) | undefined;
     selectsOccurrence: boolean;
-    agentMarkForNode: ((node: WorkflowFlowNode, markSize: number) => React.ReactNode | null) | undefined;
+    agentMarkForNode: ((node: WorkflowFlowNode, markSize: number, block?: WorkflowBlock) => React.ReactNode | null) | undefined;
     compact: boolean;
     /** False when the enclosing card's header already states the Run's state: a step shows its mark alone. */
     stateWordShown: boolean;
@@ -196,14 +197,16 @@ type FlowNodeInputs = Readonly<{
     /** Canvas edit hooks folded into per-node retention so untouched nodes keep identical prop references. */
     /** Whether the node holds an editable list; absent off the editable Canvas. */
     hasSlots?: boolean;
-    bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
-    renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** The authored block the Canvas hooks below draw from; a changed block is what redraws its card. */
+    block?: WorkflowBlock;
+    bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode, block: WorkflowBlock | undefined) => React.ReactNode;
+    renderFact?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** The editable Canvas's own line under a node's name (what runs a step); `null` keeps the map's line. */
-    renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    renderSubtitle?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** What stops this node's block from running, under its card on the editable Canvas. */
     renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The card's own ⋯ on the editable Canvas, beside the card's press. */
-    renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
+    renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
 }>;
 
 function createNodeSlots(props: FlowNodeInputs) {
@@ -253,7 +256,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 <Icon name={glyph} size={compact ? ICON_SIZE.xs : ICON_SIZE.sm} color={theme.colors.text.secondary} />
                             </View>
                             : node.kind === 'wait' ? null
-                                : props.agentMarkForNode?.(node, markSize) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
+                                : props.agentMarkForNode?.(node, markSize, props.block) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
                     </View>
                 );
             }
@@ -263,11 +266,11 @@ function createNodeSlots(props: FlowNodeInputs) {
                 leading = <Icon name={containerGlyph} size={ICON_SIZE.sm}
                     color={failurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />;
             }
-            return props.bindLeading === undefined ? leading : props.bindLeading(node, leading);
+            return props.bindLeading === undefined ? leading : props.bindLeading(node, leading, props.block);
         })(),
         renderSubtitle: (() => {
             if (props.preview === true) return null;
-            const own = props.renderSubtitle?.(node) ?? null;
+            const own = props.renderSubtitle?.(node, props.block) ?? null;
             if (own !== null) return own;
             const line = node.finalOutput === true
                 ? t('workflows.finalOutput.title')
@@ -295,7 +298,7 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         renderStatus: (() => {
             const elapsed = formatWorkflowInvocationElapsedLabel(runState?.timing);
-            const fact = props.renderFact?.(node);
+            const fact = props.renderFact?.(node, props.block);
             // The alternative the Run did not take says so once, on its own caption; its steps stay quiet.
             const status = props.notTaken ? (
                 node.kind === 'thenBranch' || node.kind === 'otherwiseBranch' ? (
@@ -353,7 +356,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             return fact === undefined || fact === null
                 ? status : <View style={styles.statusRow}>{fact}{status}</View>;
         })(),
-        renderControls: props.renderMenu?.(node) ?? null,
+        renderControls: props.renderMenu?.(node, props.block) ?? null,
         renderDetail: (() => {
             const issue = props.renderIssue?.(node) ?? null;
             if (issue !== null) return issue;
@@ -466,6 +469,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'testIDPrefix',
     'theme',
     'hasSlots',
+    'block',
     'bindLeading',
     'renderFact',
     'renderSubtitle',

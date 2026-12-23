@@ -7,6 +7,7 @@ import {
   type WorkMapProjectionLabelsV1,
   type WorkMapProjectionNodeV1,
 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
+import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
 import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
@@ -110,6 +111,19 @@ export function projectWorkflowFlow(
         ...(detail === undefined ? {} : { labelDetail: detail }) });
     });
   return { source: 'definition', ...buildHappierWorkMap({ relationships: 'authored', nodes }) };
+}
+
+/** The map after an edit, holding on to every node the edit left as it was, so only changed cards draw again. */
+export function retainWorkflowFlowProjection(
+  previous: WorkflowFlowProjection | undefined,
+  next: WorkflowFlowProjection,
+): WorkflowFlowProjection {
+  if (previous === undefined) return next;
+  const nodes = retainKeyedRows(previous.nodes, next.nodes, node => node.nodeId);
+  const rootNodeIds = retainDeep(previous.rootNodeIds, next.rootNodeIds);
+  if (nodes === previous.nodes && rootNodeIds === previous.rootNodeIds
+    && previous.source === next.source && previous.relationships === next.relationships) return previous;
+  return { ...next, nodes, rootNodeIds, nodesById: new Map(nodes.map(node => [node.nodeId, node])) };
 }
 
 /**

@@ -226,13 +226,16 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       ),
     [props.definition],
   );
+  // Each card is handed its own block, so an edit redraws the cards it changed and no other.
+  const blockForNode = React.useCallback((node: WorkflowFlowNode) => blocksById.get(node.blockId), [blocksById]);
   // A node of this draft (not a child workflow's), so it can be renamed or moved here; none on a read-only map.
+  const isOwnNode = React.useCallback(
+    (node: WorkflowFlowNode) => editable && node.nodeId === node.blockId && node.kind !== 'evaluator',
+    [editable],
+  );
   const ownBlock = React.useCallback(
-    (node: WorkflowFlowNode): WorkflowBlock | null =>
-      editable && node.nodeId === node.blockId && node.kind !== 'evaluator'
-        ? (blocksById.get(node.blockId) ?? null)
-        : null,
-    [blocksById, editable],
+    (node: WorkflowFlowNode): WorkflowBlock | null => isOwnNode(node) ? (blockForNode(node) ?? null) : null,
+    [blockForNode, isOwnNode],
   );
   const highlightedIds = React.useMemo(
     () => props.highlightedBlockIds?.length ? new Set(props.highlightedBlockIds) : null,
@@ -294,17 +297,16 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
     copyYaml: props.onCopyBlockYaml,
   }), [changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu]);
-  const renderMenu = React.useCallback((node: WorkflowFlowNode) => {
-    const block = ownBlock(node);
-    return block === null ? null : (
+  const renderMenu = React.useCallback((node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
+    return block === undefined || !isOwnNode(node) ? null : (
       <WorkflowCanvasCardMenu block={block} edit={cardEdit} testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />
     );
-  }, [cardEdit, ownBlock, testIDPrefix]);
-  const onNodeKeyDown = React.useCallback((node: WorkflowFlowNode, key: string) => {
+  }, [cardEdit, isOwnNode, testIDPrefix]);
+  const onNodeKeyDown = useEventCallback((node: WorkflowFlowNode, key: string) => {
     if (key !== 'F2' || ownBlock(node) === null) return false;
     setRenaming(node.blockId);
     return true;
-  }, [ownBlock]);
+  });
   const finishRename = useEventCallback(() => {
     setRenaming(null);
     props.onCommitChange?.();
@@ -358,11 +360,10 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     ],
   );
   const renderFact = React.useCallback(
-    (node: WorkflowFlowNode) => {
+    (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
       // A step's own error branch says how it ends (lab `.wc-grp.err .then`): the run stops, or goes on.
       if (node.kind === 'stepFailure' && node.nodeId === `${node.blockId}#onFailure`) {
-        const owner = blocksById.get(node.blockId);
-        const then = owner !== undefined && 'onFailure' in owner ? owner.onFailure?.then : undefined;
+        const then = block !== undefined && 'onFailure' in block ? block.onFailure?.then : undefined;
         return then === undefined ? null : (
           <StatusPill
             testID={`${testIDPrefix}-node-${node.nodeId}-then`}
@@ -373,28 +374,26 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           />
         );
       }
-      const block = ownBlock(node);
-      return block === null ? null : <WorkflowRetryPill block={block} testID={`${testIDPrefix}-node-${node.nodeId}-retry`} />;
+      return block === undefined || !isOwnNode(node) ? null : <WorkflowRetryPill block={block} testID={`${testIDPrefix}-node-${node.nodeId}-retry`} />;
     },
-    [blocksById, ownBlock, testIDPrefix],
+    [isOwnNode, testIDPrefix],
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
-  const defaults = props.definition.defaults;
-  const agentMarkForNode = React.useCallback((node: WorkflowFlowNode, size: number) => {
-    const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
-    if (block?.kind !== 'step') return null;
+  const { defaults, roles } = props.definition;
+  const agentMarkForNode = React.useCallback((node: WorkflowFlowNode, size: number, block?: WorkflowBlock) => {
+    if (node.nodeId !== node.blockId || block?.kind !== 'step') return null;
     const agentId = resolveWorkflowStepAgentId(defaults, block, authoringFacts);
     return <ExecutionRunAgentMark agentId={agentId} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={size} />;
-  }, [authoringFacts, blocksById, defaults]);
+  }, [authoringFacts, defaults]);
   const stepsMissingDefaultAgent = props.stepsMissingDefaultAgent;
   const renderSubtitle = React.useCallback(
-    (node: WorkflowFlowNode) => {
-      const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
+    (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
+      if (node.nodeId !== node.blockId) return null;
       if (block?.kind === 'step') {
         if (stepsMissingDefaultAgent?.[block.id] === true) return null;
         return (
-          <WorkflowCanvasStepEngine step={block} definition={props.definition} authoringFacts={authoringFacts}
+          <WorkflowCanvasStepEngine step={block} defaults={defaults} workflowRoles={roles} authoringFacts={authoringFacts}
             testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
         );
       }
@@ -405,7 +404,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         <Text testID={`${testIDPrefix}-node-${node.nodeId}-kind`} numberOfLines={1} style={styles.stepEngine}>{line}</Text>
       );
     },
-    [authoringFacts, blocksById, props.definition, stepsMissingDefaultAgent, testIDPrefix],
+    [authoringFacts, defaults, roles, stepsMissingDefaultAgent, testIDPrefix],
   );
   const issueTexts = props.issueTexts;
   const renderIssue = React.useCallback(
@@ -418,15 +417,14 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     [issueTexts, testIDPrefix],
   );
   const bindLeading = React.useCallback(
-    (node: WorkflowFlowNode, leading: React.ReactNode) => {
-      const block = carry === null ? null : ownBlock(node);
-      return carry === null || block === null ? leading : (
+    (node: WorkflowFlowNode, leading: React.ReactNode, block: WorkflowBlock | undefined) => {
+      return carry === null || block === undefined || !isOwnNode(node) ? leading : (
         <WorkflowCanvasGrip carry={carry} block={block} testIDPrefix={testIDPrefix}>
           {leading}
         </WorkflowCanvasGrip>
       );
     },
-    [carry, ownBlock, testIDPrefix],
+    [carry, isOwnNode, testIDPrefix],
   );
   const inputCount = props.definition.inputs?.length ?? 0;
   const roleCount = props.definition.roles?.length ?? 0;
@@ -464,6 +462,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const canvasEdit = React.useMemo(
     (): WorkflowFlowCanvasEdit => ({
       holdsList,
+      blockForNode,
       onNodeKeyDown,
       renderLabel,
       ...(highlightedIds === null ? {} : { renderRowDecoration }),
@@ -478,6 +477,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     }),
     [
       bindLeading,
+      blockForNode,
       canvasHeader,
       holdsList,
       highlightedIds,
@@ -956,14 +956,15 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
 /** What runs a step, read from the engine owner the List's step card reads, in the card's one subtitle line. */
 function WorkflowCanvasStepEngine(props: Readonly<{
   step: WorkflowStep;
-  definition: WorkflowDefinitionV1;
+  defaults: WorkflowDefinitionV1['defaults'];
+  workflowRoles: WorkflowDefinitionV1['roles'];
   authoringFacts: SessionAuthoringControlFacts | undefined;
   testID: string;
 }>): React.ReactElement {
   const engine = useWorkflowStepEngineSummary({
     step: props.step,
-    defaults: props.definition.defaults,
-    workflowRoles: props.definition.roles,
+    defaults: props.defaults,
+    workflowRoles: props.workflowRoles,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
   });
   return <Text testID={props.testID} numberOfLines={1} style={styles.stepEngine}>{engine}</Text>;

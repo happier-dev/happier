@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -49,20 +50,22 @@ import {
 export type WorkflowFlowCanvasEdit = Readonly<{
     /** Whether a node holds a block list this draft can add to (its connections get the editor's slot). */
     holdsList: (node: WorkflowFlowNode) => boolean;
+    /** The block a node draws, handed to the hooks below so each card follows its own block only. */
+    blockForNode: (node: WorkflowFlowNode) => WorkflowBlock | undefined;
     renderSlot: (slot: HappierWorkMapSlot) => React.ReactNode;
     renderLabel: (node: WorkflowFlowNode) => React.ReactNode | undefined;
     renderRowDecoration?: (node: WorkflowFlowNode) => React.ReactNode;
     onNodeKeyDown: (node: WorkflowFlowNode, key: string) => boolean;
     /** An authored fact read beside the node's run state (a configured retry), never in its place. */
-    renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
+    renderFact?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** A line under a card's name the editor owns (what runs a step); `null` keeps the map's own line. */
-    renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    renderSubtitle?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** Why a card's block can't run yet, under the card. */
     renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The card's ⋯ (Open, Rename, Duplicate, Delete), shown on the cards this draft owns. */
-    renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
+    renderMenu?: (node: WorkflowFlowNode, block: WorkflowBlock | undefined) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
-    bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
+    bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode, block: WorkflowBlock | undefined) => React.ReactNode;
     header: React.ReactNode;
     footer: React.ReactNode;
 }>;
@@ -132,7 +135,7 @@ export function WorkflowFlowView(props: Readonly<{
     /** The Run succeeded: its map folds the failure-only work it never needed. */
     runSucceeded?: boolean;
     /** The Agent mark of a step's accepted selection, when the caller knows it; else a neutral mark. */
-    agentMarkForNode?: (node: WorkflowFlowNode, markSize: number) => React.ReactNode | null;
+    agentMarkForNode?: (node: WorkflowFlowNode, markSize: number, block?: WorkflowBlock) => React.ReactNode | null;
     /** Canvas authoring; its owner opens the selected step itself, so the map draws no Edit action. */
     canvasEdit?: WorkflowFlowCanvasEdit;
 }>): React.ReactElement {
@@ -180,6 +183,7 @@ export function WorkflowFlowView(props: Readonly<{
     }, [projection, language]);
 
     const canvasHoldsList = canvasEdit?.holdsList;
+    const canvasBlockForNode = canvasEdit?.blockForNode;
     const canvasBindLeading = canvasEdit?.bindLeading;
     const canvasRenderFact = canvasEdit?.renderFact;
     const canvasRenderSubtitle = canvasEdit?.renderSubtitle;
@@ -213,6 +217,7 @@ export function WorkflowFlowView(props: Readonly<{
             testIDPrefix,
             theme: nodeTheme,
             hasSlots: canvasHoldsList?.(node),
+            block: canvasBlockForNode?.(node),
             bindLeading: canvasBindLeading,
             renderFact: canvasRenderFact,
             renderSubtitle: canvasRenderSubtitle,
@@ -240,6 +245,7 @@ export function WorkflowFlowView(props: Readonly<{
         testIDPrefix,
         nodeTheme,
         canvasHoldsList,
+        canvasBlockForNode,
         canvasBindLeading,
         canvasRenderFact,
         canvasRenderSubtitle,

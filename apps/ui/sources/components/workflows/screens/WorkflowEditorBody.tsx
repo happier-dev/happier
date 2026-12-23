@@ -127,7 +127,7 @@ import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
 import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
 import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
-import { projectWorkflowFlow, resolveWorkflowFlowEditTarget, type WorkflowFlowEditTarget } from '../flow/workflowFlowProjection';
+import { projectWorkflowFlow, resolveWorkflowFlowEditTarget, retainWorkflowFlowProjection, type WorkflowFlowEditTarget, type WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { describeWorkflowCommandBlockedReason } from '../presentation/workflowBlockedReasonText';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -919,7 +919,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
     revealIssues?: boolean;
 }>) {
     const { testIDPrefix } = props;
-    const facts = useWorkflowEditorSelector(props.draftStore, (draft) => {
+    const incomingFacts = useWorkflowEditorSelector(props.draftStore, (draft) => {
         const validation = props.readValidation(draft);
         const issueTexts: Record<string, string> = {};
         let pageIssueText = '';
@@ -937,14 +937,18 @@ function WorkflowEditorFlowContent(props: Readonly<{
         }
         return { drawn: validation.normalizedDefinition ?? buildWorkflowDefinitionCandidate(draft), issueTexts, pageIssueText, stepsMissingDefaultAgent };
     }, sameFlowFacts, props.presented);
+    // An edit rebuilds the whole definition; every part it left alone keeps its identity, so its card is not drawn again.
+    const [shown] = React.useState((): { facts?: typeof incomingFacts; projection?: WorkflowFlowProjection } => ({}));
+    const facts = shown.facts = retainDeep(shown.facts, incomingFacts);
     // A mid-edit or brand-new draft (a step with no prompt yet) still draws its live candidate map, on the Canvas and on
     // a phone, rather than collapsing to one line about what it needs: the step itself asks for that.
     const editableLists = props.canvas !== undefined && props.documentEditable;
     const { drawn } = facts;
     const flowChildren = useWorkflowFlowChildren(drawn, true);
     const flowProjection = React.useMemo(
-        () => projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists, cardNames: true }),
-        [drawn, editableLists, flowChildren.children],
+        () => shown.projection = retainWorkflowFlowProjection(shown.projection,
+            projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists, cardNames: true })),
+        [drawn, editableLists, flowChildren.children, shown],
     );
     // On the Canvas a card says what stops its own block; only an issue with no card is said for the page.
     const shownIssue = props.revealIssues !== true ? '' : facts.pageIssueText
