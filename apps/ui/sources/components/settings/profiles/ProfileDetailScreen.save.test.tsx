@@ -738,6 +738,27 @@ describe('Profile editor acknowledged save', () => {
         expect(reads).toBe(before);
     });
 
+    it('keeps a Team Preset readable and copyable for a member with view access', async () => {
+        const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team' });
+        const artifacts = teamPresetArtifactBoundary(team, []);
+        const shared = { ...createEmptyCustomProfile(), name: 'Team setup' };
+        const content = { kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: shared, secretBindings: {} } as const;
+        const header = buildLaunchProfileArtifactHeaderV1(content);
+        const { ownerAccountId: _ownerAccountId, ...stored } = createPlainArtifactHttpFixture({
+            id: 'release-team-preset', header, rawHeader: header, title: shared.name,
+            body: JSON.stringify(content), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'alice');
+        artifacts.replaceStoredRow({ ...stored, owner: { kind: 'team', teamId: team.id }, ownerDisplayName: team.name,
+            access: 'view', canManageGrants: false, canDelete: false, sharedTeamIds: [team.id], sharedWithTeamScope: 'team' });
+        artifacts.seedAccountGrant(stored.id, 'alice', 'view');
+        await setupAcknowledgedSave({ teams: true, artifacts });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
+        expect(screen.getTextContent()).toContain(shared.name);
+        expect(screen.findHostByTestId('settings.profiles.detail.save')).toBeNull();
+        expect(screen.findHostByTestId('profile-slim-name')).toBeNull();
+        expect(screen.findHostByTestId('settings.profiles.detail.menu.trigger')).not.toBeNull();
+    });
+
     it('offers only whole-Team Roles and Crews in Starts as when creating a Team Preset', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });

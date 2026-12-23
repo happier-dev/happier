@@ -12,6 +12,7 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -250,8 +251,11 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const navigation = useNavigation();
     const focusedScope = useActiveServerAccountScope();
     const accountScope = props.composerLifetime?.scope ?? focusedScope;
-    const storedOwner = useProfileCatalogSelection(profile.artifactId ? accountScope : null,
-        snapshot => profile.artifactId ? snapshot?.artifactsById.get(profile.artifactId)?.owner : undefined);
+    const storedArtifact = useProfileCatalogSelection(profile.artifactId ? accountScope : null,
+        snapshot => profile.artifactId ? snapshot?.artifactsById.get(profile.artifactId) : undefined);
+    const storedOwner = storedArtifact?.owner;
+    const { canEdit, canManage, canShare } = readArtifactAccessCapabilities(storedArtifact);
+    const viewOnly = !isDraft && !canEdit;
     const offline = useSavedPresetOffline(isDraft ? null : accountScope);
     // The authoring owner opens the ordinary New Session draft with this Preset chosen, docked or full page, and shows any refusal.
     const startSession = React.useCallback(() => {
@@ -468,14 +472,14 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         const favorite = collection.isFavorite(profile.id);
         const offered = collection.isEnabled(profile as AIBackendProfile);
         return [
-            {
+            ...(!viewOnly ? [{
                 // Whether pickers offer this profile: a rare operation, so it lives here, and the
                 // header's meta says "Disabled" while it is hidden.
                 id: 'enabled',
                 title: offered ? t('profilesPage.hideFromPickers') : t('profilesPage.showInPickers'),
                 testID: 'settings.profiles.detail.enabled',
                 onSelect: () => collection.setEnabled(profile as AIBackendProfile, !offered),
-            },
+            }] : []),
             {
                 id: 'favorite',
                 title: favorite ? t('profiles.actions.removeFromFavorites') : t('profiles.actions.addToFavorites'),
@@ -536,21 +540,22 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 testID: 'settings.profiles.detail.reviewMigrationConflict',
                 onSelect: () => setMigrationView('conflict'),
             }] : []),
-            ...(builtIn ? [] : [{
+            ...(!builtIn && (!storedArtifact || canShare) ? [{
                 id: 'share',
                 title: t('roles.profiles.share'),
                 testID: 'settings.profiles.detail.share',
                 onSelect: share,
-            }, {
+            }] : []),
+            ...(!builtIn && canManage ? [{
                 id: 'delete',
                 title: t('profiles.actions.deleteProfile'),
                 testID: 'settings.profiles.detail.delete',
                 onSelect: async () => {
                     if (await collection.requestDelete(profile)) leaveTo(PROFILES_COLLECTION_ROOT, 'ProfileDetail.deleted');
                 },
-            }]),
+            }] : []),
         ];
-    }, [accountScope, builtIn, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share]);
+    }, [accountScope, builtIn, canManage, canShare, collection, discardEditorDraft, isDraft, leaveTo, legacy, migrationStatus, profile, router, share, storedArtifact, viewOnly]);
 
     if (migrationView && legacy) {
         const conflict = migrationView === 'conflict'
@@ -580,7 +585,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const renderHeader = (identity: PresetIdentityEditor | null) => (
         <>
         <ProfileDetailHeader
-            identity={offline ? null : identity}
+            identity={offline || viewOnly ? null : identity}
             sourcePresetName={props.sourcePresetName}
             onCancel={isDraft ? cancel : undefined}
             profile={profile}
@@ -589,10 +594,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             nameStore={nameStore}
             collection={collection}
             dirty={isDirty}
-            onSave={offline ? undefined : saveEditor}
+            onSave={offline || viewOnly ? undefined : saveEditor}
             onStart={!isDraft && !builtIn && !isDirty && accountScope ? startSession : undefined}
             startDisabledReason={placementMachineMissing ? t('machine.removedMachine') : undefined}
-            menuActions={menuActions}
+            menuActions={offline ? [] : menuActions}
             profileFacts={profileFacts}
             lastUsed={!isDraft && !builtIn && listModel.lastUsedProfile === profile.id}
         />
@@ -627,9 +632,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             onDirtyChange={setIsDirty}
             saveRef={saveRef}
             renderHeader={renderHeader}
-            readOnlyContent={offline ? <>
-                <AttentionBanner testID="settings.profiles.detail.offline" title={t('status.offline')}
-                    description={t('profilesPage.offlineReadOnly')} tone="warning" />
+            readOnlyContent={offline || viewOnly ? <>
+                {offline ? <AttentionBanner testID="settings.profiles.detail.offline" title={t('status.offline')}
+                    description={t('profilesPage.offlineReadOnly')} tone="warning" /> : <Item title={t('crews.viewOnly')} mode="info" showChevron={false} />}
                 {profile.description ? <Item title={profile.description} mode="info" showChevron={false} /> : null}
             </> : undefined}
             onNameChange={onNameChange}
@@ -711,7 +716,7 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
                     disabledReason: props.startDisabledReason,
                 }} />
             ) : undefined}
-            menu={props.onSave && !props.isDraft ? <PageHeaderMenu testID="settings.profiles.detail.menu" actions={props.menuActions} /> : undefined}
+            menu={props.menuActions.length > 0 && !props.isDraft ? <PageHeaderMenu testID="settings.profiles.detail.menu" actions={props.menuActions} /> : undefined}
         />
     );
 });
