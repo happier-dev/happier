@@ -99,16 +99,13 @@ function resolveAttachmentImagePreviewItems(items: readonly AgentInputAttachment
     const previews: ComposerAttachmentImagePreviewItem[] = [];
     for (const attachment of items) {
         if (!isMediaAttachmentRowItem(attachment)) continue;
-        const imagePreviewUri =
-            attachment.preview?.kind === 'image' && typeof attachment.preview.uri === 'string' && attachment.preview.uri.trim().length > 0
-                ? attachment.preview.uri
-                : null;
-        if (!imagePreviewUri) continue;
+        const preview = attachment.preview;
+        if (preview?.kind !== 'image' || !preview.uri.trim()) continue;
         previews.push({
             key: attachment.key,
-            uri: imagePreviewUri,
+            uri: preview.uri,
             title: attachment.label,
-            mimeType: attachment.preview?.mimeType,
+            mimeType: preview.mimeType,
             edit: attachment.stageEdit,
         });
     }
@@ -166,7 +163,9 @@ function TrayPictureBacking(props: Readonly<{ alphaCapable: boolean; checkerboar
 }
 
 function resolveTrayPictureAlphaCapable(item: Extract<AgentInputAttachmentsRowItem, Readonly<{ kind: 'media' }>>): boolean {
-    return item.alphaCapable ?? resolveFileViewerKind({ path: item.label, mimeType: item.preview?.mimeType }).alphaCapable;
+    return item.alphaCapable ?? resolveFileViewerKind({
+        path: item.label, mimeType: item.preview?.kind === 'image' ? item.preview.mimeType : undefined,
+    }).alphaCapable;
 }
 
 /**
@@ -1010,9 +1009,10 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             );
         }
 
+        const videoPreview = att.preview?.kind === 'video' ? att.preview : undefined;
         const fallbackContent = (
             <>
-                <Icon name="file" size={14} color={theme.colors.text.secondary} />
+                <Icon name={videoPreview ? 'play' : 'file'} size={14} color={theme.colors.text.secondary} />
                 <Text
                     numberOfLines={1}
                     style={styles.attachmentChipText}
@@ -1040,12 +1040,18 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             </HappierPressable>
         ) : null;
 
-        if (att.onPress || att.renderPreviewPopover) {
+        if (att.onPress || att.renderPreviewPopover || videoPreview) {
             return (
                 <AttachmentRowPreviewTrigger
                     key={att.key}
                     item={att}
                     createFocusReturnRef={createFocusReturnRef}
+                    fallbackOnPress={videoPreview && (() => stage.open([{
+                        kind: 'video',
+                        title: att.label,
+                        source: videoPreview.source,
+                        originRef: { current: readAttachmentFocusTarget(att.key) },
+                    }]))}
                 >
                     {({ anchorRef, onPress, onRemove }) => (
                         <View style={chipStyle} testID={att.testID}>
@@ -1055,7 +1061,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                                 accessibilityRole="button"
                                 onPress={onPress ?? NO_PRESS}
                                 style={styles.attachmentChipPreviewButton}
-                                testID={att.testID ? `${att.testID}-preview` : undefined}
+                                testID={videoPreview ? `agent-input-attachment-video:${att.key}` : att.testID ? `${att.testID}-preview` : undefined}
                             >
                                 {fallbackContent}
                             </HappierPressable>

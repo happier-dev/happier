@@ -113,7 +113,8 @@ export function createComputerRecording(input: Readonly<{
         ...('mediaTarget' in request ? { mediaTarget: request.mediaTarget }
           : { destination: request.destination, captureRequesterAccountId: requesterAccountId }),
         captureKind: 'streamFrameCapture', captureSource: { kind: 'machineLiveStream', streamFamily: 'screen', sourceId: source.sourceId },
-        recordingCapabilities: { maxFps }, mimeType: outputMimeType ?? 'video/webm', retentionClass: request.retentionClass }, context);
+        recordingCapabilities: { maxFps }, mimeType: outputMimeType ?? 'video/webm', retentionClass: request.retentionClass,
+        durationMs: request.durationMs }, context);
     },
     async dispatch(actionId: ComputerRecordingActionIdV1, request: ComputerRecordingActionInput, sourceIdentity: ComputerSourceIdentityV1, desktopKey?: string, context?: RecordingDispatchContext, requesterAccountId?: string) {
       const sourceId = request.sourceId;

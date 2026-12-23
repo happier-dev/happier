@@ -12,7 +12,7 @@ import { assertAttachmentDraftSourcesAvailable, removeSubmittedAttachmentDrafts,
 import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
     retainAttachmentDraftsForKey, subscribeAttachmentDraftsForKey, writeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
 import { admitAttachmentDraftSources, startEagerAttachmentDraftUploads, type AttachmentDraftEagerUploadTarget } from './attachmentDraftAdmission';
-import { projectAttachmentDraftToAgentInputAttachment, resolveAttachmentImagePresentation } from './attachmentDraftPresentation';
+import { projectAttachmentDraftToAgentInputAttachment, resolveAttachmentMediaPresentation } from './attachmentDraftPresentation';
 import { composerPictureStageEdit } from '@/components/sessions/composer/replaceComposerPicture';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -280,7 +280,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         const urlApi = globalThis.URL;
         let changed = false;
 
-        const activeFiles = new Map(drafts.flatMap(draft => draft.source.kind === 'web' && resolveAttachmentImagePresentation(draft.source)
+        const activeFiles = new Map(drafts.flatMap(draft => draft.source.kind === 'web' && resolveAttachmentMediaPresentation(draft.source)
             ? [[draft.id, draft.source.file] as const] : []));
         for (const [id, preview] of map) {
             // A draft can replace its source without changing identity. Only

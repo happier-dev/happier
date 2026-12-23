@@ -25,6 +25,8 @@ export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_inp
 export type SpokenActionDecisionTurn = Readonly<{
   ledger: VoiceSpokenDecisionLedger;
   personTurnSeq?: number;
+  /** The approval names something the spoken words do not, so an Action that asks shows its card. */
+  reviewOnCard?: boolean;
 }>;
 
 export function withSpokenActionAuthority(
@@ -91,7 +93,7 @@ export async function executeSpokenAction(
   };
   const invocationContext = withSpokenActionAuthority(context, turnOrigin);
   const carrier = getVoiceSessionSpokenActionConfirmation();
-  if (!carrier) return recordResult(await execute(actionId, input, invocationContext));
+  if (!carrier || decisionTurn?.reviewOnCard) return recordResult(await execute(actionId, input, invocationContext));
 
   const prepared = await execute.prepare(actionId, input, invocationContext, { reviewOnly: true });
   if (prepared.kind === 'settled') return recordResult(prepared.result);

@@ -21,6 +21,27 @@ const { ModalProvider } = await import('@/modal');
 await import('@/components/ui/media/stage/MediaStage');
 
 describe('Composer draft media stage', () => {
+    it('opens the video player with the bytes of a clip recovered in the draft', async () => {
+        const bytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+        function DraftRow() {
+            const manager = useAttachmentDraftManager({ enabled: true, maxFileBytes: 24, initialDrafts: [{
+                id: 'clip', status: 'pending', source: { kind: 'memory', name: 'Capture.mp4', bytes, mimeType: 'video/mp4' },
+            }] });
+            return <AgentInputAttachmentsRow items={projectAgentInputAttachmentRowItems({ transferAttachments: manager.agentInputAttachments })} />;
+        }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><DraftRow /></ModalProvider></InjectedAuthProvider>);
+        try {
+            await screen.pressByTestIdAsync('agent-input-attachment-video:clip');
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const player = screen.find(node => node.props.testID === 'media-stage-video' && node.props.props?.kind === 'video');
+            expect(player.props.props.source).toMatchObject({
+                mimeType: 'video/mp4', source: { kind: 'bytes', name: 'Capture.mp4', bytes },
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { mimeType: 'image/png', boards: 1 },
         { mimeType: 'image/jpeg', boards: 0 },

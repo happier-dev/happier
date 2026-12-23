@@ -13,6 +13,7 @@ import type {
 } from '@happier-dev/protocol/plugins/contributions/ui/rendererChainBinding';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import type { StagePictureEdit } from '@/components/ui/media/stage/mediaStageItems';
+import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import type { ComposerEditorHistoryEffect } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
@@ -161,7 +162,7 @@ export type AgentInputAttachmentRowMedia = AgentInputAttachmentRowItemBase & Rea
      * carries no filesystem path or URI through the attachment-row contract.
      */
     renderedPreview?: React.ReactNode;
-    /** Incumbent transfer-domain image preview, retained for existing uploads. */
+    /** Incumbent transfer-domain media preview, retained for existing uploads. */
     preview?: AgentInputAttachmentPreview;
     /** The picture can hold transparency (the file classifier's `alphaCapable`); else read from label and preview type. */
     alphaCapable?: boolean;
@@ -347,7 +348,8 @@ export type AgentInputExtraActionChip = Readonly<{
 }>;
 
 export type AgentInputAttachmentPreview =
-    | Readonly<{ kind: 'image'; uri: string; mimeType?: string }>;
+    | Readonly<{ kind: 'image'; uri: string; mimeType?: string }>
+    | Readonly<{ kind: 'video'; source: UseFilePreviewSourceInput }>;
 
 export type AgentInputAttachmentUploadProgress = Readonly<{
     uploadedBytes: number;
@@ -424,6 +426,9 @@ export function projectAgentInputAttachmentRowItem(
             media: 'image',
             preview: attachment.preview,
         };
+    }
+    if (attachment.preview?.kind === 'video') {
+        return { ...base, kind: 'media', media: 'video', preview: attachment.preview };
     }
     return { ...base, kind: 'badge' };
 }

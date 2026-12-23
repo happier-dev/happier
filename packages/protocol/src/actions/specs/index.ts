@@ -8,6 +8,7 @@ import type { PreNormalizedActionSpec, PreNormalizedActionSurfaces } from '../ac
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '../../browser/automation/reverseDispatchV1.js';
 import { BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema } from '../../browser/automation/v1.js';
+import { ComputerRecordingVoiceStartOperandsV1Schema } from '../../computer/recording.js';
 import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { RUNTIME_DANGER_ACTION_IDS } from '../danger.js';
 import { runtimeActionSideEffectClass } from '../safety.js';
@@ -213,7 +214,9 @@ function createRuntimeActionSpecFor<
     ...(isComputerVoiceShareActionId(actionId) ? { surfaceBindings: { voice: {
       inputSchema: actionId === 'computer.input'
         ? z.pick(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS['computer.input'], { captureId: true, operation: true, coordinateSpace: true })
-        : z.strictObject({}),
+        : actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start
+          ? ComputerRecordingVoiceStartOperandsV1Schema
+          : z.strictObject({}),
       inputHints: { fields: actionId === 'computer.input'
         ? readComputerActionInputHintFields(params.inputSchema).filter(({ path }) => path === 'captureId' || path.startsWith('operation'))
         : [] },

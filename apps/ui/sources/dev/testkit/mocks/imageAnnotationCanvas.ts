@@ -43,6 +43,7 @@ export function installImageAnnotationCanvasBoundary(options?: Readonly<{ width:
                 translate() {}, save() {}, restore() {},
                 fill(shape: Readonly<{ d: string }>) { events.push('vectorFill'); draws.push({ kind: 'fill', d: shape.d, opacity: this.globalAlpha, blendMode: this.globalCompositeOperation }); },
                 stroke(shape: Readonly<{ d: string }>) { events.push('vectorStroke'); draws.push({ kind: 'stroke', d: shape.d, opacity: this.globalAlpha, blendMode: this.globalCompositeOperation }); },
+                fillRect() { events.push('opaqueFill'); },
                 fillText() { events.push('text'); }, measureText: () => ({ width: 10 }),
             };
         }

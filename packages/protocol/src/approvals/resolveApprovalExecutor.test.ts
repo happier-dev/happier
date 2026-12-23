@@ -350,7 +350,7 @@ describe('resolveApprovalExecutor', () => {
     }
   });
 
-  it.each(['ui', 'cli', 'plugin'] as const)('resumes a blocking %s host closure at its original invocation', surface => {
+  it.each(['ui', 'voice', 'cli', 'plugin'] as const)('resumes a blocking %s host closure at its original invocation', surface => {
     for (const row of cases.slice(0, 4)) {
       const request = requestFor(row.actionId, row.input, surface);
       expect(resolveApprovalExecutor({ ...request, approval: { flow: 'blocking', result: 'required' } })).toEqual({ kind: 'live_invocation' });

@@ -28,7 +28,8 @@ vi.mock('node:child_process', async importOriginal => {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available') {
+async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available',
+  beforeEncoderFinish: () => Promise<void> = async () => {}) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-computer-recording-'));
   const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
   const binary = encoder === 'unavailable' ? null : await writeH264EncoderProbeFixture(directory);
@@ -49,7 +50,7 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
       expect(args).toContain('image2pipe');
       const child = new EventEmitter();
       const stdin = new Writable({ write(_chunk, _encoding, callback) { encodedFrames++; callback(); },
-        final(callback) { void writeFile(args.at(-1)!, mp4HeaderFixture)
+        final(callback) { void beforeEncoderFinish().then(() => writeFile(args.at(-1)!, mp4HeaderFixture))
           .then(() => { callback(); child.emit('close', encoder === 'stop-failed' ? 1 : 0, null); }, callback); } });
       queueMicrotask(() => {
         if (encoder === 'failed') { child.emit('error', new Error('synthetic launch failure')); child.emit('close', -2, null); }
@@ -141,6 +142,46 @@ describe('Computer recording through the real Action entry', () => {
         ok: false, error: 'runtime_action_disabled:browser:browser_recording_not_finalized',
       });
     } finally { await fixture.close(); }
+  });
+
+  it('finalizes a timed Computer capture through the ordinary Stop lifecycle', async () => {
+    const finishing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const fixture = await setup('available', () => {
+      finishing.resolve();
+      return finish.promise;
+    });
+    const requester = buildActionExecutorContextForRpc({
+      callerAuthority: 'present_user', localActionContext: { surface: 'ui' },
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'owner', role: 'manage',
+        machineId: 'machine', installationId: 'installation', encryptionMode: 'plain' },
+    });
+    try {
+      await fixture.routes.closeSession('session');
+      const selected = await fixture.routes.dispatch('computer.target.select', { machineId: 'machine', target }, requester);
+      if (!selected || typeof selected !== 'object' || !('sourceId' in selected)) throw new Error('Selection failed');
+      const selection = { machineId: 'machine', sourceId: selected.sourceId };
+      const started = await fixture.executor.execute(recordingIds.start, {
+        ...selection, destination: { kind: 'capture' }, durationMs: 100,
+      }, {
+        ...requester, authority: 'account_automation', surface: 'voice',
+        voiceActionTransport: 'mounted_client', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine', machineId: 'machine' },
+      });
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { status: 'started' } });
+      if (!started.ok) throw new Error(started.error);
+      const { recording: { recordingId } } = started.result as { recording: { recordingId: string } };
+      await finishing.promise;
+      const manualStop = fixture.routes.dispatch(recordingIds.stop, { ...selection, recordingId }, requester);
+      finish.resolve();
+      await expect(manualStop).resolves.toMatchObject({ status: 'finalized' });
+      expect(await fixture.routes.dispatch(recordingIds.status, { ...selection, recordingId }, requester))
+        .toMatchObject({ status: 'finalized', outcomeReason: 'user_stopped' });
+      const retained = fixture.routes.recordingStorage.getStorageRecording(recordingId);
+      if (!retained) throw new Error('Finalized clip has no retained storage');
+      await expect(readFile(retained.path)).resolves.toEqual(mp4HeaderFixture);
+      expect(fixture.commits).toEqual([]);
+    } finally { finish.resolve(); await fixture.close(); }
   });
 
   it('lets the admitted Machine requester retain and discard a standalone clip without Session media', async () => {

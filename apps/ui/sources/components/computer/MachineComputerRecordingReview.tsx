@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { COMPUTER_RECORDING_ACTION_IDS_V1 as ids } from '@happier-dev/protocol/actions/actionIds';
-import { ComputerRecordingCapturePreparedV1Schema, type ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
+import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { VoiceVisualDraftReceipt, VoiceVisualHandoff } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { readAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
@@ -15,9 +14,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
+import { openComputerRecording } from '@/sync/domains/computer/computerRecording';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { downloadComputerRecording } from '@/sync/domains/transfers/runtime/transferRuntime/families/computerRecordingTransfers';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -25,7 +24,7 @@ import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoic
 
 type Capture = Readonly<{
     kind: 'recording';
-    source: Extract<Awaited<ReturnType<typeof downloadComputerRecording>>, { ok: true }>['source'];
+    source: Extract<Awaited<ReturnType<typeof openComputerRecording>>, { ok: true }>['source'];
 }>;
 type Refusal = Readonly<{ ok: false; errorCode: string; error: string }>;
 type Handoff = VoiceVisualHandoff<Capture, Refusal>;
@@ -90,17 +89,9 @@ export function MachineComputerRecordingReview(props: Readonly<{
 
     async function openReview(signal: AbortSignal): Promise<Refusal | void> {
         if (!feature?.available || signal.aborted) return refuse('target_unavailable');
-        const result = await execute(ids.attachToComposer,
-            { machineId: recording.machineId, sourceId: recording.sourceId, recordingId: recording.recordingId, destination: { kind: 'draft' } },
-            { signal, surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId: recording.machineId } });
-        if (!result.ok) return result;
-        const prepared = ComputerRecordingCapturePreparedV1Schema.safeParse(result.result);
-        if (!prepared.success) return refuse('invalid_action_output');
-        const transfer = await downloadComputerRecording({
-            machineId: recording.machineId, accountLifetime, capture: prepared.data, signal,
-            maxBytes: readAttachmentsUploadConfig().maxFileBytes,
-        });
-        if (!transfer.ok) return { ...transfer, errorCode: transfer.errorCode ?? 'computer_recording_transfer_unavailable' };
+        const opened = await openComputerRecording({ recording, execute, accountLifetime, signal,
+            maxBytes: readAttachmentsUploadConfig().maxFileBytes });
+        if (!opened.ok) return opened;
         const handoff = feature.createVisualHandoff<Capture, Refusal>({
             async attach(capture, destination, attachSignal) {
                 if (destination.serverId !== serverId || !accountLifetime.isCurrent()) return refuse('action_account_scope_changed');
@@ -114,8 +105,9 @@ export function MachineComputerRecordingReview(props: Readonly<{
                 return { ok: true, receipt: { destination, attachmentIds: result.attachmentIds } };
             },
         }, signal);
-        const review = handoff.offer({ kind: 'recording', source: transfer.source }, signal);
+        const review = handoff.offer({ kind: 'recording', source: opened.source }, signal);
         if (!review) return refuse('tool_cancelled');
+        setDestination(null);
         setActive({ handoff, review });
     }
 
@@ -137,7 +129,7 @@ export function MachineComputerRecordingReview(props: Readonly<{
             {active ? <RecordingPreview source={active.review.capture.source} /> : null}
             {failure ? <SurfaceStateCard kind="error" title={resolveActionExecutionFailureMessage(failure, t('common.requestFailed')) ?? t('common.requestFailed')} /> : null}
             <View style={styles.controls}>
-                {!active && !attached ? (
+                {!active ? (
                     <>
                         <RoundButton size="small" title={t('screenCapture.recording.play')} loading={busy}
                             testID="machine-computer-recording-play" onPress={() => void run(openReview)} />
@@ -170,7 +162,7 @@ export function MachineComputerRecordingReview(props: Readonly<{
                             onPress={() => { active.handoff.dismiss(active.review); setActive(null); }} />
                     </>
                 ) : null}
-                {attached ? (
+                {attached && !active ? (
                     <RoundButton size="small" title={t('screenCapture.chooser.openInHappier')}
                         onPress={() => {
                             if (accountLifetime.isCurrent()) {

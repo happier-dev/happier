@@ -26,6 +26,7 @@ export type RecordingStartInput = Pick<BrowserRecordingRuntimeStartInput,
   & Readonly<{
     recordingCapabilities: Pick<BrowserRecordingCapabilities, 'maxFps'>;
     captureRequesterAccountId?: string;
+    durationMs?: number;
   }>;
 type BrowserRecordingTarget = Readonly<{ browserSessionId: string; viewId: string }>;
 
@@ -291,7 +292,16 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     readonly context?: RecordingOperationContext;
     readonly releaseCustody?: () => Promise<void>;
     discard?: Promise<void>;
+    stop?: Promise<BrowserRecordingRuntimeStopResult<R>>;
+    durationTimer?: ReturnType<typeof setTimeout>;
   }>();
+
+  function clearDurationTimer(recordingId: string): void {
+    const active = activeAdapterByRecordingId.get(recordingId);
+    if (active?.durationTimer === undefined) return;
+    clearTimeout(active.durationTimer);
+    active.durationTimer = undefined;
+  }
 
   function confidentialityUnavailable(): Extract<BrowserRecordingRuntimeStartResult<R>, { status: 'unavailable' }> {
     return { status: 'unavailable', reason: createUnavailable('browser_recording_policy_denied', 'Browser recording is held for confidential input.') };
@@ -312,6 +322,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         activeRecordingIdByView.delete(viewKey);
       }
       const active = activeAdapterByRecordingId.get(recording.recordingId);
+      clearDurationTimer(recording.recordingId);
       active?.unregisterConfidentialityDrain?.();
       activeAdapterByRecordingId.delete(recording.recordingId);
       await active?.releaseCustody?.();
@@ -373,6 +384,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     atMs: number,
   ): Promise<BrowserRecordingRuntimeTerminalResult<R>> {
     const status = resolveTerminalStatus(reason);
+    clearDurationTimer(recording.recordingId);
     await discardCapture(recording, reason);
     const updated = parseRecordingSession({
       ...recording,
@@ -422,7 +434,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
 
   const failedStopResults = new Map<string, BrowserRecordingRuntimeStopResult<R>>();
 
-  async function finalizeRecording(
+  function finalizeRecording(
     recording: R,
     adapter: BrowserRecordingCaptureAdapter<R>,
     stopInput: Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs'> &
@@ -430,6 +442,32 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     control?: SurfaceInputControl,
     context?: RecordingStopContext,
   ): Promise<BrowserRecordingRuntimeStopResult<R>> {
+    const active = activeAdapterByRecordingId.get(recording.recordingId);
+    if (!active) {
+      const settled = readRecording(recording.recordingId);
+      const failed = failedStopResults.get(recording.recordingId);
+      if (failed) return Promise.resolve(failed);
+      if (settled?.status === 'finalized' || settled?.status === 'completed') {
+        return Promise.resolve({ status: 'finalized', recording: settled });
+      }
+      return Promise.resolve({
+        status: 'unavailable',
+        reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
+      });
+    }
+    active.stop ??= finishRecording(recording, adapter, stopInput, control, context);
+    return active.stop;
+  }
+
+  async function finishRecording(
+    recording: R,
+    adapter: BrowserRecordingCaptureAdapter<R>,
+    stopInput: Pick<BrowserRecordingRuntimeStopInput, 'stoppedAtMs' | 'expiresAtMs'> &
+      Readonly<{ navigationGenerationEnd?: number }>,
+    control?: SurfaceInputControl,
+    context?: RecordingStopContext,
+  ): Promise<BrowserRecordingRuntimeStopResult<R>> {
+    clearDurationTimer(recording.recordingId);
     let artifact: BrowserRecordingCapturedArtifact | null = null;
     try {
       artifact = await adapter.stop({ recordingId: recording.recordingId, recording });
@@ -500,7 +538,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     }
   }
 
-  return {
+  const service: BrowserRecordingDaemonService<R, S, Q> = {
     async dispose() {
       for (const recordingId of activeAdapterByRecordingId.keys()) {
         const recording = readRecording(recordingId);
@@ -644,6 +682,25 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           return { status: 'unavailable', reason: adapterStart.reason };
         }
         const started = parseRecordingSession({ ...recording, status: 'recording' });
+        const durationMs = startInput.durationMs;
+        const active = activeAdapterByRecordingId.get(recordingId);
+        if (durationMs !== undefined && active) {
+          const startedCaptureAt = performance.now();
+          const onDuration = () => {
+            const remainingMs = durationMs - (performance.now() - startedCaptureAt);
+            if (remainingMs > 0) {
+              // Node's timer delay is a signed 32-bit integer. Longer clips use successive delays.
+              active.durationTimer = setTimeout(onDuration, Math.min(Math.ceil(remainingMs), 2_147_483_647));
+              return;
+            }
+            void service.stopRecording({ recordingId }).catch(error => {
+              logger.warn('[recording] timed stop failed', {
+                failureCause: projectActionFailureCauseV1(error, 'recording.capture_stop'),
+              });
+            });
+          };
+          active.durationTimer = setTimeout(onDuration, Math.min(durationMs, 2_147_483_647));
+        }
         await putRecording(started, true);
         return { status: 'started', recording: started };
       };
@@ -784,4 +841,5 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       return () => { storageChangeListeners.delete(listener); };
     },
   };
+  return service;
 }

@@ -2123,6 +2123,8 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
+      const attached = actionId === 'session.message.send' ? opts?.sessionMessageComposerSubmission?.reviewLabel : undefined;
+      if (attached) return { ...defaultPreview, summary: attached };
       if (actionId === 'settings.invoke' && accountContext && isAccountEncryptionDowngradeSettingsInvocationV1(input)) {
         accountContext.assertCurrent();
         const currentness = await fetchAccountEncryptionCurrentness(accountContext.credentials, {

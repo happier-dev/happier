@@ -1,5 +1,6 @@
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
+import { readAnsweredComputerRecording, type PublishedComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import { prepareVoicePicture } from './prepareVoicePicture';
@@ -76,6 +77,9 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     publishComputerControlResult(selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>): void;
     readComputerControlResult(selection: VoiceVisualComputerBinding): ComputerOutcome<ComputerActionResultV1> | null;
     subscribeComputerControlResult(listener: () => void): () => void;
+    /** What Voice's own recording Action answered, so an open viewer shows that clip. */
+    publishComputerRecording(selection: VoiceVisualComputerBinding, answer: unknown, durationMs?: unknown): void;
+    readComputerRecording(): PublishedComputerRecording | null;
     browserWatch: Readonly<{
         read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
         subscribe(listener: () => void): () => void;
@@ -409,6 +413,7 @@ export async function registerVoiceVisualFeature(
         computerControlResult = { selection, outcome };
         for (const listener of computerControlListeners) listener();
     };
+    let computerRecording: PublishedComputerRecording | null = null;
     const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
         canStopSharedWork() {
@@ -457,6 +462,13 @@ export async function registerVoiceVisualFeature(
             computerControlListeners.add(listener);
             return () => { computerControlListeners.delete(listener); };
         },
+        publishComputerRecording(selection, answer, durationMs) {
+            const recording = readAnsweredComputerRecording(answer);
+            if (!recording || registered.readComputerShare() !== selection) return;
+            computerRecording = { recording, ...(typeof durationMs === 'number' ? { endsAt: performance.now() + durationMs } : {}) };
+            for (const listener of computerControlListeners) listener();
+        },
+        readComputerRecording: () => computerRecording,
         readSharedContext() {
             const computer = registered.readComputerShare();
             if (!computer) return null;

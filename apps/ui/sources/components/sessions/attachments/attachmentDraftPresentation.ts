@@ -8,12 +8,12 @@ export function resolveAttachmentSourceName(source: AttachmentUploadSource): str
     return source.kind === 'web' ? source.file.name : source.name;
 }
 
-export function resolveAttachmentImagePresentation(source: AttachmentUploadSource) {
+export function resolveAttachmentMediaPresentation(source: AttachmentUploadSource) {
     if (source.kind === 'folder') return null;
     const viewer = resolveFileViewerKind(source.kind === 'web'
         ? { path: source.file.name, mimeType: source.file.type }
         : { path: source.name, mimeType: source.mimeType, ...(source.kind === 'memory' ? { head: source.bytes } : {}) });
-    return viewer.kind === 'image' || viewer.kind === 'svg' ? viewer : null;
+    return viewer.kind === 'image' || viewer.kind === 'svg' || viewer.kind === 'video' ? viewer : null;
 }
 
 /** Tray and offscreen numbering consume the same source-to-row presentation. */
@@ -25,10 +25,15 @@ export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDr
     preparePastedTextEdit?: AgentInputPastedTextAttachment['prepareEdit'];
 }> = {}): AgentInputAttachment {
     const source = draft.source;
-    const image = resolveAttachmentImagePresentation(source);
-    const uri = image ? source.kind === 'native' ? source.uri
-        : source.kind === 'memory' ? source.previewUri : options.webPreviewUri : null;
+    const media = resolveAttachmentMediaPresentation(source);
+    const image = media && media.kind !== 'video' ? media : null;
+    const uri = source.kind === 'native' ? source.uri
+        : source.kind === 'memory' ? source.previewUri : options.webPreviewUri;
     const name = resolveAttachmentSourceName(source);
+    const videoSource = media?.kind === 'video' && draft.errorCode !== 'attachment_source_missing'
+        ? source.kind === 'memory' ? { kind: 'bytes' as const, bytes: source.bytes, name }
+            : uri ? { kind: 'uri' as const, uri } : undefined
+        : undefined;
     const pastedTextNumber = (source.kind === 'web' || source.kind === 'memory') ? source.pastedTextNumber : undefined;
     const pastedText = pastedTextNumber === undefined || (source.kind !== 'web' && source.kind !== 'memory') ? null : {
             name, number: pastedTextNumber, bytes: source.kind === 'web' ? source.file.size : source.bytes.byteLength,
@@ -43,7 +48,8 @@ export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDr
         key: draft.id, label: pastedText ? t('composerReferences.pastedText', { number: pastedText.number }) : name,
         ...(pastedText ? { pastedText } : {}),
         attachmentType: source.kind === 'folder' ? 'folder' : 'file', status: draft.status,
-        preview: uri && image ? { kind: 'image', uri, mimeType: image.mimeType } : undefined,
+        preview: videoSource ? { kind: 'video', source: { enabled: true, source: videoSource, mimeType: media?.mimeType } }
+            : uri && image ? { kind: 'image', uri, mimeType: image.mimeType } : undefined,
         uploadProgress: draft.uploadProgress, error: draft.error, errorCode: draft.errorCode,
         ...(options.onRemove ? { onRemove: options.onRemove } : {}),
         ...(options.removeAccessibilityLabel ? { removeAccessibilityLabel: options.removeAccessibilityLabel } : {}),
@@ -54,6 +60,7 @@ export function projectAttachmentDraftToAgentInputAttachment(draft: AttachmentDr
 /** Picture identity survives an unmount; only its hook-owned web preview URL expires. */
 export function projectAttachmentDraftToAgentInputRowItem(draft: AttachmentDraft): AgentInputAttachmentsRowItem {
     const row = projectAgentInputAttachmentRowItem(projectAttachmentDraftToAgentInputAttachment(draft));
-    return resolveAttachmentImagePresentation(draft.source)
+    const media = resolveAttachmentMediaPresentation(draft.source);
+    return media && media.kind !== 'video'
         ? { ...row, kind: 'media', media: 'image' } : row;
 }

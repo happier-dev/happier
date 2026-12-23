@@ -106,7 +106,9 @@ describe('useAttachmentDraftManager', () => {
                 expect(created).toBe(index + 1);
                 expect(revoked).toBe(index);
                 expect(liveUrls.size).toBe(1);
-                expect(hook.getCurrent().agentInputAttachments[0]?.preview?.uri).toBe(`blob:preview-${index + 1}`);
+                expect(hook.getCurrent().agentInputAttachments[0]?.preview).toMatchObject({
+                    kind: 'image', uri: `blob:preview-${index + 1}`,
+                });
                 await act(async () => { hook.getCurrent().applyDraftPatch('picture', { status: 'uploading' }); });
                 await act(async () => {
                     const draft = hook.getCurrent().getDraftsSnapshot()[0]!;

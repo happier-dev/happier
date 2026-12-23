@@ -20,6 +20,8 @@ import { useMachineComputerScreen } from './useComputerScreen';
 import { useMachineComputerVoiceShare } from './useMachineComputerVoiceShare';
 import { useSessionComputerRecording } from './useSessionComputerRecording';
 
+const noSubscription = () => () => {};
+
 const styles = StyleSheet.create(() => ({
     unavailable: { width: '100%', aspectRatio: SESSION_VIEWER_DEFAULT_ASPECT, minHeight: SESSION_VIEWER_STATE_MIN_BODY },
 }));
@@ -74,7 +76,10 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
         ...props, feature: visualReady && canShare ? registration?.feature ?? null : null,
         selection, targetTitle: model.targetTitle, execute: mounted.execute, streamInput: model.streamInput,
     });
+    const readPublished = React.useCallback(() => registration?.feature.readComputerRecording() ?? null, [registration]);
+    const published = React.useSyncExternalStore(registration?.feature.subscribeComputerControlResult ?? noSubscription, readPublished, readPublished);
     const recording = useSessionComputerRecording({
+        published,
         capture: true, machineId: props.scope.machineId, serverId: props.accountLifetime.scope.serverId,
         sourceId: model.shared && !computerCaptureNeedsPermission(model) ? model.sourceId : null,
         // Keep a started clip stoppable when Voice ends, without reading recordings before its first admission.

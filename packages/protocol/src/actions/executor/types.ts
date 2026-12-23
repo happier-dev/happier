@@ -3556,7 +3556,7 @@ export type ActionExecutorDeps = Readonly<{
    * approval custody, never policy or consent, and is not an Action input.
    */
   hostActionApprovalLifetime?: Readonly<{ operationId: string; signal: AbortSignal }>
-    | Readonly<{ actionId: ActionId; signal: AbortSignal; surface?: 'cli' | 'ui' }>
+    | Readonly<{ actionId: ActionId; signal: AbortSignal; surface?: 'cli' | 'ui' | 'voice' }>
     | Readonly<{ actionId: ActionId; signal: AbortSignal; surface: 'plugin'; isCurrent(): boolean | Promise<boolean>;
         /** Internal occurrence retirement, distinct from the invoking caller's withdrawal. */
         isRetired?(): boolean;

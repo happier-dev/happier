@@ -20835,7 +20835,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         readAloud: { preparing: "正在準備朗讀", speaking: "正在朗讀", stop: "停止朗讀" },
         nativeGuidance: { point: "指示", viewerFallback: "螢幕引導無法使用。請使用共享檢視器。", localMacOnly: "螢幕引導需要在共享螢幕的 Mac 上執行 Happier。請使用共享檢視器。" },
         runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", unavailable: "無法關注此執行。" },
-        heldPicture: { modes: "指標", interact: "操作", point: "指向", draw: "繪製", watchRegion: "監看區域", watch: "監看", stopWatch: "停止監看區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
+        heldPicture: { marked: "帶有你的標記的圖片", modes: "指標", interact: "操作", point: "指向", draw: "繪製", watchRegion: "監看區域", watch: "監看", stopWatch: "停止監看區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
         browser: {
             chooseTab: "分享瀏覽器分頁", noTabs: "開啟受管瀏覽器分頁即可分享。", shareUnavailable: "分頁已變更。請重新選取要分享的分頁。",
             shareDetails: ({ processor }) => `語音功能可以將此分頁的頁面文字、結構和螢幕截圖傳給 ${processor}。允許操作後即可編輯欄位。提交表單前須經你確認。`,

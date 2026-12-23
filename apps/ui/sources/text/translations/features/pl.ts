@@ -20967,7 +20967,7 @@ const voicePresenceTranslations = { pl: {
         readAloud: { preparing: "Przygotowywanie czytania", speaking: "Czytanie na głos", stop: "Zatrzymaj czytanie" },
         nativeGuidance: { point: "Wskaż", viewerFallback: "Wskazówki na ekranie są niedostępne. Użyj udostępnionego podglądu.", localMacOnly: "Wskazówki na ekranie wymagają Happier na udostępnionym Macu. Użyj udostępnionego podglądu." },
         runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", unavailable: "Nie udało się obserwować tego uruchomienia." },
-        heldPicture: { modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
+        heldPicture: { marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
         browser: {
             chooseTab: "Udostępnij kartę przeglądarki", noTabs: "Otwórz kartę zarządzanej przeglądarki, aby ją udostępnić.", shareUnavailable: "Karta się zmieniła. Wybierz ją ponownie, aby ją udostępnić.",
             shareDetails: ({ processor }) => `Funkcja głosowa może wysłać tekst, strukturę i zrzuty ekranu tej strony do ${processor}. Tryb użycia umożliwia edycję pól. Wysłanie formularza wymaga Twojego potwierdzenia.`,

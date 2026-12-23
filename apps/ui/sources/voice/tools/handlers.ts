@@ -3,7 +3,8 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACTION_ID_FAMILIES_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { VoiceHeldItemV1Schema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -496,6 +497,9 @@ export function createVoiceToolHandlers(
         else if (!result.ok) feature.publishComputerControlResult(held.computer, { ok: false, code: result.errorCode, actionFailure: result });
       }
       if (!result.ok || !held.computer) return format(result);
+      if (actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start) {
+        feature.publishComputerRecording(held.computer, result.result, input?.durationMs);
+      }
       const capture = actionId === COMPUTER_CAPTURE_ACTION_ID;
       const sentInput = settlement?.success && (settlement.data.status === 'dispatched' || settlement.data.status === 'verified');
       const value = asPlainObject(result.result);
@@ -575,6 +579,24 @@ export function createVoiceToolHandlers(
       && areServerProfileIdentifiersEquivalent(serverId, deps.currentExecutionTarget.serverId)) {
       actionInput = { ...input, machineId: deps.currentExecutionTarget.machineId };
     }
+    let sendExecute = invocationExecute;
+    let invocationSignal = ctx?.signal;
+    const heldItem = actionId === 'session.message.send' && input?.heldItem !== undefined
+      ? VoiceHeldItemV1Schema.safeParse(input.heldItem) : null;
+    if (heldItem) {
+      const { heldItem: _heldItem, ...message } = asPlainObject(actionInput) ?? {};
+      invocationSignal ??= new AbortController().signal;
+      const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
+      const held = heldItem.success ? await prepareHeldItemSend({ share: (await readTurnVisualTools(ctx))?.computer ?? null,
+        item: heldItem.data, message: String(message.message ?? ''), sessionId: normalizeId(message.sessionId), signal: invocationSignal })
+        : actionInputIssueFailure({ code: 'custom', path: ['heldItem'] });
+      if (!held.ok) return serializeVoiceActionExecuteResult(actionId, held, { canonicalResult });
+      actionInput = message;
+      sendExecute = createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
+        // This card is answered by tap; a spoken reply would start a new turn.
+        ...(deps.playHostText ? { onBlockingApprovalPending: ({ signal }) =>
+          announceVoiceApprovalTap('tap_required', deps.playHostText, signal) } : {}) });
+    }
     let spawnAgentTarget: AgentExecutionTargetV1 | undefined;
     let spawnSelection: Parameters<typeof readVoiceSpawnAlternative>[0] | undefined;
     if (actionId === 'session.spawn_new') {
@@ -588,7 +610,7 @@ export function createVoiceToolHandlers(
     }
     let res: Awaited<ReturnType<typeof actionExecute>>;
     try {
-      res = await executeSpokenAction(invocationExecute, actionId, actionInput, {
+      res = await executeSpokenAction(sendExecute, actionId, actionInput, {
         surface: 'voice',
         voiceActionTransport: 'mounted_client',
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
@@ -602,8 +624,9 @@ export function createVoiceToolHandlers(
         ...(resolveVoiceActionRequestId(ctx)
           ? { actionRequestId: resolveVoiceActionRequestId(ctx)! }
           : {}),
-        ...(ctx?.signal ? { signal: ctx.signal } : {}),
-      }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq });
+        ...(invocationSignal ? { signal: invocationSignal } : {}),
+      }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
+        ...(heldItem ? { reviewOnCard: true } : {}) });
     } catch (error) {
       // An aborted invocation that throws supplied no completed disposition.
       // Present its cancellation as a tool result; unrelated failures still

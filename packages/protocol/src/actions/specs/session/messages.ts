@@ -5,6 +5,7 @@ import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../defi
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import { RecordingSessionFieldsV1Schema } from '../../../browser/recording/v1.js';
 import { SessionIdSchema } from '../../../sessions/idsV1.js';
 import { SessionReactionTargetPositionV1Schema } from '../../../sessions/messages/sessionReactionWakeV1.js';
 import { RawIngressStructuredInputV1Schema } from '../../../runtime/input/structuredInputV1.js';
@@ -188,6 +189,18 @@ const sessionSendMessageToolInputSchema = lazyZodSchema(() => z.union([
   SessionSendSubagentLaunchPluginInputV1Schema,
   SessionSendSubagentCommandInputSchema,
 ]));
+/** The recording or picture a Voice call already holds of the shared window. Only the device that holds it can send it. */
+export const VoiceHeldItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('recording'), recordingId: RecordingSessionFieldsV1Schema.shape.recordingId }),
+  z.strictObject({ kind: z.literal('picture') }),
+]));
+export type VoiceHeldItemV1 = z.infer<typeof VoiceHeldItemV1Schema>;
+const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
+  z.extend(SessionSendUserTextInputFieldsSchema, { heldItem: z.optional(VoiceHeldItemV1Schema) })
+    .check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
+  SessionSendSubagentLaunchPluginInputV1Schema,
+  SessionSendSubagentCommandInputSchema,
+]));
 export type SessionMessageSendAuthoredInput = z.infer<typeof SessionSendMessageInputSchema>;
 
 export const SessionMessageReplyInputSchema = lazyZodSchema(() => z.strictObject({
@@ -218,6 +231,19 @@ export const SessionExchangeControlInputSchema = lazyZodSchema(() => sessionExch
 }));
 export const SessionExchangeControlPublicInputSchema = lazyZodSchema(() => sessionExchangeControlInputArms({}));
 
+const sessionSendInputHintFields = [
+  { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
+  { path: 'message', title: 'Message', widget: 'textarea', required: true },
+  { path: 'recipient', title: 'Recipient', description: 'Optional participant routing identity; omit to send to the main Session.', widget: 'json' },
+  { path: 'permissionModeOverride', title: 'Permission mode override (optional)', widget: 'text' },
+  { path: 'modelOverride', title: 'Model override (optional)', widget: 'text' },
+  { path: 'providerConnectionId', title: 'Provider connection id (optional)', widget: 'text' },
+  { path: 'reply', title: 'Reply mode (optional)', description: 'none sends information; wait observes the exact answer; return hands off its answer to the original Session.', widget: 'select', options: [
+    { value: 'none', label: 'No reply' }, { value: 'wait', label: 'Wait' }, { value: 'return', label: 'Return later' },
+  ] },
+  { path: 'timeoutSeconds', title: 'Timeout seconds (optional)', widget: 'text' },
+] satisfies NonNullable<PreNormalizedActionSpec['inputHints']>['fields'];
+
 function createSessionMessageActionSpecs(): readonly [
   PreNormalizedActionSpec & {
     readonly id: 'session.message.send';
@@ -226,6 +252,7 @@ function createSessionMessageActionSpecs(): readonly [
     readonly surfaceBindings: {
       readonly agent: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
       readonly mcp: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
+      readonly voice: { readonly inputSchema: typeof sessionSendMessageVoiceInputSchema; readonly inputHints: NonNullable<PreNormalizedActionSpec['inputHints']> };
       readonly api: { readonly inputSchema: typeof SessionSendMessagePublicInputSchema; readonly outputSchema: typeof SessionMessageSendActionResultV1Schema };
       readonly plugin: { readonly inputSchema: typeof SessionSendMessagePluginInputV1Schema; readonly outputSchema: typeof SessionMessageSendActionResultV1Schema };
     };
@@ -279,18 +306,7 @@ function createSessionMessageActionSpecs(): readonly [
     inputHints: {
       description: 'Send information with reply none, ask and wait inline with reply wait, or get an answer later with reply return to the admitted source Session. Timeout ends observation, not accepted work. Returned answers need no acknowledgment.',
       title: 'Send a message',
-      fields: [
-        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
-        { path: 'message', title: 'Message', widget: 'textarea', required: true },
-        { path: 'recipient', title: 'Recipient', description: 'Optional participant routing identity; omit to send to the main Session.', widget: 'json' },
-        { path: 'permissionModeOverride', title: 'Permission mode override (optional)', widget: 'text' },
-        { path: 'modelOverride', title: 'Model override (optional)', widget: 'text' },
-        { path: 'providerConnectionId', title: 'Provider connection id (optional)', widget: 'text' },
-        { path: 'reply', title: 'Reply mode (optional)', description: 'none sends information; wait observes the exact answer; return hands off its answer to the original Session.', widget: 'select', options: [
-          { value: 'none', label: 'No reply' }, { value: 'wait', label: 'Wait' }, { value: 'return', label: 'Return later' },
-        ] },
-        { path: 'timeoutSeconds', title: 'Timeout seconds (optional)', widget: 'text' },
-      ],
+      fields: sessionSendInputHintFields,
     },
     outputSchema: SessionMessageSendActionResultV1Schema,
     inputSchema: SessionSendMessageInputSchema,
@@ -298,6 +314,9 @@ function createSessionMessageActionSpecs(): readonly [
     surfaceBindings: {
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageToolInputSchema },
+      voice: { inputSchema: sessionSendMessageVoiceInputSchema, inputHints: { fields: [...sessionSendInputHintFields,
+        { path: 'heldItem', title: 'Shared recording or picture (optional)', description: 'Attach what this call holds of the shared window: the last finished recording, by the recordingId its start returned, or the picture the person marked.', widget: 'json' },
+      ] } },
       api: {
         inputSchema: SessionSendMessagePublicInputSchema,
         outputSchema: SessionMessageSendActionResultV1Schema,

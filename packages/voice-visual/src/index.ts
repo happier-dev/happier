@@ -9,7 +9,7 @@ import type {
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
-import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_QUERY_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_QUERY_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -156,7 +156,10 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 };
                 const heldResult = readHeldResult();
                 if (heldResult) return heldResult;
-                const result = await dispatch({ ...operands, ...share.source, sourceId: share.sourceId }, {
+                const request = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start
+                    ? { durationMs: operands.durationMs, destination: { kind: 'capture' } }
+                    : operands;
+                const result = await dispatch({ ...request, ...share.source, sourceId: share.sourceId }, {
                     account: share.accountScope, machineId: share.source.machineId, signal: lifetime.signal,
                 });
                 if (actionId === COMPUTER_INPUT_ACTION_ID) return result;

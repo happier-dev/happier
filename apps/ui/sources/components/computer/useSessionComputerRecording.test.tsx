@@ -5,6 +5,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 as ids } from '@happier-dev/protocol/a
 import { ComputerRecordingSessionV1Schema } from '@happier-dev/protocol/computer/recording';
 
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
+import type { PublishedComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -119,6 +120,29 @@ describe('useSessionComputerRecording', () => {
             machineId: 'machine-1', sourceId: 'computer:1', destination: { kind: 'capture' },
         });
         await act(async () => { hook.getCurrent()?.onStop(standalone); await flushHookEffects(); });
+        expect(hook.getCurrent()?.recording).toBeNull();
+        expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
+    });
+
+    it('shows the clip of a timed recording Voice started once it ends, without reopening the viewer', async () => {
+        const { mediaTarget: _mediaTarget, ...fields } = base;
+        const running = ComputerRecordingSessionV1Schema.parse({ ...fields, status: 'recording',
+            sourceIdentity: { kind: 'machine-person', personId: 'requester' }, destination: { kind: 'capture' } });
+        const completed = ComputerRecordingSessionV1Schema.parse({ ...running, status: 'finalized', outcomeReason: 'user_stopped', stoppedAtMs: 2_000 });
+        const machine = createMachine({ [ids.list]: [], [ids.stop]: { status: 'finalized', recording: completed } });
+        const hook = await renderHook((props: { published: PublishedComputerRecording | null }) => useSessionComputerRecording({
+            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true,
+            execute: machine.execute, published: props.published,
+        }), { initialProps: { published: null as PublishedComputerRecording | null } });
+        await flushHookEffects();
+        vi.useFakeTimers();
+        try {
+            await hook.rerender({ published: { recording: running, endsAt: performance.now() + 5_000 } });
+            expect(hook.getCurrent()?.recording?.recordingId).toBe('recording-1');
+            await act(async () => { await vi.advanceTimersByTimeAsync(4_900); });
+            expect(hook.getCurrent()?.finishedCapture).toBeUndefined();
+            await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        } finally { vi.useRealTimers(); }
         expect(hook.getCurrent()?.recording).toBeNull();
         expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
     });

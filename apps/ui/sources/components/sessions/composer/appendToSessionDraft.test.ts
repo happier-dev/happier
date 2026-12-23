@@ -1,7 +1,19 @@
 import 'fake-indexeddb/auto';
+import { createElement } from 'react';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderHook, createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit';
+import { renderHook, renderScreen, createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
+import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
+import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { t } from '@/text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -15,6 +27,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -56,7 +69,74 @@ const image = (name: string) => ({ kind: 'image' as const,
 const captureExecutor = (screenCaptureAction: NonNullable<ActionExecutorDeps['screenCaptureAction']>) =>
     createActionExecutor({ screenCaptureAction } as ActionExecutorDeps);
 
+async function prepareDraftFixture({ machineTransfer }: { machineTransfer?: boolean } = {}) {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+    await homes.reset();
+    storage.setState(originalState, true);
+    const serverIdentityId = machineTransfer ? 'srv_capture_draft_test' : undefined;
+    const serverUrl = machineTransfer ? 'https://recording-draft.test' : 'https://capture-draft.test';
+    const serverIdentity = serverIdentityId ? { serverIdentityId } : {};
+    const serverId = await homes.addHome({ name: 'Capture draft', serverUrl, accountId: 'alice', ...serverIdentity });
+    const defaults = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ features: {
+        sessions: { drafts: { enabled: true } },
+        ...(machineTransfer ? { machines: { transfer: { ...defaults.features.machines.transfer, enabled: true } } } : {}),
+        encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } },
+    } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    // The remote Home is the boundary. Repository batching, epoch selection,
+    // Account/session cipher selection and acknowledgement remain real.
+    let remoteDraft: SessionDraftRecordV2 | null = null;
+    homes.answer(serverId, '/v2/account/session-drafts/read', { select: () => ({
+        body: remoteDraft ? { status: 'present', record: remoteDraft } : { status: 'absent' },
+    }) });
+    homes.answer(serverId, '/v2/account/session-drafts/list', { select: () => ({ body: { items: remoteDraft ? [remoteDraft] : [] } }) });
+    for (const epoch of ['v1', 'v2']) homes.answer(serverId, `/${epoch}/account/session-drafts/mutate`, { select: input => {
+        const request = SessionDraftMutateRequestV2Schema.parse(input);
+        remoteDraft = { address: request.address, content: request.content,
+            revision: (remoteDraft?.revision ?? 0) + 1, createdAt: 1, updatedAt: 2 };
+        return { body: SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record: remoteDraft }) };
+    } });
+    connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', ...serverIdentity,
+        request: createSessionReadBatchFetchBoundary(homes.request),
+        configureSocket: socket => {
+            const send = socket.emitWithAck;
+            socket.emitWithAck = async (...emission) => {
+                if (emission[0] === 'rpc-call') rpcRequests += 1;
+                return await send.apply(socket, emission);
+            };
+        } });
+    scope = { serverId, accountId: 'alice' };
+    sessionTarget = { ...scope, sessionId: ref.sessionId };
+    attachmentScope = resolveSessionAttachmentDraftScope(sessionTarget);
+    resetSessionDraftValueCachesForTests();
+    storage.getState().activateProfileScope(scope);
+    await storage.getState().activateSettingsScope(scope);
+    storage.getState().clearSessionLocalStateScope();
+    storage.getState().activateSessionLocalStateScope(scope);
+    storage.setState(state => ({ ...state, deletedSessionIds: {}, sessions: {
+        ...state.sessions, [sessionTarget.sessionId]: createSessionFixture({ id: sessionTarget.sessionId }),
+    } }));
+    writeExistingSessionDraft({ scope, sessionId: sessionTarget.sessionId, patch: { text: 'Existing words' } });
+}
+
+async function disposeDraftFixture() {
+    if (attachmentScope) {
+        clearSessionAttachmentDrafts(attachmentScope);
+        await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope));
+    }
+    await connection?.dispose(); connection = undefined;
+    await homes.reset();
+    resetSessionDraftValueCachesForTests();
+    storage.setState(originalState, true);
+    vi.unstubAllGlobals();
+}
+
 describe('appendToSessionDraft', () => {
+    beforeEach(() => prepareDraftFixture());
+    afterEach(disposeDraftFixture);
+
     it('attaches a frozen browser document through one capture, flatten, upload and composer publication', async () => {
         const admissionOwner = await import('../attachments/attachmentDraftAdmission');
         const configOwner = await import('../attachments/useAttachmentsUploadConfig');
@@ -249,63 +329,7 @@ describe('appendToSessionDraft', () => {
             expect(stage.getCurrent().mode).toBe('view');
         } finally { await stage.unmount(); vi.unstubAllGlobals(); }
     });
-    beforeEach(async () => {
-        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
-        await homes.reset();
-        storage.setState(originalState, true);
-        const serverId = await homes.addHome({ name: 'Capture draft', serverUrl: 'https://capture-draft.test', accountId: 'alice' });
-        const features = createRootLayoutFeaturesResponse({ features: {
-            sessions: { drafts: { enabled: true } },
-            encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } },
-        } });
-        homes.answer(serverId, '/v1/features', { body: features });
-        homes.answer(serverId, '/v1/features/authenticated', { body: features });
-        // The remote Home is the boundary. Repository batching, epoch selection,
-        // Account/session cipher selection and acknowledgement remain real.
-        let remoteDraft: SessionDraftRecordV2 | null = null;
-        homes.answer(serverId, '/v2/account/session-drafts/read', { select: () => ({
-            body: remoteDraft ? { status: 'present', record: remoteDraft } : { status: 'absent' },
-        }) });
-        homes.answer(serverId, '/v2/account/session-drafts/list', { select: () => ({ body: { items: remoteDraft ? [remoteDraft] : [] } }) });
-        for (const epoch of ['v1', 'v2']) homes.answer(serverId, `/${epoch}/account/session-drafts/mutate`, { select: input => {
-            const request = SessionDraftMutateRequestV2Schema.parse(input);
-            remoteDraft = { address: request.address, content: request.content,
-                revision: (remoteDraft?.revision ?? 0) + 1, createdAt: 1, updatedAt: 2 };
-            return { body: SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record: remoteDraft }) };
-        } });
-        connection = await restoreServerAccountForTest({ serverUrl: 'https://capture-draft.test', accountId: 'alice',
-            request: createSessionReadBatchFetchBoundary(homes.request),
-            configureSocket: socket => {
-                const send = socket.emitWithAck;
-                socket.emitWithAck = async (...emission) => {
-                    if (emission[0] === 'rpc-call') rpcRequests += 1;
-                    return await send.apply(socket, emission);
-                };
-            } });
-        scope = { serverId, accountId: 'alice' };
-        sessionTarget = { ...scope, sessionId: ref.sessionId };
-        attachmentScope = resolveSessionAttachmentDraftScope(sessionTarget);
-        resetSessionDraftValueCachesForTests();
-        storage.getState().activateProfileScope(scope);
-        await storage.getState().activateSettingsScope(scope);
-        storage.getState().clearSessionLocalStateScope();
-        storage.getState().activateSessionLocalStateScope(scope);
-        storage.setState(state => ({ ...state, deletedSessionIds: {}, sessions: {
-            ...state.sessions, [sessionTarget.sessionId]: createSessionFixture({ id: sessionTarget.sessionId }),
-        } }));
-        writeExistingSessionDraft({ scope, sessionId: sessionTarget.sessionId, patch: { text: 'Existing words' } });
-    });
-    afterEach(async () => {
-        if (attachmentScope) {
-            clearSessionAttachmentDrafts(attachmentScope);
-            await flushAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope));
-        }
-        await connection?.dispose(); connection = undefined;
-        await homes.reset();
-        resetSessionDraftValueCachesForTests();
-        storage.setState(originalState, true);
-        vi.unstubAllGlobals();
-    });
+
 
     it('numbers a picture copied into a closed draft after the saved source is released', async () => {
         const key = sessionAttachmentDraftKey(attachmentScope);
@@ -586,5 +610,177 @@ describe('appendToSessionDraft', () => {
         await picker.unmount();
         expect(await appendToSessionDraft({ sessionTarget, items: [image('capture.png')] }))
             .toMatchObject({ status: 'applied', imageNumbers: [2] });
+    });
+});
+
+describe('reviewed Machine recording', () => {
+    beforeEach(() => prepareDraftFixture({ machineTransfer: true }));
+    afterEach(disposeDraftFixture);
+
+    it('reopens a reviewed Machine recording and stages it in two offline Session drafts', async () => {
+        const { createComputerRecording } = await import('../../../../../cli/src/daemon/computer/recording');
+        const { createComputerCaptureSource } = await import('../../../../../cli/src/daemon/computer/source');
+        const { createMachineLiveStreamCaptureRegistry } = await import('../../../../../cli/src/daemon/peer/mediation/stream/captureRegistry');
+        const { createDirectTransferServerLifecycle } = await import('../../../../../cli/src/machines/transfer/directTransferServerLifecycle');
+        const { mp4HeaderFixture } = await import('../../../../../cli/src/daemon/recording/h264Encoder.testkit');
+        const { MachineComputerRecordingReview } = await import('@/components/computer/MachineComputerRecordingReview');
+        const { SessionChooser } = await import('@/components/sessions/selection/SessionChooser');
+        const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+        const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const directory = await mkdtemp(join(tmpdir(), 'happier-voice-review-'));
+        const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const machineId = 'source-machine';
+        const source = createComputerCaptureSource({
+            sourceIdentity: { kind: 'machine-person', personId: scope.accountId },
+            target: { kind: 'window', displayId: ':0', pid: 10, windowId: 20 },
+        });
+        registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source,
+            capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
+                inputMode: 'shared', sidebands: [], health: { status: 'available' } },
+            adapter: { async start({ streamId, offerFrame, nowMs }) {
+                offerFrame({ v: 1, streamId, sequence: 1, timestampMs: nowMs(), payloadKind: 'image_keyframe',
+                    payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 });
+                return { ok: true, session: { stop() {} } };
+            } },
+        });
+        const recorder = createComputerRecording({ machineId, registry, options: {
+            workingDirectory: directory, readTransferLifecycle: () => transfers,
+            encoderFactory: Object.assign(async () => ({
+                appendFrame() {},
+                async finish({ frameCount }: { frameCount: number }) {
+                    expect(frameCount).toBe(1);
+                    const path = join(directory, 'encoded.mp4');
+                    await writeFile(path, mp4HeaderFixture);
+                    return { source: { kind: 'local-file' as const, path, mimeType: 'video/mp4' as const },
+                        byteSize: mp4HeaderFixture.length, cleanup: () => rm(path, { force: true }) };
+                },
+                async discard() {},
+            }), { resolveOutputMimeType: async () => 'video/mp4' as const }),
+        } });
+        const machine = createMachineFixture({ id: machineId, kind: 'persistent', daemonState: {
+            transfer: { supported: { import: true, export: true },
+                listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
+                    tailscale_serve_https: { enabled: false, configured: false, active: false } },
+                lifecycle: { mode: 'lazy_idle_shutdown', version: 1 } },
+        } });
+        const destination = createSessionFixture({ id: ref.sessionId, serverId: scope.serverId });
+        const second = createSessionFixture({ id: 'second-recording-destination', serverId: scope.serverId });
+        const secondTarget = { ...scope, sessionId: second.id };
+        const secondScope = resolveSessionAttachmentDraftScope(secondTarget);
+        const secondKey = sessionAttachmentDraftKey(secondScope);
+        expect(destination.metadata?.machineId).toBeTruthy();
+        expect(destination.metadata?.machineId).not.toBe(machineId);
+        storage.setState(state => ({
+            ...state, machines: { [machineId]: machine },
+            machineListByServerId: { ...state.machineListByServerId, [scope.serverId]: [machine] },
+            sessions: { ...state.sessions, [destination.id]: destination, [second.id]: second },
+            ordinarySessionListMembershipByServerId: { ...state.ordinarySessionListMembershipByServerId, [scope.serverId]: [destination.id, second.id] },
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [scope.serverId]: { [destination.id]: destination, [second.id]: second } },
+        }));
+        const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
+        if (!homeId) throw new Error('Expected the signed-in Home identity');
+        let transferId = '';
+        const carrier = vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(async request => {
+            expect(request.machineId).toBe(machineId);
+            expect(request.accountId).toBe(scope.accountId);
+            // Replace the network hop only. The caller still opens and reads the real prepared transfer.
+            return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload),
+                { homeId, grantId: transferId, accountId: scope.accountId });
+        });
+        const abort = new AbortController();
+        const signal = abort.signal;
+        try {
+            const ids = { machineId, sourceId: source.sourceId };
+            const started = await recorder.start({ ...ids, destination: { kind: 'capture' }, retentionClass: 'preSend' }, source, undefined, scope.accountId);
+            if (started.status !== 'started') throw new Error('Fixture recording did not start');
+            const clip = { ...ids, recordingId: started.recording.recordingId };
+            const context = { surface: 'ui', authority: 'present_user', signal } as const;
+            const stop = await recorder.dispatch(recordingIds.stop, clip, source.sourceIdentity, undefined, context, scope.accountId);
+            expect(stop).toMatchObject({ status: 'finalized' });
+            if (!stop || !('status' in stop) || stop.status !== 'finalized') throw new Error('Fixture recording did not finish');
+            const feature = await registerVoiceVisualFeature({ attemptId: 'draft-review', signal, readAccountScope: () => scope });
+            if (!feature.available) throw new Error('Expected Voice visual registration');
+            if (!connection) throw new Error('Expected signed-in renderer auth');
+            const transcript = storage.getState().sessionMessages;
+            const draftKey = sessionAttachmentDraftKey(attachmentScope);
+            const releaseDraft = retainAttachmentDraftsForKey(draftKey);
+            onTestFinished(releaseDraft);
+            onTestFinished(retainAttachmentDraftsForKey(secondKey));
+            const screen = await renderScreen(createElement(InjectedAuthProvider, {
+                credentials: connection.credentials, children: createElement(MachineComputerRecordingReview, {
+                    feature, recording: stop.recording, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                    onDiscard() {},
+                    async execute(action, input) {
+                        if (action !== recordingIds.attachToComposer) throw new Error('Unexpected recording Action');
+                        const answer = await recorder.dispatch(action, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[action].parse(input),
+                            source.sourceIdentity, undefined, context, scope.accountId);
+                        transferId = ComputerRecordingCapturePreparedV1Schema.parse(answer).prepared.transferId;
+                        return { ok: true, result: answer };
+                    },
+                }),
+            }));
+            try {
+                // This journey uses the browser Home route. The setup bridge only opens the local draft store.
+                const desktopHost = Reflect.get(globalThis, '__TAURI_INTERNALS__');
+                const play = async () => {
+                    vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+                    try {
+                        await screen.pressByTestIdAsync('machine-computer-recording-play');
+                        await vi.waitFor(() => expect(screen.tree.root.findAllByType(SessionChooser)).toHaveLength(1));
+                    } finally { vi.stubGlobal('__TAURI_INTERNALS__', desktopHost); }
+                    return screen.tree.root.findByType(SessionChooser);
+                };
+                const chooser = await play();
+                expect(chooser.props.readPage({ query: '', offset: 0, limit: 2 }).rows).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ address: { serverId: scope.serverId, sessionId: destination.id }, machineId: destination.metadata?.machineId }),
+                    expect.objectContaining({ address: { serverId: scope.serverId, sessionId: second.id } }),
+                ]));
+                expect(carrier).toHaveBeenCalled();
+                expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
+                await act(async () => { chooser.props.onSelect(secondTarget); });
+                const close = screen.tree.root.findAllByProps({ title: t('common.close') })
+                    .find(button => typeof button.props.onPress === 'function');
+                if (!close) throw new Error('Expected the review Close control');
+                await act(async () => { close.props.onPress(); });
+                expect(readSessionAttachmentDrafts(secondScope)).toHaveLength(0);
+                await play();
+                await act(async () => { screen.tree.root.findByType(SessionChooser).props.onSelect(secondTarget); });
+                const add = async (target: typeof sessionTarget) => {
+                    await act(async () => { screen.tree.root.findByType(SessionChooser).props.onSelect(target); });
+                    const button = screen.tree.root.findAllByProps({ title: t('screenCapture.window.addToDraft') })
+                        .find(button => typeof button.props.onPress === 'function');
+                    if (!button) throw new Error('Expected the Add to Draft control');
+                    expect(button.props.disabled).toBe(false);
+                    await act(async () => { button.props.onPress(); });
+                    await vi.waitFor(() => expect(screen.tree.root.findAllByType(SessionChooser)).toHaveLength(0));
+                };
+                await add(sessionTarget);
+                expect(readSessionAttachmentDrafts(secondScope)).toHaveLength(0);
+                expect(screen.tree.root.findAllByProps({ title: t('screenCapture.chooser.openInHappier') }).length).toBeGreaterThan(0);
+                await play();
+                await add(secondTarget);
+                await flushAttachmentDraftsForKey(draftKey);
+                await flushAttachmentDraftsForKey(secondKey);
+                const { readAttachmentDraftRecord } = await import('../attachments/attachmentDraftPersistence');
+                const saved = await readAttachmentDraftRecord(draftKey, attachmentScope);
+                expect(saved).toMatchObject([{ status: 'pending', source: {
+                    kind: 'memory', bytes: new Uint8Array(mp4HeaderFixture), mimeType: 'video/mp4',
+                } }]);
+                expect(await readAttachmentDraftRecord(secondKey, secondScope)).toMatchObject([{ status: 'pending', source: {
+                    kind: 'memory', bytes: new Uint8Array(mp4HeaderFixture), mimeType: 'video/mp4',
+                } }]);
+                expect(readComposerPresentationSnapshot(ref)?.text).toContain('Existing words');
+                expect(storage.getState().sessionMessages).toBe(transcript);
+            } finally { await screen.unmount(); }
+        } finally {
+            abort.abort();
+            carrier.mockRestore();
+            clearSessionAttachmentDrafts(secondScope);
+            await flushAttachmentDraftsForKey(secondKey);
+            await recorder.service.dispose();
+            await transfers.stop();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 });

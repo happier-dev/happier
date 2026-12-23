@@ -25,8 +25,11 @@ export const ComputerRecordingSessionV1Schema = lazyZodSchema(() => z.union([
 export type ComputerRecordingSessionV1 = z.infer<typeof ComputerRecordingSessionV1Schema>;
 
 const ComputerRecordingStartFieldsV1Schema = lazyZodSchema(() => z.extend(ComputerTargetRequestV1Schema, {
+  durationMs: z.optional(z.int().check(z.positive())),
   retentionClass: z._default(z.optional(BrowserRecordingRetentionClassV1Schema), 'preSend'),
 }));
+export const ComputerRecordingVoiceStartOperandsV1Schema = lazyZodSchema(() =>
+  z.strictObject({ durationMs: ComputerRecordingStartFieldsV1Schema.shape.durationMs }));
 export const ComputerRecordingStartInputV1Schema = lazyZodSchema(() => z.union([
   z.extend(ComputerRecordingStartFieldsV1Schema, { mediaTarget: BrowserRecordingSessionMediaTargetV1Schema }),
   z.extend(ComputerRecordingStartFieldsV1Schema, { destination: ComputerRecordingDestinationV1Schema }),

@@ -81,7 +81,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     // authenticated confidential continuation, never to durable replay.
     || isNativeSecretFillAction(actionId)
     || request.approval?.flow === 'blocking'
-      && (origin.surface === 'ui' || origin.surface === 'cli' || origin.surface === 'plugin')
+      && (origin.surface === 'ui' || origin.surface === 'voice' || origin.surface === 'cli' || origin.surface === 'plugin')
       && (origin.caller.kind === 'host' || origin.caller.kind === 'plugin')) {
     const appOrTerminalInvocation = !origin.externalActionExecutionAuthorization
       && (origin.caller.kind === 'host' || origin.caller.kind === 'plugin')

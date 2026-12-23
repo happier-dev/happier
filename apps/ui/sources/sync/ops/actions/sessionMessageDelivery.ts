@@ -79,6 +79,8 @@ export async function deliverSessionMessageToAccountPending(
 export type SessionMessageComposerSubmission = Readonly<{
     sourceComposerRef: import('@happier-dev/protocol/plugins/ui/composerRef').ComposerRefV1;
     isCurrent: () => boolean;
+    /** What is attached, in the host's own words, when the approval is the only place the person sees it. */
+    reviewLabel?: string;
     legacyAttachments?: Readonly<{
       drafts: readonly import('@/components/sessions/attachments/attachmentDraftModel').AttachmentDraft[];
       config: import('@/sync/domains/transfers/ops/uploadSessionAttachment').AttachmentsUploadConfig;
