@@ -168,7 +168,6 @@ import { useNewSessionRepoScmSnapshot } from '@/components/sessions/new/hooks/sc
 import { buildAcpConfigOptionOverridesV1, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
@@ -4251,7 +4250,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     draftId,
                     homeServerIdentityId: profile.homeConnectionDescriptor.homeServerIdentityId,
                     artifact: selectedTemporaryArtifact,
-                    authoring: SessionAuthoringValueV1Schema.parse(reviewedAuthoring),
+                    authoring: reviewedAuthoring,
                     composer: submission.composer,
                     reviewComments: RunnerPreparedAuthoringV1Schema.shape.reviewComments.parse(submission.reviewComments),
                     files: staged.reviewedFiles,

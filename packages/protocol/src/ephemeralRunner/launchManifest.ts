@@ -39,11 +39,18 @@ const ReviewedComposerAttachmentV1Schema = lazyZodSchema(() => (<T extends z.Zod
  * Action ids and forward-compatible override fields keep their canonical
  * semantics without making the signed Runner document itself open.
  */
+const optionalPolicyField = z.optional(z.unknown());
 const RunnerActionsSettingsV1Schema = z.pipe(z.strictObject({
   v: z.literal(1),
   actions: z._default(z.record(z.string(), z.unknown()), {}),
-  approvalWaivedSurfaces: z.optional(z.unknown()),
-}), z.transform((value, context) => {
+  approvalWaivedSurfaces: optionalPolicyField,
+  pluginHostCaptureApprovalWaived: optionalPolicyField,
+  scopedApprovalPreferences: optionalPolicyField,
+  machineApprovalProfiles: optionalPolicyField,
+  callerSurfacePolicies: optionalPolicyField,
+  defaultsMigration: optionalPolicyField,
+  // Every field the owner writes, so a new policy field cannot start refusing launches.
+} satisfies Record<keyof z.infer<typeof ActionsSettingsV1Schema>, unknown>), z.transform((value, context) => {
   const parsed = ActionsSettingsV1Schema.safeParse(value);
   if (parsed.success) return parsed.data;
   for (const issue of parsed.error.issues) {
