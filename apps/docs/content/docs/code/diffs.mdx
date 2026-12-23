@@ -251,7 +251,10 @@ Cold offline recovery is not guaranteed.
 
 ### Preparation, costs and Clear
 
-In **Settings → Source control**, **Summary model** selects an offered model.
+In **Settings → Source control**, **Summary model** is **Auto** or a model you pick.
+Auto uses a low-cost model that returns structured output, from the agents that are
+ready on that machine, at the model's lowest effort. On a tie it prefers the
+session's own agent. If no ready agent offers such a model, pick one yourself.
 Choose a machine first: without one, the model menu says **Choose a machine first
 to see its models.** Loading, a failed catalog read and an empty offering have
 their own states; a failed read offers retry rather than proving no models exist.
