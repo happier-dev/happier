@@ -69,7 +69,8 @@ export function describeProcessListIdentity(
 ): Readonly<{ title: string; identity: string | null }> {
   const role = row.role ? t(`machineProcesses.roles.${row.role}`) : null;
   if (row.browserEngine) return { title: describeProcessTitle(row), identity: null };
-  const command = row.command?.trim() || null;
+  // Where the program is installed says nothing here and pushes out what it runs; the process's own page keeps the whole command.
+  const command = row.command?.trim().replace(/^("?)[^\s"]*[\\/](?=[^\s"\\/])/, '$1') || null;
   const title = row.displayName
     ?? ((!row.role || COMMAND_TITLED_ROLES.has(row.role)) && command ? command : row.name);
   const same = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;

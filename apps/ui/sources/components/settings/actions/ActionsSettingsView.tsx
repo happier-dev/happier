@@ -529,12 +529,13 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                     />
                                 )}
                             />
+                            {/* Stopped connections and Retry come before the list of them, which can be long. */}
+                            {owned && profile ? <ApprovalProfileConnectionsNotice profileId={profile.id} /> : null}
                             {owned && profile ? <ApprovalProfileUsedBy profileId={profile.id} /> : null}
                             {targetSettings.profileRow ? (
                                 <ApprovalProfileDraftBar profileRow={targetSettings.profileRow} account={account}
                                     contributedActions={contributedActions} write={writePolicy} />
                             ) : null}
-                            {owned && profile ? <ApprovalProfileConnectionsNotice profileId={profile.id} /> : null}
                             {profile ? (
                                 <ApprovalProfileRulesHeading profile={profile} count={searching ? null : entries.length}
                                     readActionCount={canEdit ? readOnlyProfileActionIds().length : null}

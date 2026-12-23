@@ -71,6 +71,8 @@ export type ActionPickerProps = Readonly<{
     resolveMode?: (id: string) => ActionPickerMode | null | undefined;
     /** The Account's answer for an Action where this host uses it. Offers the Ask first and Off filters; read only for them. Keep it stable. */
     resultOf?: (id: string, settings: ActionsSettingsV1) => 'off' | 'ask_first' | 'allowed' | null;
+    /** An Action's details opened over the list, with the way back to it, or closed (`null`): a host's own Back closes them first. Keep it stable. */
+    onDetailsOpen?: (close: (() => void) | null) => void;
     /** The Account's own answers for one Action, drawn in its details. */
     renderAccountAnswers?: (id: string) => React.ReactNode;
     /**
@@ -105,6 +107,13 @@ export const ActionPicker = React.memo(function ActionPicker(props: ActionPicker
         originRef.current = readPressFocusReturnTarget(event);
         setDetailsOf(id);
     });
+    const { onDetailsOpen } = props;
+    const showsDetails = detailed !== null;
+    React.useEffect(() => {
+        if (!showsDetails || !onDetailsOpen) return undefined;
+        onDetailsOpen(() => setDetailsOf(null));
+        return () => onDetailsOpen(null);
+    }, [onDetailsOpen, showsDetails]);
     // What the last bulk gesture replaced, until another edit: the one step the person can take back here.
     const [undo, setUndo] = React.useState<ActionPickerSelection | null>(null);
 

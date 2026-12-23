@@ -43,6 +43,13 @@ describe('describeProcessListIdentity', () => {
     expect(describeProcessListIdentity(processRow('p:2', 'o', { name: 'node', command: 'node scripts/seed.js' })))
       .toEqual({ title: 'node scripts/seed.js', identity: null });
   });
+  it.each([
+    ['/home/mira/.local/share/tools/bin/node scripts/seed.js', 'node scripts/seed.js'],
+    ['"C:\\Tools\\node.exe" scripts\\seed.js', '"node.exe" scripts\\seed.js'],
+    ['node /srv/app/scripts/seed.js', 'node /srv/app/scripts/seed.js'],
+  ])('leaves out the folder a program is installed in: %s', (command, title) => {
+    expect(describeProcessListIdentity(processRow('p:7', 'o', { name: 'node', command })).title).toBe(title);
+  });
   it('keeps a catalog name as the title with only its role underneath', () => {
     expect(describeProcessListIdentity(processRow('p:3', 'o', { name: 'vite', role: 'dev_server', displayName: 'Vite' })))
       .toEqual({ title: 'Vite', identity: 'Dev server' });

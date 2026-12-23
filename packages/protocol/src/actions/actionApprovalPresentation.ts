@@ -32,7 +32,7 @@ import { PluginLocalInstallActionInputSchema } from './specs/pluginDevelopment.j
 import type { ApprovalTechnicalInputPath } from './specs/definition.js';
 import { matchesConfidentialInputPath, resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 import { actionInputFieldAcceptsNull } from './actionInputSchemaPath.js';
-import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ActionIdSchema, isAccountApiTokenApprovalProfileActionIdV1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { VoiceConversationTargetSchema } from './voiceConversationActionFamily.js';
 import type { ActionInputFieldHint, ActionInputOption } from './actionInputHintsRuntime.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
@@ -272,6 +272,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'account'; id: string }>
   /** One signed-in device of the reviewing Account, named only from that Account's own sign-in list. */
   | Readonly<{ kind: 'accountSignIn'; id: string }>
+  /** One API token or connected assistant of the reviewing Account, named only from that Account's own list. */
+  | Readonly<{ kind: 'accountApiToken'; id: string }>
   /** A Home directory entry, named by the reviewer's authorized read on this Home. */
   | Readonly<{ kind: 'homeAccount'; id: string }>
   /** A Discussion, read by the title its viewer can read. */
@@ -471,6 +473,8 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
 function describeActionSpecificApprovalReference(actionId: string, field: ActionInputFieldHint, value: unknown, input: unknown): ApprovalActionReference | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
   if (actionId === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 && field.path === 'signInId') return { kind: 'accountSignIn', id: value };
+  if (actionId.startsWith('account.apiTokens.') && field.path === 'tokenId') return { kind: 'accountApiToken', id: value };
+  if (isAccountApiTokenApprovalProfileActionIdV1(actionId) && field.path === 'profileId') return { kind: 'approvalProfile', id: value };
   if (actionId.startsWith('machines.managed.') && field.path === 'managedId'
       && isRecord(input) && typeof input.homeId === 'string' && input.homeId.trim()) {
     return { kind: 'managedMachine', id: value.trim(), homeId: input.homeId.trim() };

@@ -295,7 +295,11 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
     // A step opens over the last, Done keeps every step's changes, and Back takes back the open step's own.
     const openStep = (next: ApiTokenGrantPicker) => onDraft({ picker: next, steps: [...draft.steps, { picker: next, start: limited }] });
     const finishSteps = () => onDraft({ picker: null, steps: [] });
+    // Back from one Action's details returns to the list; the step and its picks stay.
+    const closeActionDetails = React.useRef<(() => void) | null>(null);
+    const onActionDetailsOpen = React.useCallback((close: (() => void) | null) => { closeActionDetails.current = close; }, []);
     const backStep = () => {
+        if (closeActionDetails.current) return closeActionDetails.current();
         const open = draft.steps.at(-1);
         const steps = draft.steps.slice(0, -1);
         onDraft({ picker: steps.at(-1)?.picker ?? null, steps, ...(open ? { limited: open.start } : {}) });
@@ -410,7 +414,7 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
             >
                 <CorePluginUiPresentationScope>
                     <View style={fills ? stylesheet.filling : undefined}>
-                        <ApiTokenGrantPickerBody picker={picker} onPickerChange={openStep} audience="mcp"
+                        <ApiTokenGrantPickerBody picker={picker} onPickerChange={openStep} audience="mcp" onActionDetailsOpen={onActionDetailsOpen}
                             onReturnToChoice={() => onDraft({ picker: draft.steps.at(-2)?.picker ?? 'actions', steps: draft.steps.slice(0, -1) })}
                             value={limited} onChange={(next) => onDraft({ limited: next })} profiles={profileSource} />
                     </View>

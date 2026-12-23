@@ -227,6 +227,8 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
     onPickerChange: (picker: ApiTokenGrantPicker) => void;
     /** Back to the choice from the Action list, keeping its changes; opens the choice by default. */
     onReturnToChoice?: () => void;
+    /** The Action list shows one Action's details; the container's own Back closes them before it leaves the step. */
+    onActionDetailsOpen?: (close: (() => void) | null) => void;
     /** Which saved profiles can decide here, when the container has asked the Home; the person's own otherwise. */
     profiles?: ApiTokenGrantProfileSource;
     /** How this credential calls: whose Account answer a row is compared with. */
@@ -238,6 +240,7 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
             onOpenList={() => props.onPickerChange('actionList')} />;
     }
     if (picker === 'actionList') return <ApiTokenGrantActionsPicker value={value} onChange={onChange} disabled={disabled} audience={props.audience ?? 'api'}
+            onDetailsOpen={props.onActionDetailsOpen}
             onSavedAsProfile={props.onReturnToChoice ?? (() => props.onPickerChange('actions'))} />;
     if (picker === 'automations') return <ApiTokenGrantAutomationsPicker value={value} onChange={onChange} disabled={disabled} />;
     if (picker === 'targets') return <ApiTokenGrantTargetsPicker value={value} onChange={onChange} disabled={disabled} />;
@@ -606,6 +609,7 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
     audience: ApiTokenGrantAudience;
     /** The selection became a profile this credential now uses: the choice shows it. */
     onSavedAsProfile: () => void;
+    onDetailsOpen?: (close: (() => void) | null) => void;
 }>) {
     const { audience, value, onChange } = props;
     const { contributedActions, pluginTitles, selection: machines, renderPluginMark } = useActionSettingsContributions();
@@ -657,6 +661,7 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
                 resultOf={resultOf}
                 renderAccountAnswers={renderAccountAnswers}
                 renderCategoryMark={renderPluginMark}
+                onDetailsOpen={props.onDetailsOpen}
             />
             {selection.families.length + selection.ids.length > 0 ? <SaveAsProfileRow disabled={props.disabled} onPress={saveAsProfile} /> : null}
         </>

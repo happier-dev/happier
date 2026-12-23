@@ -4,7 +4,7 @@ import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organi
 import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organization/tagLabels';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { core } from 'zod/mini';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { readMachineDisplayNamesById, storage, useArtifact, useProjectAccountRows } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -93,9 +93,12 @@ import { useApprovalWorkflowRunRow } from './useApprovalWorkflowRunRow';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { describeWidgetGroupAmong } from '@/components/widgets/group/widgetGroupMenu';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
+import { listCurrentAccountApiTokens } from '@/sync/api/account/apiTokens';
+import { accountApiTokenLabelBindingV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsageReading';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
@@ -269,6 +272,10 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         account.assertCurrent();
         sources.mcp = projectMcpServerCatalogSnapshot(snapshot);
     }
+    if (reference.kind === 'accountApiToken') {
+        sources.apiTokenName = await readApprovalApiTokenName(reference.id, account, signal);
+        account.assertCurrent();
+    }
     if (reference.kind === 'accountSignIn') {
         sources.signIns = await readApprovalSignIns(account, signal);
         account.assertCurrent();
@@ -308,6 +315,23 @@ async function readApprovalSignIns(account: LazyActionAccountContext, signal?: A
         const read = await readConfirmationGetUnlessAskFirst(account, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
             () => listAccountSignIns({}, { accountContext: account, signal }));
         return read && 'signIns' in read ? read.signIns : null;
+    } catch {
+        return null;
+    }
+}
+
+/** An API token by its name and the day it was created (connections may share a name), or null when it can't be read. */
+async function readApprovalApiTokenName(tokenId: string, account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    try {
+        const read = await readConfirmationGetUnlessAskFirst(account, ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1,
+            () => listCurrentAccountApiTokens({ tokenId, includeChildren: true }, { accountContext: account, signal }));
+        const token = read && 'tokens' in read ? read.tokens.find(row => row.tokenId === tokenId) : undefined;
+        if (!token) return null;
+        const name = await createPrivateLabelClientForActionAccountContext(account).open({
+            binding: accountApiTokenLabelBindingV1(tokenId), label: token.label, signal,
+            readPolicy: { kind: 'account-owned', contentEncryptionMode: await account.resolveAccountMode(signal) },
+        });
+        return name ? [name, t('settingsApiTokens.detail.created', { date: formatCalendarDate(Date.parse(token.createdAt), getPreferredLanguage()) })].join(' · ') : null;
     } catch {
         return null;
     }
@@ -531,6 +555,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     if (isApprovalUsageReference(reference)) {
         return { key, read: account => readApprovalUsageText(reference, account, readUsageSourceHomeDir(reference, account.serverId)) };
     }
+    if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'privateLabel') return { key, read: account => readApprovalPrivateLabel(reference, account) };
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
         return { key: JSON.stringify([reference.kind, reference.id, reference.kind === 'machinePreset' && reference.homeId]),
@@ -683,6 +708,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         approvalProfileResolving: reference?.kind === 'approvalProfile' && lookup.resolving,
         nativeModelCatalog,
         teamCredentialResourceName, teamCredentialExternalKeyName, signInIdentityName, teamDirectorySourceName, teamInvitationName, homeLayoutItemName,
+        apiTokenName: reference?.kind === 'accountApiToken' ? lookup.value : null,
+        apiTokenResolving: reference?.kind === 'accountApiToken' && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
@@ -852,6 +879,8 @@ type ApprovalReferenceSources = {
     signIns?: readonly AccountSignIn[] | null;
     signInMachineNames?: Readonly<Record<string, string>>;
     teamDirectorySourceName?: string | null;
+    apiTokenName?: string | null;
+    apiTokenResolving?: boolean;
     privateLabelName?: string | null;
     privateLabelResolving?: boolean;
     teamDomainName?: string | null;
@@ -948,6 +977,10 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'teamCredentialAudience') {
         return { text: sources.principalName ?? t(sources.principalResolving ? 'common.loading' : 'common.unavailable'),
             named: Boolean(sources.principalName), ...(sources.principalResolving ? { resolving: true } : {}) };
+    }
+    if (reference?.kind === 'accountApiToken') {
+        return { text: sources.apiTokenName ?? t(sources.apiTokenResolving ? 'common.loading' : 'common.unavailable'),
+            named: sources.apiTokenName != null, ...(sources.apiTokenResolving ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'privateLabel') {
         return { text: sources.privateLabelName ?? t(sources.privateLabelResolving ? 'common.loading' : 'common.unavailable'),

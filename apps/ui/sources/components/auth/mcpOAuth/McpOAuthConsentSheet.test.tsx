@@ -211,6 +211,21 @@ describe('consent sheet ways on', () => {
         expect(ApiTokenGrantV1Schema.parse((submit.mock.calls[0]![0] as { grant: unknown }).grant)).toEqual({ ...limited, approve: true });
     });
 
+    it('goes Back from one Action’s details to the list, with the picked Actions kept', async () => {
+        const { state, submit } = review();
+        const limited = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } };
+        const screen = await renderScreen(<Sheet state={state} context={context} draft={{ access: 'limited', limited, picker: 'actionList',
+            steps: [{ picker: 'actionList', start: API_TOKEN_FULL_GRANT_V1 }] }} />);
+        await screen.pressByTestIdAsync('action-picker.details:session.list');
+        expect(screen.findByTestId('api-token-grant-actions-picker.details')).not.toBeNull();
+        await screen.pressByTestIdAsync('mcp-oauth-consent-step-back');
+        expect(screen.findByTestId('api-token-grant-actions-picker.details')).toBeNull();
+        expect(screen.findByTestId('api-token-grant-actions-picker')).not.toBeNull();
+        await screen.pressByTestIdAsync('mcp-oauth-consent-step-done');
+        await screen.pressByTestIdAsync('mcp-oauth-consent-connect');
+        expect(ApiTokenGrantV1Schema.parse((submit.mock.calls[0]![0] as { grant: unknown }).grant).actions).toEqual(limited.actions);
+    });
+
     it('on an encrypted Account, says what reaching the computer means only when the answer reaches it', async () => {
         const { state } = review();
         const props = { state: state as Extract<McpOAuthConsentState, { kind: 'review' }>, context: { ...context, encrypted: true }, onDraft: vi.fn() };
