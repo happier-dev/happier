@@ -73,7 +73,7 @@ import { prepareExternalActionRequesterAccountAuthorization, projectExternalActi
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -2499,14 +2499,16 @@ describe('createCliActionDeps workflow boundary', () => {
         } } : {} },
       }, installedPackagesById: {}, agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] } };
     });
+    // Workflow trigger reads ask the Home for the admitted hosted Workflow Site.
+    const hostedWorkflowSite = `?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`;
     http.post.mockImplementation(async (url: string) => {
-      expect(url).toMatch(/\/v3\/automations\/query$/);
+      expect(url.endsWith(`/v3/automations/query${hostedWorkflowSite}`), url).toBe(true);
       return { status: 200, data: { automations: saved ? [saved] : [], nextCursor: null } };
     });
     let submitted = 0;
     http.request.mockImplementation(async ({ data, method, url }: { data: unknown; method: string; url: string }) => {
       if (method === 'GET' && url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)) return { status: 200, data: { v: 1, rows: [] } };
-      if (method === 'GET' && saved && url.endsWith(`/v3/automations/${saved.id}`)) return { status: 200, data: saved };
+      if (method === 'GET' && saved && url.endsWith(`/v3/automations/${saved.id}${hostedWorkflowSite}`)) return { status: 200, data: saved };
       expect(method).toBe('POST');
       submitted++;
       const input = AutomationDefinitionCreateRequestSchema.parse(data);
