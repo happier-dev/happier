@@ -1140,7 +1140,8 @@ describe('sessionRegistry', () => {
     vi.doMock('node:fs', async () => {
       const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
       return { ...fs, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
-        if (args[0] === `/proc/${process.pid}/stat`) {
+        // "Is this process still there?" reads the same path and is not a generation read.
+        if (args[0] === `/proc/${process.pid}/stat` && !/\bobserveProcessLivenessSync\b/u.test(new Error().stack ?? '')) {
           // Releasing the lock publishes a separate reclaim guard. Both owners
           // read the same procfs path, so attribute the read to its caller.
           if (/\bpublishReclaimGuard\b/u.test(new Error().stack ?? '')) {
