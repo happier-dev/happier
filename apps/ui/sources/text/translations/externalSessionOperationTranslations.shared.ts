@@ -21,6 +21,7 @@ export const en = {
     operationTitleTakeoverPersisted: 'Import and take over',
     operationMaterializeAvailable: 'Import this linked session to use its transcript offline or share it.',
     operationTitleContinueInNewSession: 'Continue in a new session',
+    operationTitleContinuedInNewSession: 'Continued in a new session',
     operationContinueInNewSessionAvailable: 'To keep going, continue in a new session that starts from this conversation.',
     operationContinueInNewSessionToSend: "Continue in a new session to send",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>

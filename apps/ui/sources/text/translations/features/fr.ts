@@ -6655,6 +6655,7 @@ const externalSessionOperationTranslations = { fr: {
     operationTitleTakeoverPersisted: 'Importer et reprendre la main',
     operationMaterializeAvailable: 'Importe cette session liée pour utiliser sa transcription hors ligne ou la partager.',
     operationTitleContinueInNewSession: 'Continuer dans une nouvelle session',
+    operationTitleContinuedInNewSession: 'Poursuivi dans une nouvelle session',
     operationContinueInNewSessionAvailable: 'Pour poursuivre, continue dans une nouvelle session qui reprend cette conversation.',
     operationContinueInNewSessionToSend: "Continue dans une nouvelle session pour envoyer",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>

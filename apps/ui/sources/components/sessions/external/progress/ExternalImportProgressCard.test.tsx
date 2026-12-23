@@ -203,6 +203,7 @@ describe('ExternalImportProgressCard', () => {
         announceForAccessibilityMock.mockClear();
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress: createProgress(),
             observationContext: 'live',
             originAvailability: 'online',
@@ -235,6 +236,7 @@ describe('ExternalImportProgressCard', () => {
             onCancel: vi.fn(),
         };
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             progress: createProgress(),
         }));
@@ -244,6 +246,7 @@ describe('ExternalImportProgressCard', () => {
         expect(announceForAccessibilityMock).not.toHaveBeenCalled();
 
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             progress: createProgress({
                 revision: 10,
@@ -264,6 +267,7 @@ describe('ExternalImportProgressCard', () => {
         expect(announceForAccessibilityMock).not.toHaveBeenCalled();
 
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             progress: createProgress({
                 revision: 11,
@@ -277,6 +281,7 @@ describe('ExternalImportProgressCard', () => {
         );
 
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             progress: createProgress({
                 revision: 12,
@@ -289,6 +294,7 @@ describe('ExternalImportProgressCard', () => {
         );
 
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             progress: createProgress({
                 revision: 13,
@@ -326,6 +332,7 @@ describe('ExternalImportProgressCard', () => {
         announceForAccessibilityMock.mockClear();
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress: createProgress(),
             observationContext: 'live',
             originAvailability: 'online',
@@ -356,6 +363,7 @@ describe('ExternalImportProgressCard', () => {
             onDismiss: vi.fn(),
         };
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             originAvailability: 'online',
         }));
@@ -364,6 +372,7 @@ describe('ExternalImportProgressCard', () => {
         expect(announceForAccessibilityMock).not.toHaveBeenCalled();
 
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...commonProps,
             originAvailability: 'offline',
         }));
@@ -379,6 +388,7 @@ describe('ExternalImportProgressCard', () => {
         const onCancel = vi.fn();
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress: createProgress({
                 status: 'awaiting_user_resume',
                 retryTargetPhase: 'importing',
@@ -409,6 +419,7 @@ describe('ExternalImportProgressCard', () => {
 
     it('keeps offline recovery actions visible but disabled when no owner handler is available', async () => {
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress: createProgress({
                 status: 'awaiting_user_resume',
                 retryTargetPhase: 'importing',
@@ -463,6 +474,7 @@ describe('ExternalImportProgressCard', () => {
         });
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress,
             observationContext: 'live',
             originAvailability: 'online',
@@ -494,6 +506,7 @@ describe('ExternalImportProgressCard', () => {
         });
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress,
             observationContext: 'live',
             originAvailability: 'online',
@@ -530,6 +543,7 @@ describe('ExternalImportProgressCard', () => {
         });
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress,
             observationContext: 'hydrated',
             originAvailability: 'online',
@@ -552,6 +566,7 @@ describe('ExternalImportProgressCard', () => {
         const onCancel = vi.fn();
 
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress: createProgress({
                 status: 'awaiting_user_resume',
                 retryTargetPhase: 'importing',
@@ -597,6 +612,7 @@ describe('ExternalImportProgressCard', () => {
             onCancel,
         };
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...props,
             progress: createProgress({
                 status: 'awaiting_user_resume',
@@ -610,6 +626,7 @@ describe('ExternalImportProgressCard', () => {
         expect(onResume).toHaveBeenCalledTimes(1);
 
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...props,
             progress: createProgress({
                 revision: 10,
@@ -642,6 +659,7 @@ describe('ExternalImportProgressCard', () => {
             retryTargetPhase: 'validating',
         });
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...props,
             progress: failedProgress(),
         }));
@@ -653,6 +671,7 @@ describe('ExternalImportProgressCard', () => {
         // The retry did not change the operation, so the control the reader
         // activated is still under them and must keep focus.
         await screen.update(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             ...props,
             progress: failedProgress(),
         }));
@@ -664,6 +683,7 @@ describe('ExternalImportProgressCard', () => {
     it('delegates terminal dismissal with the exact revision without owning its lifetime', async () => {
         const onDismiss = vi.fn();
         const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
             progress: createProgress({
                 status: 'cancelled',
                 phase: 'importing',
@@ -707,6 +727,7 @@ it('shows the safe publication refusal code in the import recovery detail', asyn
         error: { code: 'historical_import_failed', retryable: true, occurredAtMs: 1_700_000_000_000,
             publicationErrorCode: 'batch_conflict' } });
     const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+        sessionId: 'source',
         progress, observationContext: 'live', originAvailability: 'online', onDismiss: vi.fn(), onResume: vi.fn(),
     }));
     expect(screen.findByTestId('external-session-operation-status-awaiting_user_resume')?.props.accessibilityLabel).toContain('batch_conflict');

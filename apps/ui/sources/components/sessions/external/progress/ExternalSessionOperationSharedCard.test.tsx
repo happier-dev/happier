@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/sessions/external/operationV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 const accessibilityPlatform = vi.hoisted(() => ({
     os: 'web' as 'web' | 'ios' | 'android',
@@ -43,6 +44,7 @@ vi.mock('@/text', async () => {
 
 // Resolve the cold UI graph during collection, before any renderer act scope.
 const { ExternalSessionOperationSharedCard } = await import('./ExternalSessionOperationSharedCard');
+const { storage } = await import('@/sync/domains/state/storageStore');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 
 function createPresentation(overrides: Record<string, unknown> = {}) {
@@ -57,11 +59,40 @@ function createPresentation(overrides: Record<string, unknown> = {}) {
     });
 }
 
+describe('ExternalSessionOperationSharedCard title', () => {
+    const imported = 'externalSessions.operationTitleMaterialize';
+    const continued = 'externalSessions.operationTitleContinuedInNewSession';
+
+    it.each([
+        { child: 'a replay of this Session', fork: { parentSessionId: 'source', strategy: 'replay' }, kind: 'materialize', status: 'completed', title: continued },
+        { child: 'a first-prompt copy, which carries nothing over', fork: { parentSessionId: 'source', strategy: 'first_prompt' }, kind: 'materialize', status: 'completed', title: imported },
+        { child: 'a fork of another Session', fork: { parentSessionId: 'other', strategy: 'replay' }, kind: 'materialize', status: 'completed', title: imported },
+        { child: 'a replay, but the import failed', fork: { parentSessionId: 'source', strategy: 'replay' }, kind: 'materialize', status: 'failed', title: imported },
+        { child: 'a replay after a takeover', fork: { parentSessionId: 'source', strategy: 'replay' }, kind: 'takeover_persisted', status: 'completed', title: 'externalSessions.operationTitleTakeoverPersisted' },
+    ] as const)('names what the person did beside $child', async ({ fork, kind, status, title }) => {
+        accessibilityPlatform.os = 'web';
+        const before = storage.getState();
+        const home = (id: string) => createSessionFixture({ id, serverId: 'home-1' });
+        storage.getState().applySessions([
+            home('source'),
+            { ...home('child'), metadata: { path: '/repo', host: 'h', forkV1: { v: 1, parentCutoffSeqInclusive: 2, createdAtMs: 1, ...fork } } },
+        ]);
+        expect(storage.getState().sessionListRowsByServerId['home-1']?.child?.forkV1?.strategy).toBe(fork.strategy);
+        const screen = await renderScreen(<ExternalSessionOperationSharedCard sessionId="source"
+            presentation={createPresentation({ kind, status, phase: 'publishing' })} />);
+        const text = screen.getTextContent();
+        expect([imported, continued, 'externalSessions.operationTitleTakeoverPersisted'].filter((key) => text.includes(key))).toEqual([title]);
+        await screen.unmount();
+        storage.setState(before, true);
+    });
+});
+
 describe('ExternalSessionOperationSharedCard accessibility', () => {
     it('draws its decisions as buttons: Check again moves it forward, Dismiss is secondary', async () => {
         accessibilityPlatform.os = 'web';
         const screen = await renderScreen(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={createPresentation({ status: 'completed', phase: 'publishing' })}
                 onDismiss={vi.fn()}
                 onCheckAgain={vi.fn()}
@@ -118,6 +149,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
         const onDismiss = vi.fn();
         const screen = await renderScreen(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={createPresentation({ status: 'completed', phase: 'publishing' })}
                 onDismiss={onDismiss}
                 onCheckAgain={onCheckAgain}
@@ -130,6 +162,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
 
         await screen.update(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={createPresentation({ status: 'completed', phase: 'publishing' })}
                 onDismiss={onDismiss}
             />,
@@ -171,6 +204,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
             announceForAccessibilityMock.mockClear();
             const screen = await renderScreen(
                 <ExternalSessionOperationSharedCard
+                    sessionId="source"
                     presentation={createPresentation()}
                 />,
             );
@@ -205,6 +239,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
         announceForAccessibilityMock.mockClear();
         const screen = await renderScreen(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={createPresentation()}
             />,
         );
@@ -214,6 +249,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
 
         await screen.update(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={createPresentation({ revision: 42 })}
             />,
         );
@@ -221,6 +257,7 @@ describe('ExternalSessionOperationSharedCard accessibility', () => {
 
         await screen.update(
             <ExternalSessionOperationSharedCard
+                sessionId="source"
                 presentation={createPresentation({
                     revision: 43,
                     status: 'completed',

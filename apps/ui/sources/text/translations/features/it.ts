@@ -6627,6 +6627,7 @@ const externalSessionOperationTranslations = { it: {
     operationTitleTakeoverPersisted: 'Importa e assumi il controllo',
     operationMaterializeAvailable: 'Importa questa sessione collegata per usare la trascrizione offline o condividerla.',
     operationTitleContinueInNewSession: 'Continua in una nuova sessione',
+    operationTitleContinuedInNewSession: 'Continuata in una nuova sessione',
     operationContinueInNewSessionAvailable: 'Per andare avanti, continua in una nuova sessione che riparte da questa conversazione.',
     operationContinueInNewSessionToSend: "Continua in una nuova sessione per inviare",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>

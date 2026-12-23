@@ -6631,6 +6631,7 @@ const externalSessionOperationTranslations = { de: {
     operationTitleTakeoverPersisted: 'Importieren und übernehmen',
     operationMaterializeAvailable: 'Importier diese verknüpfte Session, um ihr Transkript offline zu nutzen oder zu teilen.',
     operationTitleContinueInNewSession: 'In neuer Session fortsetzen',
+    operationTitleContinuedInNewSession: 'In neuer Session fortgesetzt',
     operationContinueInNewSessionAvailable: 'Um weiterzumachen, setz sie in einer neuen Session fort, die mit diesem Gespräch beginnt.',
     operationContinueInNewSessionToSend: "Zum Senden in neuer Session fortsetzen",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
@@ -6642,7 +6643,7 @@ const externalSessionOperationTranslations = { de: {
     operationStatusRunning: 'Läuft',
     operationStatusCancelling: 'Wird abgebrochen…',
     operationStatusCancelled: 'Abgebrochen',
-    operationStatusCompleted: 'Erreicht',
+    operationStatusCompleted: 'Abgeschlossen',
     operationStatusDiscarded: 'Teilimport verworfen',
     operationStatusNeedsResume: 'Wartet darauf, dass du fortsetzt',
     operationStatusNeedsReview: 'Muss geprüft werden, bevor es weitergeht',

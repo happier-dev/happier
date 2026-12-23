@@ -52,12 +52,15 @@ const SAYS_OUTCOME_ALONE: Readonly<Record<ExternalSessionOperationStatusV1, bool
 
 export function presentExternalSessionOperationShared(
     presentation: ExternalSessionOperationSharedPresentationV1,
+    continuedInNewSession = false,
 ) {
     return {
         phaseKey: SAYS_OUTCOME_ALONE[presentation.status] ? null : PHASE_KEYS[presentation.phase],
         statusKey: STATUS_KEYS[presentation.status],
         titleKey: presentation.kind === 'materialize'
-            ? 'externalSessions.operationTitleMaterialize'
+            ? continuedInNewSession
+                ? 'externalSessions.operationTitleContinuedInNewSession'
+                : 'externalSessions.operationTitleMaterialize'
             : presentation.kind === 'takeover_persisted'
                 ? 'externalSessions.operationTitleTakeoverPersisted'
                 : 'externalSessions.operationTitleTakeoverLinked',

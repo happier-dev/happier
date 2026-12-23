@@ -6651,6 +6651,7 @@ const externalSessionOperationTranslations = { ru: {
     operationTitleTakeoverPersisted: 'Импортировать и перехватить управление',
     operationMaterializeAvailable: 'Импортируйте эту связанную сессию, чтобы использовать её историю офлайн или поделиться ею.',
     operationTitleContinueInNewSession: 'Продолжить в новой сессии',
+    operationTitleContinuedInNewSession: 'Продолжено в новой сессии',
     operationContinueInNewSessionAvailable: 'Чтобы продолжить, откройте новую сессию, которая начнётся с этого разговора.',
     operationContinueInNewSessionToSend: "Продолжите в новой сессии, чтобы отправить",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>

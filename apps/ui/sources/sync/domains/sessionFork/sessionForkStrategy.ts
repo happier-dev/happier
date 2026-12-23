@@ -2,7 +2,7 @@ import type { SessionForkPoint, SessionForkRpcResult } from '@happier-dev/protoc
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY, FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 /**
  * First-prompt, Native and Replay fork operations all go through `session.fork`;
@@ -117,6 +117,15 @@ function readForkLineage(metadata: unknown): Readonly<{
         strategy,
         requestId: normalizeNonEmptyString(record.requestId),
     };
+}
+
+/** Whether this Session's recorded lineage carries the parent's conversation on, whichever route created it. */
+export function isForkContinuationOf(metadata: unknown, parentSessionId: string): boolean {
+    const lineage = readForkLineage(metadata);
+    return lineage !== null
+        && lineage.parentSessionId === parentSessionId
+        && lineage.strategy !== FIRST_PROMPT_FORK_STRATEGY
+        && lineage.strategy !== EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY;
 }
 
 /**

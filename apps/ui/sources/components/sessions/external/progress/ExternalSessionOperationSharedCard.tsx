@@ -18,10 +18,12 @@ import {
     isExternalSessionOperationDismissibleStatus,
 } from './externalSessionOperationProgressPresentation';
 import { presentExternalSessionOperationShared } from './externalSessionOperationSharedPresentation';
+import { useExternalSessionImportContinued } from './useExternalSessionImportContinued';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 
 export const ExternalSessionOperationSharedCard = React.memo(
     function ExternalSessionOperationSharedCard(props: Readonly<{
+        sessionId: string;
         presentation: ExternalSessionOperationSharedPresentationV1;
         onDismiss?: (actionRef: ExternalSessionOperationActionRef) => void;
         /**
@@ -33,7 +35,10 @@ export const ExternalSessionOperationSharedCard = React.memo(
         /** The transcript row owns focus once this card is removed or hydrates into another card. */
         onTranscriptOperationActionTransition?: (kind: 'dismiss' | 'check_again') => void;
     }>) {
-        const presentation = presentExternalSessionOperationShared(props.presentation);
+        const presentation = presentExternalSessionOperationShared(
+            props.presentation,
+            useExternalSessionImportContinued(props.sessionId, props.presentation),
+        );
         const canDismiss = props.onDismiss !== undefined
             && isExternalSessionOperationDismissibleStatus(
                 props.presentation.status,

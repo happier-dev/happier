@@ -6536,6 +6536,7 @@ const externalSessionOperationTranslations = { zhHant: {
     operationTitleTakeoverPersisted: '匯入並接管',
     operationMaterializeAvailable: '匯入此連結工作階段，以便離線使用其記錄或進行分享。',
     operationTitleContinueInNewSession: '在新工作階段中繼續',
+    operationTitleContinuedInNewSession: '已在新工作階段中繼續',
     operationContinueInNewSessionAvailable: '如需繼續，請在以此對話為起點的新工作階段中繼續。',
     operationContinueInNewSessionToSend: "在新工作階段中繼續以傳送訊息",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
