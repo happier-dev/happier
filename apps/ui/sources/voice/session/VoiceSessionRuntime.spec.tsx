@@ -568,8 +568,12 @@ async function prepareGeneratedVoiceRuntime(input: Readonly<{ currentUi?: boolea
       ? writeVoiceProviderSettingsConfig(voiceSettingsParse({ providerId: CODEX_PROVIDER_ID, executionMachine: { mode: 'fixed', machineId } }), CODEX_PROVIDER_ID,
         { globalConnectedServices: { v: 1, bindingsByServiceId: { [CODEX_CONNECTED_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: 'work' } } } })
       : writeVoiceProviderSettingsConfig(voiceSettingsParse({ providerId: ELEVENLABS_PROVIDER_ID,
-        executionMachine: { mode: 'fixed', machineId } }), ELEVENLABS_PROVIDER_ID,
-        input.coldSavedCredential ? { ...elevenLabsEntry?.providerSettings?.defaultConfig, billingMode: 'byo', agentId: 'agent-cold-start' } : ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
+        executionMachine: { mode: 'fixed', machineId },
+        privacy: { hostedProcessingAcceptedV1: true },
+      }), ELEVENLABS_PROVIDER_ID,
+        input.coldSavedCredential
+          ? { ...elevenLabsEntry?.providerSettings?.defaultConfig, billingMode: 'byo', agentId: 'agent-cold-start' }
+          : { ...ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS, billingMode: 'happier' });
   const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
   storage.getState().applySettingsLocal({
     ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice, ...(input.nativeAgent ? { executionMachine: { mode: 'fixed', machineId } } : {}), providerId: input.selectedProviderId ?? (input.local ? 'local_direct' : ELEVENLABS_PROVIDER_ID) } }, storage.getState().settings),
