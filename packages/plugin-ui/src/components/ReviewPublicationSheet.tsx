@@ -70,6 +70,7 @@ export type ReviewPublicationBlockedCause =
   | 'revisionUnknown'
   | 'reviewMoved'
   | 'reviewHeadUnknown'
+  | 'selectionUnavailable'
   | 'nothingToPublish'
   | 'noFindingChecked'
   | 'summaryMissing'
@@ -110,6 +111,7 @@ export function reviewPublicationBlockedReason(text: PluginTranslate, cause: Rev
     case 'revisionUnknown': return text(`${KEY}.blocked.revisionUnknown`, 'Publishing waits until {forge} reports the latest commit.', { forge });
     case 'reviewMoved': return text(`${KEY}.blocked.reviewMoved`, 'The pull request has new commits. Review the current commit before publishing this verdict.');
     case 'reviewHeadUnknown': return text(`${KEY}.blocked.reviewHeadUnknown`, 'Publishing waits until the review’s commit can be verified.');
+    case 'selectionUnavailable': return text(`${KEY}.blocked.selectionUnavailable`, 'A checked finding is no longer open for publishing. Check the findings again.');
     case 'nothingToPublish': return text(`${KEY}.blocked.nothingToPublish`, 'Choose a review type or check a finding to publish.');
     case 'noFindingChecked': return text(`${KEY}.blocked.noFindingChecked`, 'Check at least one finding to publish.');
     case 'summaryMissing': return text(`${KEY}.blocked.summaryMissing`, 'Write a summary to publish.');

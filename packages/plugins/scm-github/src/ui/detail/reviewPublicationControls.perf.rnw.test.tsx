@@ -235,4 +235,40 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     await expect(actionHost.press('Publish 20 comments')).rejects.toThrow('Disabled host-rendered Action control');
     expect(submittedInputs).toHaveLength(1);
   });
+
+  it('says a checked finding is no longer open instead of blaming the review commit', async () => {
+    await act(async () => {
+      page = await createPluginUiTestkit({
+        identity: { instanceId: 'gh-sel-1', mountNonce: 'gh-sel-nonce-1' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(() => (
+          <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request">
+            <Tabs.Item value="reviews" title="Reviews">
+              <PullRequestReviewPublicationWrite
+                input={INPUT}
+                WriteControl={() => null}
+                onObserved={() => {}}
+                publicationProposals={PROPOSALS}
+                capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
+                open
+                onOpenChange={() => {}}
+              />
+            </Tabs.Item>
+          </Tabs>
+        )),
+        surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          executeAction: async () => { throw new PluginError({ code: 'review_publication_selection_unavailable' }); },
+          readResource: async () => ({
+            contentType: 'application/json',
+            digest: `sha256:${'1'.repeat(64)}`,
+            bytes: new TextEncoder().encode(JSON.stringify({ roundRevision: { roundOrdinal: 1, reviewedHead: HEAD } })),
+          }),
+        },
+      });
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('A checked finding is no longer open for publishing.'));
+    expect(document.body.textContent).not.toContain('commit can be verified');
+  });
 });
