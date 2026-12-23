@@ -25,7 +25,7 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
-const { readSavedCheckPresence } = await import('./savedCheckOptions');
+const { listSavedServiceCheckOptions, readSavedCheckPresence } = await import('./savedCheckOptions');
 const { readAutomationDefinitionDetailsDemand } = await import('@/sync/domains/automations/automationReadDemand');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 
@@ -219,4 +219,67 @@ describe('W20-F1 UI readSavedCheckPresence (server-filtered limit:1, no global d
       expect(await readSavedCheckPresence(captureActiveServerAccountScopeLifetime()!)).toBe('present');
     });
   }
+
+  it('fails closed to unavailable when the server returns an unparseable Check row', async () => {
+    const unparseableRow = {
+      ...unrelatedAutomation('unparseable-check-1'),
+      triggers: [{ kind: 'futureTriggerKind' }],
+    };
+    await account.restore({
+      serverIdentityId: 'srv_w20_f1_ui_unparseable_only',
+      machines: [],
+      httpAnswers: {
+        'POST /v3/automations/query': {
+          select: () => ({ body: { automations: [unparseableRow], nextCursor: null } }),
+        },
+      },
+    });
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+
+    expect(await readSavedCheckPresence(lifetime)).toBe('unavailable');
+    expect(readAutomationDefinitionDetailsDemand(lifetime)).toBe(false);
+  });
+
+  it('aborts the in-flight automations query when readSavedCheckPresence or listSavedServiceCheckOptions is cancelled', async () => {
+    for (const kind of ['presence', 'options'] as const) {
+      let queryStarted!: () => void;
+      const started = new Promise<void>(resolve => { queryStarted = resolve; });
+      let observedRequestAborted = false;
+      await account.reset();
+      await account.restore({
+        serverIdentityId: `srv_w20_f1_ui_cancel_${kind}`,
+        machines: [],
+        httpAnswers: {
+          'POST /v3/automations/query': {
+            select: (_input: unknown, request: Readonly<{ signal?: AbortSignal | null }>) => new Promise((_resolve, reject) => {
+              const reqSignal = request.signal;
+              queryStarted();
+              if (reqSignal?.aborted) {
+                observedRequestAborted = true;
+                reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                return;
+              }
+              reqSignal?.addEventListener('abort', () => {
+                observedRequestAborted = true;
+                reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+              }, { once: true });
+            }),
+          },
+        },
+      });
+      const lifetime = captureActiveServerAccountScopeLifetime()!;
+      const abortController = new AbortController();
+      const pending = kind === 'presence'
+        ? readSavedCheckPresence(lifetime, abortController.signal)
+        : listSavedServiceCheckOptions({ serverId: lifetime.scope.serverId }, abortController.signal);
+      await started;
+      abortController.abort();
+      if (kind === 'presence') {
+        expect(await pending).toBe('unavailable');
+      } else {
+        await expect(pending).rejects.toThrow();
+      }
+      expect(observedRequestAborted).toBe(true);
+    }
+  });
 });

@@ -46,6 +46,7 @@ export async function readSavedCheckPresence(lifetime: ServerAccountScopeLifetim
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     account = await captureLazyActionAccountContext(lifetime.scope.serverId, controller.signal, undefined, lifetime.scope);
     const capturedAccount = account;
+    let sawUnavailableRow = false;
     async function* definitions() {
       let cursor: string | null = null;
       do {
@@ -56,8 +57,9 @@ export async function readSavedCheckPresence(lifetime: ServerAccountScopeLifetim
             healthCheckSources: { includeHomeMonitors: true },
             ...(cursor ? { cursor } : { limit: 1 }),
           },
-          { ...capturedAccount, signal: controller.signal },
+          capturedAccount,
         );
+        if (page.unavailableAutomations?.length) sawUnavailableRow = true;
         yield* page.automations;
         cursor = page.nextCursor;
       } while (cursor);
@@ -68,7 +70,8 @@ export async function readSavedCheckPresence(lifetime: ServerAccountScopeLifetim
       if (!detail) throw new Error('Saved Check definition unavailable');
       return detail.storedDefinition;
     }, controller.signal);
-    return lifetime.isCurrent() && !controller.signal.aborted ? result : 'unavailable';
+    const resolved = result === 'absent' && sawUnavailableRow ? 'unavailable' : result;
+    return lifetime.isCurrent() && !controller.signal.aborted ? resolved : 'unavailable';
   } catch {
     return 'unavailable';
   } finally {
@@ -166,7 +169,7 @@ export async function listSavedServiceCheckOptions(
           healthCheckSources: { includeHomeMonitors: true },
           ...(cursor ? { cursor } : {}),
         },
-        { ...capturedAccount, signal: controller.signal },
+        capturedAccount,
       );
       definitions.push(...page.automations);
       cursor = page.nextCursor;

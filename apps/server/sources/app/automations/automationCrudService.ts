@@ -5260,11 +5260,43 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     const healthEventRefs = includeHomeMonitors
         ? [...HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs, HOME_MONITOR_EVENT_REFS_V1.monitor]
         : HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs;
-    const healthTriggers = healthSelection ? { kind: 'pluginEvent' as const, deletedAt: null,
+    const healthTriggers: Prisma.AutomationTriggerWhereInput | undefined = healthSelection ? { kind: 'pluginEvent', deletedAt: null,
         sourceContractVersion: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion,
         OR: healthEventRefs.map(ref => ({ eventPluginId: ref.pluginId, eventLocalId: ref.localId })),
         ...(exactHealthSources ? { id: { in: exactHealthSources.map(source => source.triggerId) } } : {}),
     } : undefined;
+    const andClauses: Prisma.AutomationWhereInput[] = [];
+    if (previewEnrollment) {
+        andClauses.push({ OR: [
+            { deploymentPreviewRole: 'preview_admission' },
+            { deploymentPreviewRole: null, triggers: { some: { deletedAt: null, kind: 'pluginEvent',
+                eventPluginId: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.pluginId,
+                eventLocalId: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, sourceContractVersion: 1 } } },
+        ] });
+    }
+    if (params.retainedPreviewEnrollments) andClauses.push(retainedPreviewEnrollmentCandidates);
+    if (healthTriggers) andClauses.push({ triggers: { some: healthTriggers } });
+    if (exactHealthSources) {
+        andClauses.push({ OR: exactHealthSources.map(source => ({
+            id: source.automationId, triggers: { some: { id: source.triggerId } },
+        })) });
+    }
+    if (params.scope === "account_saved") andClauses.push({ workflowDefinitionId: { not: null }, scopeSessionId: null });
+    if (params.managedTarget) {
+        const managedTargetOr: Prisma.AutomationWhereInput[] = [
+            { managedTargetIndexed: true, managedTargetHomeId: params.managedTarget.homeId, managedTargetManagedId: params.managedTarget.managedId },
+        ];
+        if (params.includeUnindexedManagedTargets) managedTargetOr.push({ managedTargetIndexed: false });
+        andClauses.push({ OR: managedTargetOr });
+    } else if (params.managedTargetUnindexed) {
+        andClauses.push({ managedTargetIndexed: false });
+    }
+    if (cursor) {
+        andClauses.push({ OR: [
+            { updatedAt: { lt: cursor.updatedAt } },
+            { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
+        ] });
+    }
     const baseSelect = params.details ? automationListItemSelect : automationDefinitionListItemSelect;
     const rows = await db.automation.findMany({
         where: {
@@ -5278,28 +5310,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
             ...(params.scope === "account_inline" ? { workflowDefinitionId: null, scopeSessionId: null } : {}),
             ...(healthEnvironmentId === undefined ? {} : { deploymentEnvironmentId: healthEnvironmentId }),
             ...(previewEnrollment ? { deploymentEnvironmentId: previewEnrollment.environmentId } : {}),
-            AND: [
-                ...(previewEnrollment ? [{ OR: [
-                    { deploymentPreviewRole: 'preview_admission' },
-                    { deploymentPreviewRole: null, triggers: { some: { deletedAt: null, kind: 'pluginEvent',
-                        eventPluginId: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.pluginId,
-                        eventLocalId: DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, sourceContractVersion: 1 } } },
-                ] }] : []),
-                ...(params.retainedPreviewEnrollments ? [retainedPreviewEnrollmentCandidates] : []),
-                ...(healthTriggers ? [{ triggers: { some: healthTriggers } }] : []),
-                ...(exactHealthSources ? [{ OR: exactHealthSources.map(source => ({
-                    id: source.automationId, triggers: { some: { id: source.triggerId } },
-                })) }] : []),
-                ...(params.scope === "account_saved" ? [{ workflowDefinitionId: { not: null }, scopeSessionId: null }] : []),
-                ...(params.managedTarget ? [{ OR: [
-                    { managedTargetIndexed: true, managedTargetHomeId: params.managedTarget.homeId, managedTargetManagedId: params.managedTarget.managedId },
-                    ...(params.includeUnindexedManagedTargets ? [{ managedTargetIndexed: false }] : []),
-                ] }] : params.managedTargetUnindexed ? [{ managedTargetIndexed: false }] : []),
-                ...(cursor ? [{ OR: [
-                    { updatedAt: { lt: cursor.updatedAt } },
-                    { updatedAt: cursor.updatedAt, id: { gt: cursor.id } },
-                ] }] : []),
-            ],
+            AND: andClauses,
         },
         select: healthTriggers ? { ...baseSelect, triggers: { ...baseSelect.triggers,
             where: { ...baseSelect.triggers.where, ...healthTriggers },
@@ -5317,10 +5328,10 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     };
 }
 
-const retainedPreviewEnrollmentCandidates = {
+const retainedPreviewEnrollmentCandidates: Prisma.AutomationWhereInput = {
     deploymentEnvironmentId: null, workflowDefinitionId: null, scopeSessionId: null, targetType: null,
     triggers: { some: { kind: 'pluginEvent', observationTransport: { in: ['checkpointedPull', 'durablePush'] }, deletedAt: null } },
-} as const satisfies Prisma.AutomationWhereInput;
+};
 
 export async function hasPendingAutomationBackfill(accountId: string): Promise<boolean> {
     const [unindexedManagedTarget, legacySessionSelection, retainedPreview] = await Promise.all([
