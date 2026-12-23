@@ -106,7 +106,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   readNativeOfferedModel?: ExecutionRunController['readNativeOfferedModel'];
   nativeModelRegistry?: ExecutionRunController['nativeModelRegistry'];
   authorizeProviderEffect?: () => Promise<{ ok: boolean; errorCode?: string; error?: string }>;
-  }>): Promise<{ ok: boolean; errorCode?: string; error?: string; failureCause?: NonNullable<ExecutionRunState['error']>['failureCause'] }> {
+  }>): Promise<{ ok: boolean; errorCode?: string; error?: string }
+    & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>> {
   const failureContext = { runId: args.runId,
     requestId: args.params.actionRequestId ?? args.params.actionRequestAttributionV1?.requestRef };
   const admittedController = args.controllers.get(args.runId) ?? null;
@@ -740,7 +741,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
     const error = projectExecutionRunError(cause, { ...failureContext, inputRejected: true });
     return { ok: false as const, errorCode: error.code, error: error.message,
-      ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+      ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+      ...(error.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}) };
   };
 
   const observeTurnCompletion = () => {

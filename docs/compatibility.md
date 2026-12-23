@@ -6445,7 +6445,8 @@ Current transcript and runtime history writers omit it in both content modes
 and use host-authored recovery text. Cause codes, phase, request ID and
 retryability remain available where reported. The optional outer
 `inputRejected: true` marks definite pre-acceptance refusals so Session readers
-can localize the closed recovery line. Detached Run sends carry the same fact
+can localize the closed recovery line. It travels only with that line: a refusal
+with a known cause keeps the cause's own line. Detached Run sends carry the same fact
 as the existing Action failure reason `provider_rejected_before_acceptance`.
 The outer issue keeps its additive-open/drop read policy: absence remains valid. Older
 readers that accept the surrounding issue discard the leaf while retaining its

@@ -47,6 +47,24 @@ it('localizes a definite input refusal in the Session transcript and detached Ru
     }
 });
 
+it('shows a background Run its known start refusal, and the closed line only without one', async () => {
+    await useLanguage('en');
+    const reason = 'Your plan does not include this model.';
+    const refused = issue({ code: 'provider_request_rejected', source: 'agent_session_error', inputRejected: true,
+        sanitizedPreview: 'This message was not accepted. Change it, then send again.' });
+    const { inputRejected: _refused, ...known } = refused;
+    const started = { ...known, sanitizedPreview: 'Provider session failed', failureCause: { phase: 'thread_open' as const,
+        code: 'agent_startup_rpc_rejected' as const, failureReason: 'unclassified_provider_error' as const, providerErrorCode: -32000,
+        providerErrorMessage: `${reason} Bearer fake-vendor-secret-token` } };
+    const run = { code: 'provider_request_rejected', runtimeIssueV1: started };
+    for (const shown of [presentExecutionRunFailure(run)?.message, presentExecutionRunFailureSummary(run).summary]) {
+        expect(shown).toContain(reason);
+        expect(shown).not.toContain('fake-vendor-secret-token');
+    }
+    expect(presentExecutionRunFailureSummary({ code: refused.code, runtimeIssueV1: refused }).summary)
+        .toBe(t('session.runtimeFailure.inputRejected'));
+});
+
 it('explains the settled Run’s typed Team credential policy refusal', async () => {
     await useLanguage('en');
     const error: ExecutionRunError = {

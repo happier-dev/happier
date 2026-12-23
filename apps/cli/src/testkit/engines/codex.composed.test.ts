@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { withCodexEngine } from './codex';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
-import { openSession } from './host';
+import { openSession, startRun } from './host';
 
 // Isolate only the OS-user startup lock of the Codex client.
 vi.mock('node:os', async importOriginal => {
@@ -12,6 +12,21 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describeEngine('Codex', withCodexEngine, recording);
+
+it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
+  await withCodexEngine(async engine => {
+    engine.vendor.refuseStart('Your plan does not include this model. Bearer fake-vendor-secret-token');
+    const conversation = await startRun(engine, 'First message');
+    try {
+      expect((await conversation.outcome()).status).toBe('failed');
+      const { error } = JSON.parse(conversation.shown())[1];
+      expect(error.runtimeIssueV1).toMatchObject({ failureCause: { phase: 'thread_open',
+        providerErrorMessage: expect.stringContaining('Your plan does not include this model.') } });
+      expect(error.runtimeIssueV1).not.toHaveProperty('inputRejected');
+      expect(conversation.shown()).not.toContain('fake-vendor-secret-token');
+    } finally { await conversation.dispose(); }
+  });
+});
 
 /** Codex can let its own reviewer decide. Shapes and order from Codex CLI 0.177.3; its reviewer decides without the host. */
 describe('Codex automatic review in a Session', () => {

@@ -238,6 +238,30 @@ describe('projectRuntimeTranscriptEvent', () => {
       message: expect.stringMatching(/^Codex CLI input rejected: /) }));
   });
 
+  it.each([
+    { phase: 'thread_open', shown: 'Your plan does not include this model.', closed: false },
+    { phase: 'turn_start', shown: 'This message was not accepted.', closed: true },
+  ] as const)('says a known start reason for a refused input and the closed line without one ($phase)', async ({ phase, shown, closed }) => {
+    const { createRuntimeFailureTranscriptProjector } = await import('./runtimeFailureTranscript');
+    const rows: { message: string; meta: unknown }[] = [];
+    const project = createRuntimeFailureTranscriptProjector({ provider: 'codex', providerName: 'Codex', session: {
+      sessionId: 'refused-start', enqueueAgentMessageCommitted: async (_provider, body, opts) => {
+        if (body.type === 'message') rows.push({ message: String(body.message), meta: opts.meta });
+        return { persisted: true, delivered: true, committedSequence: rows.length };
+      },
+    } });
+    await project({ sessionId: 'refused-start', kind: 'input-rejected', inputIds: ['input-1'], emittedAtMs: 1, retryable: false,
+      diagnostic: { code: 'provider_request_rejected', severity: 'error', message: 'The Agent refused the request.',
+        details: { failureCause: { phase, failureReason: 'unclassified_provider_error', providerErrorCode: -32000,
+          providerErrorMessage: 'Your plan does not include this model. Bearer fake-vendor-secret-token' } } } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.message).toContain(shown);
+    // The App localizes the closed line from this flag, so it travels only with that line.
+    expect(JSON.stringify(rows[0]!.meta).includes('inputRejected')).toBe(closed);
+    expect(JSON.stringify(rows[0]!.meta)).not.toContain('Your plan');
+    expect(JSON.stringify(rows)).not.toContain('fake-vendor-secret-token');
+  });
+
   it('retains attached Codex mixed user content through the native runtime and canonical writer', async () => {
     const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');
     const content = [{ type: 'text', text: 'Inspect audio', text_elements: [] }, { type: 'audio', fileId: 'audio-file' }];

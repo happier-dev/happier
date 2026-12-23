@@ -67,7 +67,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     if (event.kind === 'turn-failed') lastAssistantMessage = null;
     const failure = projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider);
     const inputRejected = event.kind === 'input-rejected';
-    const startupReason = inputRejected ? undefined : projectNativeStartupFailureCauseMessage(failure.failureCause);
+    const startupReason = projectNativeStartupFailureCauseMessage(failure.failureCause);
     const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
     const details = event.diagnostic.details;
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)

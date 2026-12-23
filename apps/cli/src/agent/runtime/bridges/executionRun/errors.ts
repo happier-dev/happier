@@ -12,7 +12,7 @@ import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitiz
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { presentSessionRuntimeIssueSourcePreview } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
+import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { projectNativeStartupFailureCauseMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
@@ -181,7 +181,7 @@ export function projectExecutionRunError(
   recordExecutionRunHttpFailure(error, value => value, context);
   const issue = readExecutionRunRuntimeIssue(error);
   const metadataIssue = issue ? projectRuntimeIssueForServer(context?.inputRejected ? { ...issue, inputRejected: true } : issue) : undefined;
-  const startupReason = context?.inputRejected ? undefined : projectNativeStartupFailureCauseMessage(issue?.failureCause);
+  const startupReason = projectNativeStartupFailureCauseMessage(issue?.failureCause);
   // Run reads are requester-scoped. The Session socket separately projects their metadata-only state.
   const runtimeIssueV1 = startupReason && metadataIssue?.failureCause ? { ...metadataIssue,
     failureCause: { ...metadataIssue.failureCause, providerErrorMessage: startupReason },
@@ -190,8 +190,7 @@ export function projectExecutionRunError(
   const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
   const cause = readExecutionRunFailureCause(error, providerError);
-  const defaultInputRefusal = context?.inputRejected
-    ? presentSessionRuntimeIssueSourcePreview('agent_session_error', undefined, true) : undefined;
+  const defaultInputRefusal = context?.inputRejected ? INPUT_REFUSED_PREVIEW : undefined;
   const message = startupReason ?? runtimeIssueV1?.sanitizedPreview ?? defaultInputRefusal
     ?? (runtimeIssueV1 ? 'Execution failed' : readExecutionRunErrorMessage(error));
   // Machine Action responses omit prose. Carry the default refusal through the existing public reason leaf.

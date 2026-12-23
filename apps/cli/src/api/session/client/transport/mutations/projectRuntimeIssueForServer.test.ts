@@ -32,4 +32,15 @@ describe('server runtime issue credential recovery', () => {
         expect(readSessionRuntimeIssueNativeAuthAgentId(published)).toBeNull();
         expect(resolveSessionRuntimeIssueSignInRecovery(published, 'qa-machine')).toBeNull();
     });
+
+    it.each([
+        ['usage_limit', 'Usage limit reached', undefined],
+        ['auth_error', 'Authentication failed', undefined],
+        ['agent_session_error', 'This message was not accepted. Change it, then send again.', true],
+    ] as const)('says the known cause of a refused message, and the closed line only without one (%s)', (source, preview, inputRejected) => {
+        const published = projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code: 'test_agent_refused_request', source, inputRejected: true });
+        expect(published.sanitizedPreview).toBe(preview);
+        expect(published.inputRejected).toBe(inputRejected);
+    });
 });

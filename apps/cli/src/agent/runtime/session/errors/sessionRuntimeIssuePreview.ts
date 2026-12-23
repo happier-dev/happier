@@ -39,6 +39,9 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
   unknown: 'Session runtime failed',
 } as const satisfies Record<SessionRuntimeIssueSourceV1, string>;
 
+/** What a refused message says when nothing more specific is known. */
+export const INPUT_REFUSED_PREVIEW = 'This message was not accepted. Change it, then send again.';
+
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
@@ -56,6 +59,8 @@ export function presentSessionRuntimeIssueSourcePreview(
       return 'This content was flagged for possible cybersecurity risk.';
     }
   }
-  if (inputRejected) return 'This message was not accepted. Change it, then send again.';
+  if (inputRejected && (source === 'agent_session_error' || source === 'agent_status_error' || source === 'unknown')) {
+    return INPUT_REFUSED_PREVIEW;
+  }
   return SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source];
 }

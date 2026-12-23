@@ -371,7 +371,8 @@ type StartExecutionRunArgs = Readonly<{
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     }>,
-  ) => Promise<{ ok: boolean; errorCode?: string; error?: string }>;
+  ) => Promise<{ ok: boolean; errorCode?: string; error?: string }
+    & Pick<NonNullable<ExecutionRunState['error']>, 'failureCause' | 'runtimeIssueV1'>>;
   enqueueRetainedRunInitialInput?: (input: Readonly<{
     runId: string;
     text: string;
@@ -1785,6 +1786,9 @@ async function startAdmittedExecutionRunInWorkspace(
             }
             throw Object.assign(new Error(result.error ?? 'Execution Run initial delivery failed'), {
               code: result.errorCode ?? 'execution_run_failed',
+              // The typed cause belongs to the failed Run too: the App reads it, not the text.
+              ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+              ...(result.runtimeIssueV1 ? { runtimeIssueV1: result.runtimeIssueV1 } : {}),
             });
           }
           ctrl.initialInputPending = false;
