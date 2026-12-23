@@ -2,7 +2,7 @@
 
 import { createServer } from 'node:net';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
@@ -1992,8 +1992,13 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('binds a declared enum choice as a text comparison, including the empty string', async () => {
-    const onChange = vi.fn();
+  it('applies the declared enum values a person checks together, including the empty string, and says them on one token', async () => {
+    const onChange = vi.fn<(next: DatabaseFilterV1 | undefined) => void>();
+    const equal = (value: string): DatabaseFilterV1 => ({ kind: 'comparison', column: 'status', operator: 'eq', value: { type: 'text', value } });
+    function Filters() {
+      const [conditions, setConditions] = useState<DatabaseFilterV1 | undefined>();
+      return <RowFilters columns={columns} conditions={conditions} onChange={next => { onChange(next); setConditions(next); }} />;
+    }
     const columns = [{ name: 'status', typeLabel: 'invoice_status', kind: 'text', allowedValues: ['open', '', 'uncollectible'] }] as const;
     const observeMenu = vi.fn<PluginUiPresentationHost['renderPopover']>(() => null);
     const fixture = await createPluginUiTestkit({
@@ -2003,21 +2008,42 @@ describe('Database workbench surfaces', () => {
         environment={projectHappierUiEnvironment(context.surface)}
         presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null,
           renderMarkdown: () => null, renderPopover: observeMenu }}>
-        <RowFilters columns={columns} conditions={undefined} onChange={onChange} />
+        <Filters />
       </PluginUiHostPresentationScope>),
       surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     });
+    const valueStep = () => {
+      const menu = [...observeMenu.mock.calls].reverse().find(([input]) => input.open)?.[0].menu;
+      const step = menu?.items?.find(item => item.label === 'status')?.submenu?.items.find(item => item.label === 'is…')?.submenu;
+      if (!menu || !step) throw new Error('Expected the shared enum value step');
+      return { items: step.items, select: async (label: string) => {
+        const item = step.items.find(choice => choice.label === label);
+        if (!item) throw new Error(`Missing ${label}`);
+        await act(async () => menu.onSelect(item.id));
+      } };
+    };
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
-      const menu = [...observeMenu.mock.calls].reverse().find(([input]) => input.open)?.[0].menu;
-      const column = menu?.items?.find(item => item.label === 'status');
-      const equal = column?.submenu?.items.find(item => item.label === 'is…');
-      const choices = equal?.submenu?.items ?? [];
-      expect(choices.map(item => item.label)).toEqual(['open', 'Empty string', 'uncollectible']);
-      const empty = choices.find(item => item.label === 'Empty string');
-      if (!menu || !empty) throw new Error('Expected the shared enum value step');
-      await act(async () => menu.onSelect(empty.id));
-      expect(onChange).toHaveBeenCalledWith({ kind: 'comparison', column: 'status', operator: 'eq', value: { type: 'text', value: '' } });
+      expect(valueStep().items.map(item => [item.label, item.disabled === true])).toEqual([
+        ['open', false], ['Empty string', false], ['uncollectible', false], ['Add filter', true]]);
+      await valueStep().select('uncollectible');
+      await valueStep().select('open');
+      await valueStep().select('Empty string');
+      await valueStep().select('open');
+      expect(onChange).not.toHaveBeenCalled();
+      // The host closes the menu first, then hands over the row that ended it.
+      const apply = valueStep().items.find(item => item.label === 'Add filter')!;
+      const { menu, onRequestClose } = observeMenu.mock.lastCall![0];
+      await act(async () => onRequestClose());
+      await act(async () => menu!.onSelect(apply.id));
+      expect(onChange).toHaveBeenLastCalledWith({ kind: 'or', filters: [equal(''), equal('uncollectible')] });
+      expect(document.body.textContent).toContain('Empty string, uncollectible');
+
+      await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
+      await valueStep().select('open');
+      await valueStep().select('Add filter');
+      expect(onChange).toHaveBeenLastCalledWith({ kind: 'and', filters: [
+        { kind: 'or', filters: [equal(''), equal('uncollectible')] }, equal('open')] });
     } finally { await fixture.dispose(); }
   });
 

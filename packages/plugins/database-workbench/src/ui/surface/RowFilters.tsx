@@ -124,10 +124,28 @@ function valueInput(column: GridColumn, text: string): ConsoleParameterInput {
   }
 }
 
+/** The column and texts of "is any of these" for one column; anything richer stays a custom condition. */
+function anyOf(leaf: DatabaseFilterV1): Readonly<{ column: string; values: readonly string[] }> | null {
+  if (leaf.kind !== 'or') return null;
+  const values: string[] = [];
+  let column: string | undefined;
+  for (const filter of leaf.filters) {
+    if (filter.kind !== 'comparison' || filter.operator !== 'eq' || filter.value.type !== 'text') return null;
+    if (column !== undefined && column !== filter.column) return null;
+    column = filter.column;
+    values.push(filter.value.value);
+  }
+  return column === undefined ? null : { column, values };
+}
+
 /** A condition's three parts on its token: the column, the typed operator's words and the value (none for a NULL test). */
 function leafParts(leaf: DatabaseFilterV1, translate: PluginTranslate): Readonly<{ column: string; operator: string; value: string }> {
   if (leaf.kind === 'null')
     return { column: leaf.column, value: '', operator: leaf.isNull ? translate('plugins.database.filter.empty', 'is empty') : translate('plugins.database.filter.notEmpty', 'is not empty') };
+  const text = (value: string) => value || translate('plugins.database.filter.emptyString', 'Empty string');
+  const several = anyOf(leaf);
+  if (several)
+    return { column: several.column, operator: translate('plugins.database.filter.is', 'is'), value: several.values.map(text).join(', ') };
   if (leaf.kind !== 'comparison')
     return { column: translate('plugins.database.filter.custom', 'Custom condition'), operator: '', value: '' };
   const words: Readonly<
@@ -141,7 +159,7 @@ function leafParts(leaf: DatabaseFilterV1, translate: PluginTranslate): Readonly
     gte: '≥',
     contains: translate('plugins.database.filter.contains', 'contains'),
   };
-  return { column: leaf.column, operator: words[leaf.operator], value: leaf.value.type === 'null' ? 'NULL' : String(leaf.value.value) };
+  return { column: leaf.column, operator: words[leaf.operator], value: leaf.value.type === 'null' ? 'NULL' : text(String(leaf.value.value)) };
 }
 
 /** Conditions in force as removable tokens, then Filter to add one. Every change reads from the first row again. */
@@ -202,9 +220,13 @@ function FilterAdder(
   const translate = usePluginTranslation();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState('');
+  // The declared values checked for one column, until Add filter applies them together.
+  const [checked, setChecked] = React.useState<CheckedValues | null>(null);
   const { columns, onAdd } = props;
   const setMenuOpen = React.useCallback((next: boolean) => {
-    if (!next) setQuery('');
+    // The host closes the menu before it hands over Add filter, so the checks last until the menu opens again.
+    if (next) setChecked(null);
+    else setQuery('');
     setOpen(next);
   }, []);
   // Closed, the menu holds nothing: no column's conditions are built until Filter opens.
@@ -226,7 +248,16 @@ function FilterAdder(
           submenu: {
             title: `${column.name} ${label}`,
             inPlace: true,
-            items: buildCollectionConditionValueChoices(choices, choice => enumChoiceId(column.name, value, choice.value)),
+            items: value === 'ne'
+              ? buildCollectionConditionValueChoices(choices, choice => enumChoiceId(column.name, value, choice.value))
+              : [
+                ...buildCollectionConditionValueChoices(choices, choice => choice.value).map(({ id, label }): MenuItem => ({
+                  id: enumChoiceId(column.name, value, id), label, kind: 'checkbox',
+                  checked: checked?.column === column.name && checked.values.has(id),
+                })),
+                { id: ENUM_APPLY_ID, label: translate('plugins.database.filter.apply', 'Add filter'),
+                  disabled: checked?.column !== column.name || checked.values.size === 0 },
+              ],
           },
         };
         return {
@@ -246,11 +277,24 @@ function FilterAdder(
         };
       }),
     },
-  })), [columns, onAdd, open, setMenuOpen, translate]);
+  })), [checked, columns, onAdd, open, setMenuOpen, translate]);
   const onSelect = React.useCallback((id: string) => {
     const choice = readEnumChoice(id);
-    if (choice !== null) {
-      onAdd(choice);
+    if (choice?.operator === 'eq') {
+      setChecked(held => {
+        const values = new Set(held?.column === choice.column ? held.values : []);
+        if (!values.delete(choice.text)) values.add(choice.text);
+        return { column: choice.column, values };
+      });
+      return;
+    }
+    if (choice || id === ENUM_APPLY_ID) {
+      const picked = choice ? [choice] : (columns.find(column => column.name === checked?.column)?.allowedValues ?? [])
+        .filter(text => checked?.values.has(text)).map(text => ({ column: checked!.column, operator: 'eq' as const, text }));
+      const filters = picked.map(({ column, operator, text }): DatabaseFilterV1 =>
+        ({ kind: 'comparison', column, operator, value: { type: 'text', value: text } }));
+      if (filters.length === 0) return;
+      onAdd(filters.length === 1 ? filters[0]! : { kind: 'or', filters });
       setMenuOpen(false);
       return;
     }
@@ -258,7 +302,7 @@ function FilterAdder(
     if (picked === null) return;
     onAdd({ kind: 'null', column: picked.column, isNull: picked.operator === 'empty' });
     setMenuOpen(false);
-  }, [onAdd, setMenuOpen]);
+  }, [checked, columns, onAdd, setMenuOpen]);
   const label = translate('plugins.database.filter.add', 'Filter');
   return (
     <SheetMenu
@@ -282,17 +326,19 @@ function FilterAdder(
 const NO_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
 const CONDITION_PREFIX = 'condition:';
 const ENUM_CHOICE_PREFIX = 'enum:';
+const ENUM_APPLY_ID = 'enum-apply';
+type CheckedValues = Readonly<{ column: string; values: ReadonlySet<string> }>;
 function enumChoiceId(column: string, operator: 'eq' | 'ne', text: string) {
   return ENUM_CHOICE_PREFIX + JSON.stringify([column, operator, text]);
 }
-function readEnumChoice(id: string): DatabaseFilterV1 | null {
+function readEnumChoice(id: string): Readonly<{ column: string; operator: 'eq' | 'ne'; text: string }> | null {
   if (!id.startsWith(ENUM_CHOICE_PREFIX)) return null;
   try {
     const choice: unknown = JSON.parse(id.slice(ENUM_CHOICE_PREFIX.length));
     if (!Array.isArray(choice)) return null;
     const [column, operator, text] = choice;
     if (typeof column !== 'string' || (operator !== 'eq' && operator !== 'ne') || typeof text !== 'string') return null;
-    return { kind: 'comparison', column, operator, value: { type: 'text', value: text } };
+    return { column, operator, text };
   } catch {
     return null;
   }
