@@ -5859,7 +5859,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.filters.allUnits": "Alle {units}",
   "plugins.triage.surface.filters.attention": "Aufmerksamkeit",
   "plugins.triage.surface.filters.attention.none": "Nichts für dich",
-  "plugins.triage.surface.filters.attention.required": "Du wirst benötigt",
+  "plugins.triage.surface.filters.attention.required": "Braucht dich",
   "plugins.triage.surface.filters.attention.suggested": "Du wirst möglicherweise benötigt",
   "plugins.triage.surface.filters.clear": "Filter löschen",
   "plugins.triage.surface.filters.label": "Label",
