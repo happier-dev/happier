@@ -1,3 +1,4 @@
+import { CLAUDE_CLI_DIRECTORY_FLAGS, countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 import { inferPermissionIntentFromClaudeArgs } from '../runtime/permissionMode.js';
 
 export type ClaudeCliSessionParsedArgs = Readonly<{
@@ -26,7 +27,7 @@ export const claudeCliSessionCommandConfig = {
   implicitResumeDelegation: {
     resumeFlags: ['--resume', '-r'],
   },
-  directoryFlags: ['-C', '--cd'],
+  directoryFlags: CLAUDE_CLI_DIRECTORY_FLAGS,
   forwardModelFlag: true,
   yoloAgentArgs: ['--dangerously-skip-permissions'],
   versionFlags: ['-v', '--version'],
@@ -70,6 +71,11 @@ function consumeClaudeAgentArgs(agentArgs: readonly string[]): Readonly<{
 
   for (let index = 0; index < agentArgs.length; index += 1) {
     const arg = agentArgs[index];
+    if (arg === '--') {
+      claudeArgs.push(...agentArgs.slice(index));
+      break;
+    }
+    const valueCount = countClaudeCliOptionValues(agentArgs, index);
 
     const inlineJsRuntime = readInlineFlagValue(arg, '--js-runtime');
     if (inlineJsRuntime !== undefined) {
@@ -92,14 +98,12 @@ function consumeClaudeAgentArgs(agentArgs: readonly string[]): Readonly<{
     }
 
     if (arg === '--settings') {
-      const next = agentArgs[index + 1];
-      if (typeof next === 'string' && !next.startsWith('-')) {
-        index += 1;
-      }
+      index += valueCount;
       continue;
     }
 
-    claudeArgs.push(arg);
+    claudeArgs.push(...agentArgs.slice(index, index + valueCount + 1));
+    index += valueCount;
   }
 
   return {
@@ -133,7 +137,7 @@ export function resolveClaudeCliSessionOptions(input: Readonly<{
     isExplicitCliSubcommand: input.isExplicitCliSubcommand,
     resume: input.parsed.resume,
   });
-  const inferredPermissionMode = inferPermissionIntentFromClaudeArgs(consumed.claudeArgs);
+  const inferredPermissionMode = inferPermissionIntentFromClaudeArgs(input.parsed.agentArgs);
 
   return {
     ok: true,

@@ -4,6 +4,8 @@ import chalk from 'chalk';
 import { readProviderConnectionFlag } from '@/cli/commands/session/shared/readProviderConnectionFlag';
 
 import type { AgentId } from '@happier-dev/agents';
+import { DEFAULT_AGENT_ID, areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 import type { AgentCliSessionCommandBuildInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -188,11 +190,12 @@ export function partitionProviderSessionArgs(
   opts: ProviderSessionArgPartitionOptions,
 ): ProviderSessionArgPartitionResult {
   const input =
-    opts.providerSubcommand && opts.args[0] === opts.providerSubcommand
+    opts.providerSubcommand && opts.args[0] && areSameAgentRoutingIdentity(opts.args[0], opts.providerSubcommand)
       ? opts.args.slice(1)
       : [...opts.args];
   const directoryFlags = new Set(opts.directoryFlags ?? []);
   const versionFlags = new Set(opts.versionFlags ?? DEFAULT_VERSION_FLAGS);
+  const isClaude = areSameAgentRoutingIdentity(opts.providerSubcommand ?? DEFAULT_AGENT_ID, 'claude');
 
   let startedBy: 'daemon' | 'terminal' | undefined;
   let refreshSettings = false;
@@ -226,6 +229,10 @@ export function partitionProviderSessionArgs(
 
   for (let i = 0; i < input.length; i += 1) {
     const arg = input[i];
+    if (isClaude && arg === '--') {
+      providerArgs.push(...input.slice(i));
+      break;
+    }
     const equals = splitEqualsFlag(arg);
     const flag = equals?.flag ?? arg;
     const equalsValue = equals?.value;
@@ -621,7 +628,9 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    providerArgs.push(arg);
+    const operandCount = isClaude ? countClaudeCliOptionValues(input, i) : 0;
+    providerArgs.push(...input.slice(i, i + operandCount + 1));
+    i += operandCount;
   }
 
   if (providerConnectionId !== undefined && !modelId) {

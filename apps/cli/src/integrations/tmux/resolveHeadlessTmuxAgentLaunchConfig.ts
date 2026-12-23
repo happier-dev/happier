@@ -6,6 +6,8 @@ import {
   resolveCatalogAgentIdForCliSubcommand,
 } from '@/agent/catalog/resolution';
 import { DEFAULT_CATALOG_AGENT_ID } from '@/agent/catalog/ids';
+import { readCliInvocationOptionArgs } from '@/cli/processArgs';
+import { withTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 
 type HeadlessTmuxAgentLaunchConfig = Readonly<{
   agent: CatalogAgentId;
@@ -27,16 +29,13 @@ function inferAgent(argv: string[]): CatalogAgentId {
   return catalogAgentId;
 }
 
-function ensureHeadlessTmuxRemoteStartingModeArgs(argv: string[]): string[] {
+function ensureHeadlessTmuxRemoteStartingModeArgs(argv: string[], agent: CatalogAgentId): string[] {
+  const options = readCliInvocationOptionArgs(argv, agent);
   const modeFlagIndexes: number[] = [];
-  for (let index = 0; index < argv.length; index++) {
-    if (argv[index] === '--happy-starting-mode') {
+  for (let index = 0; index < options.length; index++) {
+    if (options[index] === '--happy-starting-mode') {
       modeFlagIndexes.push(index);
     }
-  }
-
-  if (modeFlagIndexes.length === 0) {
-    return [...argv, '--happy-starting-mode', 'remote'];
   }
 
   for (const index of modeFlagIndexes) {
@@ -49,7 +48,10 @@ function ensureHeadlessTmuxRemoteStartingModeArgs(argv: string[]): string[] {
     throw new Error('Headless tmux sessions require remote mode; terminal mode is not supported.');
   }
 
-  return argv;
+  const childArgs = argv.filter((_, index) => options[index] !== '--tmux');
+  return modeFlagIndexes.length === 0
+    ? withTerminalRuntimeFlags(childArgs, ['--happy-starting-mode', 'remote'])
+    : childArgs;
 }
 
 export async function resolveHeadlessTmuxAgentLaunchConfig(argv: string[]): Promise<HeadlessTmuxAgentLaunchConfig> {
@@ -66,6 +68,6 @@ export async function resolveHeadlessTmuxAgentLaunchConfig(argv: string[]): Prom
 
   return {
     agent,
-    childArgs: ensureHeadlessTmuxRemoteStartingModeArgs(namedArgv),
+    childArgs: ensureHeadlessTmuxRemoteStartingModeArgs(namedArgv, agent),
   };
 }

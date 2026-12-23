@@ -44,6 +44,16 @@ describe('headless tmux Agent launch configuration', () => {
     });
   });
 
+  it('keeps literal Claude operands and places the tmux controls before positional input', async () => {
+    await expect(resolveHeadlessTmuxAgentLaunchConfig([
+      'claude', '--tmux', '--system-prompt', '--happy-starting-mode', '--append-system-prompt', '--tmux', '--', '--tmux',
+    ])).resolves.toEqual({
+      agent: 'claude',
+      childArgs: ['claude', '--system-prompt', '--happy-starting-mode', '--append-system-prompt', '--tmux',
+        '--happy-starting-mode', 'remote', '--', '--tmux'],
+    });
+  });
+
   it('names the default Agent for option-first invocation syntax, including --json', async () => {
     await expect(resolveHeadlessTmuxAgentLaunchConfig(['--verbose'])).resolves.toEqual({
       agent: 'claude',

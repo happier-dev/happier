@@ -1,4 +1,4 @@
-import { readClaudeTerminalSplitFlagValue } from '../argv.js';
+import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 
 export type ClaudeUnifiedTerminalLaunchIntent =
   | Readonly<{ kind: 'new_session' }>
@@ -13,11 +13,14 @@ export function applyClaudeUnifiedTerminalLaunchIntent(
   intent: ClaudeUnifiedTerminalLaunchIntent,
 ): readonly string[] {
   const argsWithoutSessionIdentity: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
+  const terminator = args.indexOf('--');
+  const end = terminator < 0 ? args.length : terminator;
+  for (let index = 0; index < end; index += 1) {
     const arg = args[index];
+    const valueCount = countClaudeCliOptionValues(args, index, 'terminalPositionalPrompt');
     if (arg === '--continue' || arg === '-c' || arg === '--fork-session') continue;
     if (arg === '--resume' || arg === '-r' || arg === '--session-id') {
-      if (readClaudeTerminalSplitFlagValue(args, index) !== undefined) index += 1;
+      index += valueCount;
       continue;
     }
     if (
@@ -28,10 +31,10 @@ export function applyClaudeUnifiedTerminalLaunchIntent(
     ) {
       continue;
     }
-    argsWithoutSessionIdentity.push(arg);
+    argsWithoutSessionIdentity.push(...args.slice(index, index + valueCount + 1));
+    index += valueCount;
   }
 
-  return intent.kind === 'resume_native'
-    ? [...argsWithoutSessionIdentity, '--resume', intent.providerSessionId]
-    : argsWithoutSessionIdentity;
+  if (intent.kind === 'resume_native') argsWithoutSessionIdentity.push('--resume', intent.providerSessionId);
+  return [...argsWithoutSessionIdentity, ...args.slice(end)];
 }

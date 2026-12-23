@@ -6,6 +6,14 @@ import {
 } from './argv.js';
 
 describe('Claude terminal argv leaf', () => {
+    it('keeps prompt values that spell other flags out of launch controls', () => {
+        const args = ['--system-prompt', '--dangerously-skip-permissions', '--append-system-prompt', '--model', 'question'];
+        expect(parseClaudeTerminalRawSpawnOptionOverrides(args)).toMatchObject({
+            customSystemPrompt: '--dangerously-skip-permissions', appendSystemPrompt: '--model', model: null,
+        });
+        expect(partitionClaudeTerminalUserArgs(args)).toEqual({ flagArgs: [], positionalArgs: ['question'], trailingPermissionFlagArgs: [] });
+    });
+
     it('normalizes managed spawn option overrides from inline and split flags', () => {
         expect(parseClaudeTerminalRawSpawnOptionOverrides([
             '--model= opus ',

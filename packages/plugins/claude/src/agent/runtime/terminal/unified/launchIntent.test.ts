@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { applyClaudeUnifiedTerminalLaunchIntent } from './launchIntent.js';
 
 describe('applyClaudeUnifiedTerminalLaunchIntent', () => {
+  it('preserves resume-shaped operands and the words after the option terminator', () => {
+    expect(applyClaudeUnifiedTerminalLaunchIntent([
+      '--system-prompt', '--resume', '--debug-file', '--continue', '--', '--fork-session',
+    ], { kind: 'resume_native', providerSessionId: 'native-session' })).toEqual([
+      '--system-prompt', '--resume', '--debug-file', '--continue', '--resume', 'native-session', '--', '--fork-session',
+    ]);
+  });
+
   it('replaces every conflicting continuation, session-id, and fork flag with one exact resume ID', () => {
     const args = applyClaudeUnifiedTerminalLaunchIntent([
       '--model', 'claude-opus-4-6',

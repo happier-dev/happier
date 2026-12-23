@@ -27,11 +27,11 @@ import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from '@/daemon/sp
 import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
-import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
+import { isFamilyHelpRequest, isTopLevelHelpRequest, readCliInvocationOptionArgs } from './processArgs';
 
 function isCredentialFreeInvocation(args: readonly string[]): boolean {
   if (isTopLevelVersionRequest(args) || args[0] === 'completion') return true;
-  return argvBeforeOptionTerminator(args).some((arg) => arg === '--help' || arg === '-h');
+  return readCliInvocationOptionArgs(args).some((arg) => arg === '--help' || arg === '-h');
 }
 
 function applyCommandDaemonAutostartDefaultPolicy(params: Readonly<{
@@ -73,7 +73,7 @@ function buildUnknownCommandMessage(command: string, suggestedCommand: string | 
 }
 
 function hasEphemeralServerSelectionPrefixArgs(args: readonly string[]): boolean {
-  for (const arg of argvBeforeOptionTerminator(args)) {
+  for (const arg of readCliInvocationOptionArgs(args)) {
     if (isHomeSelectionFlag(arg)) return true;
     if (!arg.startsWith('--')) return false;
   }
@@ -272,7 +272,7 @@ async function launchCommandInTmux(
   args: string[],
   command: string | undefined,
 ): Promise<void> {
-  const json = wantsJson(args);
+  const json = wantsJson(readCliInvocationOptionArgs(args));
   try {
     const { startHappyHeadlessInTmux } = await import('@/integrations/tmux/startHeadlessSession');
     await startHappyHeadlessInTmux(args, json ? { output: 'silent' } : undefined);
@@ -357,7 +357,7 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  const isPrimaryRunner = readStartedByArg(argvBeforeOptionTerminator(params.args)).value === 'daemon';
+  const isPrimaryRunner = readStartedByArg(readCliInvocationOptionArgs(params.args)).value === 'daemon';
   if (isPrimaryRunner && !isCredentialFreeInvocation(params.args)) {
     const { runWithRunnerHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
     return await runWithRunnerHomeTransport(() => dispatchSelectedCli(params), params.signal);
@@ -367,7 +367,7 @@ export async function dispatchCli(params: Readonly<{
 
 async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): Promise<void> {
   let args = [...params.args];
-  const globalOptionArgs = argvBeforeOptionTerminator(args);
+  const globalOptionArgs = readCliInvocationOptionArgs(args);
   const { terminalRuntime, rawArgv } = params;
   let signal = params.signal;
   let sessionStart: CommandContext['sessionStart'] = params.sessionStart;
@@ -408,7 +408,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     await printRootHelp();
     return;
   }
-  if (isFamilyHelpRequest(args)) {
+  if (isFamilyHelpRequest(globalOptionArgs)) {
     await reportOrganizationPolicyDiagnostic(true);
     const { tryPrintFamilyHelp } = await import('./familyHelp');
     if (await tryPrintFamilyHelp(args)) return;
@@ -615,9 +615,9 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       return;
     }
     const interactiveTerminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-    if (!isHelpOrVersionRequest && (wantsJson(args)
+    if (!isHelpOrVersionRequest && (wantsJson(globalOptionArgs)
       || (!interactiveTerminal && !readStartedByArg(globalOptionArgs).present && !sessionStart))) {
-      await refuseImplicitAgentLaunch(args, subcommand);
+      await refuseImplicitAgentLaunch(globalOptionArgs, subcommand);
       return;
     }
 

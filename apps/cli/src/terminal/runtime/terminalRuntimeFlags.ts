@@ -1,3 +1,5 @@
+import { readCliInvocationOptionArgs } from '@/cli/processArgs';
+
 import { isTerminalMode, type TerminalMode } from './terminalConfig';
 
 export type TerminalRuntimeFlags = {
@@ -49,9 +51,10 @@ export function parseAndStripTerminalRuntimeFlags(argv: string[]): {
 } {
   const terminal: TerminalRuntimeFlags = {};
   const remaining: string[] = [];
+  const options = readCliInvocationOptionArgs(argv);
 
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
+    const arg = options[i] ?? argv[i];
 
     if (arg === '--') {
       remaining.push(...argv.slice(i));
@@ -145,7 +148,7 @@ export function parseAndStripTerminalRuntimeFlags(argv: string[]): {
       continue;
     }
 
-    remaining.push(arg);
+    remaining.push(argv[i]);
   }
 
   const hasAny =

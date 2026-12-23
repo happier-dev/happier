@@ -1,3 +1,4 @@
+import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 import { assertClaudeMcpConfigArgsSafeForDirectSpawn } from '../../mcp/materializeConfigArgs.js';
 
 export type ClaudeTerminalSpawnOptionOverrides = Readonly<{
@@ -15,28 +16,6 @@ export type ClaudeTerminalUserArgPartition = Readonly<{
 
 export const CLAUDE_TERMINAL_YOLO_ALLOW_FLAG = '--allow-dangerously-skip-permissions';
 
-const FLAGS_WITH_REQUIRED_VALUE = new Set<string>([
-    '--model',
-    '--effort',
-    '--permission-mode',
-    '--settings',
-    '--mcp-config',
-    '--max-turns',
-    '-p',
-    '--allowedTools',
-    '--disallowedTools',
-    '--output-format',
-    '--input-format',
-    '--print',
-    '--system-prompt',
-    '--append-system-prompt',
-    '--fallback-model',
-    '--setting-sources',
-    '--session-id',
-]);
-
-const FLAGS_WITH_OPTIONAL_VALUE = new Set<string>(['--resume', '-r']);
-
 function normalizeNonEmptyString(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
 }
@@ -44,20 +23,6 @@ function normalizeNonEmptyString(value: unknown): string {
 function readInlineFlagValue(arg: string, flag: string): string | undefined {
     const prefix = `${flag}=`;
     return arg.startsWith(prefix) ? arg.slice(prefix.length) : undefined;
-}
-
-function readNextFlagValue(args: readonly string[], index: number): string | undefined {
-    const next = index + 1 < args.length ? args[index + 1] : undefined;
-    if (typeof next !== 'string') return undefined;
-    if (next.startsWith('-')) return undefined;
-    return next;
-}
-
-export function readClaudeTerminalSplitFlagValue(args: readonly string[], index: number): string | undefined {
-    const flag = args[index];
-    if (FLAGS_WITH_REQUIRED_VALUE.has(flag)) return args[index + 1];
-    if (FLAGS_WITH_OPTIONAL_VALUE.has(flag)) return readNextFlagValue(args, index);
-    return undefined;
 }
 
 export function parseClaudeTerminalRawSpawnOptionOverrides(
@@ -71,62 +36,18 @@ export function parseClaudeTerminalRawSpawnOptionOverrides(
 
     for (let index = 0; index < input.length; index += 1) {
         const arg = input[index];
-        if (typeof arg !== 'string') continue;
-
-        const inlineModel = readInlineFlagValue(arg, '--model');
-        if (inlineModel !== undefined) {
-            model = normalizeNonEmptyString(inlineModel) || null;
-            continue;
-        }
-        if (arg === '--model') {
-            const value = readNextFlagValue(input, index);
-            if (value !== undefined) {
-                model = normalizeNonEmptyString(value) || null;
-                index += 1;
-            }
-            continue;
-        }
-
-        const inlineFallbackModel = readInlineFlagValue(arg, '--fallback-model');
-        if (inlineFallbackModel !== undefined) {
-            fallbackModel = normalizeNonEmptyString(inlineFallbackModel) || null;
-            continue;
-        }
-        if (arg === '--fallback-model') {
-            const value = readNextFlagValue(input, index);
-            if (value !== undefined) {
-                fallbackModel = normalizeNonEmptyString(value) || null;
-                index += 1;
-            }
-            continue;
-        }
-
-        const inlineCustomSystemPrompt = readInlineFlagValue(arg, '--system-prompt');
-        if (inlineCustomSystemPrompt !== undefined) {
-            customSystemPrompt = normalizeNonEmptyString(inlineCustomSystemPrompt) || null;
-            continue;
-        }
-        if (arg === '--system-prompt') {
-            const value = readNextFlagValue(input, index);
-            if (value !== undefined) {
-                customSystemPrompt = normalizeNonEmptyString(value) || null;
-                index += 1;
-            }
-            continue;
-        }
-
-        const inlineAppendSystemPrompt = readInlineFlagValue(arg, '--append-system-prompt');
-        if (inlineAppendSystemPrompt !== undefined) {
-            appendSystemPrompt = normalizeNonEmptyString(inlineAppendSystemPrompt) || null;
-            continue;
-        }
-        if (arg === '--append-system-prompt') {
-            const value = readNextFlagValue(input, index);
-            if (value !== undefined) {
-                appendSystemPrompt = normalizeNonEmptyString(value) || null;
-                index += 1;
-            }
-        }
+        if (arg === '--') break;
+        const valueCount = countClaudeCliOptionValues(input, index, 'terminalPositionalPrompt');
+        const equals = arg.indexOf('=');
+        const flag = equals < 0 ? arg : arg.slice(0, equals);
+        const value = equals < 0 ? (valueCount > 0 ? input[index + 1] : undefined) : arg.slice(equals + 1);
+        index += valueCount;
+        if (value === undefined) continue;
+        const normalized = normalizeNonEmptyString(value) || null;
+        if (flag === '--model') model = normalized;
+        if (flag === '--fallback-model') fallbackModel = normalized;
+        if (flag === '--system-prompt') customSystemPrompt = normalized;
+        if (flag === '--append-system-prompt') appendSystemPrompt = normalized;
     }
 
     return { model, fallbackModel, customSystemPrompt, appendSystemPrompt };
@@ -158,10 +79,15 @@ export function partitionClaudeTerminalUserArgs(args: readonly string[] | undefi
     if (!args) {
         return { flagArgs, positionalArgs, trailingPermissionFlagArgs };
     }
-    assertClaudeMcpConfigArgsSafeForDirectSpawn(args);
+    assertClaudeMcpConfigArgsSafeForDirectSpawn(args, 'terminalPositionalPrompt');
 
     for (let index = 0; index < args.length; index += 1) {
         const arg = args[index];
+        if (arg === '--') {
+            positionalArgs.push(...args.slice(index + 1));
+            break;
+        }
+        const valueCount = countClaudeCliOptionValues(args, index, 'terminalPositionalPrompt');
         if (arg === CLAUDE_TERMINAL_YOLO_ALLOW_FLAG) {
             continue;
         }
@@ -188,19 +114,12 @@ export function partitionClaudeTerminalUserArgs(args: readonly string[] | undefi
             continue;
         }
         if (isClaudeTerminalManagedSpawnOptionFlag(arg)) {
-            const nextArg = index + 1 < args.length ? args[index + 1] : undefined;
-            if (typeof nextArg === 'string' && !nextArg.startsWith('-')) {
-                index += 1;
-            }
+            index += valueCount;
             continue;
         }
         if (arg.startsWith('-')) {
-            flagArgs.push(arg);
-            const nextArg = readClaudeTerminalSplitFlagValue(args, index);
-            if (nextArg !== undefined) {
-                flagArgs.push(nextArg);
-                index += 1;
-            }
+            flagArgs.push(...args.slice(index, index + valueCount + 1));
+            index += valueCount;
             continue;
         }
         positionalArgs.push(arg);

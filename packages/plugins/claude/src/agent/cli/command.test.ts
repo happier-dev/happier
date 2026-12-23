@@ -56,6 +56,28 @@ describe('Claude CLI session command', () => {
     });
   });
 
+  it('preserves native operands that look like separate launch controls', () => {
+    const agentArgs = [
+      '--system-prompt', '--dangerously-skip-permissions',
+      '--append-system-prompt', '--settings',
+      '--debug-file', '--js-runtime',
+    ];
+    expect(resolveClaudeCliSessionOptions({
+      isExplicitCliSubcommand: false,
+      parsed: { agentArgs },
+    })).toEqual({ ok: true, options: { claudeArgs: agentArgs } });
+  });
+
+  it('keeps explicitly selected Claude settings and permission controls on named launches', () => {
+    expect(resolveClaudeCliSessionOptions({
+      isExplicitCliSubcommand: true,
+      parsed: { agentArgs: ['--system-prompt', 'Operate normally', '--settings', 'settings.json', '--dangerously-skip-permissions'] },
+    })).toEqual({
+      ok: true,
+      options: { claudeArgs: ['--system-prompt', 'Operate normally', '--dangerously-skip-permissions'], permissionMode: 'yolo' },
+    });
+  });
+
   it('keeps implicit default resume as a Happier session id instead of forwarding it to Claude', () => {
     expect(resolveClaudeCliSessionOptions({
       isExplicitCliSubcommand: false,

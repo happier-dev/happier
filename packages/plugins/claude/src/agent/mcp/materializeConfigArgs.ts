@@ -4,6 +4,7 @@ import { rmdir, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
+import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 
 export type MaterializedClaudeMcpConfigArgs = Readonly<{
     args: string[];
@@ -27,27 +28,48 @@ function isInlineMcpConfig(value: string): boolean {
     }
 }
 
-export function assertClaudeMcpConfigArgsSafeForDirectSpawn(inputArgs: readonly string[]): void {
-    for (let index = 0; index < inputArgs.length; index += 1) {
-        const arg = inputArgs[index] ?? '';
-        const value = arg === '--mcp-config'
-            ? inputArgs[index + 1]
-            : arg.startsWith('--mcp-config=')
-                ? arg.slice('--mcp-config='.length)
-                : undefined;
-        if (typeof value === 'string' && isInlineMcpConfig(value)) {
-            throw new Error('Inline Claude MCP configuration is not allowed for direct terminal launch; provide an MCP config file path instead.');
-        }
-        if (arg === '--mcp-config') index += 1;
-    }
-}
-
 /** Claude flags that accept inline JSON or a file path, and the private file prefix for each. */
 const MATERIALIZED_JSON_FLAG_PREFIXES = {
     '--mcp-config': 'happier-claude-mcp-config',
     // Merged hook and permission settings exceed Windows' 32,767-character command line.
     '--settings': 'happier-claude-settings',
 } as const;
+
+type MaterializedJsonFlag = keyof typeof MATERIALIZED_JSON_FLAG_PREFIXES;
+
+function* readClaudeConfigOperands(
+    args: readonly string[],
+    flags: readonly MaterializedJsonFlag[],
+    policy?: Parameters<typeof countClaudeCliOptionValues>[2],
+): Generator<{ index: number; flag: MaterializedJsonFlag; value: string; assignment: string }> {
+    for (let index = 0; index < args.length; index += 1) {
+        const arg = args[index];
+        if (arg === '--') break;
+        const count = countClaudeCliOptionValues(args, index, policy);
+        const equals = arg.indexOf('=');
+        const flag = flags.find(candidate => candidate === (equals < 0 ? arg : arg.slice(0, equals)));
+        if (flag) {
+            if (equals >= 0) {
+                yield { index, flag, value: arg.slice(equals + 1), assignment: `${flag}=` };
+            }
+            for (let operand = index + 1; operand <= index + count; operand += 1) {
+                yield { index: operand, flag, value: args[operand], assignment: '' };
+            }
+        }
+        index += count;
+    }
+}
+
+export function assertClaudeMcpConfigArgsSafeForDirectSpawn(
+    inputArgs: readonly string[],
+    policy?: Parameters<typeof countClaudeCliOptionValues>[2],
+): void {
+    for (const { value } of readClaudeConfigOperands(inputArgs, ['--mcp-config'], policy)) {
+        if (isInlineMcpConfig(value)) {
+            throw new Error('Inline Claude MCP configuration is not allowed for direct terminal launch; provide an MCP config file path instead.');
+        }
+    }
+}
 
 /**
  * Replaces inline Claude `--mcp-config` JSON (and, when asked, `--settings` JSON) with private
@@ -61,7 +83,7 @@ const MATERIALIZED_JSON_FLAG_PREFIXES = {
 export function materializeClaudeMcpConfigArgsForSpawn(
     inputArgs: readonly string[],
     reportCleanupFailure: (message: string) => void = (message) => console.warn(message),
-    flags: readonly (keyof typeof MATERIALIZED_JSON_FLAG_PREFIXES)[] = ['--mcp-config'],
+    flags: readonly MaterializedJsonFlag[] = ['--mcp-config'],
 ): MaterializedClaudeMcpConfigArgs {
     const args = [...inputArgs];
     const createdPaths: string[] = [];
@@ -86,23 +108,8 @@ export function materializeClaudeMcpConfigArgsForSpawn(
     };
 
     try {
-        for (let index = 0; index < args.length; index += 1) {
-            const arg = args[index] ?? '';
-            const flag = flags.find(candidate => candidate === arg);
-            if (flag) {
-                const prefix = MATERIALIZED_JSON_FLAG_PREFIXES[flag];
-                const valueIndex = index + 1;
-                const value = args[valueIndex];
-                if (typeof value === 'string') {
-                    args[valueIndex] = materializeValue(value, prefix);
-                    index = valueIndex;
-                }
-                continue;
-            }
-            const assigned = flags.find(candidate => arg.startsWith(`${candidate}=`));
-            if (assigned) {
-                args[index] = `${assigned}=${materializeValue(arg.slice(assigned.length + 1), MATERIALIZED_JSON_FLAG_PREFIXES[assigned])}`;
-            }
+        for (const { index, flag, value, assignment } of readClaudeConfigOperands(inputArgs, flags)) {
+            args[index] = assignment + materializeValue(value, MATERIALIZED_JSON_FLAG_PREFIXES[flag]);
         }
     } catch (error) {
         const errors: unknown[] = [];

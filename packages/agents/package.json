@@ -46,6 +46,11 @@
       "types": "./dist/cli/runtime.d.ts",
       "default": "./dist/cli/runtime.js"
     },
+    "./cli/claude-argv": {
+      "happier-source": "./src/cli/claudeArgv.ts",
+      "types": "./dist/cli/claudeArgv.d.ts",
+      "default": "./dist/cli/claudeArgv.js"
+    },
     "./process/shellCommand": {
       "happier-source": "./src/process/shellCommand.ts",
       "types": "./dist/process/shellCommand.d.ts",

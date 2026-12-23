@@ -112,6 +112,12 @@ describe('dispatchCli invocation that names no command', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('passes a flag-shaped Claude prompt operand through an explicit terminal start', async () => {
+    const args = ['--system-prompt', '--json', '--started-by', 'terminal'];
+    await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+    expect(defaultHandlerSpy).toHaveBeenCalledWith(expect.objectContaining({ args }));
+  });
+
   it.each([
     ['an interactive terminal', ['info'], true],
     ['an explicit terminal start', ['info', '--started-by', 'terminal'], false],

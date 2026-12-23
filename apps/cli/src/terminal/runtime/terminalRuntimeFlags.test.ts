@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { parseAndStripTerminalRuntimeFlags } from './terminalRuntimeFlags';
 
 describe('parseAndStripTerminalRuntimeFlags', () => {
+  it('preserves a flag-shaped Claude operand while extracting the actual runtime flag', () => {
+    const native = ['claude', '--system-prompt', '--happy-terminal-mode'];
+    expect(parseAndStripTerminalRuntimeFlags([...native, '--happy-terminal-mode', 'tmux'])).toEqual({
+      terminal: { mode: 'tmux' }, argv: native,
+    });
+  });
+
   it('preserves literal text after the option terminator while extracting preceding runtime flags', () => {
     const literal = ['--', '--happy-terminal-mode', 'tmux', '--happy-terminal-title', 'literal title'];
     expect(parseAndStripTerminalRuntimeFlags([

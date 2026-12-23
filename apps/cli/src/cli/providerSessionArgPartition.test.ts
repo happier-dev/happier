@@ -22,6 +22,13 @@ function encodeNativeForkSourceTestVector(): string {
 }
 
 describe('partitionProviderSessionArgs', () => {
+  it('keeps flag-shaped Claude prompt operands out of Happier session controls', () => {
+    const native = ['--system-prompt', '--yolo', '--append-system-prompt', '--help', '--debug-file', '--happy-starting-mode'];
+    expect(partitionProviderSessionArgs({ args: ['claude', ...native], providerSubcommand: 'claude' })).toMatchObject({
+      providerArgs: native, helpRequested: false, permissionMode: undefined, startingMode: undefined,
+    });
+  });
+
   it.each([
     { flags: ['--auto', '--native-option'], permissionMode: 'safe-yolo', providerArgs: ['--native-option'] },
     { flags: ['--auto', '--permission-mode', 'read_only'], permissionMode: 'read-only', providerArgs: [] },

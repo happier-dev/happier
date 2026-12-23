@@ -10,10 +10,7 @@ import { resolveHeadlessTmuxAgentLaunchConfig } from './resolveHeadlessTmuxAgent
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
 import { fail } from '@happier-dev/cli-common/output';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-
-function removeFlag(argv: string[], flag: string): string[] {
-  return argv.filter((arg) => arg !== flag);
-}
+import { withTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 
 function buildWindowEnv(environment: NodeJS.ProcessEnv): Record<string, string> {
   const excludedKeys = new Set(['TMUX', 'TMUX_PANE']);
@@ -47,8 +44,7 @@ export async function startHappyHeadlessInTmux(
   // Resolve custody before any tmux/session preparation. Compound credentials
   // are invocation-local and must never be reduced to a bearer for a child.
   const apiTokenContinuationEnvironment = buildCliApiTokenContinuationEnvironment();
-  const argsWithoutTmux = removeFlag(argv, '--tmux');
-  const { agent, childArgs } = await resolveHeadlessTmuxAgentLaunchConfig(argsWithoutTmux);
+  const { agent, childArgs } = await resolveHeadlessTmuxAgentLaunchConfig(argv);
 
   if (!(await isTmuxAvailable())) {
     if (options.output === 'silent') {
@@ -77,7 +73,7 @@ export async function startHappyHeadlessInTmux(
     attachmentId,
   ];
 
-  const launchSpec = buildHappyCliSubprocessLaunchSpec([...childArgs, ...terminalRuntimeArgs]);
+  const launchSpec = buildHappyCliSubprocessLaunchSpec(withTerminalRuntimeFlags(childArgs, terminalRuntimeArgs));
   const commandTokens = [launchSpec.filePath, ...launchSpec.args];
 
   const tmux = new TmuxUtilities(resolvedSessionName);
