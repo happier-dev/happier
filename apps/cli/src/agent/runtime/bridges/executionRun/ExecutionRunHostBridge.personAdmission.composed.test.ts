@@ -15,6 +15,7 @@ import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRun
 import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
+import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 
 async function enqueuePersonMessage(
     fixture: AdmittedSessionRunFixture,
@@ -213,4 +214,30 @@ it('keeps the Session ceiling for a person’s Pending input to an agent-started
             }
         },
     });
+});
+
+it('starts a kept Run at once while Home does not answer reads of it', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
+        const unanswered: string[] = [];
+        const home = vi.spyOn(sessionRpcTransport, 'callSessionRpc').mockImplementation(async request => {
+            unanswered.push(request.method);
+            return await new Promise(() => {});
+        });
+        const started = await actions.execute('execution.run.start', {
+            sessionId: fixture.session.sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+            instructions: 'Begin.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+            runClass: 'long_lived', ioMode: 'streaming', modelSelection: null, connectedServices: null,
+        }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, defaultSessionId: fixture.session.sessionId });
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        try {
+            await vi.waitFor(() => expect({ messages: native.inputs.length, unanswered }).toEqual({ messages: 1, unanswered: [] }), { timeout: 15_000 });
+        } finally {
+            home.mockRestore();
+            await bridge.stop(runId);
+        }
+    } });
 });

@@ -3451,6 +3451,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   localId,
                   inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, this.runs.get(runId)?.launch?.actionRequestAttributionV1),
                   recipient: { kind: 'execution_run', runId },
+                  startsExecutionRun: true,
                   requestedAction,
                 });
               },

@@ -306,6 +306,7 @@ export type SessionClientTranscriptApiDeps = Readonly<{
         composerAttachments: readonly ComposerAttachmentInputV1[];
         requestedAction?: PendingRequestedActionV1;
         recipient?: ParticipantRecipientV1;
+        startsExecutionRun?: true;
         settlement?: SessionInputAdmissionSettlement;
         inputAdmission?: Readonly<{
             provenance: SessionMessageProvenance;
@@ -350,6 +351,7 @@ export type SessionClientTranscriptApi = Readonly<{
         meta?: Record<string, unknown>;
         requestedAction?: PendingRequestedActionV1;
         recipient?: ParticipantRecipientV1;
+        startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
         inputAdmission?: Readonly<{
             provenance: SessionMessageProvenance;
@@ -774,6 +776,7 @@ export function createSessionClientTranscriptApi(
         meta?: Record<string, unknown>;
         requestedAction?: PendingRequestedActionV1;
         recipient?: ParticipantRecipientV1;
+        startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
         inputAdmission?: Readonly<{
             provenance: SessionMessageProvenance;
@@ -827,6 +830,7 @@ export function createSessionClientTranscriptApi(
             composerAttachments: transformed.composerAttachments,
             ...(params.requestedAction ? { requestedAction: params.requestedAction } : {}),
             ...(params.recipient ? { recipient: params.recipient } : {}),
+            ...(params.startsExecutionRun ? { startsExecutionRun: true as const } : {}),
             ...(transformed.settlement ? { settlement: transformed.settlement } : {}),
             ...(params.inputAdmission ? { inputAdmission: params.inputAdmission } : {}),
         });

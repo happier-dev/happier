@@ -283,6 +283,8 @@ type SendSessionMessageParams = Readonly<{
   readExecutionRun?: (request: Readonly<{ sessionId: string; runId: string;
     crypto: SessionStoredContentCryptoContext; signal?: AbortSignal }>) => Promise<unknown>;
   recipient?: ParticipantRecipientV1;
+  /** The Run host sends the first message of the Run it is starting, so nobody has to ask whether that Run has finished. */
+  startsExecutionRun?: true;
   resumeInactiveSession?: boolean;
   /** Host result owner only. Never populated from authored Action or message metadata. */
   informationDelivery?: 'returned_answer' | 'session_follow' | 'file_review_note';
@@ -2407,7 +2409,7 @@ export async function sendSessionMessage(
 
   if (!params.wait) {
     // The host of a finished Run returns the message, so a sender who watches for no answer hears it here.
-    if (executionRunRecipient && !params.replyIntent && requestedAction.kind !== 'recover_execution_run'
+    if (executionRunRecipient && !params.startsExecutionRun && !params.replyIntent && requestedAction.kind !== 'recover_execution_run'
       && (params.readExecutionRun || !params.resolveAuthorizationHeaders)) {
       const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
       // It may also have taken this message first and finished with it.

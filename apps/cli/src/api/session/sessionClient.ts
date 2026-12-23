@@ -1772,6 +1772,7 @@ export class ApiSessionClient extends EventEmitter {
                 composerAttachments,
                 requestedAction,
                 recipient,
+                startsExecutionRun,
                 settlement,
                 inputAdmission,
             }) => {
@@ -1854,6 +1855,7 @@ export class ApiSessionClient extends EventEmitter {
                     localId,
                     requestedAction: requestedAction ?? { v: 1, kind: 'enqueue' },
                     ...(recipient ? { recipient } : {}),
+                    ...(startsExecutionRun ? { startsExecutionRun } : {}),
                     inputAdmission: protectedAdmission,
                     wait: false,
                     timeoutMs: 30_000,
@@ -3452,6 +3454,7 @@ export class ApiSessionClient extends EventEmitter {
         meta?: Record<string, unknown>;
         requestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
         recipient?: import('@happier-dev/protocol').ParticipantRecipientV1;
+        startsExecutionRun?: true;
         structuredInputAdmissionPolicy?: SessionStructuredInputAdmissionPolicyV1;
         inputAdmission?: Readonly<{
             provenance: import('@happier-dev/protocol').SessionMessageProvenance;
