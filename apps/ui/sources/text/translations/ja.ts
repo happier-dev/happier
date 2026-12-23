@@ -11666,6 +11666,7 @@ localTailscale: {
       signInAgainDescription: 'このデバイスはこの Home からサインアウトしているため、セッションとマシンをここで読み込めません。',
       accountModeDowngradeUnverifiedTitle: 'このアカウントはこの Home で暗号化されていません',
       accountModeDowngradeUnverifiedDescription: 'このデバイスにはまだアカウントの暗号化キーがあります。想定どおりなら続行してください。以前のプロンプト、スキル、ToDo がこの Home で読めるようになり、キーは以前の暗号化された履歴のためにこのデバイスに残ります。暗号化されているはずの場合は、ここで中止してください。',
+      unencryptedAccountSignInDescription: 'この Home の運営者は、Session を含め、ここでの操作内容を読むことができます。暗号化されていると思っていた場合は、ここで中止してください。',
       unavailableTitle: ({ name }: { name: string }) => `${name} に接続できません`,
       unavailableDescription: 'この Home から応答がありません。起動していて、このデバイスから接続できることを確認してください。',
       connectionDetails: '接続の詳細',

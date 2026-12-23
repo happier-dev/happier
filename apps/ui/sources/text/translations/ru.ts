@@ -9451,6 +9451,7 @@ export const ru: TranslationStructure = {
       signInAgainDescription: 'Это устройство вышло из этого Home, поэтому его сеансы и машины не могут загрузиться здесь.',
       accountModeDowngradeUnverifiedTitle: 'Эта учётная запись не зашифрована на этом Home',
       accountModeDowngradeUnverifiedDescription: 'На этом устройстве всё ещё есть её ключи шифрования. Если так и должно быть, продолжайте: старые промпты, навыки и задачи станут доступны для чтения на этом Home, а ключи останутся здесь для старой зашифрованной истории. Если вы ожидали шифрование, остановитесь.',
+      unencryptedAccountSignInDescription: 'Тот, кто управляет этим Home, может читать всё, что вы здесь делаете, включая ваши Sessions. Если вы ожидали шифрование, остановитесь.',
       unavailableTitle: ({ name }: { name: string }) => `Не удаётся подключиться к ${name}`,
       unavailableDescription: 'Этот Home не ответил. Проверьте, что он запущен и доступен с этого устройства.',
       connectionDetails: 'Сведения о подключении',
