@@ -853,7 +853,9 @@ async function readAdmittedWorkflowRunInTx<S extends Prisma.AutomationRunSelect>
     if (!run || run.workflowCustodyState === null) throw new WorkflowRunAccessError("run_not_found");
     const access = await accessFromFactsInTx(tx, run, input.actorAccountId, input.authentication);
     if (!access) throw new WorkflowRunAccessError("run_not_found");
-    return { run, access };
+    // Selected above; the compiler can't resolve a JSON column through the caller's generic select.
+    const { detachedOwnerCurrentness } = run as unknown as Pick<RunFacts, 'detachedOwnerCurrentness'>;
+    return { run, access, detachedOwnerCurrentness };
 }
 
 /** The exact read admits the same retained parent row that its caller projects. */
@@ -864,11 +866,11 @@ export async function readWorkflowRunWithKeyProjectionInTx<S extends Prisma.Auto
     }>,
     select: S,
 ) {
-    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, {
+    const { run, access, detachedOwnerCurrentness } = await readAdmittedWorkflowRunInTx(tx, input, {
         ...select,
         account: { select: runControlAccessAccountSelect },
     });
-    return { run, keyCensus: await projectKeysInTx(tx, input, run, access, run.account) };
+    return { run, keyCensus: await projectKeysInTx(tx, input, { ...run, detachedOwnerCurrentness }, access, run.account) };
 }
 
 /** Control/revision reads verify the same live Run access and fail-closed owner currentness without a recipient key census. */
@@ -879,9 +881,9 @@ export async function readWorkflowRunControlAccessInTx<S extends Prisma.Automati
     }>,
     select: S,
 ) {
-    const { run, access } = await readAdmittedWorkflowRunInTx(tx, input, select);
+    const { run, access, detachedOwnerCurrentness } = await readAdmittedWorkflowRunInTx(tx, input, select);
     const [ownerAccount] = await readRecipientReadinessAccountsInTx(tx, [access.ownerAccountId]);
-    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount, run.detachedOwnerCurrentness);
+    const ownerAccountCurrentness = projectOwnerAccountCurrentness(ownerAccount, detachedOwnerCurrentness);
     return {
         run,
         access,

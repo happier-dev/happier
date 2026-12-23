@@ -104,6 +104,7 @@ describe("W51-D Automations, Workflows & Follow SQL/Zod cost contracts (SQLite)"
             workflowCustodyState: "pending";
             sourceArtifactId: string;
             visibleTeamId: string;
+            detachedOwnerCurrentness: null;
         }> = [];
         const now = new Date();
 
@@ -149,6 +150,7 @@ describe("W51-D Automations, Workflows & Follow SQL/Zod cost contracts (SQLite)"
                 workflowCustodyState: "pending",
                 sourceArtifactId: artifactId,
                 visibleTeamId: teamId,
+                detachedOwnerCurrentness: null,
             });
         }
 
