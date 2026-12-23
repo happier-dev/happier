@@ -18,9 +18,13 @@ vi.mock('react-native-unistyles', async () => {
 vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock(),
 );
+const stackOptions = vi.hoisted(() => ({ read: (): Record<string, unknown> | null => null }));
 vi.mock('expo-router', async () => {
-  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  const { createExpoRouterMock, createStackOptionsCapture } = await import('@/dev/testkit/mocks/router');
+  const stackOptionsCapture = createStackOptionsCapture();
+  stackOptions.read = () => stackOptionsCapture.getResolved() as Record<string, unknown> | null;
   return createExpoRouterMock({
+    stackOptionsCapture,
     router: {
       push: vi.fn(),
       back: vi.fn(),
@@ -69,6 +73,13 @@ async function renderHeader(access: ReadableApprovalProfileV1['access']) {
 // Plan 03 S7 / 05 S7: the owner shares the profile; a person it was shared with to use sees who shared it and
 // duplicates it to change it, and is never offered Rename or Delete of someone else's profile.
 describe('ApprovalProfilePageHeader access', () => {
+  // On a phone the settings bar names the parent and the page names itself; a title here showed the name twice.
+  it('names the profile in the page and leaves the phone bar to the settings route', async () => {
+    const screen = await renderHeader('owner');
+    expect(screen.getTextContent()).toContain('Careful agent');
+    expect(stackOptions.read()?.headerTitle).toBeUndefined();
+  });
+
   it('offers Share, Rename and Delete to the owner', async () => {
     const screen = await renderHeader('owner');
     expect(

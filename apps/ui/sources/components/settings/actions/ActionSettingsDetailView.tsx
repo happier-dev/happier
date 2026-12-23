@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { resetApprovalProfileActionV1 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { View } from 'react-native';
-import { Stack, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -36,7 +36,6 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t, usePreferredLanguage } from '@/text';
-import { resolveActionTitle } from '@/text/actionTitles';
 
 import { ActionApprovalLooseningNotice } from './ActionApprovalLooseningNotice';
 import { ActionMachineApprovalSection } from './ActionMachineApprovalSection';
@@ -695,40 +694,21 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
 export const ActionSettingsDetailView = React.memo(function ActionSettingsDetailView(props: Readonly<{ target?: ActionSettingsTarget }>) {
     const params = useLocalSearchParams<{ actionId?: string | string[] }>();
     const actionId = decodeActionIdParam(params.actionId);
-    const spec = actionId ? findActionSpec(actionId) : undefined;
     usePreferredLanguage();
-    const actionTitle = spec ? resolveActionTitle(spec.id, spec) : null;
-    const invalidActionTitle = t('settingsActions.invalidActionTitle');
-    const fallbackActionTitle = t('common.actions');
-    const invalidActionScreenOptions = React.useMemo(
-        () => ({ headerTitle: invalidActionTitle }),
-        [invalidActionTitle],
-    );
-    const actionScreenOptions = React.useMemo(
-        () => ({ headerTitle: actionTitle ?? fallbackActionTitle }),
-        [actionTitle, fallbackActionTitle],
-    );
 
+    // On a phone the settings bar names the parent and the page names itself (`settingsRouteRegistry`).
     if (!actionId) {
         return (
-            <>
-                <Stack.Screen options={invalidActionScreenOptions} />
-                <ItemList>
-                    <PageHeader
-                        title={invalidActionTitle}
-                        description={t('settingsActions.invalidActionSubtitle')}
-                    />
-                </ItemList>
-            </>
+            <ItemList>
+                <PageHeader
+                    title={t('settingsActions.invalidActionTitle')}
+                    description={t('settingsActions.invalidActionSubtitle')}
+                />
+            </ItemList>
         );
     }
 
-    return (
-        <>
-            <Stack.Screen options={actionScreenOptions} />
-            <ActionSettingsDetailContent actionId={actionId} target={props.target} />
-        </>
-    );
+    return <ActionSettingsDetailContent actionId={actionId} target={props.target} />;
 });
 
 /** The Action's before/after attachments, through the shared selected read and section on the active Account. */

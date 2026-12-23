@@ -965,18 +965,19 @@ describe('ActionSettingsDetailView', () => {
         expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut:keys').length).toBeGreaterThan(0);
     });
 
-    it('uses the localized Action name as the route header title', async () => {
+    it('names itself with the localized Action name and leaves the phone bar to the settings route', async () => {
         const text = await import('@/text/i18n');
         const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
         await text.preloadTranslationsForSettings('de');
         text.setPreferredLanguageFromSettings('de');
         onTestFinished(() => text.setPreferredLanguageFromSettings(null));
 
-        await renderScreen(<ActionSettingsDetailView />);
+        const screen = await renderScreen(<ActionSettingsDetailView />);
 
         const expected = text.t('scmComparison.startReview');
         expect(expected).not.toBe(getActionSpec('review.start').title);
-        expect(capture.stackOptions?.headerTitle).toBe(expected);
+        expect(screen.findAll(node => node.props?.title === expected && node.props?.testID === 'settings-actions:action:review.start:header').length).toBeGreaterThan(0);
+        expect(capture.stackOptions?.headerTitle).toBeUndefined();
     });
 
     it('resolves an encoded qualified contributed id with API and trusted-plugin controls', async () => {

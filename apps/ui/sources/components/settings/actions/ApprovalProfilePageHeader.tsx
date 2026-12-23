@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
-import { Stack, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
@@ -48,7 +48,6 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     const { builtIn, profileRow, write } = props;
     const profile = profileRow?.profile ?? builtIn ?? null;
     const title = !profileRow && builtIn ? builtInApprovalProfileTitle(builtIn.id) ?? builtIn.name : profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
-    const screenOptions = React.useMemo(() => ({ headerTitle: title }), [title]);
     const access = profileRow?.access ?? null;
     const isOwner = access === 'owner';
     const manages = isOwner || access === 'admin';
@@ -87,7 +86,6 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     ], [changes, manages, profileRow, sharedWith]);
     return (
         <>
-            <Stack.Screen options={screenOptions} />
             <PageHeader
                 testID="settings-actions:approval-profile-page:header"
                 title={title}
