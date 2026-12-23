@@ -3424,6 +3424,7 @@ export class AcpBackend implements CatalogAcpBackend {
       }
 
       if (promptSubmissionEvidence === unknownProviderCustodySentinel) {
+        clearRawPromptOwnership();
         return {
           kind: 'effect_may_have_occurred',
           error: new Error('ACP turn hard cap elapsed before prompt-turn effect was observed'),
@@ -3494,7 +3495,12 @@ export class AcpBackend implements CatalogAcpBackend {
       const settlement = settlePromptSubmission().catch((error: unknown) => {
         this.pendingPromptSubmissionEffectResolver = null;
         this.pendingPromptSubmissionTurnGeneration = null;
-        return classifyPromptSubmissionError(error);
+        const outcome = classifyPromptSubmissionError(error);
+        if (outcome.kind === 'effect_may_have_occurred') {
+          // The local generation settled. A late response can only release its own request.
+          clearRawPromptOwnership();
+        }
+        return outcome;
       }).finally(() => {
         promptTransportWriteReceipt.cancel();
       });

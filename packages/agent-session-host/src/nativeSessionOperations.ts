@@ -6,7 +6,6 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
-import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readLeadingSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
@@ -303,7 +302,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             message: 'Native Agent session operations require declared session capabilities',
         });
     }
-    const cloudSession = isCloudRuntimeDescriptor(session.runtimeDescriptorV1);
     let disposeStarted = false;
     let disposePromise: Promise<void> | null = null;
     let disposeRuntimeScopePromise: Promise<void> | null = null;
@@ -458,6 +456,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     >;
     type NativeTurnCompletion = {
         readonly observedTurnIds: Set<string>;
+        dispatchedInput: { inputId: string; turnId: string; admitted: boolean } | null;
         settled: boolean;
         error: Error | null;
         readonly waiters: Set<{
@@ -474,6 +473,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!turnCompletion || turnCompletion.settled) {
             turnCompletion = {
                 observedTurnIds: new Set(),
+                dispatchedInput: null,
                 settled: false,
                 error: null,
                 waiters: new Set(),
@@ -486,6 +486,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!completion || completion.settled) return;
         if (event) {
             const turnId = readNonBlankOpaqueIdentifier(event.turnId);
+            if (completion.dispatchedInput && turnId !== completion.dispatchedInput.turnId) return;
             if (completion.observedTurnIds.size > 0 && (!turnId || !completion.observedTurnIds.has(turnId))) return;
         }
         completion.settled = true;
@@ -517,7 +518,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
         if (event.kind === 'turn-start') {
             const turnId = readNonBlankOpaqueIdentifier(event.turnId);
-            if (turnId && (!cloudSession || completion.observedTurnIds.size === 0)) {
+            if (turnId && (!completion.dispatchedInput || turnId === completion.dispatchedInput.turnId)) {
                 completion.observedTurnIds.add(turnId);
             }
             return;
@@ -530,6 +531,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!invariant.read().activeTurnId && !readPendingNewTurnId()) {
             settleTurnCompletion();
         }
+    };
+    const settleUnstartedUnknownSend = (inputId: string): void => {
+        const completion = turnCompletion;
+        if (!completion || completion.settled || completion.observedTurnIds.size > 0
+            || completion.dispatchedInput?.inputId !== inputId || !completion.dispatchedInput.admitted
+            || !uncertainInputIds.has(inputId) || acceptedInputIds.has(inputId)) return;
+        settleUnstartedTurn();
     };
     let onRollbackBoundary = interactionLifecycle?.onRollbackBoundary;
     let publishCanonicalEvent: ((event: AgentSessionRuntimeEvent) => void) | null = (event) => {
@@ -746,6 +754,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 ...identity,
                 issue: event.issue,
             });
+            queueMicrotask(() => settleUnstartedUnknownSend(correlation.inputId));
             return;
         }
         emitDeliveryOutcome({
@@ -1104,7 +1113,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const isPendingNewTurn = (correlation: NativeInputCorrelation): boolean =>
         correlation.deliveryKind === 'newTurn'
         && !rejectedInputIds.has(correlation.inputId)
-        && (!cloudSession || !uncertainInputIds.has(correlation.inputId));
+        && !uncertainInputIds.has(correlation.inputId);
     const readPendingNewTurnId = (): string | null => {
         const pendingTurnIds = new Set(
             [...inputCorrelations.values()]
@@ -1971,10 +1980,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     turnId: correlation.turnId, localId: correlation.inputId,
                     durationMs: Math.round(sendStartedAt - preparationStartedAt),
                 });
-                // A late cloud answer may arrive after the next send. Only the
-                // dispatched turn can complete that send's wait.
                 const completion = ensureTurnCompletion();
-                if (cloudSession) completion.observedTurnIds.add(correlation.turnId);
+                // A late answer may arrive after the next send. Only the
+                // dispatched turn can complete that send's wait.
+                const dispatchedInput = { inputId: correlation.inputId, turnId: correlation.turnId, admitted: false };
+                completion.dispatchedInput = dispatchedInput;
                 let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
                 try {
                     const request = createNativeAgentInputRequest(
@@ -2023,11 +2033,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     }
                     throw error;
                 }
-                if (cloudSession && result.status === 'admitted' && turnCompletion === completion
-                    && uncertainInputIds.has(correlation.inputId)) {
-                    // Keep the exact custody evidence and localId fence. The
-                    // adapter has returned and no active turn needs this wait.
-                    settleUnstartedTurn();
+                if (result.status === 'admitted') {
+                    dispatchedInput.admitted = true;
+                    settleUnstartedUnknownSend(correlation.inputId);
                 }
                 if (result.status !== 'admitted') {
                     if (
