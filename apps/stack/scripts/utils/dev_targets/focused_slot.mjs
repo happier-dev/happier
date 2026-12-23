@@ -10,13 +10,11 @@ import { observeWorkerFilesystem } from './worker_disk_budget.mjs';
 
 // A host's configured number of concurrent focused runs. A run claims a warm
 // checkout or creates one, and returns it, so the pool never exceeds the slots.
-// When a run per slot already waits, a new one starts sooner elsewhere.
 const memoryFloorKiB = 20 * 1024 ** 2;
 const memoryRefusal = 'HSTACK_FOCUSED_SLOT_MEMORY';
 const diskRefusal = 'HSTACK_FOCUSED_SLOT_DISK';
-const fullRefusal = 'HSTACK_FOCUSED_SLOT_FULL';
 // Printed before the "granted" line: the caller can still use the ordinary route.
-const refusalExits = { [memoryRefusal]: 76, [diskRefusal]: 77, [fullRefusal]: 78 };
+const refusalExits = { [memoryRefusal]: 76, [diskRefusal]: 77 };
 const custodyPermitFd = 10;
 const ticketPattern = /^wait-\d{24}-[0-9a-f-]{36}$/u;
 
@@ -50,14 +48,10 @@ function removeTicket(path) {
   }
 }
 
-async function enterQueue(root, signal, slots) {
+async function enterQueue(root, signal) {
   const registration = openLock(join(root, 'arrivals.lock'));
   try {
     await lock(registration, signal);
-    const waiting = readdirSync(root).filter(entry => ticketPattern.test(entry)).length;
-    if (waiting >= slots) {
-      throw Object.assign(new Error(`${waiting} runs already wait for a slot`), { code: fullRefusal });
-    }
     // flock's wake order is not a FIFO contract. Assign a monotonic ticket in
     // this short critical section so later entrants cannot pass earlier ones.
     const name = `wait-${process.hrtime.bigint().toString().padStart(24, '0')}-${randomUUID()}`;
@@ -149,7 +143,7 @@ export async function runFocusedSlot({ execution, diskFloorBytes, slots, signal,
   if (!directory.isDirectory() || directory.uid !== process.getuid() || (directory.mode & 0o077) !== 0) {
     throw new Error('focused slot directory is not private to the worker user');
   }
-  const ticket = await enterQueue(root, signal, slots);
+  const ticket = await enterQueue(root, signal);
   let permit;
   try {
     try {
