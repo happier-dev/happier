@@ -189,7 +189,9 @@ const CONTAINER_NAME_FIELDS = 5;
 // 19 after); the bound sits above the row's words and below a mounted menu or inserter.
 // Owner 2026-11-15: an Agent step at rest is the editor's one card, so its words gain the card's frame,
 // header (what runs it), body and foot (its kind and options mark): measured 24, constant per row.
-const INACTIVE_ROW_HOST_NODES = 24;
+// Owner 2026-11-17: at rest it also reads the open card's own chips (who runs it, where it works): measured 48,
+// constant per row and still without a mounted menu, inserter or layout observer.
+const INACTIVE_ROW_HOST_NODES = 48;
 
 async function renderLongDocument(initialBlockId: string | null = null) {
     const initialDraft = buildDraft();

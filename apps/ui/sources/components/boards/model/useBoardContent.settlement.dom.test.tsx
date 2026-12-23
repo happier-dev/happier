@@ -200,7 +200,8 @@ describe('Board filtered item-source settlement', () => {
             const settledAt = performance.now();
             const admitted = value.current!.members;
             let unchangedFactReads = 0;
-            for (const id of ids) {
+            // ids[0] is the row this case changes later; its old value is compared with the new one then.
+            for (const id of ids.slice(1)) {
                 const row = storage.getState().sessionListRowsByServerId[serverId]![id]!;
                 const projectKey = row.projectKey;
                 // Count reads of the actual producer-owned input, keeping all matcher logic real.
@@ -398,9 +399,11 @@ describe('Board filtered item-source settlement', () => {
             expect(value.current?.settled).toBe(false);
             await act(async () => { answer.resolve(); await answer.promise; });
             await waitForSessionListQueryState(() => expect(value.current?.settled).toBe(true));
-            expect(value.current).toMatchObject({ complete: false, undetermined: { count: field === 'extensions' ? 2 : 1,
-                reasons: [{ kind: 'session', reason: field === 'projects' ? 'project_association_unavailable' : 'filter_facts_unavailable', count: field === 'extensions' ? 2 : 1 }] } });
-            expect(value.current?.members.map(member => member.ref.qualifiedId.id)).toEqual(field === 'extensions' ? [] : ['known']);
+            // A list narrows only by a filter it can state: a field no installed plugin declares is no condition here.
+            expect(value.current).toMatchObject(field === 'extensions' ? { complete: true, undetermined: { count: 0, reasons: [] } }
+                : { complete: false, undetermined: { count: 1, reasons: [{ kind: 'session',
+                    reason: field === 'projects' ? 'project_association_unavailable' : 'filter_facts_unavailable', count: 1 }] } });
+            expect(value.current?.members.map(member => member.ref.qualifiedId.id)).toEqual(field === 'extensions' ? ['known', 'unknown'] : ['known']);
             expect(boundary.http.requestsFor('/v2/sessions/query').filter(request => request.serverId === serverId)).toHaveLength(1);
         } finally {
             answer.resolve();

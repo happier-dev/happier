@@ -350,6 +350,10 @@ describe('workflow Add Action picker', () => {
             await act(async () => {});
             expect(screen.getTextContent()).toContain(heading);
         });
-        expect(screen.getTextContent()).not.toContain(t('workflows.actionTitles.host'));
+        // No heading groups the Home's own Actions under the app's name; a category's sentence may still say it.
+        const { SelectionListSectionHeader } = await import('@/components/ui/selectionList/SelectionListSectionHeader');
+        const headings = screen.findAllByType(SelectionListSectionHeader).map(node => node.props.title);
+        expect(headings).toContain(heading);
+        expect(headings).not.toContain(t('workflows.actionTitles.host'));
     });
 });
