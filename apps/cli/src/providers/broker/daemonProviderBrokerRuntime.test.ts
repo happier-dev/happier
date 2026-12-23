@@ -1434,11 +1434,13 @@ async function rawRequestThroughApplicationTarget(input: Readonly<{
   body?: string;
   headers?: Readonly<Record<string, string>>;
   signal?: AbortSignal;
+  /** Resolves only when the target ends the stream, also when the client would keep it. */
+  connection?: 'close' | 'keep-alive';
 }>): Promise<string> {
   const request = [
     `${input.method} ${input.path} HTTP/1.1`,
     'Host: 127.0.0.1',
-    'Connection: close',
+    `Connection: ${input.connection ?? 'close'}`,
     ...Object.entries(input.headers ?? {}).map(([name, value]) => `${name}: ${value}`),
     ...(input.body === undefined
       ? ['Content-Length: 0']
@@ -1540,6 +1542,8 @@ async function keepAliveRequestsThroughApplicationTarget(input: Readonly<{
   }
   return responses;
 }
+
+const keptStreamRun = { kind: 'execution_run' as const, executionRunId: 'kept-stream-run' };
 
 const homeKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
 const homeTrustRoots = [{ keyId: 'home', publicKey: Buffer.from(homeKey.publicKey).toString('base64url') }];
@@ -2367,8 +2371,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       if (!consumers.has(key)) consumers.set(key, true);
       return await startBrokerAdmission(runtime, 150, streamHandshake(consumer, expired), runtimeInput.resolveTrustRoots)();
     };
+    /** Only a Run keeps its stream between requests; a Session's ends after each answer. */
     const requestsOnOneStream = async (steps: Parameters<typeof keepAliveRequestsThroughApplicationTarget>[0]['steps']) => {
-      const target = await admitStream();
+      const target = await admitStream(keptStreamRun);
       expect(target.statusCode).toBe(204);
       return await keepAliveRequestsThroughApplicationTarget({ ...target, steps });
     };
@@ -2763,20 +2768,22 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       ...await admitStream(), method: 'GET', path: PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
       headers: { [PROVIDER_BROKER_MODEL_ID_HEADER]: 'gpt-5' },
     });
-    const infer = async () => {
+    const infer = async (connection?: 'keep-alive') => {
       const stream = await admitStream();
       expect(stream.statusCode).toBe(204);
       return await rawRequestThroughApplicationTarget({
         ...stream,
+        ...(connection ? { connection } : {}),
         method: 'POST',
         path: '/v1/responses',
         body: JSON.stringify({ model: 'gpt-5', input: 'hello' }),
       });
     };
     /** Several sequential HTTP requests on ONE admitted application stream,
-     * the way an Agent's keep-alive connection reaches the target. */
+     * the way a Run's keep-alive connection reaches the target. */
     const inferOnOneStream = async (steps: ReadonlyArray<Readonly<{ before?: () => void; model?: string }>>) => {
-      const stream = await admitStream();
+      const stream = await startBrokerAdmission(runtime, 150, { v: 1, kind: 'provider_broker', authority: signedAuthority({
+        ...authority.payload, consumer: keptStreamRun, executionRunOccurrenceId: 'kept-stream-occurrence' }) })();
       expect(stream.statusCode).toBe(204);
       return await keepAliveRequestsThroughApplicationTarget({
         ...stream,
@@ -2790,7 +2797,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     return { readEndpoint, infer, inferOnOneStream, custody, order, upstreamHits: () => upstreamHits };
   }
 
-  const admittedFor = (request: Readonly<{ sourceMemberKey: string }>) => {
+  const admittedFor = (request: Readonly<{ sourceMemberKey: string; authority: SignedProviderBrokerModelRouteGrantV1 }>) => {
     expect(request.sourceMemberKey).toBe(computeTeamCredentialSourceMemberKeyV1({
       kind: 'connected_account',
       service: source.target.account.service,
@@ -2801,7 +2808,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       resourceId: 'resource-1',
       brokerMachineId: 'broker-machine',
       source,
-      operation: authority.payload.consumer,
+      operation: request.authority.payload.consumer,
       usageEventId: 'usage-1',
       quotaVisible: true,
     };
@@ -3022,7 +3029,19 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
     expect(target.custody.retire).not.toHaveBeenCalled();
   });
 
-  it('keeps a signed Session stream serving after its source catalog publication changes', async () => {
+  it('ends a Session stream after its whole answer and serves the next stream from the same gateway', async () => {
+    const target = await startTarget(async request => admittedFor(request));
+    for (const _request of ['first', 'second']) {
+      const answer = await target.infer('keep-alive');
+      expect(answer).toContain('HTTP/1.1 200 OK');
+      expect(answer).toMatch(/connection: close/iu);
+      expect(answer).toMatch(/\r\n0\r\n\r\n$/u);
+    }
+    expect(target.upstreamHits()).toBe(2);
+    expect(target.custody.retire).not.toHaveBeenCalled();
+  });
+
+  it('keeps a signed Run stream serving after its source catalog publication changes', async () => {
     let catalogRevision = 'source-revision-7';
     const target = await startTarget(async request => admittedFor(request), {
       sourceRevision: () => catalogRevision,
