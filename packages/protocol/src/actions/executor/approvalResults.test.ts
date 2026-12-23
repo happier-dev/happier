@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness, projectSettledApprovalExecution } from './approvalResults.js';
+import { buildActionExecuteResultFromRecordedApprovalExecution, buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness, projectSettledApprovalExecution } from './approvalResults.js';
 import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteResult } from './types.js';
 import { ApprovalRequestPublicReadSchema } from '../../approvals/approvalRequestPublicRead.js';
@@ -53,6 +53,16 @@ describe('approval origin currentness diagnostics', () => {
     } })).toEqual({ status: 'stale', reason: 'credential_changed' });
     expect(await classifyApprovalExecutionOriginCurrentness({ check: async () => true }))
       .toEqual({ status: 'current' });
+  });
+
+  it('keeps secrets out of the failure a refused or failed read stores', async () => {
+    const secret = 'made-up-token-0123456789abcdef';
+    const currentness = await classifyApprovalExecutionOriginCurrentness({
+      check: async () => { throw new Error(`Home read failed: Authorization: Bearer ${secret}`); } });
+    if (currentness.status !== 'read_failed') throw new Error(`Unexpected ${currentness.status}`);
+    const failure = buildApprovalOriginSettlement({ currentness, hasRequesterConfirmation: false, endsWhenStale: () => true });
+    expect(failure.error).toContain('Home read failed');
+    expect(JSON.stringify(failure)).not.toContain(secret);
   });
 });
 

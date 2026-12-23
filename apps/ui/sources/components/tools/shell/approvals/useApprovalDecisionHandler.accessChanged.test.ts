@@ -25,6 +25,8 @@ describe('an approval refused because the person\u2019s access to the Machine ch
         const stale = { ok: false, errorCode: 'approval_stale', error: 'approval_stale', details: { reason: 'credential_changed' },
             failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: 403 } };
         expect(presentApprovalFailure(stale).reason).toBe(t('approvals.accessChanged'));
+        alertApprovalFailure(stale);
+        expect(alert).toHaveBeenLastCalledWith(t('approvals.couldntRun'), t('approvals.accessChanged'), expect.anything());
         // A stale approval for another reason keeps its own sentence.
         expect(presentApprovalFailure({ ...stale, details: { reason: 'session_changed' }, failureCause: undefined }).reason)
             .not.toBe(t('approvals.accessChanged'));

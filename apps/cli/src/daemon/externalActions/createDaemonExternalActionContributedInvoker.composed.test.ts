@@ -4503,9 +4503,12 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     }
   });
 
-  it.each(['unavailable', 'transport-unavailable', 'stale'] as const)(
+  it.each(['unavailable', 'transport-unavailable', 'stale', 'refused-by-home', 'refusal-thrown'] as const)(
     'classifies contributed approval origin currentness before execution custody (%s)',
     async scenario => {
+    const homeRefusal = { phase: 'home.authorization.source_after_principal', errorClass: 'HttpStatusError' as const,
+      errorCode: 'credential_scope_denied', httpStatus: 403 };
+    const endsAsk = scenario !== 'unavailable' && scenario !== 'transport-unavailable';
     const previousSettings = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
       v: 1,
@@ -4535,7 +4538,10 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         targetActionApprovalsUpdate: async (args: Readonly<{
           artifactId: string;
           request: TargetActionApprovalRequestV1;
+          transition?: { beforeExecution?: true };
         }>) => {
+          const admitted = admitTargetActionApprovalTransition(persisted!, args.request, args.transition);
+          if (!admitted.ok) return admitted;
           persisted = TargetActionApprovalRequestV1Schema.parse(args.request);
           return { ok: true as const };
         },
@@ -4568,6 +4574,10 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       const replay = createDaemonExternalActionContributedApprovalReplay({
         credentials: { token: 'daemon-token', encryption: null } as never,
         isApprovalExecutionOriginCurrent: async ({ reportStale }) => {
+          if (scenario === 'refusal-thrown') {
+            throw { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', failureCause: homeRefusal };
+          }
+          if (scenario === 'refused-by-home') { reportStale?.('credential_changed', homeRefusal); return false; }
           if (scenario !== 'stale' && !homeAvailable) {
             const error = Object.assign(new Error('Home read failed'), { code: 'ECONNRESET' });
             if (scenario === 'unavailable') rethrowRequesterHomeReadFailure(error);
@@ -4583,13 +4593,17 @@ describe('createDaemonExternalActionContributedInvoker', () => {
 
       await expect(replay({ artifactId: 'approval-api-home-recovery-1', decision: 'approve' }))
         .resolves.toMatchObject({ ok: false, errorCode: scenario === 'unavailable'
-          ? 'project_requester_home_unavailable' : scenario === 'transport-unavailable' ? 'server_unreachable' : 'approval_stale',
+          ? 'project_requester_home_unavailable' : scenario === 'transport-unavailable' ? 'server_unreachable'
+            : scenario === 'refusal-thrown' ? 'credential_scope_denied' : 'approval_stale',
+          ...(scenario === 'refused-by-home' || scenario === 'refusal-thrown' ? { failureCause: homeRefusal } : {}),
           ...(scenario === 'unavailable' ? { failureCause: { nativeErrorReason: 'network', httpStatus: null } } : {}) });
-      expect(persisted).toMatchObject({ status: scenario === 'stale' ? 'failed' : 'approved',
-        decision: { kind: 'approve' } });
+      expect(persisted).toMatchObject({ status: endsAsk ? 'failed' : 'approved', decision: { kind: 'approve' },
+        ...(endsAsk ? { execution: { ok: false, effectAttempted: false,
+          ...(scenario === 'refusal-thrown' ? {} : { details: { reason: scenario === 'stale' ? 'origin_not_current' : 'credential_changed' } }),
+          ...(scenario === 'stale' ? {} : { failureCause: homeRefusal }) } } : {}) });
       expect(actionInvocations).toBe(0);
 
-      if (scenario === 'stale') {
+      if (endsAsk) {
         await expect(replay({ artifactId: 'approval-api-home-recovery-1', decision: 'approve' }))
           .resolves.toMatchObject({ ok: true, result: { status: 'failed' } });
         expect(actionInvocations).toBe(0);

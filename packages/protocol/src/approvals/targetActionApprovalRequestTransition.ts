@@ -110,7 +110,7 @@ export function targetActionApprovalRequestsEqual(
   return sameTargetValue(left, right);
 }
 
-/** The replay can settle a requester refusal only while the consent is still unclaimed. */
+/** The replay can settle a refusal only while the consent is still unclaimed. */
 export type TargetActionApprovalTransitionOptions = Readonly<{ beforeExecution?: true }>;
 
 /** Canonical admission before an Artifact owner's revision CAS. */
@@ -137,7 +137,7 @@ export function admitTargetActionApprovalTransition(
   }
   if (options?.beforeExecution) {
     const refused = existing.status === 'approved' && request.status === 'failed'
-      && existing.replayPlacement !== undefined && existing.executionOriginV1?.caller.kind === 'workflowRun'
+      && existing.replayPlacement !== undefined
       && isApprovalRequestExecutionApproved(request) && sameTargetValue(existing.decision, request.decision)
       && request.execution?.ok === false && request.execution.effectAttempted === false
       && request.execution.operationCredentialUses === undefined;

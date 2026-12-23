@@ -40,7 +40,6 @@ import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.j
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
-import { isHomeAuthorizationRefusalCauseV1 } from './externalActionAuthorizationRefusalPhase.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
@@ -104,7 +103,7 @@ import { deploymentMoveToRepositoryChildRoleV1 } from '../scm/repositoryFilesPul
 import { DeploymentEnvironmentCreationReviewV1Schema, isDeploymentCatalogCreateApplyV1 } from '../deployments/deploymentActionsV1.js';
 import { SESSION_TRANSCRIPT_ACTION_ID_SET, delegatesApprovalClassificationToResolvedAction, isPluginExternalSessionActionId, isHostExternalSessionActionId, isSessionPermissionRemoteActionId, isScmActionId, isActionFamilyId } from './executor/actionFamilies.js';
 import { SHARED_SESSION_TARGET_REASON_V1, resolveSessionIdFromInput, resolveExecutionRunScope, withoutExecutionRunScope, projectSessionReferenceFailure, resolveServerIdForSession, resolveServerIdForExecutionRunScope } from './executor/sessionScope.js';
-import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
+import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
@@ -2520,30 +2519,18 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const approvalOrigin = ApprovalExecutionOriginV1Schema.safeParse(request.executionOriginV1);
       const isSessionActionApproval = approvalOrigin.success && approvalOrigin.data.caller.kind === 'session'
         && !request.requesterConfirmation;
-      // Home refused the signed request this Ask would run with. Approving again repeats that answer, so it ends the
-      // Ask. Shared requester consent retains its separate admission lifecycle.
-      const isRefusedAtHome = (cause: ActionExecuteFailure['failureCause']) => !request.requesterConfirmation
-        && isHomeAuthorizationRefusalCauseV1(cause);
-      let staleFailure: ActionExecuteFailure | undefined;
-      let originIsCurrentBeforeClaim: boolean;
-      try {
-        originIsCurrentBeforeClaim = await isOriginCurrent(request, (reason, cause) => {
-          const failure = buildApprovalOriginFailure(reason, cause);
-          // A stopped source or revoked PAT credential settles its own Action
-          // here. Shared requester consent retains its separate admission lifecycle.
-          const isApiCredentialRevoked = approvalOrigin.success && approvalOrigin.data.surface === 'api'
-            && reason === 'credential_changed' && !request.requesterConfirmation;
-          staleFailure = (isSessionActionApproval && reason === 'session_changed' || isApiCredentialRevoked || isRefusedAtHome(cause)
-            || args.retainedExecution && reason === 'live_invocation_unavailable')
-            ? { ...failure, effectAttempted: false } : failure;
-        });
-      } catch (error) {
-        return await settleApprovalDecisionFailure({ error, effectMayHaveStarted: false,
-          settle: failure => persistExecutionFailure(request,
-            isRefusedAtHome(failure.failureCause) ? { ...failure, effectAttempted: false } : failure) });
-      }
-      if (!originIsCurrentBeforeClaim) {
-        return await persistExecutionFailure(request, staleFailure ?? approvalContextUnavailable());
+      const isApiApproval = approvalOrigin.success && approvalOrigin.data.surface === 'api' && !request.requesterConfirmation;
+      const approvedRequest = request;
+      const currentness = await classifyApprovalExecutionOriginCurrentness({
+        check: reportStale => isOriginCurrent(approvedRequest, reportStale) });
+      if (currentness.status === 'requester_home_unavailable') return currentness.failure;
+      if (currentness.status !== 'current') {
+        return await persistExecutionFailure(request, buildApprovalOriginSettlement({ currentness,
+          hasRequesterConfirmation: request.requesterConfirmation !== undefined,
+          // A stopped source or revoked PAT credential settles its own Action here.
+          endsWhenStale: reason => isSessionActionApproval && reason === 'session_changed'
+            || isApiApproval && reason === 'credential_changed'
+            || args.retainedExecution !== undefined && reason === 'live_invocation_unavailable' }));
       }
     }
     const claimExecution = async (): Promise<

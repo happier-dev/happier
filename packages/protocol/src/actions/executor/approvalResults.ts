@@ -20,6 +20,7 @@ import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../../approvals/approvalExecutionFailure.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
+import { isHomeAuthorizationRefusalCauseV1 } from '../externalActionAuthorizationRefusalPhase.js';
 import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
 import { RpcError } from '../../rpc/errors.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
@@ -259,6 +260,7 @@ export function projectApprovalRequestPluginCaller(
   return { pluginId: pluginId.data, contributionLocalId: contributionLocalId.data };
 }
 
+type UnreadApprovalOrigin = Readonly<{ status: 'read_failed'; error: unknown; failure: ActionExecuteFailure }>;
 type StaleApprovalOrigin = Readonly<{ status: 'stale'; reason: ApprovalStaleReason;
   failureCause?: Parameters<ReportApprovalOriginStale>[1] }>;
 
@@ -267,12 +269,8 @@ export async function classifyApprovalExecutionOriginCurrentness(args: Readonly<
 }>): Promise<Readonly<
   { status: 'current' }
   | StaleApprovalOrigin
-  | { status: 'requester_home_unavailable'; error: unknown }
-  | { status: 'read_failed'; error: unknown; failure: Readonly<{
-      errorCode: string;
-      error: string;
-      details?: unknown;
-    }> }
+  | { status: 'requester_home_unavailable'; error: unknown; failure: ActionExecuteFailure }
+  | UnreadApprovalOrigin
 >> {
   let stale: StaleApprovalOrigin | undefined;
   try {
@@ -284,10 +282,29 @@ export async function classifyApprovalExecutionOriginCurrentness(args: Readonly<
     if (!stale) throw new RpcError('approval_context_unavailable', 'approval_context_unavailable');
     return stale;
   } catch (error) {
-    const failure = normalizeActionExecutorThrownError(error);
+    const failure: ActionExecuteFailure = { ok: false, ...normalizeActionExecutorThrownError(error) };
     if (failure.errorCode === 'project_requester_home_unavailable') {
-      return { status: 'requester_home_unavailable', error };
+      return { status: 'requester_home_unavailable', error, failure };
     }
     return { status: 'read_failed', error, failure };
   }
+}
+
+/**
+ * The failure of a replay whose origin is not current, for built-in and plugin Asks.
+ * `effectAttempted: false` ends the Ask; without it the consent stays available.
+ * Home naming the check that refused the signed request ends it too: approving again
+ * repeats that answer. Shared requester consent keeps its separate admission lifecycle.
+ */
+export function buildApprovalOriginSettlement(args: Readonly<{
+  currentness: StaleApprovalOrigin | UnreadApprovalOrigin;
+  hasRequesterConfirmation: boolean;
+  endsWhenStale: (reason: ApprovalStaleReason) => boolean;
+}>): ActionExecuteFailure {
+  const { currentness } = args;
+  const failure = currentness.status === 'stale'
+    ? buildApprovalOriginFailure(currentness.reason, currentness.failureCause) : currentness.failure;
+  const ends = !args.hasRequesterConfirmation && isHomeAuthorizationRefusalCauseV1(failure.failureCause)
+    || currentness.status === 'stale' && args.endsWhenStale(currentness.reason);
+  return ends ? { ...failure, effectAttempted: false } : failure;
 }

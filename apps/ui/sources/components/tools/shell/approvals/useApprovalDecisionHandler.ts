@@ -57,6 +57,11 @@ function readApprovalDecisionAvailability(code: unknown, cause: unknown) {
     return { failure, transient, uncertain };
 }
 
+/** The owner removed or lowered this person's access to the Machine after the Ask was made: say what changed and what to do. */
+function isAccessChangedCode(code: unknown): code is 'access_denied' | 'credential_scope_denied' {
+    return code === 'access_denied' || code === 'credential_scope_denied';
+}
+
 /**
  * The one presentation of an approval failure, for every Action: a readable reason, and the typed
  * code kept apart. Surfaces show the reason as the headline and keep the code in Technical details.
@@ -74,9 +79,7 @@ export function presentApprovalFailure(
         // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.
         const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;
         const staleCauseCode = typeof staleCause === 'object' && staleCause !== null && 'errorCode' in staleCause ? staleCause.errorCode : null;
-        if (staleCauseCode === 'credential_scope_denied' || staleCauseCode === 'access_denied') {
-            return { reason: t('approvals.accessChanged'), code: null };
-        }
+        if (isAccessChangedCode(staleCauseCode)) return { reason: t('approvals.accessChanged'), code: staleCauseCode };
         // The stale fact the executor named: the asking Session stopped or changed reads as that, not a moved target.
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
@@ -93,8 +96,7 @@ export function presentApprovalFailure(
     const code = typeof error === 'object' && error !== null
         ? 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null
         : error;
-    // The owner changed this person's access to the Machine after the Ask was made: say what changed and what to do.
-    if (code === 'access_denied' || code === 'credential_scope_denied') return { reason: t('approvals.accessChanged'), code };
+    if (isAccessChangedCode(code)) return { reason: t('approvals.accessChanged'), code };
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
@@ -185,7 +187,7 @@ export function alertApprovalFailure(error: unknown, fallbackMessage = t('approv
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
     const { transient, uncertain } = readApprovalDecisionAvailability(code, diagnostic?.failureCause);
     alertActionFailure({ reason, code, requestId: diagnostic?.requestId,
-        ...(code === 'access_denied' || code === 'credential_scope_denied' ? { title: t('approvals.couldntRun') } : {}),
+        ...(isAccessChangedCode(code) ? { title: t('approvals.couldntRun') } : {}),
         ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
             ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),
         context: {

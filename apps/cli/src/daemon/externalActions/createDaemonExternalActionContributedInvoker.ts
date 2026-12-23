@@ -7,7 +7,7 @@ import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/inv
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/executor/approvalResults';
+import { buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -215,6 +215,11 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
 
       const approvalRequest = projectTargetApprovalRequest(approved);
       if (!approvalRequest) return targetActionReplayFailure('approval_invalid');
+      const settleRefusal = async (failure: ActionExecuteFailure): Promise<ActionExecuteResult> => {
+        const executedAtMs = nextTimestamp(approved);
+        return await persist({ ...approved, status: 'failed', updatedAtMs: executedAtMs,
+          execution: { ...failure, executedAtMs } }, { beforeExecution: true }) ?? failure;
+      };
       let admittedWorkflowRequester: AdmittedWorkflowApprovalRequester | undefined;
       let workflowAdmission: WorkflowApprovalReplayAdmission | undefined;
       const currentness = await classifyApprovalExecutionOriginCurrentness({
@@ -259,28 +264,14 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       if (currentness.status === 'requester_home_unavailable') {
         return readRequesterHomeActionFailure(currentness.error) ?? targetActionReplayFailure('project_requester_home_unavailable');
       }
-      if (currentness.status === 'read_failed') {
-        return targetActionReplayFailure(currentness.failure.errorCode, currentness.failure.error);
-      }
-      if (currentness.status === 'stale') {
-        logger.warnLocalFile('[RPC] Contributed approval origin is stale', {
-          code: 'approval_stale',
-          reason: currentness.reason,
-        });
-        const executedAtMs = nextTimestamp(approved);
-        const terminal: TargetActionApprovalRequestV1 = {
-          ...approved,
-          status: 'failed',
-          updatedAtMs: executedAtMs,
-          execution: {
-            executedAtMs,
-            ok: false,
-            errorCode: 'approval_stale',
-            error: 'approval_stale',
-          },
-        };
-        const persistenceFailure = await persist(terminal);
-        return persistenceFailure ?? targetActionReplayFailure('approval_stale');
+      if (currentness.status !== 'current') {
+        // The saved placement names this one installation, so a changed origin never becomes current again.
+        const failure = buildApprovalOriginSettlement({ currentness, endsWhenStale: () => true,
+          hasRequesterConfirmation: approved.requesterConfirmation !== undefined });
+        logger.warnLocalFile('[RPC] Contributed approval origin is not current', { code: failure.errorCode,
+          ...(currentness.status === 'stale' ? { reason: currentness.reason } : {}),
+          ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) });
+        return failure.effectAttempted === false ? await settleRefusal(failure) : failure;
       }
       // The durable receipt carries the signed Session source, while its
       // private Account ports must be reopened at their original installation.
@@ -318,12 +309,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         if (refusal) {
           logger.warnLocalFile('[ExternalAction] Approved Workflow requester acquisition refused', {
             code: refusal.errorCode, ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) });
-          const executedAtMs = nextTimestamp(approved);
-          const failure = { ...refusal, effectAttempted: false };
-          const persistenceFailure = await persist({
-            ...approved, status: 'failed', updatedAtMs: executedAtMs, execution: { ...failure, executedAtMs },
-          }, { beforeExecution: true });
-          return persistenceFailure ?? failure;
+          return await settleRefusal({ ...refusal, effectAttempted: false });
         }
       }
       const executionClaim: TargetActionApprovalRequestV1 = {
