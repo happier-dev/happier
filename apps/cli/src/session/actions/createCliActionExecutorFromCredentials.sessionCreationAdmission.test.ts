@@ -3,8 +3,7 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import '@/plugins/runtime/accountExecutionRuntime';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import nacl from 'tweetnacl';
 import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
@@ -15,16 +14,14 @@ import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@hap
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
-import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { SessionSpawnNewInputV2Schema, deriveAccountMachineKeyFromRecoverySecret, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2,
-    prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
+import { SessionSpawnNewInputV2Schema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionHttpError,
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { configuration } from '@/configuration';
@@ -33,8 +30,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { reconcileExternalActionTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
+import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -427,94 +423,42 @@ describe('paired terminal Action admission', () => {
         });
     });
 
-    it.each(['execute', 'prepare'] as const)('keeps scoped service-log %s admission at the owning daemon without ingress opt-in', async method => {
-        await withConfiguredDaemonTestHome({ prefix: 'happier-service-log-scope-', }, async () => {
-            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
-                provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-            const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
-                controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
-            const actionId = 'machines.services.logs.read';
-            const input = { serverId: 'srv_home', machineId: 'own-machine', serviceId: 'instance/db' };
-            const settings = setScopedActionApprovalPreference({ actionId, scope: { kind: 'environment', environmentId: 'environment-a' },
+    // These Machine Actions read the requester's own Account content, so even this computer's sign-in enters through
+    // its Home. No local policy, native observation or Ask comes before that admission.
+    const homeAdmittedActions = {
+        'localServices.actions.restartManaged': {
+            input: { requestId: 'restart', action: 'restart_managed',
+                target: { kind: 'managed_service', machineId: 'own-machine', managedServiceId: 'service' }, force: false },
+            expected: { ok: true, result: { kind: 'approval_request_created', actionId: 'localServices.actions.restartManaged', artifactId: 'restart-review' } },
+            settings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        },
+        'machines.services.logs.read': {
+            input: { serverId: 'srv_home', machineId: 'own-machine', serviceId: 'instance/db' },
+            expected: { ok: true, result: { kind: 'page', page: {
+                sourceRevision: 'container-a', text: 'db output', nextCursor: null, truncated: false } } },
+            settings: setScopedActionApprovalPreference({ actionId: 'machines.services.logs.read', scope: { kind: 'environment', environmentId: 'environment-a' },
                 surface: 'cli', mode: 'waived', settings: ActionsSettingsV1Schema.parse({ v: 1,
-                    actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }) });
-            const expected = { ok: true, result: { kind: 'page', page: {
-                sourceRevision: 'container-a', text: 'db output', nextCursor: null, truncated: false } } };
-            vi.spyOn(axios, 'get').mockRejectedValue(new Error('Service scope belongs to the target daemon'));
-            vi.spyOn(axios, 'post').mockRejectedValue(new Error('No outer approval may precede service scope'));
-            const requests: unknown[] = [];
-            // Only the daemon HTTP boundary is substituted; original admission/credential selection stay real.
-            vi.stubGlobal('fetch', async (url: unknown, options: RequestInit) => {
-                if (String(url).endsWith('/ping')) return Response.json({ status: 'ok' });
-                expect(String(url)).toBe('http://127.0.0.1:43123/actions/root/execute');
-                expect(options.headers).toMatchObject({ 'x-happier-daemon-token': 'fixture-control-token' });
-                const request: unknown = JSON.parse(String(options.body));
-                requests.push(request);
-                expect(request).toMatchObject({ actionId, input, target: { kind: 'machine', machineId: input.machineId } });
-                return Response.json(expected);
-            });
-            const executor = createCliActionExecutorFromCredentials({ credentials,
-                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
-                actionsSettingsProvider: { getActionsSettings: () => settings } });
-            const result = method === 'execute' ? await executor.execute(actionId, input, { surface: 'cli' })
-                : await (async () => {
-                    const prepared = await executor.prepare(actionId, input, { surface: 'cli' });
-                    return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
-                })();
-            expect(result).toEqual(expected);
-            expect(requests).toHaveLength(1);
-        });
-    });
-
-    it.each(['execute', 'prepare'] as const)('delegates Compose adoption %s to its daemon owner before local policy or native observation', async method => {
-        await withConfiguredDaemonTestHome({ prefix: 'happier-service-adopt-ingress-' }, async () => {
+                    actions: { 'machines.services.logs.read': { approvalRequiredSurfaces: ['cli'] } } }) }),
+        },
+        'machines.services.adopt': {
+            input: { serverId: 'srv_home', machineId: 'own-machine', serviceId: 'watched-compose',
+                expectedGeneration: 'generation', requestKey: 'adopt', profiles: [], mode: 'review' },
+            expected: { ok: true, result: { kind: 'review', reviewedDigest: `sha256:${'a'.repeat(64)}`,
+                originalProfiles: 'unknown', document: 'services: {}', variables: [], services: [], profiles: [], availableProfiles: [] } },
+            settings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        },
+    } as const;
+    it.each(Object.keys(homeAdmittedActions).flatMap(actionId => (['execute', 'prepare'] as const)
+        .map(method => ({ actionId: actionId as keyof typeof homeAdmittedActions, method }))))(
+        'admits own-Machine $actionId ($method) at its Account Home and runs it on the exact Machine', async ({ actionId, method }) => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-service-home-admission-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
                 provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
             const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
             writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
                 controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
-            const actionId = 'machines.services.adopt';
-            const input = { serverId: 'srv_home', machineId: 'own-machine', serviceId: 'watched-compose',
-                expectedGeneration: 'generation', requestKey: 'adopt', profiles: [], mode: 'review' };
-            const expected = { ok: true, result: { kind: 'review', reviewedDigest: `sha256:${'a'.repeat(64)}`,
-                originalProfiles: 'unknown', document: 'services: {}', variables: [], services: [], profiles: [], availableProfiles: [] } };
-            vi.spyOn(axios, 'get').mockRejectedValue(new Error('Adoption belongs to the receiving daemon'));
-            vi.spyOn(axios, 'post').mockRejectedValue(new Error('No outer approval may precede adoption preparation'));
-            const requests: unknown[] = [];
-            vi.stubGlobal('fetch', async (url: unknown, options: RequestInit) => {
-                if (String(url).endsWith('/ping')) return Response.json({ status: 'ok' });
-                expect(String(url)).toBe('http://127.0.0.1:43123/actions/root/execute');
-                expect(options.headers).toMatchObject({ 'x-happier-daemon-token': 'fixture-control-token' });
-                const request: unknown = JSON.parse(String(options.body));
-                requests.push(request);
-                expect(request).toMatchObject({ actionId, input, target: { kind: 'machine', machineId: input.machineId } });
-                return Response.json(expected);
-            });
-            const executor = createCliActionExecutorFromCredentials({ credentials,
-                serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
-                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
-            const result = method === 'execute' ? await executor.execute(actionId, input, { surface: 'cli' })
-                : await (async () => {
-                    const prepared = await executor.prepare(actionId, input, { surface: 'cli' });
-                    return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
-                })();
-            expect(result).toEqual(expected);
-            expect(requests).toHaveLength(1);
-        });
-    });
-
-    it.each(['execute', 'prepare'] as const)('preserves finite service restart %s approval through its Account Home and exact Machine', async method => {
-        await withConfiguredDaemonTestHome({ prefix: 'happier-service-restart-ingress-' }, async () => {
-            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
-                provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-            const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-            writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
-                controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
-            const actionId = 'localServices.actions.restartManaged';
-            const input = getActionSpec(actionId).inputSchema.parse({ requestId: 'restart', action: 'restart_managed',
-                target: { kind: 'managed_service', machineId: 'own-machine', managedServiceId: 'service' }, force: false });
-            const expected = { ok: true, result: { kind: 'approval_request_created', actionId, artifactId: 'restart-review' } };
+            const { expected, settings } = homeAdmittedActions[actionId];
+            const input = getActionSpec(actionId).inputSchema.parse(homeAdmittedActions[actionId].input);
             const keys = nacl.sign.keyPair();
             const machine = { id: 'own-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
                 installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
@@ -534,7 +478,7 @@ describe('paired terminal Action admission', () => {
                 expect(request.envelope).toMatchObject({ v: 1, input });
                 if (url.endsWith('/execution-authorization')) {
                     expect(request.machineId).toBe(machine.id);
-                    return { status: 200, data: { v: 1, token: 'restart-root', binding: {
+                    return { status: 200, data: { v: 1, token: 'machine-root', binding: {
                         accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 0 },
                         accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: machine.id, installationId: machine.installationId,
                         actionId, requestId: request.envelope.requestId, target: request.envelope.target,
@@ -552,12 +496,12 @@ describe('paired terminal Action admission', () => {
             vi.stubGlobal('fetch', async (url: unknown) => {
                 if (String(url).endsWith('/ping')) return Response.json({ status: 'ok' });
                 loopbackExecutions.push(url);
-                throw new Error('Restart requires original Account Home admission before Machine execution');
+                throw new Error('This Action requires original Account Home admission before Machine execution');
             });
             const executor = createCliActionExecutorFromCredentials({ credentials,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
-                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
-                    getAccountSettings: () => accountSettingsParse({}) } });
+                actionsSettingsProvider: { getActionsSettings: () => settings,
+                    getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: settings }) } });
             const result = method === 'execute' ? await executor.execute(actionId, input, { surface: 'cli' })
                 : await (async () => {
                     const prepared = await executor.prepare(actionId, input, { surface: 'cli' });
@@ -583,15 +527,14 @@ describe('paired terminal Action admission', () => {
             const sessionId = 'c123456789012345678901234';
             const input = { sessionId: otherLocalDaemon ? 'startup' : sessionId,
                 message: 'queue while starting', localId: 'startup-cli-input', reply: 'none' };
-            const target = { kind: 'session' as const, sessionId };
             const machineId = 'session-machine';
             const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'e2ee', share: null,
                 metadata: encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' },
                     payload: { machineId, path: '/workspace', flavor: 'claude' } }) });
             if (otherLocalDaemon) writeDaemonState({ pid: process.pid, httpPort: 43123, startedAt: Date.now(), startedWithCliVersion: 'test',
                 controlToken: 'fixture-control-token', machineId: 'other-machine', accountId: 'requester' });
-            const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
             const requests: unknown[] = [];
+            onTestFinished(installAxiosRequestMethodAdapter());
             // HTTP is substituted; credential provenance, Session decryption,
             // target selection, encrypted dispatch and output parsing stay real.
             vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -599,6 +542,7 @@ describe('paired terminal Action admission', () => {
                     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
                 if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+                if (new URL(url).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
                 throw new Error(`Unexpected HTTP read: ${url}`);
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -606,21 +550,14 @@ describe('paired terminal Action admission', () => {
                     expect(body).toEqual({ tags: ['startup'] });
                     return { status: 200, data: { sessions: [session] } };
                 }
-                expect(url).toBe('https://home.test/v1/actions/session.message.send');
-                const envelope = ExternalActionRequestEnvelopeV2Schema.parse(body);
-                const binding = { serverIdentityId: 'srv_home', accountId: 'requester',
-                    authentication: { kind: 'account' as const, tokenEpoch: 4 }, actionId: 'session.message.send',
-                    requestId: envelope.requestId, target };
-                expect(envelope.target).toEqual(target);
-                const decodedInput = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material })?.input;
-                const reconciliation = reconcileExternalActionTarget({ actionId: 'session.message.send', rawInput: decodedInput,
-                    target: envelope.target, currentMachineId: machineId });
-                if (reconciliation.kind === 'ready') expect(decodedInput).toEqual({ ...input, sessionId });
+                // This computer's own sign-in queues at Home for the Session's own Machine, before that Machine is ready.
+                expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
+                expect(body).toMatchObject({ localId: input.localId, targetMachineId: machineId, messageRole: 'user' });
+                expect(body).not.toHaveProperty('content');
+                expect(decryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, ciphertextBase64: body.ciphertext }))
+                    .toMatchObject({ content: { text: input.message } });
                 requests.push(body);
-                return { status: 200, data: prepareExternalActionResponseV2({ request: envelope, binding, material,
-                    executedMachineId: machineId, randomBytes: length => new Uint8Array(length).fill(6),
-                    execution: reconciliation.kind === 'rejected' ? reconciliation.execution
-                        : { ok: true, result: { status: 'accepted', localId: input.localId } } }).response };
+                return { status: 200, data: { didWrite: true, terminal: false } };
             });
             const executor = createCliActionExecutorFromCredentials({ credentials,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
@@ -680,7 +617,7 @@ describe('paired terminal Action admission', () => {
             expect(await executor.execute('mcp.servers.signIn.start', { serverId: 'fixture' }, { surface: 'cli' }))
                 .toEqual(daemonAccountId === 'owner' ? result : { ok: false, errorCode: 'daemon_unavailable', error: 'daemon_unavailable' });
             expect(requests).toEqual(daemonAccountId === 'owner'
-                ? [{ actionId: 'mcp.servers.signIn.start', input: { serverId: 'fixture' },
+                ? [{ actionId: 'mcp.servers.signIn.start', actionRequestId: expect.any(String), input: { serverId: 'fixture' },
                     ...(explicitMachine ? { target: { kind: 'machine', machineId: 'own-machine' } } : {}) }]
                 : []);
         });
@@ -780,7 +717,10 @@ describe('paired terminal Action admission', () => {
             // Only Home/daemon HTTP is substituted. Account placement, credential
             // provenance, target selection and both Action factories stay real.
             const homeRequests: unknown[] = [];
+            const keys = nacl.sign.keyPair();
             const selectedMachine = { id: 'selected-machine', active: true, activeAt: Date.now(), kind: 'persistent',
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                dataEncryptionKey: null, runnerContentKeyBinding: null,
                 revokedAt: null, replacedByMachineId: null, access: { custodian: { accountId: 'owner', displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
             vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -799,12 +739,24 @@ describe('paired terminal Action admission', () => {
                     data: { availabilityCursor: 1, hostingCapability: { enabled: true, maxArtifactBytes: 16777216, maxAccountBytes: 268435456 },
                         intent: null, release: null, uiArtifacts: [], packageAssets: [] } };
                 const actionId = url.endsWith('/v1/actions/action.spec.get') ? 'action.spec.get' : 'action.invoke';
-                expect(url).toBe(`https://home.test/v1/actions/${actionId}`);
-                expect(options?.headers).toMatchObject({ [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
-                const envelope = body as { requestId: string; target: unknown; input: unknown };
+                const minting = url === 'https://home.test/v1/actions/action.invoke/execution-authorization';
+                if (!minting) expect(url).toBe(`https://home.test/v1/actions/${actionId}`);
+                // The invoked Action may read Account content, so its Machine takes the caller's own sealed admission.
+                const signed = actionId === 'action.invoke' ? ExternalActionExecutionAuthorizationRequestV1Schema.parse(body) : null;
+                if (minting || !signed) expect(options?.headers).toMatchObject({ [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+                const envelope = (signed?.envelope ?? body) as { requestId: string; target: { kind: 'machine'; machineId: string }; input: unknown };
                 expect(envelope.target).toEqual({ kind: 'machine', machineId: 'selected-machine' });
                 expect(envelope.input).toEqual(actionId === 'action.spec.get' ? { id }
                     : { action: { pluginId: 'acme.source', localId: 'discover' }, input: { limit: 100 } });
+                if (minting && signed) return { status: 200, data: { v: 1, token: 'invoke-root', binding: {
+                    accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 4 },
+                    accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: selectedMachine.id, installationId: 'installed',
+                    actionId, contributedActionId: id, requestId: envelope.requestId, target: envelope.target,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(signed.envelope) } } };
+                if (signed) expect(openExternalActionRequesterAccountContextV1({ authorization: signed.executionAuthorization,
+                    purpose: { kind: 'external_action' }, machineId: selectedMachine.id, installationId: 'installed',
+                    serverIdentityId: 'srv_home', installationPrivateKey: keys.secretKey, includeInvocation: true }))
+                    .toMatchObject({ credentials: { token }, invocation: { authority: 'account_automation' } });
                 routed.push(actionId);
                 return { status: 200, data: { v: 1, actionId, requestId: envelope.requestId,
                     execution: { ok: true, result: actionId === 'action.spec.get' ? descriptor : { candidates: ['retained'] } } } };
@@ -842,9 +794,7 @@ describe('paired terminal Action admission', () => {
     it.each([
         { actionId: 'session.read_state.set', input: { sessionId: 'session-one', state: 'read' }, method: 'execute',
             output: { state: 'read', lastViewedSessionSeq: 7, didChange: true } },
-        { actionId: 'action.spec.search', input: { query: 'sessioncreaterefusal_ingress_fixture' }, method: 'execute', output: { actionSpecs: [] } },
-        { actionId: 'action.invoke', input: { action: { pluginId: 'acme.source', localId: 'discover' }, input: { v: 1 } },
-            method: 'execute', output: { candidates: [] } },
+        { actionId: 'action.spec.search', input: { query: 'qzxvwk' }, method: 'execute', output: { actionSpecs: [] } },
     ] as const)('keeps an own-Machine terminal $actionId $method on its authenticated daemon ingress', async ({ actionId, input, method, output }) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-terminal-action-admission-', }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
@@ -858,8 +808,6 @@ describe('paired terminal Action admission', () => {
             const expected = { ok: true, result: outputSchema.parse(output) };
             // HTTP is the boundary; credential, exact daemon discovery and Action composition stay real.
             vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home request'));
-            // The Account's plugin availability census is the only Home read a plugin Action needs
-            // before it proves Machine placement; this Account has no plugin intents.
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
                 const availability = readBundledPluginAvailabilityHttpFixture(new URL(String(url)).pathname, body);
                 return availability ? { status: 200, data: availability } : { status: 401, data: { error: 'invalid_token' } };
@@ -873,12 +821,6 @@ describe('paired terminal Action admission', () => {
                 expect(String(url)).toBe('http://127.0.0.1:43123/actions/root/execute');
                 expect(options.headers).toMatchObject({ 'x-happier-daemon-token': 'fixture-control-token' });
                 const body = JSON.parse(String(options.body));
-                // A contributed Action's typed Machine placement is read before its effect reaches the daemon.
-                if (actionId === 'action.invoke' && body.actionId === 'action.spec.get') return Response.json({
-                    ok: true, result: PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse({ actionSpec: {
-                        id: body.input.id, title: 'Discover', description: null, safety: 'safe', executionPlacement: 'machine',
-                        placements: [], slash: null, bindings: null, examples: null, surfaces: { cli: true }, inputHints: null,
-                        inputSchema: { type: 'object' } } }) });
                 expect(body).toMatchObject({ actionId, input });
                 return Response.json(expected);
             });
@@ -890,7 +832,7 @@ describe('paired terminal Action admission', () => {
                     const prepared = await executor.prepare(actionId, input, { surface: 'cli' });
                     return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
                 })();
-            expect(result).toEqual(expected);
+            expect(result, JSON.stringify(result)?.slice(0, 1500)).toEqual(expected);
             expect(ingressRequests).toBeGreaterThan(0);
         });
     });
@@ -959,6 +901,8 @@ describe('paired terminal Action admission', () => {
             const machine = { id: 'remote-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
                 installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
+                // Home names the person's access class; a start on another person's Machine needs it.
+                accessClass: 'full',
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: custodianAccountId, displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
             const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -990,14 +934,18 @@ describe('paired terminal Action admission', () => {
                 v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [],
             } } };
             const profileReads: string[] = [];
+            // Each Account has its own Preset; the sign-in on the request decides whose rows Home reads.
+            const profileRowOf = <Row>(authorization: unknown, requester: Row, custodian: Row): Row => {
+                const own = authorization === `Bearer ${token}`;
+                profileReads.push(own ? 'requester' : 'custodian');
+                return own ? requester : custodian;
+            };
             vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
                 if (url.endsWith(PROFILE_TRANSFER_ROUTE_V1)) return { status: 200, data: transferControl };
                 if (url.endsWith(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`)) return { status: 200, data: { status: 'absent' } };
                 if (url.endsWith(`${PROFILE_ROWS_ROUTE_V1}/reference-guard`)) return { status: 200, data: { status: 'ready', revision: 1 } };
                 if (new URL(url, 'https://home.test').pathname === PROFILE_ROWS_ROUTE_V1 && requesterRow && custodianRow) {
-                    const requester = options?.headers?.Authorization === `Bearer ${token}`;
-                    profileReads.push(requester ? 'requester' : 'custodian');
-                    const row = requester ? requesterRow : custodianRow;
+                    const row = profileRowOf(options?.headers?.Authorization, requesterRow, custodianRow);
                     return { status: 200, data: ProfileRowsListResponseV1Schema.parse({
                         status: 'listed', rows: [{ id: row.id, revision: 1, content: { t: 'plain', v: row } }],
                         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl,
@@ -1029,7 +977,13 @@ describe('paired terminal Action admission', () => {
             let receivedPresetBindings: unknown;
             let receivingAccount: unknown;
             const dispatched: unknown[] = [];
-            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+                if (url.endsWith(PROFILE_RECORD_READ_ROUTE_V1) && requesterRow && custodianRow) {
+                    const row = profileRowOf(options?.headers?.Authorization, requesterRow, custodianRow);
+                    return { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({ transferControl,
+                        row: row.id === (body as { id: string }).id
+                            ? { status: 'present', revision: 1, content: { t: 'plain', v: row } } : { status: 'absent' } }) };
+                }
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 if (url.endsWith('/execution-authorization')) return { status: 200, data: { v: 1, token: 'root-proof', binding: {
                     accountId: 'owner', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 4 },
@@ -1055,8 +1009,7 @@ describe('paired terminal Action admission', () => {
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
             const result = await executor.execute('session.spawn_new', input, { surface: 'cli', actionRequestId: 'inherited-team-model' });
             if (privatePreset) {
-                expect(profileReads.length).toBeGreaterThan(0);
-                expect(new Set(profileReads)).toEqual(new Set(['requester']));
+                expect(new Set(profileReads), JSON.stringify(result)).toEqual(new Set(['requester']));
             }
             if (privatePreset === 'custodian-preset') {
                 expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' } });
@@ -1081,7 +1034,7 @@ describe('paired terminal Action admission', () => {
 
     it.each([
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null },
-        { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: 'target_unavailable', requesterProbeUnavailable: true },
+        { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: 'server_unreachable', requesterProbeUnavailable: true },
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null, discoverIdentity: true },
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null, discoverIdentity: true, prepare: true },
         { outerTarget: true, daemonAccountId: 'owner', authority: undefined, errorCode: null },
@@ -1111,7 +1064,7 @@ describe('paired terminal Action admission', () => {
             // HTTP and persisted daemon publication are the system boundaries;
             // credential provenance, target resolution and both Action factories are real.
             vi.spyOn(axios, 'get').mockImplementation(async (url) => {
-                if ('requesterProbeUnavailable' in scenario) throw new Error('Requester Machine probe is unavailable');
+                if ('requesterProbeUnavailable' in scenario) throw new AxiosError('connect ECONNREFUSED 127.0.0.1:3005', 'ECONNREFUSED');
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
                 if (url.endsWith('/v1/machines/own-machine')) return { status: 200, data: { machine } };
                 throw new Error(`Unexpected HTTP read: ${url}`);
@@ -1158,7 +1111,7 @@ describe('paired terminal Action admission', () => {
                 : await executor.execute('session.spawn_new', input, context);
             if (errorCode === null) expect(result, JSON.stringify({ result, admittedInvocations })).toEqual(
                 { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } });
-            else expect(result).toMatchObject({ ok: false, errorCode, error: errorCode });
+            else expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode, error: errorCode });
             expect(loopbackExecutions).toEqual([]);
             if ('requesterProbeUnavailable' in scenario) expect(homePost).not.toHaveBeenCalled();
             else {

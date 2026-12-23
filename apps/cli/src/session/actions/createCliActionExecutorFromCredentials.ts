@@ -281,7 +281,9 @@ function actionFailure(errorCode: string): ActionExecuteFailure {
 function projectRoutingDispatchException(actionId: string, error: unknown, signal?: AbortSignal): ActionExecuteFailure {
   if (signal?.aborted) return actionFailure('cancelled');
   const phase = 'action.routing.dispatch';
-  const code = readActionErrorCodeV1(error);
+  const readCode = readActionErrorCodeV1(error);
+  // The shared normalizer names the cause: an unreachable Home is that, not a socket code.
+  const code = readCode && normalizeActionExecutorThrownError(error, phase, readCode).errorCode;
   if (code && actionId === SESSION_ROLLBACK_ACTION_ID_V1) {
     return { ok: false, ...normalizeActionExecutorThrownError(error, phase, code) };
   }
