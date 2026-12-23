@@ -54,6 +54,7 @@ import { createSessionListPresentationSource, readSessionListRenderableOwnerMeta
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { t } from '@/text';
+import { isSessionContentReadable, isSessionContentUnsettled, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath, readSessionPathName } from './formatPathRelativeToHome';
 import { useUnistyles } from 'react-native-unistyles';
@@ -568,6 +569,17 @@ export function resolveLockedSessionTitle(title: string): string {
  */
 export function readLockedSessionName(): string {
     return t('session.access.lockedTitleFallback');
+}
+
+/**
+ * A Session's name where a held title stays private until its content is read (Inbox, Activity and what follows them:
+ * the pet's bubble, notifications, the notch, widgets). The one place that decides it: read content gives the name,
+ * content decided unreadable is called encrypted, and content nobody has read yet is only "Session" until its first
+ * read. The Session list and its followers may keep a held title instead (`resolveLockedSessionTitle`).
+ */
+export function readSessionNameOnceRead(session: SessionDisplayNameSource, serverId?: string | null): string {
+    if (isSessionContentReadable(readSessionContentAvailability(session))) return getSessionName(session, serverId);
+    return isSessionContentUnsettled(session) ? t('message.provenanceSession') : readLockedSessionName();
 }
 
 /**

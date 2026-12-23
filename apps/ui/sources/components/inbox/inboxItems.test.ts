@@ -318,7 +318,9 @@ describe('one Inbox row projection', () => {
                 metadata: { name: 'Private cached title', path: '/private/path', host: 'private-host' } });
             const readable = availability === 'ready' || availability === null && encryptionMode === 'plain';
             expect(isInboxSessionStatusOnly(session)).toBe(!readable);
-            expect(readInboxSessionTitle(session, 'home-a') === 'Private cached title').toBe(readable);
+            // Only content decided unreadable is called encrypted; content nobody has read yet is a Session without a name.
+            expect(readInboxSessionTitle(session, 'home-a')).toBe(readable ? 'Private cached title'
+                : t(availability === null ? 'message.provenanceSession' : 'session.access.lockedTitleFallback'));
         }
     });
 

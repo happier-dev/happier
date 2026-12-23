@@ -18,7 +18,7 @@ function createMetadata(
 }
 
 describe('buildActivityOverviewSnapshot', () => {
-  it('changes the fingerprint when content availability changes without changing generic copy', () => {
+  it('changes the fingerprint and the name when unread content is decided unreadable', () => {
     const session = createSessionFixture({
       encryptionMode: 'e2ee',
       encryptedContentAvailability: undefined,
@@ -36,7 +36,8 @@ describe('buildActivityOverviewSnapshot', () => {
       ],
       nowMs: 1_000,
     });
-    expect(unknown.candidates[0]?.title).toBe(unavailable.candidates[0]?.title);
+    // Only content decided unreadable is called encrypted; nobody has read the other one yet.
+    expect(unknown.candidates[0]?.title).not.toBe(unavailable.candidates[0]?.title);
     expect(unknown.fingerprint).not.toBe(unavailable.fingerprint);
   });
 

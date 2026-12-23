@@ -5,7 +5,7 @@ import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { isUnreadContentAttentionReason } from '@/sync/domains/session/readState/sessionViewer';
-import { getSessionName, getSessionSubtitle, presentSessionAwarenessV1, readLockedSessionName } from '@/utils/sessions/sessionUtils';
+import { getSessionSubtitle, presentSessionAwarenessV1, readSessionNameOnceRead } from '@/utils/sessions/sessionUtils';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionAwarenessPresentationRankV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
@@ -72,7 +72,7 @@ export function buildSessionActivityAttention<T extends SessionPresentationRecor
         awareness,
         sessionId: params.session.id,
         ...(address ? { address, serverId: address.serverId } : null),
-        title: !includeDisplayDetails ? '' : mayShowPrivateContent ? getSessionName(display) : readLockedSessionName(),
+        title: includeDisplayDetails ? readSessionNameOnceRead(display) : '',
         subtitle: includeDisplayDetails && mayShowPrivateContent ? getSessionSubtitle(display) : '',
         attentionState,
         ...(facts.statusLabelKey && !workStatus.quietManualStanding && { statusLabelKey: facts.statusLabelKey }),

@@ -73,6 +73,18 @@ describe('buildSessionActivityAttention', () => {
         expect(attention.subtitle).not.toContain('/private/retained/path');
     });
 
+    it('calls a Session encrypted only once its content is decided unreadable: before the first read it is only a Session', () => {
+        const titled = (encryptedContentAvailability: Session['encryptedContentAvailability']) => buildSessionActivityAttention({
+            session: createSessionFixture({ encryptionMode: 'e2ee', encryptedContentAvailability, active: true, activeAt: 1_000,
+                pendingPermissionRequestCount: 1, metadata: createMetadata({ name: 'Private retained title' }) }), nowMs: 1_000 });
+        const unread = titled(undefined);
+        expect(unread.title).toBe(t('message.provenanceSession'));
+        for (const blocked of ['encrypted_access_pending', 'encrypted_access_needs_repair', 'encrypted_content_unavailable'] as const) {
+            expect(titled(blocked).title).toBe(t('session.access.lockedTitleFallback'));
+        }
+        expect(titled('ready').title).toBe('Private retained title');
+    });
+
     it('names a Session whose content this device cannot read the way every other Session surface does', () => {
         const session = createSessionFixture({ encryptionMode: 'e2ee', encryptedContentAvailability: 'encrypted_content_unavailable', metadata: null });
 

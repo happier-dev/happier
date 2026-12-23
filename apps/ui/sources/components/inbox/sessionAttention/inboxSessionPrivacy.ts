@@ -1,6 +1,6 @@
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { readSessionPresentationInputDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { getSessionName, readLockedSessionName } from '@/utils/sessions/sessionUtils';
+import { readSessionNameOnceRead } from '@/utils/sessions/sessionUtils';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { t } from '@/text';
 
@@ -16,8 +16,8 @@ export function isInboxSessionStatusOnly(session: ReturnType<typeof readSessionP
         || !isSessionContentReadable(readSessionContentAvailability(session));
 }
 
-/** The one Inbox name for a Session: its title, or the locked name when only its status may show. */
+/** The one Inbox name for a Session: withheld while a recording hides it, else as its content's reading allows. */
 export function readInboxSessionTitle(session: ReturnType<typeof readSessionPresentationInputDisplay>, serverId: string | null): string {
     if (!readSessionRecordingVisibility()({ sessionId: session.id, serverId })) return t('session.untitled');
-    return isInboxSessionStatusOnly(session, serverId) ? readLockedSessionName() : getSessionName(session, serverId);
+    return readSessionNameOnceRead(session, serverId);
 }
