@@ -456,9 +456,24 @@ async function seed(machinePoolsEnabled?: boolean, teamsEnabled?: boolean) {
   return serverId;
 }
 
+async function answerControllerProvisioners(
+  serverId: string,
+  read: () => MachineProvisionersListResultV1['provisioners'] | Promise<MachineProvisionersListResultV1['provisioners']>,
+) {
+  await answerExternalActionAccountForHome(harness, serverId, {
+    actionId: 'machines.provisioners.list', machineId: preset.controller.machineId,
+    installationId: preset.controller.installationId, tokenEpoch: 0,
+    execute: async (input, { target }) => {
+      expect(target).toEqual({ kind: 'machine', machineId: preset.controller.machineId });
+      expect(input).toEqual({ homeId: preset.homeId, controller: preset.controller });
+      return { controller: preset.controller, provisioners: await read() };
+    },
+  });
+}
+
 async function seedConfiguration(serverId: string, image = false,
   descriptorPatch: Partial<typeof provisioner.descriptor> = {}) {
-  const declaredProvisioner = await seedPresetDeclaration(serverId, image, descriptorPatch);
+  await seedPresetDeclaration(serverId, image, descriptorPatch);
   const listedProvisioner = { ...provisioner, descriptor: { ...provisioner.descriptor, ...descriptorPatch } };
   seedOptionsDeclaration(
     provisioner,
@@ -475,11 +490,8 @@ async function seedConfiguration(serverId: string, image = false,
   });
   const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
   await publishMachineInventoryForTest({ serverId: scopeId, accountId: 'owner' }, [machine]);
+  await answerControllerProvisioners(serverId, () => [listedProvisioner]);
   for (const [actionId, result] of [
-    [
-      'machines.provisioners.list',
-      { controller: preset.controller, provisioners: [listedProvisioner] },
-    ],
     ['machines.provisioners.check', { available: true }],
     [
       'machines.provisioners.options',
@@ -489,41 +501,13 @@ async function seedConfiguration(serverId: string, image = false,
       ]),
     ],
   ] as const) {
-    if (actionId !== 'machines.provisioners.list') {
-      await answerExternalActionAccountForHome(harness, serverId, {
-        actionId, machineId: preset.controller.machineId, installationId: preset.controller.installationId,
-        tokenEpoch: 0,
-        execute: (input, { target }) => {
-          expect(target).toEqual({ kind: 'machine', machineId: preset.controller.machineId });
-          expect(input).toMatchObject({ homeId: preset.homeId, controller: preset.controller });
-          return result;
-        },
-      });
-      continue;
-    }
-    harness.answer(serverId, `/v1/actions/${actionId}`, {
-      select: (value) => {
-        const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-        // Preset authoring reads the Account's declarations without executing native roles.
-        if (actionId === 'machines.provisioners.list' && request.target?.kind !== 'machine') return {
-          body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result: { provisioners: [declaredProvisioner] } } },
-        };
-        expect(request.target).toEqual({
-          kind: 'machine',
-          machineId: preset.controller.machineId,
-        });
-        expect(request.input).toMatchObject({
-          homeId: preset.homeId,
-          controller: preset.controller,
-        });
-        return {
-          body: {
-            v: 1,
-            actionId,
-            requestId: request.requestId,
-            execution: { ok: true, result },
-          },
-        };
+    await answerExternalActionAccountForHome(harness, serverId, {
+      actionId, machineId: preset.controller.machineId, installationId: preset.controller.installationId,
+      tokenEpoch: 0,
+      execute: (input, { target }) => {
+        expect(target).toEqual({ kind: 'machine', machineId: preset.controller.machineId });
+        expect(input).toMatchObject({ homeId: preset.homeId, controller: preset.controller });
+        return result;
       },
     });
   }
@@ -1726,25 +1710,9 @@ describe('reachable preset detail', () => {
       const gate = new Promise<void>((resolve) => {
         release = resolve;
       });
-      harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
-        select: async (value) => {
-          const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-          await gate;
-          return {
-            body: {
-              v: 1,
-              actionId: 'machines.provisioners.list',
-              requestId: request.requestId,
-              execution: {
-                ok: true,
-                result: {
-                  controller: preset.controller,
-                  provisioners: [provisioner],
-                },
-              },
-            },
-          };
-        },
+      await answerControllerProvisioners(serverId, async () => {
+        await gate;
+        return [provisioner];
       });
       try {
         await act(async () => {
@@ -1967,7 +1935,7 @@ describe('reachable preset detail', () => {
     expect(unavailableModel.createOneDisabled).toBe(true);
     // The same holds when the provisioner list itself can't be read.
     await screen.unmount();
-    harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
+    harness.answer(serverId, 'POST /v1/actions/machines.provisioners.list', {
       status: 503,
       body: { code: 'controller_unavailable' },
     });
@@ -2278,22 +2246,7 @@ describe('reachable preset detail', () => {
       harness.answer(serverId, '/v1/machines/presets/get', {
         body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(saved) },
       });
-      harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
-        select: (value) => {
-          const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-          return {
-            body: {
-              v: 1,
-              actionId: 'machines.provisioners.list',
-              requestId: request.requestId,
-              execution: {
-                ok: true,
-                result: { controller: preset.controller, provisioners: [cua] },
-              },
-            },
-          };
-        },
-      });
+      await answerControllerProvisioners(serverId, () => [cua]);
       let available = true;
       await answerExternalActionAccountForHome(harness, serverId, {
       actionId: 'machines.provisioners.options', machineId: preset.controller.machineId,
@@ -2618,7 +2571,7 @@ describe('reachable preset detail', () => {
       execute: () => ++checks === 1 ? { available: false, code: 'plugin_occurrence_stale' } : { available: true },
     });
     const controllerLists = () => harness.requestsFor('/v1/actions/machines.provisioners.list')
-      .filter(request => ExternalActionRequestEnvelopeV1Schema.parse(request.input).target?.kind === 'machine').length;
+      .filter(request => ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).envelope.target?.kind === 'machine').length;
     const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
     try {
       await waitForHomeGovernance(() => expect(checks).toBeGreaterThan(0));
@@ -3062,40 +3015,13 @@ describe('reachable preset detail', () => {
     harness.answer(serverId, '/v1/machines/presets/get', {
       body: { kind: 'found', preset: createPlainManagedMachinePresetFixture(original) },
     });
-    harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
-      select: (value) => {
-        const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-        return {
-          body: {
-            v: 1,
-            actionId: 'machines.provisioners.list',
-            requestId: request.requestId,
-            execution: {
-              ok: true,
-              result: {
-                controller: preset.controller,
-                provisioners: [
-                  {
-                    ...provisioner,
-                    credentialPurposes: [
-                      {
-                        purpose: savedCredential.purpose,
-                        options: [
-                          {
-                            value: savedCredential.account,
-                            label: 'Saved native account',
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            },
-          },
-        };
-      },
-    });
+    await answerControllerProvisioners(serverId, () => [{
+      ...provisioner,
+      credentialPurposes: [{
+        purpose: savedCredential.purpose,
+        options: [{ value: savedCredential.account, label: 'Saved native account' }],
+      }],
+    }]);
     harness.answer(serverId, '/v1/machines/presets/create', {
       select: (input) => {
         const id = ManagedMachinePresetCreateInputV1Schema.parse(input).id;
@@ -3288,55 +3214,33 @@ describe('reachable preset detail', () => {
     });
     await press('duplicate');
     await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(1));
-    expect.soft(alert).toHaveBeenLastCalledWith(t('common.error'), t('files.transfers.failureReasons.accessRefused'));
+    const recoveryButtons = expect.arrayContaining([
+      expect.objectContaining({ text: t('approvals.technicalDetails'), quiet: true }),
+      expect.objectContaining({ text: t('common.ok'), style: 'cancel' }),
+    ]);
+    expect(alert).toHaveBeenLastCalledWith(t('common.error'), t('files.transfers.failureReasons.accessRefused'), recoveryButtons);
 
     harness.answer(serverId, '/v1/machines/presets/archive', {
       body: { kind: 'conflict', currentRevision: preset.revision + 1 },
     });
     await press('archive');
     await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(2));
-    expect.soft(alert).toHaveBeenLastCalledWith(t('common.error'), t('approvals.conflictFailure'));
+    expect(alert).toHaveBeenLastCalledWith(t('common.error'), t('approvals.conflictFailure'), recoveryButtons);
 
     await act(async () => harness.switchAccount(serverId, 'another-account'));
     await press('duplicate');
     await press('archive');
     await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(4));
     expect(alert.mock.calls.slice(-2)).toEqual([
-      [t('common.error'), t('settings.writeContextChanged')],
-      [t('common.error'), t('settings.writeContextChanged')],
+      [t('common.error'), t('settings.writeContextChanged'), recoveryButtons],
+      [t('common.error'), t('settings.writeContextChanged'), recoveryButtons],
     ]);
   });
 
   it('opens history and edits the future launch on the captured Home without acquiring compute', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);
-    harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
-      select: (value) => {
-        const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
-        expect(request.target).toEqual({
-          kind: 'machine',
-          machineId: preset.controller.machineId,
-        });
-        expect(request.input).toEqual({
-          homeId: preset.homeId,
-          controller: preset.controller,
-        });
-        return {
-          body: {
-            v: 1,
-            actionId: 'machines.provisioners.list',
-            requestId: request.requestId,
-            execution: {
-              ok: true,
-              result: {
-                controller: preset.controller,
-                provisioners: [provisioner],
-              },
-            },
-          },
-        };
-      },
-    });
+    await answerControllerProvisioners(serverId, () => [provisioner]);
     const screen = await renderSettingsView(
       <MachinePresetView serverId={serverId} presetId="preset" />,
     );
@@ -3731,7 +3635,7 @@ describe('reachable preset detail', () => {
     harness.answer(serverId, '/v1/machines/presets/get', {
       body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, archivedAt: 1 }) },
     });
-    harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
+    harness.answer(serverId, 'POST /v1/actions/machines.provisioners.list', {
       status: 503,
       body: { code: 'controller_unavailable' },
     });
@@ -3954,7 +3858,7 @@ describe('reachable preset detail', () => {
       controller: preset.controller,
       machine: { id: preset.controller.machineId },
     });
-    harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
+    harness.answer(serverId, 'POST /v1/actions/machines.provisioners.list', {
       status: 503,
       body: { code: 'unavailable' },
     });
