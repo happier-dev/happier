@@ -313,6 +313,29 @@ it('reads check-in settings once when the Discussion menu opens and zero times w
     expect(homes.requestsFor(route)).toHaveLength(1);
 });
 
+it('names the agents of a freshly opened Discussion, each Session read once', async () => {
+    const { serverId, fixture, client } = await prepareDiscussionHome();
+    const created = await client.create({ creationLocalId: 'named-agents', messageLocalId: 'named-agents-root', title: 'Named agents',
+        content: { v: 1, parts: [{ t: 'text', text: 'Should it add?' }] } });
+    expect(created.kind).toBe('succeeded');
+    // Nothing on this device has listed or opened the Session that answered.
+    const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const sessionPath = '/v2/sessions/answering-session';
+    let sessionReads = 0;
+    const body = { session: createPlainSessionCurrentProjectionRecordFixture({
+        id: 'answering-session', active: false, metadata: { path: '/repo', host: 'host', homeDir: '/home/alice', name: 'Harbor reader' },
+    }) };
+    homes.answer(serverId, `GET ${sessionPath}`, { select: () => { sessionReads += 1; return { body }; } });
+    for (const seq of [2, 3]) fixture.messages.push({ ...fixture.messages[0]!, id: `answer-${seq}`, localId: `answer-${seq}`, seq,
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'It should add.' }] } },
+        producerV1: DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId: 'answering-session' }) });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Harbor reader'), { timeout: 10_000 });
+    await flushHookEffects();
+    expect(sessionReads).toBe(1);
+});
+
 it.each(['header menu', 'Details switch'] as const)('reports a refused check-in save and keeps the previous value from the %s', async surface => {
     const { serverId, client } = await prepareDiscussionHome();
     const discussionId = 'committed-thread';

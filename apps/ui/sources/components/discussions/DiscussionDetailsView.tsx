@@ -1,3 +1,4 @@
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
@@ -836,7 +837,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return actor ? resolveAccountActorPresentation(actor, props.scope).name : null;
     }, [participantProfiles.accounts, historicalActorLabels, props.scope]);
     // Mentions and receiver holds identify Sessions, but grant no Session read
-    // authority. Only this Home's accessible title projection supplies labels.
+    // authority: the Home answers only for the ones this viewer may open.
     const previousMentionedSessionAddressesRef = React.useRef<readonly Readonly<{ serverId: string; sessionId: string }>[]>([]);
     const mentionedSessionAddresses = React.useMemo(() => {
         const nextIds = [...new Set(messages.flatMap((message) => [
@@ -854,6 +855,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         previousMentionedSessionAddressesRef.current = next;
         return next;
     }, [messages, props.scope.serverId]);
+    // A Session nobody has listed or opened here has no readable name yet, so the thread asks for the ones it names.
+    useSessionContentDemand(mentionedSessionAddresses, { tag: 'discussion.hydrateNamedSessions', hydrate: 'unsettled',
+        contentDemand: 'list-display', active: threadViewed && !accessRevoked });
     const mentionedSessionTitles = useSessionDisplayNameProjections(mentionedSessionAddresses, useDiscussionSessionLabelProjection());
     const isSessionVisible = useSessionRecordingVisibility();
     const readVisibleAgentId = useDiscussionSessionAgentIdProjection();
