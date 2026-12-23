@@ -342,7 +342,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     };
     const retained = retainedInvocationId ? await readInvocation(retainedInvocationId) : undefined;
     const identity = parsedRequestId ?? (retained?.index.lifecycle === 'waiting_for_approval'
-      && (retained.progress.blockKind === 'agent' || retained.progress.blockKind === 'step')
+      && retained.progress.blockKind === 'step'
       && retained.progress.execution?.kind === 'action' && retained.progress.execution.actionRequestId === requestId
       ? { logicalInvocationId: retained.progress.logicalInvocationRecordId, attempt: retained.index.attempt } : null);
     if (!identity) return null;

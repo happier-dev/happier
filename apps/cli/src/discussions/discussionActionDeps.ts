@@ -126,7 +126,8 @@ type DiscussionActionFixedHome =
 type OpenedDiscussionAttachment = Readonly<{
   discussionId: string; messageId: string; reference: BinaryBlobReferenceV1; key: ResourceDataKey;
 }>;
-type DiscussionActionDeps = Pick<ActionExecutorDeps, 'discussionAction'> & Readonly<{
+type DiscussionActionDeps = Readonly<{
+  discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>;
   readOpenedAttachment: (input: OpenedDiscussionAttachment & Readonly<{ throughSeq: number; signal: AbortSignal }>) => Promise<unknown>;
   readAttachmentContext: (input: Readonly<{ discussionId: string; signal: AbortSignal }>) => Promise<ResourceDataKey>;
 }>;

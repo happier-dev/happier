@@ -1265,8 +1265,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     stages.push(stage);
                     await stage.prepare();
                 }
-                if (promote) await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
-                else return retireStages;
+                if (!promote) return retireStages;
+                await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
+                return undefined;
             } catch (error) {
                 // Publication retries resume with the exact staged revisions. A write during the
                 // change removes only its own row's copy, so the other copies stay good for the next
