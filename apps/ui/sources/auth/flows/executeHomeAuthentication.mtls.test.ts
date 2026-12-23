@@ -7,6 +7,7 @@ import { digest } from '@/platform/digest';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -185,6 +186,41 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(start.href).not.toContain(pending.value!.proof!);
             expect(boundary.request).not.toHaveBeenCalled();
             expect(loginWithCredentials).not.toHaveBeenCalled();
+        } finally {
+            locks.restore();
+            storage.restore();
+            vi.unstubAllGlobals();
+            Platform.OS = originalOs;
+        }
+    });
+
+    it('stores a browser sign-in under the Home’s own address when the person kept another one', async () => {
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        const location = { origin: 'https://app.example.test', assign: vi.fn() };
+        vi.stubGlobal('location', location);
+        vi.stubGlobal('window', { location });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        const own = 'https://own-address.example.test';
+        const kept = 'https://kept-address.example.test:8443/happier';
+        try {
+            const home = await adoptHomeProfile({
+                descriptor: { serverUrl: own, canonicalServerUrl: own, homeServerIdentityId: 'srv_kept_certificate_home' },
+                source: 'manual',
+                addressSelection: { serverIdentityId: 'srv_kept_certificate_home', enteredUrl: kept, canonicalServerUrl: own, useCanonical: false },
+            });
+            const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+            await expect(executeHomeAuthentication({
+                request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                loginWithCredentials: vi.fn(),
+                returnTo: '/setup/wizard',
+            })).resolves.toEqual({ kind: 'handled' });
+
+            const start = new URL(String(location.assign.mock.calls[0]?.[0]));
+            expect(start.origin + start.pathname).toBe(kept + '/v1/auth/mtls/start');
+            const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(own, { serverId: home.id });
+            expect(pending.value).toMatchObject({ provider: 'mtls', serverUrl: own, returnTo: '/setup/wizard' });
         } finally {
             locks.restore();
             storage.restore();

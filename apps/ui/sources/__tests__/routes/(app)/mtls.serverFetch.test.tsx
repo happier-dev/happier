@@ -214,6 +214,23 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe(home.serverUrl);
     });
+    it('claims at the address the person kept and signs in to the same Home', async () => {
+        const kept = 'https://kept.example.test';
+        await adoptHomeProfile({ descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
+            source: 'manual', addressSelection: { serverIdentityId: 'srv_home_a', enteredUrl: kept, canonicalServerUrl: home.serverUrl, useCanonical: false } });
+        const answer = request.getMockImplementation()!;
+        const asked: string[] = [];
+        request.mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            asked.push(url.origin + url.pathname);
+            return await answer(url.origin === kept ? home.serverUrl + url.pathname + url.search : input, init);
+        });
+        await mountRoute();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect(asked.filter((url) => url.endsWith('/v1/auth/mtls/claim'))).toEqual([`${kept}/v1/auth/mtls/claim`]);
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
     it('finishes certificate sign-in when the Home takes longer than 15 seconds to answer', async () => {
         const release = createDeferred<void>();
         claimGate = release.promise;

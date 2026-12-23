@@ -1004,7 +1004,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         registerMtlsAuthRoutes(app);
         const proof = "browser-certificate-connection-proof";
         const proofHash = createHash("sha256").update(proof).digest("hex");
-        const start = (purpose: string, startHeaders = headers) => app.inject({
+        const start = (purpose: string, startHeaders: Record<string, string> = headers) => app.inject({
             method: "POST", url: "/v1/auth/mtls/start", headers: startHeaders, payload: { purpose, returnTo, proofHash },
         });
         const get = (url: URL, upn?: string) => app.inject({

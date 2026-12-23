@@ -691,6 +691,13 @@ async function runExecutableHomeAuthentication(
             return;
         }
         if (needsBrowserHandoff) {
+            // A saved Home's return is stored under its own address; its requests still go to the one the person kept.
+            const pendingTarget = {
+                serverId: callbackTarget.serverId,
+                serverUrl: request.authority.target.kind === 'saved_profile'
+                    ? resolvedTarget.addressAnchorUrl.replace(/\/+$/, '')
+                    : callbackTarget.serverUrl,
+            };
             const callbackUrl = webOrigin
                 ? new URL('/mtls', webOrigin)
                 : new URL(`${resolveAppUrlScheme()}:///mtls`);
@@ -705,7 +712,7 @@ async function runExecutableHomeAuthentication(
                 if (options.signal?.aborted) return;
                 if (desktopAttemptId) callbackUrl.searchParams.set('desktopAttemptId', desktopAttemptId);
                 const openBrowserHandoff = async (pending: PendingExternalAuth, startUrl: string) => {
-                    if (!await TokenStorage.setPendingExternalAuth(pending, callbackTarget)) {
+                    if (!await TokenStorage.setPendingExternalAuth(pending, pendingTarget)) {
                         throw new Error('Failed to persist pending mTLS authentication');
                     }
                     mtlsPending = pending;
@@ -718,7 +725,7 @@ async function runExecutableHomeAuthentication(
                             providerName: request.method.presentation?.displayName ?? presentation.title,
                             badgeIconName: presentation.iconName,
                             cancel: async () => {
-                                await TokenStorage.clearPendingExternalAuth({ ...callbackTarget, removeExact: pending }).catch(() => false);
+                                await TokenStorage.clearPendingExternalAuth({ ...pendingTarget, removeExact: pending }).catch(() => false);
                             },
                         });
                     }
@@ -729,7 +736,7 @@ async function runExecutableHomeAuthentication(
                         provider: 'mtls',
                         proof,
                         ...(keyedEnrollment ? { intent: 'signup' as const } : {}),
-                        ...callbackTarget,
+                        ...pendingTarget,
                         ...(desktopAttemptId ? { desktopAttemptId } : {}),
                         returnTo: options.accountContinuation?.returnTo ?? options.returnTo,
                         ...(options.accountContinuation ? { accountContinuation: options.accountContinuation } : {}),
@@ -789,7 +796,7 @@ async function runExecutableHomeAuthentication(
                     provider: 'mtls',
                     proof,
                     ...(keyedEnrollment ? { intent: 'signup' as const } : {}),
-                    ...callbackTarget,
+                    ...pendingTarget,
                     ...(desktopAttemptId ? { desktopAttemptId } : {}),
                     teamContinuation: {
                         v: 1 as const,
@@ -803,7 +810,7 @@ async function runExecutableHomeAuthentication(
                 await openBrowserHandoff(pending, startUrl);
             } catch (error) {
                 if (mtlsPending) {
-                    await TokenStorage.clearPendingExternalAuth({ ...callbackTarget, removeExact: mtlsPending }).catch(() => false);
+                    await TokenStorage.clearPendingExternalAuth({ ...pendingTarget, removeExact: mtlsPending }).catch(() => false);
                 }
                 throw error;
             }

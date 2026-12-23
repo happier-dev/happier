@@ -168,7 +168,10 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     };
                 };
                 const currentProfileAddress = () => getSavedHomeConnectionAddress(readCarrierTarget()).replace(/\/+$/, '');
-                if (currentProfileAddress() !== serverUrl) {
+                // The pending sign-in names the Home's own address; its requests go to the one the person kept.
+                const address = currentProfileAddress();
+                const ownAddress = getServerProfileById(serverId)?.serverUrl.replace(/\/+$/, '');
+                if (serverUrl !== address && serverUrl !== ownAddress) {
                     if (mounted) setFailure({ kind: 'unverified-home', code: 'no_approved_application_origin', serverId, returnTo: failureReturnTo });
                     return;
                 }
@@ -206,9 +209,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     certificateScope: 'home',
                 });
                 closeTransport = acquired.close;
-                if (!await ownsContinuation() || currentProfileAddress() !== serverUrl) return;
+                if (!await ownsContinuation() || currentProfileAddress() !== address) return;
                 const requestAtTarget = createServerFetchAtEndpoint({
-                    endpointUrl: serverUrl,
+                    endpointUrl: address,
                     serverId,
                     ...acquired.transport,
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
@@ -240,7 +243,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     }),
                 );
                 let { json, bodyFailure } = await readClaimBody(res);
-                if (!await ownsContinuation() || currentProfileAddress() !== serverUrl) return;
+                if (!await ownsContinuation() || currentProfileAddress() !== address) return;
                 const savedHome = { kind: 'saved_profile' as const, profileRef: serverId };
                 const enrollmentHome = keyedEnrollment ? resolveHomeAuthenticationTarget(savedHome) : null;
                 if (res.ok && keyedEnrollment && json?.success === true && json.pending === code) {
@@ -254,7 +257,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         claim: { code, proof, ...(admissionReference ? { admissionReference } : {}) },
                         home: { canonicalServerUrl: enrollmentHome.canonicalServerUrl, audience },
                         target,
-                        current: async () => currentProfileAddress() === serverUrl && await ownsContinuation(),
+                        current: async () => currentProfileAddress() === address && await ownsContinuation(),
                         post: (path, body, signal) => requestAtTarget(path, {
                             method: 'POST',
                             headers: { 'content-type': 'application/json' },
@@ -273,7 +276,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     || (pending.teamContinuation && json.teamId !== null && json.teamId !== pending.teamContinuation.teamId)) {
                     let problem: CertificateProblem;
                     if (bodyFailure) problem = { kind: 'unavailable', code: bodyFailure, serverId };
-                    else if (!res.ok) problem = readCertificateClaimFailure(res, json, serverId, serverUrl);
+                    else if (!res.ok) problem = readCertificateClaimFailure(res, json, serverId, address);
                     else problem = { kind: typeof json?.token === 'string' ? 'invalid-link' : 'failed' };
                     if (problem.kind === 'restore-required') {
                         await finishRestoreRequired();
