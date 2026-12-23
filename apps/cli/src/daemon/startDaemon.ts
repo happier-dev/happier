@@ -512,15 +512,18 @@ export async function startDaemon(
     (readiness.status === 'server_unreachable' || readiness.status === 'retry_later')
     && readSavedHttpHomeIdentityIds(configuration.activeServerId, resolveActiveHomeHttpBaseUrl()).length > 0;
   const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): void => {
-    if (isWaitingForSavedHttpHome(readiness)) publishHomeRoute(readSavedHttpHomeWait(readiness));
-    if (readiness.status !== 'server_unreachable') return;
-    if (readiness.failure?.code === 'invalid_home_proxy_configuration') {
-      publishHomeRoute({ carrier: null, proxyReason: readiness.failure.code });
+    if (readiness.status === 'ready' || readiness.status === 'auth_failed') return;
+    const failure = readiness.status === 'server_unreachable' ? readiness.failure : undefined;
+    if (failure?.code === 'invalid_home_proxy_configuration') {
+      publishHomeRoute({ carrier: null, proxyReason: failure.code });
       return;
     }
-    if (readiness.failure?.code !== 'client_certificate_unavailable') return;
-    const reason = HomeClientCertificateFailureReasonSchema.safeParse(readiness.failure.reason);
-    if (reason.success) publishHomeRoute({ carrier: null, certificateReason: reason.data });
+    if (failure?.code === 'client_certificate_unavailable') {
+      const reason = HomeClientCertificateFailureReasonSchema.safeParse(failure.reason);
+      if (reason.success) publishHomeRoute({ carrier: null, certificateReason: reason.data });
+      return;
+    }
+    if (failure?.retryable !== false || isWaitingForSavedHttpHome(readiness)) publishHomeRoute(readSavedHttpHomeWait(readiness));
   };
   const observeReadyHomeRoute = (route: DaemonHomeTransport): void => {
     publishHomeRoute(route.carrier === 'standard' ? { carrier: 'standard' } : {

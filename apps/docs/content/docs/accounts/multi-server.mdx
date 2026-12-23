@@ -169,7 +169,7 @@ happier daemon status --all
 
 ### A different Home answers at a Home's address
 
-This applies to Homes you reach over a plain `http://` address. Once such a Home has accepted this computer's sign-in, the CLI remembers which Home it is. If something else later answers at that address, `happier` commands do not send your sign-in there. They work again when your Home is back.
+This applies to Homes you reach over a plain `http://` address. Once such a Home has accepted this computer's sign-in, the CLI remembers which Home it is. If something else later answers at that address, `happier` commands do not send your sign-in there. They work again when your Home is back. The background service keeps running and reconnects by itself; `happier daemon status` says that a different Home answers.
 
 If you replaced the Home or reinstalled it with new data, select it and sign out:
 

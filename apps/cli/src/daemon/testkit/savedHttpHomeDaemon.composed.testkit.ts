@@ -25,6 +25,8 @@ export async function startDaemonAwayFromSavedHttpHome(input: Readonly<{
   serverUrl: string;
   token: string;
   saveHome(serverId: string): Promise<void>;
+  /** A Home with a connection record is waited for before local control opens. */
+  startsBeforeLocalControl?: boolean;
 }>) {
   const homeDirectory = await mkdtemp(join(tmpdir(), 'happier-away-daemon-'));
   const directory = join(homeDirectory, 'workspace');
@@ -62,7 +64,8 @@ export async function startDaemonAwayFromSavedHttpHome(input: Readonly<{
   const running = startDaemon();
   running.catch(() => undefined);
   await vi.waitFor(async () => {
-    if (!(await readDaemonState())?.httpPort) throw new Error('Local control is not open');
+    const state = await readDaemonState();
+    if (input.startsBeforeLocalControl ? !state?.homeRoute : !state?.httpPort) throw new Error('The daemon has not started');
   }, { timeout: 240_000, interval: 250 });
   return {
     directory,

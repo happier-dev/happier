@@ -7,7 +7,7 @@ const homeWaitingMessages = {
   home_identity_mismatch: 'A different Home is answering at this Home’s address. Your sign-in was not sent and is kept; this computer connects when your Home is back.',
 } as const;
 
-/** Why a computer is waiting for the Home saved at a plain http address. */
+/** Why a computer is waiting for its saved Home. */
 export function readSavedHttpHomeWait(readiness: Exclude<ReadinessProbeResult, { status: 'ready' }>) {
   const mismatch = readiness.status === 'server_unreachable' && readiness.failure?.code === 'home_identity_mismatch';
   return { carrier: null, waitingReason: mismatch ? 'home_identity_mismatch' : 'home_unreachable' } as const;

@@ -9,7 +9,7 @@ import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
-import { readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { holdsSignedRequests, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -40,7 +40,7 @@ function savedHomeMismatch(): ReadinessProbeResult {
   };
 }
 
-/** Whatever answered is not a readable Home (a router, login page or proxy). Retry it like any other outage. */
+/** Whatever answered at the plain http address is not a readable Home (a router, login page or other program). Retry it like any other outage. */
 function savedHomeUnreachable(): ReadinessProbeResult {
   return { status: 'server_unreachable', errorMessage: 'The saved Home cannot be reached at its address.' };
 }
@@ -64,14 +64,19 @@ function readHomeProbeFailure(
 
 export function createLoopbackHomeIdentityProbe(params: Readonly<{
   serverUrl: string;
+  /** The one Home a connection record or restricted sign-in names. */
   expectedServerIdentityId?: string;
-  /** Homes saved for a plain http address. Another Home there is a mismatch, anything else an outage; both retry. */
+  /** Homes saved for a plain http address without a connection record. */
   savedServerIdentityIds?: readonly string[];
   signal?: AbortSignal;
 }>): () => Promise<ReadinessProbeResult> {
   const serverUrl = resolveLoopbackHttpUrl(params.serverUrl).replace(/\/+$/, '');
-  const saved = params.savedServerIdentityIds ?? [];
-  const homeReadinessRefusal: typeof refuseHomeReadiness = saved.length > 0 ? savedHomeUnreachable : refuseHomeReadiness;
+  const expected = params.expectedServerIdentityId ? [params.expectedServerIdentityId] : params.savedServerIdentityIds ?? [];
+  // Anything can take a saved plain http address for a while. Signed requests are held back there, so whatever else
+  // answers is an outage. Elsewhere nothing holds them back, and another Home still ends the connection.
+  // A running Session asks without naming the Home; the hold on its signed requests names it.
+  const isHeld = holdsSignedRequests(serverUrl) || (!params.expectedServerIdentityId && expected.length > 0);
+  const homeReadinessRefusal: typeof refuseHomeReadiness = isHeld ? savedHomeUnreachable : refuseHomeReadiness;
   let answeringIdentityId: string | undefined;
 
   const probe = async (): Promise<ReadinessProbeResult> => {
@@ -113,20 +118,14 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
             : `Home identity probe failed: ${snapshot.reason}`,
         };
       }
-      if (params.expectedServerIdentityId) {
-        const observedIdentity = snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '';
-        if (observedIdentity !== params.expectedServerIdentityId) {
-          return {
-            status: 'auth_failed',
-            errorMessage: 'Home identity did not match the expected profile',
-          };
-        }
-      }
-      if (saved.length > 0) {
+      if (expected.length > 0) {
         const observedIdentity = snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim();
         // A Home can omit its identity while its database is busy, so that is not another Home.
         if (!observedIdentity) return savedHomeUnreachable();
-        if (!saved.includes(observedIdentity)) return savedHomeMismatch();
+        if (!expected.includes(observedIdentity)) {
+          return isHeld ? savedHomeMismatch()
+            : { status: 'auth_failed', errorMessage: 'Home identity did not match the expected profile' };
+        }
         answeringIdentityId = observedIdentity;
       }
       return { status: 'ready' };
@@ -134,7 +133,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       return readHomeProbeFailure(error, serverUrl, homeReadinessRefusal);
     }
   };
-  if (saved.length === 0) return probe;
+  if (!isHeld) return probe;
   return async () => {
     const readiness = await probe();
     recordSavedHttpHomeAnswer(serverUrl, readiness.status === 'ready' ? answeringIdentityId : undefined);

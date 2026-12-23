@@ -1762,7 +1762,12 @@ compares it before the daemon's Home transport sends the sign-in; the Machine, S
 and registration readiness probes make the same comparison. Startup does not wait for
 that Home, so local control stays available. When several entries save one address,
 an entry without its own identity expects the Home of the others, and entries that saved
-different Homes are told apart by the sign-in being sent. `daemon status`
+different Homes are told apart by the sign-in being sent. An entry with a connection
+descriptor compares that descriptor's Home. At an address where signed requests are held
+back this way, another Home, a Home that leaves out its identity and any other program are
+outages: the daemon keeps running, retries with the ordinary steps and asks again who
+answers. Only a refusal by the matching Home (401 or 403) ends it. Elsewhere, as over
+`https://`, another Home still ends the daemon. `daemon status`
 reports `homeRoute.waitingReason` as `home_unreachable` or `home_identity_mismatch`.
 
 CLI Action target resolution reads that persisted exact identity for explicit and

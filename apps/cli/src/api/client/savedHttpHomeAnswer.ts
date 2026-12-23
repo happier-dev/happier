@@ -108,6 +108,14 @@ export function readSavedHttpHomeIdentityIds(serverId: string, serverUrl: string
   return entries.some(entry => entry.serverId === serverId && entry.descriptorIdentityId) ? [] : selectIdentityIds(entries, serverId);
 }
 
+/** Whether `assertSavedHttpHomeAnswering` compares the active entry's Home here, so nothing signed goes out while another one answers. */
+export function holdsSignedRequests(serverUrl: string): boolean {
+  if (!/^http:/iu.test(serverUrl) || isPublishedIrohOrigin(serverUrl)) return false;
+  const address = readAddress(serverUrl);
+  const entries = readSavedAddresses(new URL(address).origin).get(address) ?? [];
+  return selectIdentityIds(entries, configuration.activeServerId).length > 0;
+}
+
 type SignIn = Readonly<{ serverId?: string; token?: string | null }>;
 
 /** Entries that expect different Homes at one address are told apart by the sign-in itself. */

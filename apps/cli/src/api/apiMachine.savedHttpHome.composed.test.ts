@@ -179,6 +179,62 @@ it('sends nothing to another Home that took the address, then reconnects when th
 }, 90_000);
 
 it.each([
+  ['another Home', { identity: WRONG, accepts: 'another-account' }],
+  ['a Home that gives no identity', { device: 'no-identity' }],
+  ['a device without the features route', { device: 'not-found' }],
+  ['a device answering with a page', { device: 'html' }],
+] as const)('keeps the daemon and Sessions of a Home with a connection record waiting while %s answers, and ends only when that Home refuses the sign-in', async (_name, answers) => {
+  await withTempDir('happier-saved-http-home-record-', async homeDir => {
+    const token = madeUpToken();
+    const placeholder = await listen(0, { device: 'not-found' }, []);
+    const canonicalServerUrl = `http://127.0.0.1:${placeholder.port}`;
+    await placeholder.stop();
+    const home = { identity: RIGHT, accepts: token, canonicalServerUrl };
+    const first = await listen(placeholder.port, home, [token]);
+    const serverUrl = await useHome(homeDir, first.port, token);
+    await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: PROFILE_ID, observation: 'exact', descriptor: {
+      v: 1, homeServerIdentityId: RIGHT, canonicalServerUrl, revision: 1, endpoints: [{ kind: 'https', url: canonicalServerUrl }] } });
+    const transport = await startTransport(token);
+    await expect(transport.verifyAuthenticated(token)).resolves.toEqual({ status: 'ready' });
+
+    const client = new ApiMachineClient(token, { id: 'machine-1', encryptionMode: 'plain', metadata: null,
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, { runtimeId: 'runtime', cliVersion: '0.0.0-test',
+      publicReleaseChannel: 'dev', startupSource: 'manual', serviceManaged: false });
+    cleanups.push(() => client.shutdown());
+    let state: ManagedConnectionState | undefined;
+    client.onConnectionStateChange(next => { state = next; });
+    // The daemon ends itself here.
+    const onAuthFailed = vi.fn();
+    client.connect({ onAuthFailed, prepareServerTransportForReconnect: () => transport.reacquire() });
+    await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 10_000 });
+
+    await first.stop();
+    const other = await listen(first.port, answers, [token]);
+    // Asked more than once: the daemon is still trying.
+    await vi.waitFor(() => {
+      expect(onAuthFailed).not.toHaveBeenCalled();
+      expect(other.paths.length).toBeGreaterThan(1);
+    }, { timeout: 20_000 });
+    // A running Session asks through this probe; a refusal it may not retry would end its connection for good.
+    const session = await createLoopbackReadinessProbe({ serverUrl, token })();
+    expect(session.status).toBe('server_unreachable');
+    expect(session).not.toMatchObject({ failure: { retryable: false } });
+    expect(other.credentials()).toBe(0);
+    expect(new Set(other.paths)).toEqual(new Set(['/v1/features']));
+
+    await other.stop();
+    const back = await listen(first.port, home, [token]);
+    await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 30_000 });
+    expect(back.credentials()).toBeGreaterThan(0);
+
+    await back.stop();
+    await listen(first.port, { ...home, accepts: 'another-account' }, [token]);
+    await vi.waitFor(() => expect(onAuthFailed).toHaveBeenCalledOnce(), { timeout: 40_000 });
+    expect(state?.phase).toBe('auth_failed');
+  });
+}, 120_000);
+
+it.each([
   ['another Home', { identity: WRONG, accepts: 'another-account' }, 'home_identity_mismatch'],
   ['a device without the features route', { device: 'not-found' }, 'home_unreachable'],
   ['a redirecting device', { device: 'redirect' }, 'home_unreachable'],

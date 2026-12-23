@@ -159,6 +159,19 @@ describe('createLoopbackReadinessProbe', () => {
     expect(axiosGet).not.toHaveBeenCalled();
   });
 
+  it('waits for a Home that leaves out its identity instead of reading that as a refused sign-in', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: {} } }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })));
+    const result = await createLoopbackReadinessProbe({
+      serverUrl: 'https://home.example.test', token: 'account-token', expectedServerIdentityId: 'srv_expected',
+    })();
+
+    expect(result).toMatchObject({ status: 'server_unreachable' });
+    expect(result).not.toHaveProperty('failure');
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
   it.each([[200, 'HOME_FEATURES_UNREADABLE'], [404, 'HOME_FEATURES_ENDPOINT_MISSING']] as const)('retains HTTP %s unsupported Home features as a non-retryable refusal before authentication', async (status, code) => {
     const privateResponseBody = 'private-response-content';
     vi.stubGlobal('fetch', vi.fn(async () => new Response(privateResponseBody, { status })));
