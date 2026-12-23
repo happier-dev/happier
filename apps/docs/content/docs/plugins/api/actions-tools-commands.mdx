@@ -409,6 +409,11 @@ Secret-bearing Action inputs must declare each confidential path in
 inputs exposed only to CLI, MCP or Agents. A top-level `secrets` declaration
 names stored secrets; it does not mark an Action input confidential.
 
+An Action can also list `secretInputPaths` for values without a form field, such
+as filter values. Approvals and diagnostics hide them, but a Workflow Run keeps
+them in its history with the step's other input. A `secret` field is hidden in
+that recorded input too.
+
 Plugins are [trusted code](/plugins/security/trust-model). In current development
 source, the host keeps declared-secret raw values out of approval Artifacts,
 Workflow progress and journals, replay input and approval presentation. Host-run

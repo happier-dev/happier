@@ -3279,7 +3279,10 @@ enrolls the same confidential operands for failures, diagnostics and logs. A
 successful result returns to the requester that supplied those operands, so its
 projection redacts only host-materialized credential material (Saved Secrets,
 connected-account tokens); it never erases result values that merely coincide
-with an operand, such as a status word or a count. `approvalInputCustody: 'live_only'`
+with an operand, such as a status word or a count. A Workflow Run keeps listed
+values in the step's recorded input, beside its result and for the same readers;
+only a `secret` form field is hidden there. An up-front approval matches the
+recorded input exactly, so hiding a listed value would ask for that step again. `approvalInputCustody: 'live_only'`
 selects the existing live approval waiter even when no confidential value is
 present, so executable operands are not made durable replay input. These fields
 are part of the contributed declaration and its canonical host projection.
