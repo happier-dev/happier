@@ -2318,6 +2318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.row.showFullValue": "显示 {column} 的完整值",
   "plugins.database.row.showReturnedPreview": "显示 {column} 的返回值预览",
   "plugins.database.row.stage": "暂存此行",
+  "plugins.database.row.tooLongToEdit": "内容过长，无法在此编辑，请使用控制台",
   "plugins.database.row.value": "值",
   "plugins.database.row.valueIncomplete": "无法读取完整的值。",
   "plugins.database.row.valueMode": "{column} 的值模式",

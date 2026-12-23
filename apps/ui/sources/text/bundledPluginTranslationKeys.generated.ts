@@ -2316,6 +2316,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.showFullValue'
     | 'plugins.database.row.showReturnedPreview'
     | 'plugins.database.row.stage'
+    | 'plugins.database.row.tooLongToEdit'
     | 'plugins.database.row.value'
     | 'plugins.database.row.valueIncomplete'
     | 'plugins.database.row.valueMode'
@@ -8787,6 +8788,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.showFullValue",
   "plugins.database.row.showReturnedPreview",
   "plugins.database.row.stage",
+  "plugins.database.row.tooLongToEdit",
   "plugins.database.row.value",
   "plugins.database.row.valueIncomplete",
   "plugins.database.row.valueMode",

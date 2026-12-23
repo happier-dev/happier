@@ -2318,6 +2318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.row.showFullValue": "Mostrar valor completo de {column}",
   "plugins.database.row.showReturnedPreview": "Mostrar prévia retornada de {column}",
   "plugins.database.row.stage": "Adicionar linha às alterações pendentes",
+  "plugins.database.row.tooLongToEdit": "Longo demais para editar aqui, use o Console",
   "plugins.database.row.value": "Valor",
   "plugins.database.row.valueIncomplete": "Não foi possível ler o valor inteiro.",
   "plugins.database.row.valueMode": "Modo do valor de {column}",

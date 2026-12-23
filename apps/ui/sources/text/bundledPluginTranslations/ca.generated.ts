@@ -2318,6 +2318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.row.showFullValue": "Mostra el valor complet de {column}",
   "plugins.database.row.showReturnedPreview": "Mostra la previsualització retornada de {column}",
   "plugins.database.row.stage": "Deixa la fila pendent d’aplicar",
+  "plugins.database.row.tooLongToEdit": "Massa llarg per editar-lo aquí, fes servir la Consola",
   "plugins.database.row.value": "Valor",
   "plugins.database.row.valueIncomplete": "No s’ha pogut llegir el valor sencer.",
   "plugins.database.row.valueMode": "Mode del valor de {column}",

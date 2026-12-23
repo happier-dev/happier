@@ -2318,6 +2318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.row.showFullValue": "Показать полное значение столбца {column}",
   "plugins.database.row.showReturnedPreview": "Показать полученный предпросмотр столбца {column}",
   "plugins.database.row.stage": "Подготовить строку",
+  "plugins.database.row.tooLongToEdit": "Слишком длинное для правки здесь, используйте Консоль",
   "plugins.database.row.value": "Значение",
   "plugins.database.row.valueIncomplete": "Не удалось прочитать значение целиком.",
   "plugins.database.row.valueMode": "Режим ввода для {column}",

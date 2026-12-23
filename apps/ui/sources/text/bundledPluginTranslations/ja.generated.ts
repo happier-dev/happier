@@ -2318,6 +2318,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.row.showFullValue": "{column} の完全な値を表示",
   "plugins.database.row.showReturnedPreview": "{column} の取得したプレビューを表示",
   "plugins.database.row.stage": "行の変更を適用待ちにする",
+  "plugins.database.row.tooLongToEdit": "長すぎるため、ここでは編集できません。コンソールを使ってください",
   "plugins.database.row.value": "値",
   "plugins.database.row.valueIncomplete": "値全体を読み取れませんでした。",
   "plugins.database.row.valueMode": "{column} の値の設定方法",
