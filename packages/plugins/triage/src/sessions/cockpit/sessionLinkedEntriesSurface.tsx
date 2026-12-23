@@ -150,7 +150,7 @@ function lifecycleTone(entry: LinkedEntry): TextTone {
 }
 
 function whereLabel(entry: LinkedEntry): string {
-    return [entry.number === null ? null : `#${entry.number}`, entry.repository].filter((part) => part !== null).join(' ');
+    return [entry.designation, entry.repository].filter((part) => part !== null).join(' ');
 }
 
 /** The one loud fact, only when there is one: a review that asks for changes. */
