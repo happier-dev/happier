@@ -932,7 +932,7 @@
   "plugins.channels.actions.session-pull-request-watch-v1": "Управлять отслеживанием пул-реквеста",
   "plugins.channels.surface.bindingApprovalProfile": "Профиль подтверждения",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Внешний / Ограниченный",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Настройки аккаунта",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Ваши настройки одобрения",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Сохранённый профиль",
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Профили подтверждения недоступны.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Выбрать профиль подтверждения",

@@ -23934,6 +23934,7 @@ const it: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Chiede perché questo trigger usa «${profile}».`,
                 changeThis: "Modifica",
                 yourSettings: "Le tue impostazioni di approvazione",
+                yourSettingsInConversation: "Le persone in questa conversazione possono far agire l’agente nel tuo account. Chiede solo dove le tue impostazioni di approvazione lo prevedono.",
                 asksFirstInline: "chiede prima di fare modifiche o leggere dati sensibili",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, dal flusso di lavoro`,
                 dependsOnStart: "Dipende da come parte",

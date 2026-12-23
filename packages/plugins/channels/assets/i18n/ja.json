@@ -932,7 +932,7 @@
   "plugins.channels.actions.session-pull-request-watch-v1": "プルリクエストの監視を管理",
   "plugins.channels.surface.bindingApprovalProfile": "承認プロファイル",
   "plugins.channels.surface.bindingApprovalProfileExternal": "外部 / 制限付き",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "アカウント設定",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "あなたの承認設定",
   "plugins.channels.surface.bindingApprovalProfileSaved": "保存済みプロファイル",
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "承認プロファイルを利用できません。",
   "plugins.channels.surface.bindingApprovalProfileChoose": "承認プロファイルを選択",

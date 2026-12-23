@@ -7570,7 +7570,7 @@ function BindingApprovalProfileField(props: Readonly<{
     : props.profileId === undefined
       ? props.t('plugins.channels.surface.bindingApprovalProfileExternal', 'External / Restricted')
       : props.profileId === null
-        ? props.t('plugins.channels.surface.bindingApprovalProfileAccount', 'Account settings')
+        ? props.t('plugins.channels.surface.bindingApprovalProfileAccount', 'Your approval settings')
         : props.t('plugins.channels.surface.bindingApprovalProfileSaved', 'Saved profile');
   return (
     <Item

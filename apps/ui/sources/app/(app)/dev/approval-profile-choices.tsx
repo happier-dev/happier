@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ApprovalProfileSelect } from '@/components/approvals/ApprovalProfileSelect';
+import { ApprovalProfileSelectionList } from '@/components/approvals/presentApprovalProfileSelection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -75,6 +76,9 @@ export default function ApprovalProfileChoicesDevScreen() {
             onChange={ignore}
           />
         ))}
+      </ItemGroup>
+      <ItemGroup title="Channel conversation" description="The picker's rows: what other people's messages may have the Agent do.">
+        <ApprovalProfileSelectionList profiles={PROFILES} profileId={null} onSelect={ignore} onClose={ignore} />
       </ItemGroup>
       {/* The composer's chip row sits on no section sheet, so its missing-profile line takes no row inset there. */}
       <View>

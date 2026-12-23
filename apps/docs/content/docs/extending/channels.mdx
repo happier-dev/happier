@@ -109,14 +109,16 @@ It ignores top-level channel messages that have no child-thread identity.
 
 In 0.3 development, open a linked Session or thread router's binding and
 choose **Approval profile** under **Messages**. Choose a saved profile from the
-same Home, keep **External / Restricted**, or choose **Account settings**. Save
+same Home, keep **External / Restricted**, or choose **Your approval settings**.
+With **Your approval settings**, people in the conversation can have the Agent act
+in your Account, and it asks only where your approval settings ask. Save
 the binding to apply the choice to later deliveries. In an existing Session, the
 binding's profile applies to the turn receiving that delivery, including an
 accepted steer into a running turn, when the Session has no approval choice of
 its own. The Session banner shows that turn's effective profile while it is
 active, including when you open it on another device. Steering from the app
 without a profile keeps the turn's admitted profile. A profile chosen in the
-Session takes precedence, including **Account settings** or **Trust thread**.
+Session takes precedence, including **Your approval settings** or **Trust thread**.
 A new child Session uses the thread router's choice when its recipe leaves the
 profile unset. **Trust thread** changes approval for later actions. Approval
 requests that are already waiting stay in **Needs you**. When **External /

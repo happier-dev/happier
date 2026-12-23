@@ -932,7 +932,7 @@
   "plugins.channels.actions.session-pull-request-watch-v1": "Gestionar seguimiento de solicitudes de incorporación",
   "plugins.channels.surface.bindingApprovalProfile": "Perfil de aprobación",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Externo / Restringido",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Ajustes de la cuenta",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Tus ajustes de aprobación",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Perfil guardado",
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Los perfiles de aprobación no están disponibles.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Elige un perfil de aprobación",

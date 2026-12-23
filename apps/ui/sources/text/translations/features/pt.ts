@@ -23919,6 +23919,7 @@ const pt: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Pergunta porque este gatilho usa “${profile}”.`,
                 changeThis: "Alterar",
                 yourSettings: "Suas configurações de aprovação",
+                yourSettingsInConversation: "As pessoas nesta conversa podem fazer o agente agir na sua conta. Ele só pergunta quando suas configurações de aprovação exigem.",
                 asksFirstInline: "pergunta antes de fazer alterações ou ler dados sensíveis",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, do fluxo de trabalho`,
                 dependsOnStart: "Depende de como começa",

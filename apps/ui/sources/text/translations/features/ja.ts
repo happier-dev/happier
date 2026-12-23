@@ -23870,6 +23870,7 @@ const ja: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `このトリガーが「${profile}」を使うため、確認しています。`,
                 changeThis: "これを変更",
                 yourSettings: "あなたの承認設定",
+                yourSettingsInConversation: "この会話の参加者は、エージェントにあなたのアカウントで操作させることができます。確認が入るのは、あなたの承認設定で必要な場合だけです。",
                 asksFirstInline: "変更を加える前や機密データを読み取る前に確認",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}（ワークフローから）`,
                 dependsOnStart: "開始方法によって変わります",

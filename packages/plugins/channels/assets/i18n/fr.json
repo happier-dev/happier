@@ -932,7 +932,7 @@
   "plugins.channels.actions.session-pull-request-watch-v1": "Gérer le suivi d’une pull request",
   "plugins.channels.surface.bindingApprovalProfile": "Profil d’approbation",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Externe / Restreint",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Paramètres du compte",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Vos réglages d’approbation",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Profil enregistré",
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Les profils d’approbation sont indisponibles.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Choisir un profil d’approbation",

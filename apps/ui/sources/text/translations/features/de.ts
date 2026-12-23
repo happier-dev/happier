@@ -23431,6 +23431,7 @@ const de: WorkflowTriggersCopy = {
                 askTrigger: ({ profile }: { profile: string }) => `Fragt, weil dieser Auslöser „${profile}“ nutzt.`,
                 changeThis: "Ändern",
                 yourSettings: "Deine Freigabeeinstellungen",
+                yourSettingsInConversation: "Personen in dieser Unterhaltung können den Agenten in deinem Konto handeln lassen. Er fragt nur, wo deine Freigabeeinstellungen es verlangen.",
                 asksFirstInline: "fragt vor Änderungen und vor dem Lesen vertraulicher Daten",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, vom Workflow`,
                 dependsOnStart: "Hängt vom Start ab",

@@ -932,7 +932,7 @@
   "plugins.channels.actions.session-pull-request-watch-v1": "Gestiona el seguiment de les sol·licituds de fusió",
   "plugins.channels.surface.bindingApprovalProfile": "Perfil d’aprovació",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Extern / Restringit",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Configuració del compte",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "La teva configuració d’aprovació",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Perfil desat",
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Els perfils d’aprovació no estan disponibles.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Tria un perfil d’aprovació",

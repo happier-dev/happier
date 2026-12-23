@@ -356,6 +356,8 @@ export const en = {
                 askTrigger: ({ profile }: { profile: string }) => `Asking because this trigger uses “${profile}”.`,
                 changeThis: "Change this",
                 yourSettings: "Your approval settings",
+                /** Beside "Your approval settings" where other people's messages reach the Agent (a Channel conversation). */
+                yourSettingsInConversation: "People in this conversation can have the Agent act in your Account. It asks only where your approval settings ask.",
                 asksFirstInline: "asks before making changes or reading sensitive data",
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, from the workflow`,
                 dependsOnStart: "Depends on how it starts",
