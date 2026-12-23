@@ -15,10 +15,10 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
         ...(typeof fragment.additionalItems === 'object'
             ? { additionalItems: withTaskFactsWitness(fragment.additionalItems) } : {}),
         ...(fragment.properties === undefined ? {} : { properties: Object.fromEntries(
-            // Provider-sized labels and retained source pages use the real Action
-            // envelope. They have no independent finite collection quota.
+            // Provider-sized labels, automation repository selectors, preview branch names and
+            // retained source pages use the real Action envelope. They have no independent finite quota.
             Object.entries(fragment.properties)
-                .filter(([key]) => key !== 'labels' && key !== 'labelColors' && key !== 'retained')
+                .filter(([key]) => !['labels', 'labelColors', 'pullRequestAutomation', 'previewHead', 'retained'].includes(key))
                 .map(([key, child]): [string, PluginJsonSchema] => [key,
                 ['configuredSources', 'lanes', 'continuations'].includes(key) && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: MAX_TRIAGE_LIST_SOURCE_BATCH_V1 }

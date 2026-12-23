@@ -268,7 +268,7 @@ describe('the mounted selected-PR review chooser', () => {
     expect(selections).toEqual([{
       hostAction: { action: 'review.start', projection: 'composition' },
       sessionId: PENDING.sessionId, serverId: PENDING.review.workspace.serverId,
-      draft: { instructions: PENDING.instructions },
+      capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: { instructions: PENDING.instructions },
     }]);
     await act(async () => { finishAdmission({ kind: 'reviewComposition', input: ReviewStartInputSchema.parse({
       ...DEFAULT_REVIEW_INPUT, ...credentials, outputs: ['walkthrough'], narrator: { engineId: 'codex' },
@@ -415,9 +415,9 @@ describe('the mounted selected-PR review chooser', () => {
     await settle();
     expect(selections).toEqual([
       { hostAction: { action: 'review.start', projection: 'composition' }, sessionId: PENDING.sessionId,
-        serverId: PENDING.review.workspace.serverId, draft: { instructions: PENDING.instructions } },
+        serverId: PENDING.review.workspace.serverId, capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: { instructions: PENDING.instructions } },
       { hostAction: { action: 'review.start', projection: 'composition' }, sessionId: PENDING.sessionId,
-        serverId: PENDING.review.workspace.serverId, draft: composition },
+        serverId: PENDING.review.workspace.serverId, capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: composition },
     ]);
     expect(starts).toHaveLength(disabled ? 1 : 2);
     expect(calls.includes('session.open')).toBe(!disabled);

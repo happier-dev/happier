@@ -354,7 +354,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
     const unroutedActions: string[] = [];
     const publishedContexts: (PluginUiContextEnrichmentV1 | null)[] = [];
     const settledLocations: string[] = [];
-    const surfaceOpens: PluginUiTestkitOpenSurfaceInput[] = [];
+    const surfaceOpens: Omit<PluginUiTestkitOpenSurfaceInput, 'signal'>[] = [];
     const accountKv = createTestkitAccountKv();
 
     /**
@@ -602,7 +602,8 @@ async function mountSurface(
                     },
                     watchEntityDragDrop: async () => ({ dispose() {} }),
                 }),
-                ...(options.recordSurfaceOpens ? { openSurface: (request: PluginUiTestkitOpenSurfaceInput) => {
+                // Each open carries its own live signal; the launch is everything else.
+                ...(options.recordSurfaceOpens ? { openSurface: ({ signal: _signal, ...request }: PluginUiTestkitOpenSurfaceInput) => {
                     harness.surfaceOpens.push(request);
                 } } : {}),
                 readSession: ({ sessionId }) => {

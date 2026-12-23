@@ -84,7 +84,8 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
     services: coreServices,
   });
   // The second host loads the actual portable artifact with its cold Account declarations.
-  const { brand: _brand, contributes: { actions, connectedAccountDescriptors }, hostAccess, ...manifest } = GITHUB_PLUGIN.manifest;
+  const { brand: _brand, contributes: { actions, connectedAccountDescriptors, targetedPluginContributions }, hostAccess, ...manifest } = GITHUB_PLUGIN.manifest;
+  const accountActions = (actions ?? []).filter(action => action.execution.target === 'account');
   const accountManifest = { ...manifest,
     hostAccess: { required: (hostAccess?.required ?? []).flatMap(grant => {
       if (grant.capability === 'process') return [];
@@ -93,8 +94,12 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
       } }] : [grant];
     }) },
     contributes: {
-      actions: (actions ?? []).filter(action => action.execution.target === 'account'),
+      actions: accountActions,
       ...(connectedAccountDescriptors === undefined ? {} : { connectedAccountDescriptors }),
+      // Triage reaches the source through its Account operations; preparing a review checkout stays on a Machine.
+      targetedPluginContributions: (targetedPluginContributions ?? []).filter(entry => entry.target.pluginId === 'happier.triage')
+        .map(entry => ({ ...entry, operations: Object.fromEntries(Object.entries(entry.operations)
+          .filter(([, localId]) => accountActions.some(action => action.id === localId))) })),
     },
   };
   const nativeCredential = provider.registration('connectedAccountDescriptors', GITHUB_CONNECTED_ACCOUNT_ID);

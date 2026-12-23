@@ -247,10 +247,10 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
         ...(fragment.anyOf === undefined ? {} : { anyOf: fragment.anyOf.map(withTaskFactsWitness) }),
         ...(items === undefined ? {} : { items: Array.isArray(items) ? items.map(withTaskFactsWitness) : withTaskFactsWitness(items) }),
         ...(fragment.properties === undefined ? {} : { properties: Object.fromEntries(
-            // Optional label collections carry provider-sized names. Exclude
-            // them from this finite sub-envelope rather than invent maxima.
+            // Optional label collections, automation repository selectors and the preview branch carry
+            // provider-sized names. Exclude them from this finite sub-envelope rather than invent maxima.
             Object.entries(fragment.properties)
-                .filter(([key]) => key !== 'labels' && key !== 'labelColors' && key !== 'retained')
+                .filter(([key]) => !['labels', 'labelColors', 'pullRequestAutomation', 'previewHead', 'retained'].includes(key))
                 .map(([key, child]): [string, PluginJsonSchema] => [key,
                 ['configuredSources', 'lanes', 'continuations'].includes(key) && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: MAX_TRIAGE_LIST_SOURCE_BATCH_V1 }

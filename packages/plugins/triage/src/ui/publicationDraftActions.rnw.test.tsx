@@ -15,6 +15,12 @@ import {
   createSurfaceContextFixture,
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
+import { REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  readReviewPublicationVerdictKindsV1,
+  ReviewPublicationPreviewInputV1Schema,
+  ReviewPublicationPreviewOutputV1Schema,
+} from '@happier-dev/protocol/reviews/reviewPublicationPreviewV1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import {
@@ -94,6 +100,7 @@ const PROPOSALS = [
   proposal('c1', 'blocker', 'Timer survives a manual reconnect'),
   proposal('c2', 'nit', 'README example uses the old option name'),
 ];
+const WALKTHROUGH_STOPS = [{ title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.' }];
 type Forge = 'gitlab' | 'github' | 'bitbucket' | 'azure-devops';
 
 /** The Publish sheet in the Triage detail's Reviews panel, with the real panel registry and mounted Action. */
@@ -118,10 +125,15 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
     publishedInputs.push(prepared);
     return { ok: true, result: { kind: 'rejected', reason: 'provider-rejected' } };
   });
-  const sheet = forge === 'gitlab' || forge === 'github';
 
   function SheetPublication() {
     const [open, setOpen] = React.useState(true);
+    return forge === 'azure-devops'
+      ? <AzureReviewPublicationControls input={input} open={open} onOpenChange={setOpen} />
+      : <LiftedProposalsPublication open={open} setOpen={setOpen} />;
+  }
+  /** GitHub and GitLab read the proposals beside their other review controls and pass them in. */
+  function LiftedProposalsPublication({ open, setOpen }: Readonly<{ open: boolean; setOpen: (open: boolean) => void }>) {
     const proposals = useReviewCommentProposalsForEntry({
       reviewId: input.admittedReview?.reviewId,
       linkedSessionIds: input.linkedSessions.map(session => session.sessionId),
@@ -182,11 +194,11 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
             ariaLabel="Merge request"
           >
             <Tabs.Item value="reviews" title="Reviews">
-              {sheet ? <SheetPublication /> : forge === 'bitbucket' ? <BitbucketMutationControls
+              {forge === 'bitbucket' ? <BitbucketMutationControls
                 input={input} overview={{
                   ...projectBitbucketDetailOverview(input), state: { presentation: 'active', nativeLabel: null },
                 }}
-              /> : <AzureReviewPublicationControls input={input} />}
+              /> : <SheetPublication />}
             </Tabs.Item>
           </Tabs>
         </TriagePostMutationCompletionProvider>
@@ -225,9 +237,10 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
           return {
             contentType: 'application/json',
             digest: `sha256:${'1'.repeat(64)}`,
-            bytes: new TextEncoder().encode(JSON.stringify({ roundWalkthrough: { roundOrdinal: 1, stops: [
-              { title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.' },
-            ] } })),
+            bytes: new TextEncoder().encode(JSON.stringify({
+              roundRevision: { roundOrdinal: 1, reviewedHead: revision.headSha },
+              roundWalkthrough: { roundOrdinal: 1, stops: WALKTHROUGH_STOPS },
+            })),
           };
         },
         executeAction: async ({ action, input: request }) => {
@@ -240,6 +253,18 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
               cursor: 'next',
             };
             return { items: PROPOSALS, cursor: null };
+          }
+          // The shared publication preview the sheets read: the admitted round still matches the observed head.
+          if (id === REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1) {
+            const { roundOrdinal, headRevision, commentIds } = ReviewPublicationPreviewInputV1Schema.parse(request);
+            return ReviewPublicationPreviewOutputV1Schema.parse({
+              status: 'current', roundOrdinal, reviewedHead: headRevision,
+              supportedVerdicts: [...readReviewPublicationVerdictKindsV1(undefined)], commentIds,
+              findings: PROPOSALS.filter(row => commentIds.includes(row.id)).map(row => ({
+                title: row.finding!.title, severity: row.finding!.severity, happierCommentId: row.id,
+              })),
+              walkthrough: WALKTHROUGH_STOPS,
+            });
           }
           if (id === 'ui/mounted-v1')
             return await invoke(
@@ -255,7 +280,11 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
     });
   });
   mounted.push(page);
-  return { page, invoke, sheet, proposalRequests, actionControls, publishedInputs, commands: () => commands };
+  // Bitbucket's controls own their closed state, so the person's button opens its sheet.
+  if (forge === 'bitbucket') await act(async () => {
+    await page.press(await page.getByRole('button', { name: 'Publish review' }));
+  });
+  return { page, invoke, proposalRequests, actionControls, publishedInputs, commands: () => commands };
 }
 
 describe('the Publish sheet draft as agent Actions', () => {
@@ -291,17 +320,17 @@ describe('the Publish sheet draft as agent Actions', () => {
     });
     expect(finding('c1')?.operation).toMatchObject({ included: true });
     expect(finding('c2')?.operation).toMatchObject({ included: false });
-    if (sheet.sheet) {
-      await expect(sheet.page.getByRole('checkbox', { name: 'Timer survives a manual reconnect' }))
-        .resolves.toMatchObject({ state: { checked: false } });
-      await expect(sheet.page.getByRole('checkbox', { name: 'README example uses the old option name' }))
-        .resolves.toMatchObject({ state: { checked: true } });
-    }
+    await expect(sheet.page.getByRole('checkbox', { name: 'Timer survives a manual reconnect' }))
+      .resolves.toMatchObject({ state: { checked: false } });
+    await expect(sheet.page.getByRole('checkbox', { name: 'README example uses the old option name' }))
+      .resolves.toMatchObject({ state: { checked: true } });
 
     // Once a verdict carries a summary, the walkthrough fold has its command too, through the same Action.
     await changeVerdictAndSummary(sheet, summaryLabel);
     const walkthrough = () => sheet.commands().find((row) => row.operation.kind === 'setPublicationWalkthroughIncluded');
     await vi.waitFor(() => expect(walkthrough()?.operation).toMatchObject({ included: false }));
+    // Bitbucket and Azure DevOps publish the plan from the sheet's own Action.
+    const submitsPlan = forge === 'bitbucket' || forge === 'azure-devops';
     const submit = async () => {
       await act(async () => { await sheet.actionControls.press('Submit review'); });
       const payload = sheet.publishedInputs.at(-1);
@@ -310,7 +339,7 @@ describe('the Publish sheet draft as agent Actions', () => {
       });
       return (payload as { publicationPlan: { verdict: { body: string } } }).publicationPlan.verdict.body;
     };
-    if (!sheet.sheet) {
+    if (submitsPlan) {
       await act(async () => {
         expect(await sheet.invoke({ kind: 'setPublicationSummary', summary: 'A verdict with evidence.' }))
           .toEqual({ status: 'applied' });
@@ -318,7 +347,7 @@ describe('the Publish sheet draft as agent Actions', () => {
       expect(await submit()).toContain('Retry ownership');
     }
     await act(async () => { expect(await sheet.invoke(walkthrough()!.operation)).toEqual({ status: 'applied' }); });
-    if (!sheet.sheet) {
+    if (submitsPlan) {
       expect(await submit()).not.toContain('Retry ownership');
       expect(sheet.publishedInputs).toHaveLength(2);
     }
@@ -326,12 +355,10 @@ describe('the Publish sheet draft as agent Actions', () => {
       .resolves.toMatchObject({ state: { checked: false } });
     expect(walkthrough()?.operation).toMatchObject({ included: true });
     expect(sheet.proposalRequests).toHaveLength(1);
-    if (sheet.sheet) {
-      await act(async () => { await sheet.page.press(await sheet.page.getByRole('button', { name: 'Cancel' })); });
-      expect(sheet.commands()).toEqual([]);
-      await expect(sheet.invoke({ kind: 'setPublicationSummary', summary: 'After closing' }))
-        .resolves.toEqual({ status: 'unavailable' });
-    }
+    await act(async () => { await sheet.page.press(await sheet.page.getByRole('button', { name: 'Cancel' })); });
+    expect(sheet.commands()).toEqual([]);
+    await expect(sheet.invoke({ kind: 'setPublicationSummary', summary: 'After closing' }))
+      .resolves.toEqual({ status: 'unavailable' });
   });
 
   it.each([

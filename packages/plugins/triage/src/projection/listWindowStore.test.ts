@@ -49,12 +49,12 @@ import { readTriageEntryRowAnnouncementV1 } from '../ui/window/entryDisplay.js';
 
 it('keeps the read model off device storage and starts fresh after its populated process exits', async () => {
     const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
-    const runner = fileURLToPath(new URL('../../../../../node_modules/vite-node/vite-node.mjs', import.meta.url));
+    const sourceRuntime = new URL('../../../../cli-common/registerSourceRuntime.mjs', import.meta.url).href;
     const fixture = fileURLToPath(new URL('./listWindowStore.process.test-support.ts', import.meta.url));
     const results: Array<{ phase: string; pid: number; deviceWrites: string[]; durableWrites: string[] }> = [];
     for (const phase of ['populate', 'fresh']) {
         const output = await runBoundedFixtureCommand(`QB84 ${phase} process`, packageRoot,
-            [runner, '--config', 'vitest.config.ts', fixture, phase]);
+            ['--conditions=happier-source', '--import', sourceRuntime, fixture, phase]);
         const record = output.split('\n').find(line => line.startsWith('QB84_PROCESS '));
         expect(record, output).toBeDefined();
         const result = JSON.parse(record!.slice('QB84_PROCESS '.length)) as (typeof results)[number];
