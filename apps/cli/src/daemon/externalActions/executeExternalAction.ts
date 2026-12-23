@@ -58,7 +58,7 @@ import { completeActionResult, completeSpawnActionResult, settleActionOutput } f
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
 import { isApiTokenActionEffectWithinTargetV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { admitSessionSpawnNewActionInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
 import { SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -890,9 +890,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       const serverIdentityId = executionAuthorization?.success
         ? executionAuthorization.data.binding.serverIdentityId
         : input.currentServerId;
+      // The issuer projected the authored Start, whose Agent may still be the person's default.
       const admittedSpawn = actionId.data === 'session.spawn_new' && spawnTarget?.kind === 'machine'
         && serverIdentityId
-        ? admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse({
+        ? admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse({
             ...(decodedInput as Readonly<Record<string, unknown>>),
             executionTarget: { serverId: serverIdentityId, machineId: spawnTarget.machineId },
           }))

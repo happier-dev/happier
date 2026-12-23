@@ -310,6 +310,44 @@ describe('executeExternalAction', () => {
     expect(terminal).toMatchObject({ state: 'succeeded', result: { type: 'success', sessionId: 'created-session' } });
   });
 
+  it.each(['same', 'named-agent'] as const)('opens a Start that leaves its Agent to the person\'s default, only as it was admitted (%s)', async variant => {
+    const target = { kind: 'machine' as const, machineId: 'new-guest' };
+    const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+    const account = { accountId: 'account-1', authentication, authority: 'present_user' as const };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
+    const binding = { serverIdentityId: 'srv_home', accountId: account.accountId, authentication,
+      actionId: 'session.spawn_new', requestId: `default-agent-${variant}`, target };
+    const spawn = { executionTarget: { serverId: binding.serverIdentityId, machineId: target.machineId },
+      directory: { kind: 'managed' as const } };
+    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, randomBytes: tweetnacl.randomBytes,
+      input: variant === 'same' ? spawn : { ...spawn,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(spawn) });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-root', binding: {
+      ...binding, machineId: target.machineId, custodianAccountId: account.accountId, installationId: 'installation',
+      admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    } });
+    const effects = vi.fn(async () => ({ ok: true as const, result: SESSION_SPAWN_PENDING_RESULT }));
+    const result = await executeExternalAction({ actionId: binding.actionId, envelope, principal: account,
+      currentMachineId: target.machineId, currentAccountId: account.accountId, currentInstallationId: 'installation',
+      currentServerId: binding.serverIdentityId, executionAuthorization: authorization, executor: { execute: effects },
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+      // Home signature verification is the boundary; the Agent launch behind the executor is another.
+      verifyExecutionAuthorization: async () => true,
+      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+    });
+    if (variant === 'same') {
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response' });
+      expect(effects).toHaveBeenCalledWith(binding.actionId, spawn, expect.anything());
+    } else {
+      expect(result).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope' });
+      expect(effects).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['omitted-projection', 'omitted-setup-fact', 'invented-setup-fact', 'omitted-agent-fact'] as const)(
     'rejects %s before opening encrypted spawn setup to effects', async variant => {
       const target = { kind: 'machine' as const, machineId: 'machine-1' };
