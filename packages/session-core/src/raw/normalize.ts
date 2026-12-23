@@ -1213,7 +1213,7 @@ function normalizeRawMessageFromRaw(
                     meta: raw.meta
                 } satisfies NormalizedMessage;
             }
-            if (raw.content.data.type === 'token_count') {
+            if (raw.content.data.type === 'token_count' || raw.content.data.type === 'token-count') {
                 const usage = extractUsageDataFromTokenCountRecord(raw.content.data);
                 if (!usage) {
                     return null;

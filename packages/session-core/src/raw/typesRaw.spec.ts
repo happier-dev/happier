@@ -631,6 +631,27 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             });
         });
 
+        it('restores context usage from legacy Gemini token-count records', () => {
+            const raw = {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: {
+                        type: 'token-count',
+                        key: 'acp-usage-update',
+                        tokens: { used: 25_000, size: 100_000, total: 25_000 },
+                    },
+                },
+            };
+
+            expect(normalizeRawMessage('gemini-legacy-token-count', null, 1002, raw)).toMatchObject({
+                role: 'agent',
+                content: [],
+                usage: { context_used_tokens: 25_000, context_window_tokens: 100_000 },
+            });
+        });
+
         it('preserves explicit context-window telemetry from token_count records', () => {
             const acpMessage = {
                 role: 'agent',
