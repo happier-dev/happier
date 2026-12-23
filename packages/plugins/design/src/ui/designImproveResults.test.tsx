@@ -40,15 +40,15 @@ const CODEX = 'agent:happier.agent.codex/codex';
 const CLAUDE = 'agent:happier.agent.claude/claude';
 
 /** A finished Keep improving run, as `workflow.run.get` returns it. */
-function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }) {
+function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, interrupted?: boolean) {
     return WorkflowRunGetResultV1Schema.parse({
         run: {
             id: runId, sourceArtifactId: null, ownerAccountId: 'account-a', visibleTeamId: null,
-            origin: { kind: 'direct', originSessionId: session.sessionId }, state: 'succeeded', revision: 2, machineId: 'machine-a',
+            origin: { kind: 'direct', originSessionId: session.sessionId }, state: interrupted ? 'interrupted' : 'succeeded', revision: 2, machineId: 'machine-a',
             workflowCustodyState: 'settled', originDeliveryAckRevision: null,
             availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: false, disabledReasons: [] },
             attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
-            createdAt: at, updatedAt: at, finishedAt: at,
+            createdAt: at, updatedAt: at, finishedAt: interrupted ? null : at,
         },
         callerAccess: { canEdit: true },
         definition: DESIGN_PANEL_WORKFLOW.definition, authoredDefinition: DESIGN_PANEL_WORKFLOW.definition,
@@ -118,7 +118,9 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
     /** Round 2 fails with this typed cause after round 1 is rejected. */
-    failedRound?: Readonly<{ code: string; message?: string }>;
+    failedRound?: Readonly<{ code: string; message?: string; judge?: true }>;
+    /** The Run waits for attention instead of finishing. */
+    interrupted?: boolean;
 }> = {}) {
     const home = await createDesignMixFixture({ targetSession: session });
     onTestFinished(home.dispose);
@@ -140,8 +142,9 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             } }]),
         ] : [
             ...headlines.flatMap((headline, at) => rejectedRound(at + 1, headline, scene, revision, !options.failedRound && at === headlines.length - 1)),
-            ...(options.failedRound ? roundRows(2, [{ blockId: DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
-                ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress, reason: options.failedRound } })) : []),
+            ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
+                ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
+                    reason: { code: options.failedRound!.code, ...(options.failedRound!.message ? { message: options.failedRound!.message } : {}) } } })) : []),
         ],
     });
     let modelReads = 0;
@@ -157,7 +160,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
         const dispose = mountDesignPanelWidget({
             element, signal: lifetime.signal, session, launchInput: widget.input,
             async executeAction(id: string, value: JsonValue) {
-                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels);
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.interrupted);
+                if (id === 'workflow.run.wait') return new Promise(() => {});
                 if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === 'action.options.resolve') {
                     modelReads += 1;
@@ -176,6 +180,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                 throw new Error(`Unexpected Action ${id}`);
             },
             readInvocations: async () => rows,
+            // An unfinished Run is followed through its live rows.
+            ...(options.interrupted ? { observeInvocations: async (_runId, listener) => { listener(rows); return { dispose() {} }; } } : {}),
             async readCandidate(target) {
                 const retainedWork = options.openedWorks?.get(target.revision.bodyVersion);
                 if (retainedWork) {
@@ -199,7 +205,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const tabs = () => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')];
     const button = (name: string) => [...element.querySelectorAll('button')].find(node => node.textContent?.trim() === name);
     await vi.waitFor(() => expect(tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', ...headlines.map((_, at) => `Round ${at + 1}`),
-        ...(options.failedRound ? [expect.stringMatching(/^Round \d+, couldn’t be drawn$/)] : [])]));
+        ...(options.failedRound ? [expect.stringMatching(/^Round \d+, couldn’t be (drawn|reviewed)$/)] : [])]));
     return { home, ref, revision, later, media, breakpointProjection, element, tabs, button, onImplement, onRefine, onPreviewDraft, saves, starts, close: disposers.at(-1)!,
         modelReads: () => modelReads };
 }
@@ -245,6 +251,16 @@ it('says why a round failed in the host’s words for its typed cause, never as 
     await act(async () => tabs()[2]!.click());
     await vi.waitFor(() => expect(element.textContent).toContain('The model for this round is not available right now.'));
     expect(element.textContent).not.toContain('provider_unavailable');
+});
+
+it('says Keep improving stopped once a round failed, also while its Run still waits for attention', async () => {
+    const { element, tabs } = await mountImprovement([], { interrupted: true, engineLabels: { improve: 'DeepSeek', judge: 'Gemini' },
+        failedRound: { code: 'browser_media_unavailable', message: 'The selected model does not accept image attachments.', judge: true } });
+    await vi.waitFor(() => expect(element.textContent).toContain('Keep improving stopped'));
+    expect(element.textContent).toContain('couldn’t be reviewed by Gemini');
+    await act(async () => tabs().at(-1)!.click());
+    await vi.waitFor(() => expect(element.textContent).toContain('The selected model does not accept image attachments.'));
+    expect(element.textContent).not.toMatch(/Round \d of 3 · Improving/);
 });
 
 it('keeps the owner’s refusal when the rejected round can no longer be saved on the best revision', async () => {

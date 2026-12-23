@@ -7,7 +7,7 @@ import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DesignPanelVariantDraftSchema } from '../actions/designPanelResultActions.js';
 import { DESIGN_PANEL_CARD_ID, DESIGN_PANEL_CARD_TITLE } from '../ui/designPage.js';
-import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID,
+import { DEFAULT_DESIGN_EXPLORATION_MODE, DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID,
     DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelJudgeNotesSchema, DesignPanelImproveReviewSchema,
     designPanelJsonSchema, designPanelPublishJudgeNoteBlockId, type DesignExplorationMode } from './designPanelResults.js';
 
@@ -309,7 +309,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             draftScene: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']) },
                     },
                     {
-                        kind: 'step', id: 'improveJudge', name: 'Compare the draft with the best frame',
+                        kind: 'step', id: DESIGN_PANEL_IMPROVE_JUDGE_ID, name: 'Compare the draft with the best frame',
                         execution: { engine: { kind: 'input', name: 'judgeEngine' }, executionTarget: { kind: 'detached_run' },
                             conversation: { kind: 'fresh' }, permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny' },
                         document: document([
@@ -335,7 +335,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             bestImage: { ...result('improveBest', ['best', 'image']), optional: true },
                             draft: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']),
                             title: result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['title']),
-                            decision: result('improveJudge'),
+                            decision: result(DESIGN_PANEL_IMPROVE_JUDGE_ID),
                             draftImage: { ...result('captureDraft', ['artifactRef']), optional: true } },
                     },
                     {

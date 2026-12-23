@@ -50,6 +50,8 @@ export type DesignPanelVariant = Readonly<{
   status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable';
   /** Why a variant failed or couldn't be opened, as its owner said it. */
   error?: string;
+  /** A failed improve round that was drawn, but not reviewed. */
+  reviewFailed?: true;
   /** The model that drew it (multi-model Workflow runs only). */
   model?: string;
   /** Set once the person has a revision of their own; `showing` says which of the two the preview draws. */
@@ -552,7 +554,7 @@ function VariantState({
   return (
     <div className="dpc-state failed" role="alert">
       <DesignIcon name="alert" size={22} />
-      <b>{saved ? `${variant.title} was saved but couldn’t be opened` : `${variant.title} couldn’t be drawn`}</b>
+      <b>{saved ? `${variant.title} was saved but couldn’t be opened` : `${variant.title} couldn’t be ${variant.reviewFailed ? 'reviewed' : 'drawn'}`}</b>
       {variant.error ? <span>{variant.error}</span> : null}
       {keepFrom && !saved ? (
         <button type="button" className="dce-btn secondary" onClick={keepFrom.onPress}>
@@ -968,7 +970,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                     id={`${baseId}-tab-${variant.id}`}
                     aria-selected={on}
                     aria-controls={`${baseId}-panel`}
-                    aria-label={`${tabName(variant)}${numbered(variant) ? ` #${variant.index}` : ''}${variant.status === 'failed' ? ', couldn’t be drawn' : variant.status === 'unopenable' ? ', couldn’t be opened' : ''}${counts.get(variant.index) ? `, ${counts.get(variant.index)} selected` : ''}`}
+                    aria-label={`${tabName(variant)}${numbered(variant) ? ` #${variant.index}` : ''}${variant.status === 'failed' ? `, couldn’t be ${variant.reviewFailed ? 'reviewed' : 'drawn'}` : variant.status === 'unopenable' ? ', couldn’t be opened' : ''}${counts.get(variant.index) ? `, ${counts.get(variant.index)} selected` : ''}`}
                     aria-describedby={on && focus.hypothesis ? `${baseId}-why` : undefined}
                     tabIndex={on ? 0 : -1}
                     className={`${on ? 'on' : ''}${variant.status === 'queued' ? ' next' : ''}`}

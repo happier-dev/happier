@@ -139,7 +139,7 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         case 'running': return { ...base, status: 'building' };
         case 'failed': {
             const error = readableDesignMessage(round.reason.message) ?? words.get(round.reason.code);
-            return { ...base, status: 'failed', ...(error ? { error } : {}) };
+            return { ...base, status: 'failed', ...(round.reviewFailed ? { reviewFailed: true as const } : {}), ...(error ? { error } : {}) };
         }
         case 'rejected':
         case 'saved':
@@ -160,14 +160,16 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     const kept = roundTitle(best?.round ?? 0).toLowerCase();
     const upTo = `up to ${max === 1 ? '1 round' : `${max} rounds`}${engines.improve ? ` with ${engines.improve}` : ''}`;
     const started = { text: 'You started Keep improving', detail: `${name} · ${upTo}${engines.judge ? `, reviewed by ${engines.judge}` : ''}` };
-    if (!view.ended) {
+    // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
+    if (!view.ended && !(failed && !running)) {
         return { name, started, ...(onStop ? { running: {
             text: `Round ${Math.min((running?.round ?? drawn + 1), max)} of ${max} · Improving${engines.improve ? ` with ${engines.improve}` : ''}…`, onStop,
         } } : {}) };
     }
     const ended: DesignPanelRounds['ended'] = view.ended === 'cancelled'
         ? { tone: 'stopped', text: `You stopped Keep improving during round ${drawn + 1}`, detail: `${kept} is kept` }
-        : failed ? { tone: 'failed', text: 'Keep improving stopped', detail: `round ${failed.round} couldn’t be drawn` }
+        : failed ? { tone: 'failed', text: 'Keep improving stopped', detail: failed.reviewFailed
+            ? `round ${failed.round} couldn’t be reviewed${engines.judge ? ` by ${engines.judge}` : ''}` : `round ${failed.round} couldn’t be drawn` }
             : { tone: 'done', text: drawn < max ? `Keep improving finished after ${drawn} of ${max} rounds` : 'Keep improving finished',
                 ...(drawn < max ? {} : { detail: `${max} of ${max} rounds` }) };
     return { name, started, ended };

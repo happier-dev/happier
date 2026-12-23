@@ -108,12 +108,13 @@ export const designPanelImproveEvaluationProjection = z.object({
 export const DESIGN_PANEL_IMPROVE_LOOP_ID = 'improveRounds';
 export const DESIGN_PANEL_IMPROVE_DRAFT_ID = 'improveDraft';
 export const DESIGN_PANEL_PREPARE_DRAFT_ID = 'prepareDraft';
+export const DESIGN_PANEL_IMPROVE_JUDGE_ID = 'improveJudge';
 export const DESIGN_PANEL_KEEP_BEST_ID = 'keepBest';
 export const designPanelPublishJudgeNoteBlockId = 'publishJudgeNote';
 
 type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'running'; startedAt: string }>
-    | Readonly<{ status: 'failed'; reason: { code: string; message?: string } }>
+    | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
     | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection> }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
         review: z.infer<typeof designPanelImproveReviewProjection> }>
@@ -123,7 +124,8 @@ type ImprovementInvocation = NonNullable<ReturnType<typeof WorkflowInvocationLis
 type ImprovementFact = Readonly<{ round: number }> & (
     | Readonly<{ kind: 'started'; startedAt: string }>
     | Readonly<{ kind: 'draft'; draft: z.infer<typeof DesignWorkV1Schema> }>
-    | Readonly<{ kind: 'failed'; reason: { code: string; message?: string } }>
+    /** `reviewFailed`: the round was drawn, and its Judge failed. */
+    | Readonly<{ kind: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'evaluated'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review: z.infer<typeof designPanelImproveReviewProjection> }>
 );
@@ -135,7 +137,8 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
     const { blockId, scope: [iteration] } = progress.invocationPath;
     if (index.runId !== runId || iteration?.kind !== 'iteration' || iteration.blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) return;
     const round = iteration.index + 1;
-    if (index.lifecycle === 'failed' && progress.reason) return { round, kind: 'failed', reason: progress.reason };
+    if (index.lifecycle === 'failed' && progress.reason) return { round, kind: 'failed', reason: progress.reason,
+        ...(blockId === DESIGN_PANEL_IMPROVE_JUDGE_ID ? { reviewFailed: true as const } : {}) };
     if (blockId === DESIGN_PANEL_IMPROVE_LOOP_ID && index.lifecycle === 'cancelled') return { round, kind: 'cancelled' };
     if (blockId === DESIGN_PANEL_IMPROVE_DRAFT_ID
         && (index.lifecycle === 'admitting' || index.lifecycle === 'running' || index.lifecycle === 'completed')) {
@@ -173,7 +176,9 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 drafts.set(round, fact.draft);
                 break;
             case 'failed':
-                rounds.set(round, { round, status: 'failed', reason: fact.reason });
+                // The loop around a failed Judge fails too. The Judge's own reason is the one to show.
+                if (!fact.reviewFailed && rounds.get(round)?.status === 'failed') break;
+                rounds.set(round, { round, status: 'failed', reason: fact.reason, ...(fact.reviewFailed ? { reviewFailed: true as const } : {}) });
                 break;
             case 'cancelled':
                 cancelled.add(round);
