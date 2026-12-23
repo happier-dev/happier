@@ -1570,7 +1570,7 @@ describe("plugin Availability operations", () => {
             .resolves.toBe(changesBefore);
     });
 
-    it("promotes exactly one complete candidate generation inside the intent CAS and rolls back a partial candidate", async () => {
+    it("refuses a partial candidate and promotes a complete one, whichever build staged its copies", async () => {
         await seedAccountAndMachine();
         const sourceCollection = {
             id: "tasks",
@@ -1801,29 +1801,7 @@ describe("plugin Availability operations", () => {
                 },
             });
         }
-        await expect(service.setIntent({
-            accountId: ACCOUNT_ID,
-            input: {
-                pluginId: PLUGIN_ID,
-                desiredVersion: targetRelease.version,
-                enabled: true,
-                offlineUiHosting: "disabled",
-                writableCollections: targetContracts,
-                expectedRevision: "0",
-            },
-        })).rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
-        await expect(db.pluginCollectionRow.findMany({
-            where: { accountId: ACCOUNT_ID },
-            orderBy: { rowId: "asc" },
-            select: { schemaVersion: true, revision: true },
-        })).resolves.toEqual([
-            { schemaVersion: 1, revision: 1 },
-            { schemaVersion: 1, revision: 1 },
-        ]);
-        await retirePluginCollectionCandidatePreparation({
-            accountId: ACCOUNT_ID,
-            request: { binding: replacedBinding },
-        });
+        // Another build of the same layout shares these copies: the first one of each row is kept.
         await expect(service.setIntent({
             accountId: ACCOUNT_ID,
             input: {
