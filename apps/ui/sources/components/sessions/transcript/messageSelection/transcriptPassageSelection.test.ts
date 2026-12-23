@@ -30,10 +30,10 @@ describe('committed transcript passage selection', () => {
         expect(resolveCommittedMessageRef({ message: { ...message, messageActionReference: undefined }, sessionId: 'session-1', serverId: 'home-1' })).toBeNull();
     });
 
-    it('refuses historical, read-only, discarded, structured and streaming surfaces', () => {
+    it('refuses read-only, discarded, structured and streaming surfaces', () => {
         const input = { message, sessionId: 'session-1', serverId: 'home-1', canSendMessages: true, text: message.text };
         expect(resolveTranscriptPassageSource(input)).not.toBeNull();
-        for (const change of [{ historical: true }, { canSendMessages: false }, { discarded: true }, { structured: true }, { streaming: true }, { text: '' }]) {
+        for (const change of [{ canSendMessages: false }, { discarded: true }, { structured: true }, { streaming: true }, { text: '' }]) {
             expect(resolveTranscriptPassageSource({ ...input, ...change })).toBeNull();
         }
         expect(resolveTranscriptPassageSource({ ...input, message: { ...message, kind: 'agent-text', isThinking: true } })).toBeNull();

@@ -186,7 +186,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         onEditPendingMessage: editPendingMessageInput,
         onToggleMessagePin,
         rollbackActionsByMessageId,
-        rollbackRanges,
         sessionId,
         sessionServerId,
         toolChromeCommon,
@@ -627,7 +626,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         approvalRequests={approvalRequests} expandedToolCallsAnchorMessageIds={expandedToolCallsAnchorMessageIds}
                         setToolCallsGroupExpanded={setToolCallsGroupExpanded}
                         resolveThinkingExpanded={resolveThinkingExpanded} setThinkingExpanded={setThinkingExpanded}
-                        interaction={transcriptInteraction} rollbackRanges={rollbackRanges}
+                        interaction={transcriptInteraction}
                         resolveRollbackAction={(id) => rollbackActionsByMessageId[id] ?? null}
                         messagePins={messagePins} onToggleMessagePin={onToggleMessagePin}
                         forkCommon={forkCommon} messageDisplayCommon={messageDisplayCommon}
@@ -822,7 +821,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         eventEmphasisByMessageId={eventEmphasisByMessageId}
                         hostWakeCount={hostWakeCountByMessageId?.[item.messageId]}
                         rollbackAction={rollbackActionsByMessageId[item.messageId] ?? null}
-                        rollbackRanges={rollbackRanges}
                         approvalRequests={approvalRequests}
                         messagePins={messagePins}
                         onToggleMessagePin={onToggleMessagePin}
@@ -864,7 +862,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         onEditPendingMessage,
         onToggleMessagePin,
         rollbackActionsByMessageId,
-        rollbackRanges,
         sessionId,
         sessionServerId,
         toolChromeCommon,

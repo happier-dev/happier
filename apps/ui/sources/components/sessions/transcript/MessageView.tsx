@@ -586,7 +586,6 @@ type MessageViewProps = {
   messageRevision?: number | null;
   onToggleMessagePin?: SessionMessagePinToggleHandler;
   onToggleToolPin?: SessionMessagePinToggleHandler;
-  historical?: boolean;
   eventEmphasis?: TranscriptEventEmphasis;
   /** On the worker update that opens a context-only wake: how many updates woke the session. */
   hostWakeCount?: number;
@@ -694,7 +693,6 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
           messageRevision={props.messageRevision}
           onToggleMessagePin={props.onToggleMessagePin}
           onToggleToolPin={props.onToggleToolPin}
-          historical={props.historical}
           eventEmphasis={props.eventEmphasis}
           hostWakeCount={props.hostWakeCount}
           interaction={interaction}
@@ -755,7 +753,6 @@ function RenderBlock(props: {
   messageRevision?: number | null;
   onToggleMessagePin?: SessionMessagePinToggleHandler;
   onToggleToolPin?: SessionMessagePinToggleHandler;
-  historical?: boolean;
   eventEmphasis?: TranscriptEventEmphasis;
   hostWakeCount?: number;
   forkCommon: TranscriptForkCommon;
@@ -820,7 +817,6 @@ function RenderBlock(props: {
           messagePins={props.messagePins}
           messageRevision={props.messageRevision}
           onToggleMessagePin={props.onToggleMessagePin}
-          historical={props.historical}
           forkCommon={props.forkCommon}
           isForkAllowed={props.isForkAllowed}
           messageDisplayCommon={props.messageDisplayCommon}
@@ -853,7 +849,6 @@ function RenderBlock(props: {
           messagePins={props.messagePins}
           messageRevision={props.messageRevision}
           onToggleMessagePin={props.onToggleMessagePin}
-          historical={props.historical}
           forkCommon={props.forkCommon}
           isForkAllowed={props.isForkAllowed}
           messageDisplayCommon={props.messageDisplayCommon}
@@ -873,7 +868,6 @@ function RenderBlock(props: {
         getMessageById={props.getMessageById}
         interaction={props.interaction}
         rollbackAction={props.rollbackAction}
-        historical={props.historical}
         messagePins={props.messagePins}
         onToggleToolPin={props.onToggleToolPin}
         messageDisplayCommon={props.messageDisplayCommon}
@@ -1026,7 +1020,6 @@ function UserTextBlock(props: {
   messagePins?: readonly PersistedSessionMessagePinV1[];
   messageRevision?: number | null;
   onToggleMessagePin?: SessionMessagePinToggleHandler;
-  historical?: boolean;
   forkCommon: TranscriptForkCommon;
   isForkAllowed: () => boolean;
   messageDisplayCommon: TranscriptMessageDisplayCommon;
@@ -1097,10 +1090,10 @@ function UserTextBlock(props: {
   const passageSource = React.useMemo(() => resolveTranscriptPassageSource({ message: props.message,
     sessionId: props.sessionId, serverId: props.serverId ?? transcriptSource.serverId,
     canSendMessages: transcriptSource.kind === 'app' && props.canSendMessages && sourceCanSendMessages,
-    historical: props.historical, discarded: isDiscarded, structured: isStructuredOnly || unsupportedContentMeta != null,
+    discarded: isDiscarded, structured: isStructuredOnly || unsupportedContentMeta != null,
     text: renderedMarkdownText,
   }), [props.message, props.sessionId, props.serverId, transcriptSource.serverId, transcriptSource.kind,
-    props.canSendMessages, sourceCanSendMessages, props.historical, isDiscarded, isStructuredOnly, unsupportedContentMeta, renderedMarkdownText]);
+    props.canSendMessages, sourceCanSendMessages, isDiscarded, isStructuredOnly, unsupportedContentMeta, renderedMarkdownText]);
 
   const nicknameTargets = useTranscriptNicknameTargets();
   const structuredReferenceProjection = useMessageStructuredReferences({
@@ -1232,7 +1225,7 @@ function UserTextBlock(props: {
       {(actionsRow) => (
         <View
           collapsable={false}
-          style={[styles.structuredUserMessageContainer, props.historical ? styles.historicalMessageContainer : null]}
+          style={styles.structuredUserMessageContainer}
         >
           {selectionEnabled && selectableMessage ? (
             <MessageSelectionCheckbox
@@ -1356,7 +1349,7 @@ function UserTextBlock(props: {
       {(actionsRow) => (
       <View
         collapsable={false}
-        style={[styles.userMessageContainer, props.historical ? styles.historicalMessageContainer : null]}
+        style={styles.userMessageContainer}
       >
         {selectionEnabled && selectableMessage ? (
           <MessageSelectionCheckbox
@@ -1471,7 +1464,6 @@ function AgentTextBlock(props: {
   messagePins?: readonly PersistedSessionMessagePinV1[];
   messageRevision?: number | null;
   onToggleMessagePin?: SessionMessagePinToggleHandler;
-  historical?: boolean;
   forkCommon: TranscriptForkCommon;
   isForkAllowed: () => boolean;
   messageDisplayCommon: TranscriptMessageDisplayCommon;
@@ -1586,11 +1578,9 @@ function AgentTextBlock(props: {
     })(), { tag: 'MessageView.handleOptionPress.agentMessage' });
   }, [props.canSendMessages, props.sessionId, sourceCanSendMessages, transcriptSource.actions]);
   const hideSuggestedRepliesAfterReplyRaw = props.messageDisplayCommon.transcriptHideSuggestedRepliesAfterReply;
-  const hideSuggestedRepliesAfterReply = props.historical !== true && (
-    typeof hideSuggestedRepliesAfterReplyRaw === 'boolean'
-      ? hideSuggestedRepliesAfterReplyRaw
-      : settingsDefaults.transcriptHideSuggestedRepliesAfterReply
-  );
+  const hideSuggestedRepliesAfterReply = typeof hideSuggestedRepliesAfterReplyRaw === 'boolean'
+    ? hideSuggestedRepliesAfterReplyRaw
+    : settingsDefaults.transcriptHideSuggestedRepliesAfterReply;
   // The options stay in the message text; answering only hides their buttons, so turning the
   // setting off brings every set back.
   const suggestedRepliesAnswered = useIsFollowedByUserTextMessage(
@@ -1704,7 +1694,6 @@ function AgentTextBlock(props: {
           ? (streamSegmentAssistantState === 'streaming' || streamSegmentAssistantState === null)
           : false;
   const streamingPlainEligible =
-      props.historical !== true &&
       props.message.isThinking !== true &&
       isStructuredOnly !== true;
   const shouldRenderActiveStreamSegmentPlain =
@@ -1720,7 +1709,6 @@ function AgentTextBlock(props: {
       messageDisplay.text !== null &&
       motion?.config.preset !== 'off' &&
       transcriptStreamingSmoothingEnabled === true &&
-      props.historical !== true &&
       isStructuredOnly !== true &&
       props.message.peer === undefined &&
       (streamSegmentMeta ? streamSegmentAssistantStreaming === true : true);
@@ -1735,10 +1723,10 @@ function AgentTextBlock(props: {
   const passageSource = React.useMemo(() => resolveTranscriptPassageSource({ message: props.message,
     sessionId: props.sessionId, serverId: props.serverId ?? transcriptSource.serverId,
     canSendMessages: transcriptSource.kind === 'app' && props.canSendMessages && sourceCanSendMessages,
-    historical: props.historical, discarded: passageDiscarded, structured: isStructuredOnly || agentUnsupportedContentMeta != null,
+    discarded: passageDiscarded, structured: isStructuredOnly || agentUnsupportedContentMeta != null,
     streaming: shouldRenderStreamingPlain || streamSegmentAssistantStreaming, text: markdown,
   }), [props.message, props.sessionId, props.serverId, transcriptSource.serverId, transcriptSource.kind,
-    props.canSendMessages, sourceCanSendMessages, props.historical, passageDiscarded, isStructuredOnly,
+    props.canSendMessages, sourceCanSendMessages, passageDiscarded, isStructuredOnly,
     agentUnsupportedContentMeta, shouldRenderStreamingPlain, streamSegmentAssistantStreaming, markdown]);
   // The pacer already meters reveal frequency, so the streaming Markdown path
   // renders its output directly; the parse cache keeps per-frame cost bounded
@@ -1838,7 +1826,6 @@ function AgentTextBlock(props: {
           styles.agentMessageContainer,
           props.message.isThinking === true ? styles.agentMessageContainerThinking : null,
           thinkingFolded ? styles.agentMessageContainerThinkingFolded : null,
-          props.historical ? styles.historicalMessageContainer : null,
         ]}
       >
         {selectionEnabled && selectableMessage ? (
@@ -2045,7 +2032,6 @@ function ToolCallBlock(props: {
   rollbackAction?: TranscriptRollbackAction | null;
   messagePins?: readonly PersistedSessionMessagePinV1[];
   onToggleToolPin?: SessionMessagePinToggleHandler;
-  historical?: boolean;
   messageDisplayCommon: TranscriptMessageDisplayCommon;
   toolChromeCommon: TranscriptToolChromeCommon;
   toolRouteCommon: TranscriptMessageRouteCommon;
@@ -2322,9 +2308,6 @@ const styles = StyleSheet.create((theme) => ({
     userMessageBubbleAligner: userMessageBubbleAlignerStyle,
   userStructuredMessageWrapper: {
     maxWidth: '100%',
-  },
-  historicalMessageContainer: {
-    opacity: 0.55,
   },
   discardedCommittedMessageLabel: {
     marginTop: theme.space.s6,

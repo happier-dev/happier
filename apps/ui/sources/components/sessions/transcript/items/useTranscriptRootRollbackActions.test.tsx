@@ -63,7 +63,6 @@ describe('useTranscriptRootRollbackActions', () => {
             messagesById,
             session: createSession(),
             sessionMetadataSignature: 'metadata-v1',
-            stableSessionMetadata: metadata,
         };
         const hook = await renderHook(
             (props: typeof initialProps) => useTranscriptRootRollbackActions(props),
@@ -94,7 +93,6 @@ describe('useTranscriptRootRollbackActions', () => {
         await hook.rerender({
             ...initialProps,
             session: createSessionFixture({ ...createSession([1]), metadata: unsupportedMetadata }),
-            stableSessionMetadata: unsupportedMetadata,
             sessionMetadataSignature: 'metadata-acp',
         });
         expect(hook.getCurrent().rollbackActionsByMessageId).toEqual({});
@@ -113,7 +111,6 @@ describe('useTranscriptRootRollbackActions', () => {
             messagesById,
             session,
             sessionMetadataSignature: 'metadata-v1',
-            stableSessionMetadata: metadata,
         };
         const hook = await renderHook(
             (props: typeof initialProps) => useTranscriptRootRollbackActions(props),
@@ -152,7 +149,6 @@ describe('useTranscriptRootRollbackActions', () => {
                 messagesById: committedMessages,
                 session,
                 sessionMetadataSignature: 'metadata-v1',
-                stableSessionMetadata: metadata,
             });
         });
         try {

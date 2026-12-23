@@ -55,7 +55,7 @@ describe('transcript message row mount cost', () => {
                     {ids.map(id => <ChatListMessageRow key={id} messageId={id}
                         sessionId={props.sessionId} metadata={props.metadata} activeThinkingMessageId={props.activeThinkingMessageId}
                         interaction={props.interaction} eventEmphasisByMessageId={props.eventEmphasisByMessageId}
-                        rollbackAction={props.rollbackActionsByMessageId[id] ?? null} rollbackRanges={props.rollbackRanges}
+                        rollbackAction={props.rollbackActionsByMessageId[id] ?? null}
                         messagePins={props.messagePins} onToggleMessagePin={props.onToggleMessagePin}
                         forkCommon={props.forkCommon} messageDisplayCommon={props.messageDisplayCommon}
                         toolChromeCommon={props.toolChromeCommon} toolRouteCommon={props.toolRouteCommon}
@@ -99,7 +99,7 @@ describe('transcript message row mount cost', () => {
                     eligibleMessageIdsInOrder={boundary.eligibleMessageIdsInOrder} enabled={boundary.selectionEnabled}>
                     {ids.map(id => <ChatListMessageRow key={id} messageId={id}
                         sessionId={props.sessionId} metadata={props.metadata} activeThinkingMessageId={props.activeThinkingMessageId}
-                        interaction={props.interaction} rollbackRanges={props.rollbackRanges}
+                        interaction={props.interaction}
                         messagePins={props.messagePins} onToggleMessagePin={props.onToggleMessagePin}
                         forkCommon={props.forkCommon} messageDisplayCommon={props.messageDisplayCommon}
                         toolChromeCommon={props.toolChromeCommon} toolRouteCommon={props.toolRouteCommon}

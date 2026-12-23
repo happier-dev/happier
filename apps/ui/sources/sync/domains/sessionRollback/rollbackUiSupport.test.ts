@@ -102,7 +102,7 @@ function agentTextMessage(id: string, seq: number, text: string): Message {
 describe('rollback access projection', () => {
     it('does not offer rollback while access is unavailable', () => {
         const session = { ...createActiveSession({ path: '/tmp', host: 'test', runtimeDescriptorV1: { v: 1, agentId: 'acme-lifecycle', agent: { providerSessionId: 'external-1' } } }), access: null, rollbackEligibleTurnStarts: [1] };
-        expect(resolveTranscriptRollbackActions({ session, currentAgentCapabilities: projectedExternalRollbackCapabilities, messageIdsOldestFirst: ['u1'], messagesById: { u1: userTextMessage('u1', 1, 'hello') }, rollbackRanges: [] })).toEqual({});
+        expect(resolveTranscriptRollbackActions({ session, currentAgentCapabilities: projectedExternalRollbackCapabilities, messageIdsOldestFirst: ['u1'], messagesById: { u1: userTextMessage('u1', 1, 'hello') } })).toEqual({});
     });
 });
 
@@ -138,13 +138,11 @@ describe('resolveTranscriptRollbackActions', () => {
             session,
             messageIdsOldestFirst: ['u1'],
             messagesById,
-            rollbackRanges: [],
         });
         const second = resolveTranscriptRollbackActions({
             session: { ...session, activeAt: 2 },
             messageIdsOldestFirst: ['u1'],
             messagesById,
-            rollbackRanges: [],
         });
 
         expect(first).toEqual({});
@@ -173,7 +171,6 @@ describe('resolveTranscriptRollbackActions', () => {
             session: sessionWithTurns,
             messageIdsOldestFirst: ['u1', 'a1', 'u2', 'a2'],
             messagesById,
-            rollbackRanges: [],
             currentAgentCapabilities: projectedCodexRollbackCapabilities,
         })).toEqual({
             u1: {
@@ -211,7 +208,6 @@ describe('resolveTranscriptRollbackActions', () => {
             session: sessionWithTurns,
             messageIdsOldestFirst: ['u1'],
             messagesById,
-            rollbackRanges: [],
             currentAgentCapabilities: projectedCodexRollbackCapabilities,
         })).toEqual({
             u1: {
@@ -243,7 +239,6 @@ describe('resolveTranscriptRollbackActions', () => {
             session,
             messageIdsOldestFirst: ['u1'],
             messagesById,
-            rollbackRanges: [],
             currentAgentCapabilities: projectedExternalRollbackCapabilities,
         } as any)).toMatchObject({
             u1: {
@@ -271,41 +266,8 @@ describe('resolveTranscriptRollbackActions', () => {
             session,
             messageIdsOldestFirst: ['active', 'interrupted', 'rolledBack', 'malformedEnd'],
             messagesById,
-            rollbackRanges: [],
             currentAgentCapabilities: projectedCodexRollbackCapabilities,
         })).toEqual({});
-    });
-
-    it('keeps historical message filtering independent when projecting app-server point rollback actions', () => {
-        const session = createActiveSession({
-            path: '/workspace',
-            host: 'localhost',
-            flavor: 'codex',
-            codexBackendMode: 'appServer',
-        });
-        const sessionWithTurns: Session = {
-            ...session,
-            rollbackEligibleTurnStarts: [1, 3],
-        };
-        const messagesById: Record<string, Message> = {
-            u1: userTextMessage('u1', 1, 'first prompt'),
-            a1: agentTextMessage('a1', 2, 'reply'),
-            u2: userTextMessage('u2', 3, 'second prompt'),
-        };
-
-        expect(resolveTranscriptRollbackActions({
-            session: sessionWithTurns,
-            messageIdsOldestFirst: ['u1', 'a1', 'u2'],
-            messagesById,
-            rollbackRanges: [{ startSeqInclusive: 1, endSeqInclusive: 2 }],
-            currentAgentCapabilities: projectedCodexRollbackCapabilities,
-        })).toEqual({
-            u2: {
-                target: { type: 'before_user_message', userMessageSeq: 3 },
-                restoredDraftText: 'second prompt',
-                currentAgentCapabilities: projectedCodexRollbackCapabilities,
-            },
-        });
     });
 
     it('keeps completed app-server turn rollback actions after the session is no longer active', () => {
@@ -328,7 +290,6 @@ describe('resolveTranscriptRollbackActions', () => {
             session,
             messageIdsOldestFirst: ['u1', 'u2'],
             messagesById,
-            rollbackRanges: [],
             currentAgentCapabilities: projectedCodexRollbackCapabilities,
         })).toEqual({
             u2: {
@@ -349,7 +310,6 @@ describe('resolveTranscriptRollbackActions', () => {
             },
             messageIdsOldestFirst: ['u1'],
             messagesById,
-            rollbackRanges: [],
         });
 
         expect(project('claude', ['workspace_only'])).toEqual({
@@ -380,7 +340,6 @@ describe('resolveTranscriptRollbackActions', () => {
             session,
             messageIdsOldestFirst: ['u1', 'a1'],
             messagesById,
-            rollbackRanges: [],
             turnChangeSets: [{
                 sessionId: 'session-1',
                 turnId: 'turn-1',

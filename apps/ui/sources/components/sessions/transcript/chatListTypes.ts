@@ -12,7 +12,7 @@ import type { TranscriptRowShellItem } from '@/components/sessions/transcript/me
 import type { TranscriptMarkerInputs } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import type { TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import type { TranscriptSessionCommonProps } from '@/components/sessions/transcript/transcriptSessionCommon';
-import type { TranscriptRollbackAction, SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import type {
     TranscriptEventEmphasisByMessageId,
     TranscriptHostWakeCountByMessageId,
@@ -110,7 +110,6 @@ export type ChatListInternalProps = Readonly<{
     committedMessagesCount: number;
     latestCommittedActivityKey: string | null;
     activeThinkingMessageId: string | null;
-    rollbackRanges: readonly SessionRollbackRangeV1[];
     rollbackActionsByMessageId: Readonly<Record<string, TranscriptRollbackAction>>;
     isLoaded: boolean;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];

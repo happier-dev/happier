@@ -1,7 +1,6 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { Message } from '@happier-dev/session-core/messages';
 import { isThinkingTranscriptMessage } from './isThinkingTranscriptMessage';
-import { isMessageRolledBack, type SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
 type MessageRow = Extract<ChatListItem, { kind: 'message' }>;
 
@@ -17,11 +16,9 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
     items: readonly T[];
     getMessageById: (messageId: string) => Message | null;
     captureGroupBodies?: boolean;
-    rollbackRanges?: readonly SessionRollbackRangeV1[];
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
 }>): T[] {
     const output: T[] = [];
-    const rollbackRanges = params.rollbackRanges ?? [];
     const asMessageRow = (item: T): (T & MessageRow) | null =>
         item.kind === 'message' && 'messageId' in item ? item as T & MessageRow : null;
     for (let index = 0; index < params.items.length; index += 1) {
@@ -33,7 +30,6 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
             continue;
         }
 
-        const historical = isMessageRolledBack({ message: firstMessage, rollbackRanges });
         const messageBodies = params.captureGroupBodies && firstMessage?.kind === 'agent-text'
             ? [firstMessage.text]
             : undefined;
@@ -43,8 +39,7 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
             if (!next || next.originSessionId !== lead.originSessionId || next.isReadOnlyContext !== lead.isReadOnlyContext ||
                 params.rollbackActionsByMessageId?.[next.messageId]) break;
             const nextMessage = params.getMessageById(next.messageId);
-            if (!isThinkingTranscriptMessage(nextMessage ?? undefined) ||
-                historical !== isMessageRolledBack({ message: nextMessage, rollbackRanges })) break;
+            if (!isThinkingTranscriptMessage(nextMessage ?? undefined)) break;
             if (nextMessage?.kind === 'agent-text') messageBodies?.push(nextMessage.text);
             end += 1;
         }

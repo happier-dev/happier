@@ -160,7 +160,6 @@ function createRendererProps(overrides?: Partial<TranscriptItemRendererDeps['pro
         toolChromeCommon: settingsDefaults,
         toolRouteCommon: { reducerState: createReducer() },
         rollbackActionsByMessageId: {},
-        rollbackRanges: [],
         messagesById: {},
         messageIdsOldestFirst: [],
         activeThinkingMessageId: null,

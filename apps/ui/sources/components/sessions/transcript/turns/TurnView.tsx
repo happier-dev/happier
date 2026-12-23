@@ -16,7 +16,7 @@ import type { TranscriptTurn } from '@/components/sessions/transcript/turnGroupi
 import { TranscriptEnterWrapper } from '@/components/sessions/transcript/motion/TranscriptEnterWrapper';
 import { ToolCallsGroupRow, ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
 import { TRANSCRIPT_WEB_MESSAGE_PREPEND_ANCHOR_TEST_ID_PREFIX } from '@/components/sessions/transcript/webTranscriptPrependAnchor';
-import { isMessageRolledBack, type SessionRollbackRangeV1, type TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import type { PersistedSessionMessagePinV1 } from "@happier-dev/session-core/pins";
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
@@ -26,7 +26,6 @@ import {
     useTranscriptSessionCommon,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 
-const EMPTY_ROLLBACK_RANGES: readonly SessionRollbackRangeV1[] = Object.freeze([]);
 const RETURN_NULL_MESSAGE = (): Message | null => null;
 
 type TranscriptItemOriginLookup = (messageId: string) => {
@@ -50,7 +49,6 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
     resolveThinkingExpanded?: (messageId: string) => boolean;
     setThinkingExpanded?: (messageId: string, expanded: boolean) => void;
     interaction: TranscriptInteraction;
-    rollbackRanges?: readonly SessionRollbackRangeV1[];
     resolveRollbackAction?: (messageId: string) => TranscriptRollbackAction | null;
     messagePins?: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin?: (pin: PersistedSessionMessagePinV1) => void;
@@ -79,8 +77,6 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
         message.isThinking === true &&
         resolveThinkingExpanded != null &&
         setThinkingExpanded != null;
-    const rollbackRanges = props.rollbackRanges ?? EMPTY_ROLLBACK_RANGES;
-    const historical = isMessageRolledBack({ message, rollbackRanges });
     const canUseParentCommon = effectiveSessionId === props.sessionId && hasTranscriptSessionCommonProps(props);
     const messageView = canUseParentCommon ? (
         <MessageViewWithSessionCommon
@@ -96,7 +92,6 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
             thinkingExpanded={controlledThinking ? resolveThinkingExpanded(message.id) : undefined}
             onThinkingExpandedChange={controlledThinking ? handleThinkingExpandedChange : undefined}
             interaction={effectiveInteraction}
-            historical={historical}
             rollbackAction={props.resolveRollbackAction?.(message.id) ?? null}
             messagePins={props.messagePins}
             onToggleMessagePin={props.onToggleMessagePin}
@@ -120,7 +115,6 @@ const TurnMessageRow = React.memo(function TurnMessageRow(props: {
             thinkingExpanded={controlledThinking ? resolveThinkingExpanded(message.id) : undefined}
             onThinkingExpandedChange={controlledThinking ? handleThinkingExpandedChange : undefined}
             interaction={effectiveInteraction}
-            historical={historical}
             rollbackAction={props.resolveRollbackAction?.(message.id) ?? null}
             messagePins={props.messagePins}
             onToggleMessagePin={props.onToggleMessagePin}
@@ -166,7 +160,6 @@ type TurnViewProps = Readonly<{
     resolveThinkingExpanded?: (messageId: string) => boolean;
     setThinkingExpanded?: (messageId: string, expanded: boolean) => void;
     interaction: TranscriptInteraction;
-    rollbackRanges?: readonly SessionRollbackRangeV1[];
     resolveRollbackAction?: (messageId: string) => TranscriptRollbackAction | null;
     messagePins?: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin?: (pin: PersistedSessionMessagePinV1) => void;
@@ -225,7 +218,6 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
                     resolveThinkingExpanded={props.resolveThinkingExpanded}
                     setThinkingExpanded={props.setThinkingExpanded}
                     interaction={props.interaction}
-                    rollbackRanges={props.rollbackRanges}
                     resolveRollbackAction={props.resolveRollbackAction}
                     messagePins={props.messagePins}
                     onToggleMessagePin={props.onToggleMessagePin}
@@ -254,7 +246,6 @@ export const TurnViewWithSessionCommon = React.memo((props: TurnViewProps & Tran
                             resolveThinkingExpanded={props.resolveThinkingExpanded}
                             setThinkingExpanded={props.setThinkingExpanded}
                             interaction={props.interaction}
-                            rollbackRanges={props.rollbackRanges}
                             resolveRollbackAction={props.resolveRollbackAction}
                             messagePins={props.messagePins}
                             onToggleMessagePin={props.onToggleMessagePin}

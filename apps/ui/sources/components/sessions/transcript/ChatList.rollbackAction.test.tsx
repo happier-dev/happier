@@ -196,7 +196,6 @@ describe('ChatList rollback action', () => {
             target: { type: 'before_user_message', userMessageSeq: 1 },
             restoredDraftText: 'first',
         });
-        expect(byId.get('a1')?.historical).toBe(false);
         expect(byId.get('a1')?.rollbackAction ?? null).toBeNull();
         expect([...byId.keys()]).toEqual(['u1', 'a1']);
 
@@ -736,8 +735,6 @@ describe('ChatList rollback action', () => {
         const screen = await renderRollbackChatListSession();
 
         const byId = new Map(capturedMessageViewProps.map((props) => [props.message.id, props]));
-        expect(byId.get('u1')?.historical).toBe(false);
-        expect(byId.get('a1')?.historical).toBe(false);
         expect([...byId.keys()]).toEqual(['u1', 'a1']);
 
         await screen.unmount();

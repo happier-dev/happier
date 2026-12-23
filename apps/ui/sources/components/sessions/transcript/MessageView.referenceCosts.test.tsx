@@ -73,7 +73,7 @@ describe('transcript inline reference arrival costs', () => {
                 {ids.map(id => <ChatListMessageRow key={id} messageId={id}
                 sessionId={props.sessionId} metadata={props.metadata} activeThinkingMessageId={props.activeThinkingMessageId}
                 interaction={props.interaction} eventEmphasisByMessageId={props.eventEmphasisByMessageId}
-                rollbackAction={props.rollbackActionsByMessageId[id] ?? null} rollbackRanges={props.rollbackRanges}
+                rollbackAction={props.rollbackActionsByMessageId[id] ?? null}
                 messagePins={props.messagePins} onToggleMessagePin={props.onToggleMessagePin}
                 forkCommon={props.forkCommon} messageDisplayCommon={props.messageDisplayCommon}
                 toolChromeCommon={props.toolChromeCommon} toolRouteCommon={props.toolRouteCommon}
@@ -271,7 +271,7 @@ describe('transcript inline reference arrival costs', () => {
         const rowProps = {
             sessionId: session.id, metadata: session.metadata, activeThinkingMessageId: null,
             resolveThinkingExpanded: () => false, setThinkingExpanded: () => {},
-            rollbackRanges: [], messagePins: [], onToggleMessagePin: () => {},
+            messagePins: [], onToggleMessagePin: () => {},
             getMessageRevisionById: (id: string) => storage.getState().sessionMessages[session.id]?.messageRevisionsById?.[id] ?? null,
         };
         const Row = React.memo(function Row({ id, common }: Readonly<{ id: string; common: ReturnType<typeof useTranscriptSessionCommon> }>) {

@@ -11,14 +11,13 @@ export type TranscriptPassageSourceInput = Readonly<{
     serverId?: string | null;
     canSendMessages: boolean;
     text: string;
-    historical?: boolean;
     discarded?: boolean;
     structured?: boolean;
     streaming?: boolean;
 }>;
 
 export function resolveTranscriptPassageSource(input: TranscriptPassageSourceInput): SessionMessageRefV1 | null {
-    if (!input.canSendMessages || input.historical || input.discarded || input.structured || input.streaming
+    if (!input.canSendMessages || input.discarded || input.structured || input.streaming
         || (input.message.kind === 'agent-text' && input.message.isThinking) || !input.text.trim()) return null;
     return resolveCommittedMessageRef(input);
 }

@@ -311,12 +311,11 @@ export function useChatListRootState(props: ChatListProps) {
         }),
         [messageIdsOldestFirst, messagesById],
     );
-    const { rollbackActionsByMessageId, rollbackRanges } = useTranscriptRootRollbackActions({
+    const { rollbackActionsByMessageId } = useTranscriptRootRollbackActions({
         messageIdsOldestFirst,
         messagesById,
         session: props.session,
         sessionMetadataSignature,
-        stableSessionMetadata,
     });
     // The shell Session does not move with thinking (it changes several times a turn); this list reads it live.
     const liveThinkingScope = React.useMemo(
@@ -608,7 +607,6 @@ export function useChatListRootState(props: ChatListProps) {
             committedMessagesCount: messageIdsOldestFirst.length,
             latestCommittedActivityKey,
             activeThinkingMessageId,
-            rollbackRanges,
             rollbackActionsByMessageId,
             isLoaded,
             approvalRequests: props.approvalRequests,

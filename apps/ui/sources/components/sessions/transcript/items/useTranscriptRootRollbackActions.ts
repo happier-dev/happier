@@ -4,10 +4,7 @@ import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentP
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import type { Message } from "@happier-dev/session-core/messages";
-import {
-    readSessionRollbackRangesV1,
-    resolveTranscriptRollbackActions,
-} from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import { resolveTranscriptRollbackActions } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { deriveTurnChangeSetsFromMessages } from '@/sync/domains/session/changes/derivation/deriveTurnChangeSetsFromMessages';
 import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
 import { buildRollbackActionsInputSignature } from '@/components/sessions/transcript/items/rollbackActionsSignature';
@@ -43,14 +40,12 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
     messagesById: Readonly<Record<string, Message>>;
     session: ChatListProps['session'];
     sessionMetadataSignature: string;
-    stableSessionMetadata: unknown;
 }>) {
     const {
         messageIdsOldestFirst,
         messagesById,
         session,
         sessionMetadataSignature,
-        stableSessionMetadata,
     } = params;
     const ownerMetadata = React.useMemo(
         () => readSessionOwnerMetadataView(session),
@@ -70,10 +65,6 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
         serverId: sessionServerId,
         enabled: externalAgentId !== null,
     });
-    const rollbackRanges = React.useMemo(
-        () => readSessionRollbackRangesV1((stableSessionMetadata as Record<string, unknown> | null | undefined) ?? null),
-        [sessionMetadataSignature, stableSessionMetadata],
-    );
     const rollbackActionsInputSignature = React.useMemo(() => buildRollbackActionsInputSignature({
         messageIdsOldestFirst,
         messagesById,
@@ -96,7 +87,6 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
             session,
             messageIdsOldestFirst,
             messagesById,
-            rollbackRanges,
             turnChangeSets,
             currentAgentCapabilities,
         }),
@@ -106,7 +96,6 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
             session.rollbackEligibleTurnStarts,
             sessionMetadataSignature,
             rollbackActionsInputSignature,
-            rollbackRanges,
             turnChangeSets,
             currentAgentCapabilities,
         ],
@@ -114,6 +103,5 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
 
     return {
         rollbackActionsByMessageId,
-        rollbackRanges,
     };
 }

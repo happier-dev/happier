@@ -112,7 +112,6 @@ export function isMessageRolledBack(params: Readonly<{
 export function resolveLatestActiveMessageId(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
-    rollbackRanges: readonly SessionRollbackRangeV1[];
 }>): string | null {
     for (let index = params.messageIdsOldestFirst.length - 1; index >= 0; index -= 1) {
         const messageId = params.messageIdsOldestFirst[index];
@@ -124,9 +123,7 @@ export function resolveLatestActiveMessageId(params: Readonly<{
         // Anchor rollback on the nearest adjacent user/agent message instead.
         if (message.kind === 'tool-call' || message.kind === 'agent-event') continue;
 
-        if (!isMessageRolledBack({ message, rollbackRanges: params.rollbackRanges })) {
-            return messageId;
-        }
+        return messageId;
     }
     return null;
 }
@@ -179,7 +176,6 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
     session: Session | null | undefined;
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
-    rollbackRanges: readonly SessionRollbackRangeV1[];
     turnChangeSets?: readonly TurnChangeSet[];
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }>): Readonly<Record<string, TranscriptRollbackAction>> {
@@ -205,7 +201,6 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
         for (const messageId of params.messageIdsOldestFirst) {
             const message = params.messagesById[messageId];
             if (!message || message.kind !== 'user-text') continue;
-            if (isMessageRolledBack({ message, rollbackRanges: params.rollbackRanges })) continue;
             const seq = readFiniteSeq(message.seq);
             if (seq == null || !trustedTurnStartSeqs.has(seq)) continue;
             const action = {
@@ -234,7 +229,6 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
     const latestActiveMessageId = resolveLatestActiveMessageId({
         messageIdsOldestFirst: params.messageIdsOldestFirst,
         messagesById: params.messagesById,
-        rollbackRanges: params.rollbackRanges,
     });
     if (!latestActiveMessageId) return EMPTY_TRANSCRIPT_ROLLBACK_ACTIONS;
     const latestActiveMessage = params.messagesById[latestActiveMessageId] ?? null;

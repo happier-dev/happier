@@ -13,11 +13,7 @@ import {
     hasTranscriptSessionCommonProps,
     type TranscriptSessionCommonProps,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
-import {
-    isMessageRolledBack,
-    type SessionRollbackRangeV1,
-    type TranscriptRollbackAction,
-} from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import {
     buildTranscriptItemHeightSignatureKey,
     type TranscriptItemHeightValiditySignature,
@@ -63,7 +59,6 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
     /** Set on the worker update that opens a context-only wake: how many updates woke the session. */
     hostWakeCount?: number;
     rollbackAction?: TranscriptRollbackAction | null;
-    rollbackRanges: readonly SessionRollbackRangeV1[];
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     messagePins: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin: (pin: PersistedSessionMessagePinV1) => void;
@@ -85,7 +80,6 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
 
     const isThinking = message.kind === 'agent-text' && message.isThinking === true;
     const readOnlyInteraction = deriveReadOnlyTranscriptInteraction(props.interaction, props.isReadOnlyContext === true);
-    const historical = isMessageRolledBack({ message, rollbackRanges: props.rollbackRanges });
     const canUseParentCommon = originSessionId === props.sessionId && hasTranscriptSessionCommonProps(props);
     const messageView = canUseParentCommon ? (
         <MessageViewWithSessionCommon
@@ -100,7 +94,6 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
             rollbackAction={props.rollbackAction ?? null}
-            historical={historical}
             eventEmphasis={props.eventEmphasisByMessageId?.[message.id]}
             hostWakeCount={props.hostWakeCount}
             approvalRequests={props.approvalRequests}
@@ -125,7 +118,6 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
             onThinkingExpandedChange={isThinking ? handleThinkingExpandedChange : undefined}
             interaction={readOnlyInteraction}
             rollbackAction={props.rollbackAction ?? null}
-            historical={historical}
             eventEmphasis={props.eventEmphasisByMessageId?.[message.id]}
             hostWakeCount={props.hostWakeCount}
             approvalRequests={props.approvalRequests}

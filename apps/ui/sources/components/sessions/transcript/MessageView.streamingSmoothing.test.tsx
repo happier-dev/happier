@@ -683,33 +683,6 @@ describe('MessageView (streaming smoothing)', () => {
         });
     });
 
-    it('keeps historical assistant stream segments on the Markdown rendering path', async () => {
-        const { MessageView } = await import('./MessageView');
-        const streamingMeta = {
-            happierStreamSegmentV1: {
-                v: 1,
-                segmentKind: 'assistant',
-                segmentLocalId: 'assistant-segment-1',
-                segmentState: 'streaming',
-                startedAtMs: 1_000,
-                updatedAtMs: 1_000,
-            },
-        } satisfies AgentTextMessage['meta'];
-
-        const screen = await renderScreen(
-            <MessageView
-                message={createAgentMessage({ localId: 'assistant-segment-1', meta: streamingMeta })}
-                metadata={null}
-                sessionId="s1"
-                interaction={{ canSendMessages: true, canApprovePermissions: true }}
-                historical={true}
-            />,
-        );
-
-        expect(screen.findByTestId('transcript-streaming-plain:m1')).toBe(null);
-        expect(captured.markdownProps).toHaveLength(1);
-    });
-
     it('renders the current stream segment text immediately when smoothing is disabled', async () => {
         captured.streamingSmoothingEnabled = false;
         const { MessageView } = await import('./MessageView');

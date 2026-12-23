@@ -1,4 +1,3 @@
-import type { SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { groupAdjacentThinkingRows } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import * as React from 'react';
 
@@ -117,7 +116,6 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     groupThinking?: boolean;
-    rollbackRanges?: readonly SessionRollbackRangeV1[];
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
     /** An inline thought folded to its one line joins its run (`transcriptRowRhythm.ts`). */
     resolveThinkingFolded?: (messageId: string) => boolean;
@@ -290,7 +288,6 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         const grouped = groupThinking ? groupAdjacentThinkingRows({
             items: marked,
             getMessageById: getTurnMessageById,
-            rollbackRanges: deps.rollbackRanges,
             rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
         }) : marked;
         const retained = retainKeyedRows(previousDecomposedItemsRef.current, grouped, (item) => item.id, { freeze: false });
@@ -299,7 +296,6 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     }, [
         groupThinking,
         deps.rollbackActionsByMessageId,
-        deps.rollbackRanges,
         deps.toolCalls,
         deps.shownToolStepsTurnIds,
         expandedToolCallsAnchorMessageIds,

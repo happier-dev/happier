@@ -35,12 +35,12 @@ describe('MessageView native passage selection', () => {
         const assistant: AgentTextMessage = { ...user, kind: 'agent-text', isThinking: false,
             messageActionReference: { v: 1, sessionId: session.id, messageId: 'committed-assistant', observedRevision: 'rev-assistant' } };
         const render = (message: UserTextMessage | AgentTextMessage,
-            options: Readonly<{ historical?: boolean; readOnly?: boolean; discarded?: boolean }> = {}) =>
+            options: Readonly<{ readOnly?: boolean; discarded?: boolean }> = {}) =>
             <AppSessionTranscriptSourceProvider sessionId={session.id} serverId="home"
                 readOnly={options.readOnly} interaction={deriveTranscriptInteractionFromSession(session)}>
                 <MessageView message={message}
                     metadata={options.discarded ? { ...session.metadata!, discardedCommittedMessageLocalIds: ['discarded'] } : null}
-                    sessionId={session.id} historical={options.historical} />
+                    sessionId={session.id} />
             </AppSessionTranscriptSourceProvider>;
         const screen = await renderScreen(render(user));
         const labels = () => screen.findAllByType('EnrichedMarkdownText')
@@ -56,8 +56,6 @@ describe('MessageView native passage selection', () => {
         }));
         await screen.update(render(assistant));
         expect(labels()).toEqual(['transcriptPassage.quote', 'transcriptPassage.annotate']);
-        await screen.update(render(assistant, { historical: true }));
-        expect(labels()).toEqual([]);
         await screen.update(render({ ...assistant, isThinking: true }));
         expect(labels()).toEqual([]);
         await screen.update(render({ ...user, messageActionReference: undefined }));
