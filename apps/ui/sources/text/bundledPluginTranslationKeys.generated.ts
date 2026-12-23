@@ -1954,6 +1954,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.affected'
     | 'plugins.database.console.affectedOne'
     | 'plugins.database.console.analyze'
+    | 'plugins.database.console.billedBytes'
+    | 'plugins.database.console.billedCost'
+    | 'plugins.database.console.ceilingBytes'
     | 'plugins.database.console.clearHistory'
     | 'plugins.database.console.clearHistoryConfirmBody'
     | 'plugins.database.console.clearHistoryConfirmTitle'
@@ -1963,6 +1966,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.done'
     | 'plugins.database.console.empty'
     | 'plugins.database.console.errorAtLine'
+    | 'plugins.database.console.estimate'
+    | 'plugins.database.console.estimatedBytes'
+    | 'plugins.database.console.estimatedCost'
     | 'plugins.database.console.explain'
     | 'plugins.database.console.explainCost'
     | 'plugins.database.console.explainCostValue'
@@ -1992,6 +1998,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.historyScope'
     | 'plugins.database.console.mode'
     | 'plugins.database.console.mysqlNote'
+    | 'plugins.database.console.nextPage'
     | 'plugins.database.console.noRows'
     | 'plugins.database.console.nothingChanged'
     | 'plugins.database.console.oneRow'
@@ -2342,6 +2349,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.deprecated'
     | 'plugins.database.savedQuery.draft'
     | 'plugins.database.savedQuery.editDefaults'
+    | 'plugins.database.savedQuery.editViewChart'
     | 'plugins.database.savedQuery.edited'
     | 'plugins.database.savedQuery.granularity'
     | 'plugins.database.savedQuery.hour'
@@ -8426,6 +8434,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.affected",
   "plugins.database.console.affectedOne",
   "plugins.database.console.analyze",
+  "plugins.database.console.billedBytes",
+  "plugins.database.console.billedCost",
+  "plugins.database.console.ceilingBytes",
   "plugins.database.console.clearHistory",
   "plugins.database.console.clearHistoryConfirmBody",
   "plugins.database.console.clearHistoryConfirmTitle",
@@ -8435,6 +8446,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.done",
   "plugins.database.console.empty",
   "plugins.database.console.errorAtLine",
+  "plugins.database.console.estimate",
+  "plugins.database.console.estimatedBytes",
+  "plugins.database.console.estimatedCost",
   "plugins.database.console.explain",
   "plugins.database.console.explainCost",
   "plugins.database.console.explainCostValue",
@@ -8464,6 +8478,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.historyScope",
   "plugins.database.console.mode",
   "plugins.database.console.mysqlNote",
+  "plugins.database.console.nextPage",
   "plugins.database.console.noRows",
   "plugins.database.console.nothingChanged",
   "plugins.database.console.oneRow",
@@ -8814,6 +8829,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.deprecated",
   "plugins.database.savedQuery.draft",
   "plugins.database.savedQuery.editDefaults",
+  "plugins.database.savedQuery.editViewChart",
   "plugins.database.savedQuery.edited",
   "plugins.database.savedQuery.granularity",
   "plugins.database.savedQuery.hour",

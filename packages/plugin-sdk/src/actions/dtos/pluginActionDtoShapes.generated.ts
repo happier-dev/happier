@@ -5480,6 +5480,13 @@ export type ActionDtoShape_14fe3b3498575de5 = [
 export type ActionDtoShape_15014870145c89ff = [
     ActionDtoShape_9a49d8446957a1af | ActionDtoShape_d2f0028feb656bea
 ][0];
+export type ActionDtoShape_1505807a4087e08d = [
+    {
+        status: 'unavailable';
+        errorCode: string;
+        failureCause?: ActionFailureCauseV1 | undefined;
+    }
+][0];
 export type ActionDtoShape_1505ab207d5d668f = [
     {
         segment: string;
