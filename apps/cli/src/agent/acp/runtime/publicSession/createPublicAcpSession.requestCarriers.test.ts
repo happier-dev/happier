@@ -11,7 +11,7 @@ it.each([
   { scope: 'session', withSkills: false },
   { scope: 'session', withSkills: true },
   { scope: 'execution_run', withSkills: false },
-] as const)('delivers request-only MCP bindings to ACP session/new for $scope (skills=$withSkills)', async ({ scope, withSkills }) => {
+] as const)('delivers MCP bindings and scopes transcript preparation for $scope (skills=$withSkills)', async ({ scope, withSkills }) => {
   await withTempDir('happier-acp-request-carriers-', async (dir) => {
     const capture = join(dir, 'new-session.json');
     const script = writeAcpTestAgentScript({ dir, fileName: 'agent.mjs', source: `
@@ -40,23 +40,32 @@ it.each([
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     };
+    const transcriptSource = { kind: 'grokHome', agentHostHome: dir } as const;
     const options: AgentAcpRuntimeOptions = {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } },
       definition: { mcp: { policy: 'pass_through' } },
+      prepareExternalTranscriptSource({ environment }) {
+        if (environment.FIXTURE_RETAIN_TRANSCRIPT !== '1') throw new Error('This launch has no retained transcript');
+        return () => transcriptSource;
+      },
     };
     const mcpServers = { guide: { command: 'guide-mcp', args: ['serve'], env: { GUIDE: 'yes' } } };
     const skills = { pluginRoot: join(dir, 'skill-plugin'), skillsRoot: join(dir, 'skill-plugin', 'skills'),
       items: [{ skillId: 'review', name: 'review', digest: 'sha256:review', directory: join(dir, 'skill-plugin', 'skills', 'review') }], nativeDisables: [] };
     const session = scope === 'session'
       ? await createPublicAcpSession({ kind: 'create', sessionId: 'session', cwd: dir, mcpServers,
+        launchEnvironment: { values: { FIXTURE_RETAIN_TRANSCRIPT: '1' }, unset: [] },
         ...(withSkills ? { skills } : {}) }, options, dependencies) : null;
     const runtime = session ?? await createFiniteAcpRunFixture({ kind: 'create', runId: 'run', cwd: dir, mcpServers,
+          launchEnvironment: { values: {}, unset: ['FIXTURE_RETAIN_TRANSCRIPT'] },
           profile: { pluginId: 'fixture', localId: 'default' }, input: { text: 'Use guide' } }, options, dependencies);
     try {
       expect(JSON.parse(readFileSync(capture, 'utf8'))).toMatchObject({
         mcpServers: [{ name: 'guide', command: 'guide-mcp', args: ['serve'], env: [{ name: 'GUIDE', value: 'yes' }] }],
       });
       if (session) {
+        expect(session.describeExternalTranscriptSource?.({ providerSessionId: 'native-session', nativeSessionLogPath: null }))
+          .toEqual(transcriptSource);
         if (withSkills) {
           expect(session.skillsDelivered).toBe(false);
           expect(await session.refreshSkills?.({ skills })).toEqual({ kind: 'restart_required', reason: 'launch_path_unsupported' });

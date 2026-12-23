@@ -28,6 +28,7 @@ const options = {
       isSourceUnavailable: response => isRecord(response) && response.kind === 'session' && response.code === 'SessionNotFound',
     } },
     mcp: { policy: 'pass_through' }, delivery: { steer: FX_ACP_STEERING } },
+  prepareExternalTranscriptSource: ({ environment }) => prepareOpenedFxTranscriptSource(environment),
 } satisfies AgentAcpRuntimeOptions;
 
 function createFxAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment'>): AgentAcpRuntimeOptions {
@@ -102,10 +103,9 @@ export const createFxAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { te
   async open(request, context) {
     await verifyProviderBinding(request, context);
     const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
-    return withFxEffortUpdates(await context.protocols.acp.open({ ...withFxEffortRequest(request), ...(launchEnvironment ? { launchEnvironment } : {}) }, {
-      ...createFxAcpOptions(request),
-      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedFxTranscriptSource(environment),
-    }));
+    return withFxEffortUpdates(await context.protocols.acp.open(
+      { ...withFxEffortRequest(request), ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request),
+    ));
   },
   executionRunContextV1: {
     async openConversation(request, context) {

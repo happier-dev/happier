@@ -25,7 +25,12 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
       ...createDroidChildTaskUpdates(),
     },
   };
-  if (!customModel) return { request, options: { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: DROID_ACP_COMMAND.toolId }, args }, definition } };
+  const options = {
+    transport: { kind: 'stdio', executable: { kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }, args },
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedDroidTranscriptSource(environment),
+    definition,
+  } satisfies AgentAcpRuntimeOptions;
+  if (!customModel) return { request, options };
   const { model } = customModel;
   if (!request.configuration) throw new Error('Droid requires the host-projected Agent session configuration');
   // --settings merges this file for this process without writing user settings.
@@ -35,7 +40,7 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
   const unavailable = () => new PluginError({ code: 'droid_provider_model_unavailable', message: 'Droid did not advertise the selected Provider model unambiguously.' });
   return {
     request: { ...request, configuration: { ...request.configuration, model: { ...request.configuration.model, value: model.id } } },
-    options: { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: DROID_ACP_COMMAND.toolId }, args },
+    options: { ...options,
       definition: { ...definition, models: {
         catalogConfidence: customModel.catalogConfidence,
         projectModel: (_raw, normalized) => normalized,
@@ -93,10 +98,7 @@ export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: {
   resolveCloudSourceDescriptor: resolveFactoryCloudDescriptor,
   open(request, context) {
     if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openFactoryCloudSession(request, context, request.runtimeDescriptorV1);
-    return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, {
-      ...prepared.options,
-      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedDroidTranscriptSource(environment),
-    }));
+    return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, prepared.options));
   },
   executionRunContextV1: {
     openConversation(request, context) {

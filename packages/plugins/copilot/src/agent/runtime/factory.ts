@@ -9,8 +9,9 @@ import type {
   AgentSessionRuntime,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
+  AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
-  AgentRuntimeContext,
+  AgentSessionRuntimeContext,
   AgentSessionDisposeReason,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -23,7 +24,10 @@ import { prepareOpenedCopilotTranscriptSource } from '../externalSessions/source
 
 export { copilotExternalSessionsContribution } from '../externalSessions/contribution.js';
 
-function createCopilotAcpOptions(configuration: AgentSessionConfigurationSnapshot | undefined) {
+function createCopilotAcpOptions(
+  configuration: AgentSessionConfigurationSnapshot | undefined,
+  refreshSessionAccountUsage: AgentAcpRuntimeOptions['refreshSessionAccountUsage'],
+) {
   if (!configuration) throw new Error('Copilot requires the host-projected Agent session configuration');
   return {
     transport: {
@@ -36,24 +40,20 @@ function createCopilotAcpOptions(configuration: AgentSessionConfigurationSnapsho
       }),
     },
     definition: COPILOT_ACP_RUNTIME_DEFINITION,
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCopilotTranscriptSource(environment),
+    refreshSessionAccountUsage,
   } satisfies AgentAcpRuntimeOptions;
 }
 
 export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     open(request, context) {
-      return openCopilot(request, context, (prepared, options) => context.protocols.acp.open(prepared, {
-        ...options,
-        refreshSessionAccountUsage: createCopilotSessionQuotaReader(prepared, context),
-        prepareExternalTranscriptSource({ environment }) {
-          return prepareOpenedCopilotTranscriptSource(environment);
-        },
-      }));
+      return openCopilot(request, context, (prepared, options) => context.protocols.acp.open(prepared, options));
     },
     executionRunContextV1: {
       async openConversation(request, context) {
         const open = requireAcpExecutionRunConversation(context.protocols.acp);
-        return openCopilot(request, context, (prepared, options) => open(prepared, options));
+        return openCopilot(request, context, open);
       },
     },
   },
@@ -62,14 +62,16 @@ export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
 async function openCopilot<
   TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   TRuntime extends AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1,
->(request: TRequest, context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
+>(request: TRequest, context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
   open: (request: TRequest, options: AgentAcpRuntimeOptions) => TRuntime | Promise<TRuntime>,
 ): Promise<TRuntime> {
   const prepared = await prepareCopilotConnectedAccount(request, context, request.configuration?.model.value);
   let sessionHome: ReturnType<typeof createSecureTempDirectorySync> | undefined;
   const disposePrepared = () => { sessionHome?.cleanup(); prepared.dispose(); };
   try {
-    const options = createCopilotAcpOptions(request.configuration);
+    const options = createCopilotAcpOptions(request.configuration, context.session
+      ? createCopilotSessionQuotaReader(prepared.request, context)
+      : undefined);
     let launchOptions: AgentAcpRuntimeOptions = options;
     const servers = Object.entries(request.mcpServers ?? {});
     if (servers.length > 0) {

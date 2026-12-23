@@ -29,10 +29,10 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
       args: buildGrokSkillArgs(request.skills),
     },
     skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
     definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
     sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
     ...('workState' in context ? {
-      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedGrokTranscriptSource(environment),
       extensions: createGrokAcpRuntimeExtensions(context),
     } : {}),
   }), { executionRunContextV1: true });

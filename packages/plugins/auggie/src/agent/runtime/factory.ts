@@ -24,6 +24,7 @@ function createAuggieAcpOptions(configuration: AgentSessionConfigurationSnapshot
         pluginRoot: skills?.pluginRoot,
       }),
     },
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedAuggieTranscriptSource(environment),
     definition: { ...AUGGIE_ACP_RUNTIME_DEFINITION,
       toolNameResolver: ({ toolName, input }) => {
         const name = toolName.trim().toLowerCase();
@@ -39,10 +40,7 @@ function createAuggieAcpOptions(configuration: AgentSessionConfigurationSnapshot
 export const createAuggieAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     async open(request, context) {
-      const runtime = await context.protocols.acp.open(request, {
-        ...createAuggieAcpOptions(request.configuration, request.skills),
-        prepareExternalTranscriptSource: ({ environment }) => prepareOpenedAuggieTranscriptSource(environment),
-      });
+      const runtime = await context.protocols.acp.open(request, createAuggieAcpOptions(request.configuration, request.skills));
       // This custom launch leaf, not the declarative composer, supplied the native carrier.
       return request.skills ? { ...runtime, skillsDelivered: true } : runtime;
     },

@@ -43,6 +43,7 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'configuration' | 
     ? ['--model', request.providerBinding.model.id, '--settings', JSON.stringify({ ...sandbox, env: {} })]
     : request.configuration?.nativeSandbox === undefined ? [] : ['--settings', JSON.stringify(sandbox)];
   const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...(account?.args ?? nativeSettingsArgs)], ...(account ? { env: account.env } : {}) },
+    prepareExternalTranscriptSource: ({ cwd, environment }) => prepareOpenedCodeBuddyTranscriptSource(cwd, environment),
     definition: { ...definition, toolNameResolver: resolveCodeBuddyAcpToolName, usage: createCodeBuddyPromptUsage(),
       sessionUpdates: { project: () => null,
         projectTerminalEvidence: (evidence) => projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: Boolean(account) }) },
@@ -56,10 +57,7 @@ export const createCodeBuddyAgentRuntime: AgentRuntimeFactory = () => ({
     async open(request, context) {
       const prepared = await prepare(request, context);
       try {
-        const runtime = await context.protocols.acp.open(request, {
-          ...prepared.options,
-          prepareExternalTranscriptSource: ({ cwd, environment }) => prepareOpenedCodeBuddyTranscriptSource(cwd, environment),
-        });
+        const runtime = await context.protocols.acp.open(request, prepared.options);
         return withDispose(runtime, async (reason: Parameters<typeof runtime.dispose>[0]) => {
           try { await runtime.dispose(reason); } finally { prepared.dispose(); }
         });

@@ -77,7 +77,10 @@ async function readCopilotQuota(context: AgentSessionRuntimeContext, token: stri
   }
 }
 
-export function createCopilotSessionQuotaReader(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): NonNullable<AgentAcpRuntimeOptions['refreshSessionAccountUsage']> {
+export function createCopilotSessionQuotaReader(
+  request: Pick<AgentSessionOpenRequest, 'connectedAccounts' | 'launchEnvironment'>,
+  context: AgentSessionRuntimeContext,
+): NonNullable<AgentAcpRuntimeOptions['refreshSessionAccountUsage']> {
   const selected = request.connectedAccounts?.find(selection => selection.purpose === COPILOT_GITHUB_PURPOSE_ID);
   const token = selected?.accountStatusConsented ? request.launchEnvironment?.values?.[COPILOT_GITHUB_TOKEN_ENV_VAR] : undefined;
   return async function check(signal: AbortSignal): Promise<AgentSessionUsageLimitRecoveryResult> {

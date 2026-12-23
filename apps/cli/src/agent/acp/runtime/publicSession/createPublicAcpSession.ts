@@ -770,11 +770,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const selectedForkKeys = historyFork?.kind === 'selectedOperation' && launch.kind === 'stdio' && !launch.stdinPreamble
       ? historyFork.launchEnvironmentKeys
       : undefined;
-    if (launch.kind === 'stdio' && (options.prepareExternalTranscriptSource || selectedForkKeys)) {
+    const prepareExternalTranscriptSource = executionRunRequest ? undefined : options.prepareExternalTranscriptSource;
+    if (launch.kind === 'stdio' && (prepareExternalTranscriptSource || selectedForkKeys)) {
       const environment = launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
         baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
       });
-      describeExternalTranscriptSource = options.prepareExternalTranscriptSource?.({ cwd: launch.cwd ?? request.cwd, environment });
+      describeExternalTranscriptSource = prepareExternalTranscriptSource?.({ cwd: launch.cwd ?? request.cwd, environment });
       if (selectedForkKeys) {
         const permittedKeys = new Set(selectedForkKeys);
         const selected: Record<string, string> = {};

@@ -1,6 +1,7 @@
 import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpRuntimeDefinition,
+  AgentAcpRuntimeOptions,
   AgentExecutionRunOpenRequest,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
@@ -81,29 +82,32 @@ export function buildCursorAcpArgs(
 }
 
 async function resolveCursorAcpOptions(
-  request: Pick<AgentSessionOpenRequest, 'configuration' | 'launchEnvironment' | 'skills'>,
-  context: Pick<AgentSessionRuntimeContext, 'services'>,
-) {
+  request: Pick<AgentSessionOpenRequest, 'cwd' | 'configuration' | 'launchEnvironment' | 'skills'>,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+): Promise<AgentAcpRuntimeOptions> {
   const settings = await readCursorRuntimeSettings(context.services.settings);
   const auth = selectCursorAcpAuthentication(Boolean(request.launchEnvironment?.values[CURSOR_API_KEY_ENV]?.trim()));
+  const sessionExtensions = context.session ? createCursorAcpRuntimeExtensions({
+    context,
+    mediaSourceRoot: resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} }),
+  }) : undefined;
   return {
-    settings,
-    options: {
-      transport: Object.freeze({
-        kind: 'stdio' as const,
-        executable: Object.freeze({
-          kind: 'systemTool' as const,
-          id: settings.agentFallbackEnabled
-            ? 'cursor-agent'
-            : 'cursor-agent-no-fallback',
-        }),
-        ...(settings.binaryPath ? { preferredPath: settings.binaryPath } : {}),
-        args: buildCursorAcpArgs(request.configuration?.permissionIntent.value ?? null, settings.apiEndpoint, request.skills,
-          request.configuration?.nativeSandbox),
+    transport: Object.freeze({
+      kind: 'stdio',
+      executable: Object.freeze({
+        kind: 'systemTool',
+        id: settings.agentFallbackEnabled
+          ? 'cursor-agent'
+          : 'cursor-agent-no-fallback',
       }),
-      definition: { ...CURSOR_ACP_RUNTIME_DEFINITION, ...(auth ? { auth } : {}) },
-      skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
-    },
+      ...(settings.binaryPath ? { preferredPath: settings.binaryPath } : {}),
+      args: buildCursorAcpArgs(request.configuration?.permissionIntent.value ?? null, settings.apiEndpoint, request.skills,
+        request.configuration?.nativeSandbox),
+    }),
+    definition: { ...CURSOR_ACP_RUNTIME_DEFINITION, ...(auth ? { auth } : {}) },
+    skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
+    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCursorTranscriptSource(environment),
+    extensions: sessionExtensions,
   };
 }
 
@@ -119,16 +123,8 @@ export async function openCursorAcpSession(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
 ): Promise<AgentSessionRuntime> {
-  const { options } = await resolveCursorAcpOptions(request, context);
-  const mediaSourceRoot = resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} });
-  return await withCursorWorkspaceTrustRefusal(() => context.protocols.acp.open(request, {
-    ...options,
-    prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCursorTranscriptSource(environment),
-    extensions: createCursorAcpRuntimeExtensions({
-      context,
-      ...(mediaSourceRoot ? { mediaSourceRoot } : {}),
-    }),
-  }));
+  const options = await resolveCursorAcpOptions(request, context);
+  return await withCursorWorkspaceTrustRefusal(() => context.protocols.acp.open(request, options));
 }
 
 export async function openCursorAcpExecutionRunConversation(
@@ -136,6 +132,6 @@ export async function openCursorAcpExecutionRunConversation(
   context: AgentExecutionRunRuntimeContextV1,
 ): Promise<AgentExecutionRunConversationRuntimeV1> {
   const open = requireAcpExecutionRunConversation(context.protocols.acp);
-  const { options } = await resolveCursorAcpOptions(request, context);
+  const options = await resolveCursorAcpOptions(request, context);
   return await withCursorWorkspaceTrustRefusal(() => open(request, options));
 }

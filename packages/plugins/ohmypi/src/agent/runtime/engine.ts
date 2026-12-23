@@ -65,6 +65,7 @@ async function openOhMyPiAcp<
     const providerLaunch = ohMyPiProviderLaunch(prepared.request.providerBinding);
     const runtime = await open(prepared.request, {
       ...('sessionId' in request ? { extensions: { notifications: ohMyPiRetryNotifications } } : {}),
+      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedOhMyPiTranscriptSource(environment),
       requiredFiles: providerLaunch.requiredFiles,
       transport: {
         kind: 'stdio',
@@ -90,10 +91,7 @@ async function openOhMyPiAcp<
 export const createOhMyPiAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
     open: (request, context) => openOhMyPiAcp(request, context,
-      (prepared, options) => context.protocols.acp.open(prepared, {
-        ...options,
-        prepareExternalTranscriptSource: ({ environment }) => prepareOpenedOhMyPiTranscriptSource(environment),
-      }),
+      (prepared, options) => context.protocols.acp.open(prepared, options),
       (prepared, runtime) => prepared.bind(runtime)),
     executionRunContextV1: {
       openConversation: (request, context: AgentExecutionRunRuntimeContextV1) =>
