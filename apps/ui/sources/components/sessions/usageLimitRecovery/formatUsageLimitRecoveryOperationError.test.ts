@@ -46,6 +46,15 @@ describe('formatUsageLimitRecoveryOperationError', () => {
         expect(formatUsageLimitRecoveryOperationError({ status: 'unsupported', errorCode }, 'consume_reset_credit')).toBe(message);
     });
 
+    it.each([
+        { errorCode: 'auth_failure', message: t('connectedServices.errors.quotaRefreshNoLogin') },
+        { errorCode: 'missing_auth', message: t('connectedServices.errors.quotaRefreshFailed') },
+        { errorCode: 'agent_cli_update_required', message: t('connectedServices.errors.quotaRefreshFailed') },
+        { errorCode: 'provider_backoff', message: t('connectedServices.errors.quotaRefreshRateLimited') },
+    ])('says why a usage check failed instead of calling it unsupported ($errorCode)', ({ errorCode, message }) => {
+        expect(formatUsageLimitRecoveryOperationError({ status: 'unsupported', errorCode }, 'check_now')).toBe(message);
+    });
+
     it('maps unknown error codes to generic product copy instead of forwarding boundary detail', () => {
         const rawCode = '/private/runner/session?token=never-render-this';
         const message = formatUsageLimitRecoveryOperationError({

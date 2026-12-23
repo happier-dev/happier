@@ -151,6 +151,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_machine_required':
             return t('settingsPlugins.registriesNoMachine');
         case '-32081':
+        case 'auth_failure':
             return t('connectedServices.errors.quotaRefreshNoLogin');
         case '-32082':
             return t('connectedServices.errors.quotaRefreshMintFailed');

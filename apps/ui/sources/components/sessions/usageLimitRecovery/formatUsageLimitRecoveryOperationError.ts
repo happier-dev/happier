@@ -3,6 +3,7 @@ import {
     type SessionUsageLimitRecoveryOperationResultErrorStatusV1,
 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 
+import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type { SessionUsageLimitRecoveryActionKind } from './sessionUsageLimitRecoveryPresentation';
@@ -27,6 +28,15 @@ export function formatUsageLimitRecoveryOperationError(result: Readonly<{
             code: status === 'outcome_unknown' ? status : result.errorCode,
         }, '', { closedCodesOnly: true });
         if (actionFailure) return actionFailure;
+    }
+    // The Agent could run the check but could not read the account's usage.
+    if (status === 'unsupported') switch (result.errorCode) {
+        case 'auth_failure':
+        case 'missing_auth':
+        case 'network':
+        case 'provider_backoff':
+        case 'agent_cli_update_required':
+            return resolveConnectedServiceSettingsErrorMessage({ code: result.errorCode }, { phase: 'usage' });
     }
     if (result.status !== undefined) {
         return t(`session.usageLimitRecovery.operationErrors.${result.status}`);

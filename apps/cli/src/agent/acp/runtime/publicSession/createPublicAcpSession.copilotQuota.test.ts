@@ -141,9 +141,9 @@ describe('Copilot account allowance on the active Session', () => {
         } else if (scenario === 'exhausted-chat') {
           expect(result).toMatchObject({ status: 'waiting', retryAfterMs: expect.any(Number) });
         } else {
-          expect(result).toMatchObject({ status: 'unavailable', diagnostic: { code: {
+          expect(result).toMatchObject({ ok: false, errorCode: {
             'signed-out': 'auth_failure', 'old-peer': 'agent_cli_update_required', malformed: 'malformed', 'no-consent': 'missing_auth',
-          }[scenario] } });
+          }[scenario] });
           expect(notifySnapshot).not.toHaveBeenCalled();
           if (scenario === 'no-consent') expect(resolveQuotaExecutable).not.toHaveBeenCalled();
         }
