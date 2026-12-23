@@ -3054,6 +3054,7 @@ export const es: TranslationStructure = {
     details: "Detalles",
     fieldStatus: "Estado",
     fieldAction: "Acción",
+    ruleAudienceApp: 'En la app',
     approve: "Aprobar",
     reject: "Denegar",
     stopWaiting: "Dejar de esperar",

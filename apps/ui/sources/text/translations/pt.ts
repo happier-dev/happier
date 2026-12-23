@@ -3089,6 +3089,7 @@ export const pt: TranslationStructure = {
     details: "Detalhes",
     fieldStatus: "Estado",
     fieldAction: "Ação",
+    ruleAudienceApp: 'No app',
     approve: "Aprovar",
     reject: "Negar",
     stopWaiting: "Parar de esperar",

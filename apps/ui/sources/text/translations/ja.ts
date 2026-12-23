@@ -3034,6 +3034,7 @@ export const ja: TranslationStructure = {
     details: "詳細",
     fieldStatus: "ステータス",
     fieldAction: "アクション",
+    ruleAudienceApp: 'アプリ内',
     approve: "承認",
     reject: "拒否",
     stopWaiting: "待機を停止",

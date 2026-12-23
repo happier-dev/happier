@@ -2888,6 +2888,7 @@ export const ca: TranslationStructure = {
         details: 'Detalls',
         fieldStatus: 'Estat',
         fieldAction: 'Acció',
+        ruleAudienceApp: 'A l’app',
         approve: 'Aprova',
         reject: 'Denega',
         stopWaiting: 'Deixa d’esperar',

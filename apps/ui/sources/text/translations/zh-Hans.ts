@@ -2865,6 +2865,7 @@ export const zhHans: TranslationStructure = {
     details: "详情",
     fieldStatus: "状态",
     fieldAction: "动作",
+    ruleAudienceApp: '应用内',
     approve: "批准",
     reject: "拒绝",
     stopWaiting: "停止等待",

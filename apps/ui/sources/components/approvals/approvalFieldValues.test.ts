@@ -4,7 +4,7 @@ import { describeApprovalActionFields, describeApprovalRequestFields, projectApp
 import { resolveAcknowledgedActionInverse } from './actionResultFacts';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -30,6 +30,22 @@ it('names the Action, who uses it and the answer when a rule change asks for app
     expect(view![0]).toEqual(workspace![0]);
     expect(view![1]![2]).toBe('browser.view.open');
     expect(workspace![1]![2]).toBe('browser.workspace.open');
+});
+
+it('names the app\'s own audience, and what the default is only where the request can tell', () => {
+    const read = (actionArgs: Record<string, unknown>, path: string) => {
+        const row = describeApprovalActionFields({ actionId: 'actions.policy.set', actionArgs }).rows.find(entry => entry.path === path);
+        return row?.kind === 'value' ? row.value : null;
+    };
+    const useDefault = t('settingsActions.modes.useDefault');
+    expect(read({ actionId: 'review.start', audience: 'ui', mode: 'allowed' }, 'audience')).toBe('In the app');
+    // A read is allowed and changing an Action rule asks: each default names its own answer.
+    expect(read({ actionId: 'actions.policy.get', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.allowed')));
+    expect(read({ actionId: 'actions.policy.set', audience: 'cli', mode: 'default' }, 'mode')).toBe(joinHappierFacts(useDefault, t('settingsActions.modes.askFirst')));
+    // A Session rule inherits the Account's answer, and a plugin's Action or an unnamed audience has none here.
+    expect(read({ actionId: 'actions.policy.get', audience: 'cli', mode: 'default', session: { sessionId: 's1' } }, 'mode')).toBe(useDefault);
+    expect(read({ actionId: 'acme.tools/deploy', audience: 'cli', mode: 'default' }, 'mode')).toBe(useDefault);
+    expect(read({ actionId: 'review.start', audience: 'rpc', mode: 'default' }, 'mode')).toBe(useDefault);
 });
 
 it('names the plugin Event and its check in approval details and the generated Inbox title', () => {

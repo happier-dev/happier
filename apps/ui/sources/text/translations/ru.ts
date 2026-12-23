@@ -2886,6 +2886,7 @@ export const ru: TranslationStructure = {
     details: "Детали",
     fieldStatus: "Статус",
     fieldAction: "Действие",
+    ruleAudienceApp: 'В приложении',
     approve: "Подтвердить",
     reject: "Отклонить",
     stopWaiting: "Перестать ждать",

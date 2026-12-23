@@ -11,7 +11,8 @@ import {
 } from '@happier-dev/protocol/actions';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -22,11 +23,12 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { readActionPolicyAudienceTitleKey } from '@/components/settings/actions/actionSettingsTargetDefinitions';
+import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
+import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { getTranslationValue, t } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
@@ -130,11 +132,32 @@ function readActionPolicyFieldValue(path: string, value: string): string {
         return key ? t(key) : value;
     }
     if (path === 'audience') {
-        const key = readActionPolicyAudienceTitleKey(value);
-        return key ? t(key) : value;
+        // Settings names this target by where it shows. Here it covers a person's press and a plugin's own screen alike.
+        if (value === 'ui') return t('approvals.ruleAudienceApp');
+        const target = readActionPolicyAudienceTarget(value);
+        return target ? t(target.titleKey) : value;
     }
     return path === 'mode' && Object.hasOwn(ACTION_POLICY_MODE_KEYS, value)
         ? t(ACTION_POLICY_MODE_KEYS[value as keyof typeof ACTION_POLICY_MODE_KEYS]) : value;
+}
+
+/**
+ * What "Use default" comes to, where the request alone can tell: an Account-wide rule of a built-in Action whose
+ * default is one fixed answer. A scope, a Session, a plugin's Action or a default that depends on the input or on
+ * the Source Control preference stays unsaid.
+ */
+function readActionPolicyDefaultAnswer(presentation: ApprovalActionFieldsPresentation): string | null {
+    const valueOf = (path: string) => {
+        const row = presentation.rows.find(entry => entry.path === path);
+        return row?.kind === 'value' ? row.value : null;
+    };
+    if (valueOf('mode') !== 'default' || presentation.rows.some(row => !['actionId', 'audience', 'mode'].includes(row.path))) return null;
+    const actionId = ActionIdSchema.safeParse(valueOf('actionId'));
+    const target = readActionPolicyAudienceTarget(valueOf('audience') ?? '');
+    if (!actionId.success || !target) return null;
+    const policy = getActionTargetApprovalPolicy({ settings: normalizeActionsSettingsV1({}), actionId: actionId.data, targetId: target.id, target });
+    if (policy.approvalAskedForInput || policy.approvalAskedBySourceControl) return null;
+    return t(policy.approvalRequiredByPolicy ? 'settingsActions.modes.askFirst' : 'settingsActions.modes.allowed');
 }
 
 /** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles and an Action rule's values. */
@@ -143,10 +166,12 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const fields = findActionSpec(actionId)?.inputHints?.fields;
     if (!fields?.length) return presentation;
     const byPath = new Map(fields.map(field => [field.path, field.title]));
+    const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
         if (byPath.get(row.path) !== row.title) return [row];
         const title = localizeBuiltinInputFieldTitle(row.title);
-        const value = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
+        const named = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
+        const value = named !== null && row.path === 'mode' && defaultAnswer ? joinHappierFacts(named, defaultAnswer) : named;
         if (value !== null && row.kind === 'value' && value !== row.value) return [{ ...row, title, value },
             // Two Actions can share a name: the exact one stays readable.
             ...(row.path === 'actionId' ? [{ ...row, path: 'actionId.exact', title, technical: true as const }] : [])];

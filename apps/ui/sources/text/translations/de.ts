@@ -2663,6 +2663,7 @@ export const de: TranslationStructure = {
         details: 'Details',
         fieldStatus: 'Status',
         fieldAction: 'Aktion',
+        ruleAudienceApp: 'In der App',
         approve: 'Freigeben',
         reject: 'Ablehnen',
         stopWaiting: 'Nicht mehr warten',

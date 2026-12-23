@@ -1867,6 +1867,8 @@ const enApprovals = {
   details: 'Details',
   fieldStatus: 'Status',
   fieldAction: 'Action',
+  /** The user of an Action rule for the app's own surface: a person's press or a plugin's screen inside the app. */
+  ruleAudienceApp: 'In the app',
   approve: 'Approve',
   reject: 'Deny',
   stopWaiting: 'Stop waiting',

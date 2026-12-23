@@ -260,9 +260,9 @@ const SURFACE_TARGETS: readonly ActionSettingsSurfaceTargetDefinition[] = [
     },
 ] as const;
 
-/** What Settings calls an audience ("Command line"), for a reader that has only the saved policy value. */
-export function readActionPolicyAudienceTitleKey(audience: string): ActionSettingsTargetDefinition['titleKey'] | null {
-    return SURFACE_TARGETS.find(target => target.surface === audience)?.titleKey ?? null;
+/** The Settings target of a policy audience, for a reader that has only the saved policy value. */
+export function readActionPolicyAudienceTarget(audience: string): ActionSettingsTargetDefinition | null {
+    return SURFACE_TARGETS.find(target => target.surface === audience) ?? null;
 }
 
 function isPlacementSupported(spec: ActionSettingsTargetSource, placement: ActionUiPlacement): boolean {
