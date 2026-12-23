@@ -8,8 +8,8 @@ import {
     type ManagedConnectionState,
     type ManagedConnectionSupervisor,
 } from '@happier-dev/connection-supervisor';
-import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { createLoopbackReadinessProbe, isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
+import { describeConnectionState } from '@/api/connection/describeConnectionState';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import type { AccountUpdatesSocket, SessionClientTransport } from './sessionClientTransport';
@@ -172,15 +172,7 @@ export function initializeSessionClientConnection(
             token: params.token,
         }),
         onStateChange: (state) => {
-            logger.infoFile('[API] Session socket connection state', {
-                phase: state.phase,
-                reason: state.reason,
-                attempt: state.attempt,
-                nextRetryAt: state.nextRetryAt,
-                lastErrorMessage: state.lastErrorMessage
-                    ? redactBugReportSensitiveText(state.lastErrorMessage)
-                    : null,
-            });
+            logger.infoFile('[API] Session socket connection state', describeConnectionState(state));
             params.onStateChange(state);
         },
         onConnected: async () => {

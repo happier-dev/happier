@@ -442,6 +442,7 @@ import {
     type ReadinessProbeResult,
 } from '@happier-dev/connection-supervisor';
 import { createLoopbackReadinessProbe } from '@/api/connection/createLoopbackReadinessProbe';
+import { describeConnectionState } from '@/api/connection/describeConnectionState';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
 import { observeOffTailnetHomeRoute } from '@/api/machine/connection/observeOffTailnetHomeRoute';
 import {
@@ -6956,6 +6957,7 @@ export class ApiMachineClient {
                     })();
                 },
                 onStateChange: (state) => {
+                    logger.infoFile('[API MACHINE] Home connection state', describeConnectionState(state));
                     this.currentConnectionState = state;
                     for (const listener of this.connectionStateListeners) {
                         listener(state);

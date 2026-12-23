@@ -15,7 +15,9 @@ import { clearCredentials, readStoredCredentialsForServerId, writeStoredCredenti
 import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { logger } from '@/ui/logger';
 import { ApiMachineClient } from './apiMachine';
+import axios from './client/credentialAxios';
 import { createLoopbackReadinessProbe } from './connection/createLoopbackReadinessProbe';
 
 // Real HTTP and socket servers take turns on one plain http address, as machines on a LAN or VPN do.
@@ -26,7 +28,7 @@ const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', '
   'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
 const cleanups: Array<() => Promise<unknown>> = [];
 
-type Answers = Readonly<{ identity: string; accepts: string; canonicalServerUrl?: string } | { device: 'not-found' | 'redirect' | 'html' | 'no-identity' }>;
+type Answers = Readonly<{ identity: string; accepts: string; canonicalServerUrl?: string; limitedUntil?: number } | { device: 'not-found' | 'redirect' | 'html' | 'no-identity' }>;
 
 async function listen(port: number, answers: Answers, tokens: readonly string[]) {
   const paths: string[] = [];
@@ -51,6 +53,11 @@ async function listen(port: number, answers: Answers, tokens: readonly string[])
     response.setHeader('content-type', 'application/json');
     if (path !== '/v1/features' && !accepted(request)) response.writeHead(401).end('{}');
     else if (path?.startsWith('/v1/features')) {
+      const waitMs = (answers.limitedUntil ?? 0) - Date.now();
+      if (waitMs > 0) {
+        response.writeHead(429, { 'retry-after': String(Math.ceil(waitMs / 1000)) }).end('{}');
+        return;
+      }
       response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: answers.identity } },
         ...(answers.canonicalServerUrl ? { homeConnectionDescriptor: { v: 1, homeServerIdentityId: answers.identity,
           canonicalServerUrl: answers.canonicalServerUrl, revision: 1,
@@ -177,6 +184,41 @@ it('sends nothing to another Home that took the address, then reconnects when th
     expect(back.credentials()).toBeGreaterThan(0);
   });
 }, 90_000);
+
+it('is back when the wait a busy Home named is over, after asking it once however many requests are signed meanwhile', async () => {
+  await withTempDir('happier-saved-http-home-limited-', async homeDir => {
+    const token = madeUpToken();
+    const first = await listen(0, { identity: RIGHT, accepts: token }, [token]);
+    const serverUrl = await useHome(homeDir, first.port, token);
+    const transport = await startTransport(token);
+    await expect(transport.verifyAuthenticated(token)).resolves.toEqual({ status: 'ready' });
+    const client = new ApiMachineClient(token, { id: 'machine-1', encryptionMode: 'plain', metadata: null,
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, { runtimeId: 'runtime', cliVersion: '0.0.0-test',
+      publicReleaseChannel: 'dev', startupSource: 'manual', serviceManaged: false });
+    cleanups.push(() => client.shutdown());
+    let state: ManagedConnectionState | undefined;
+    client.onConnectionStateChange(next => { state = next; });
+    client.connect({ prepareServerTransportForReconnect: () => transport.reacquire() });
+    await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 10_000 });
+
+    const log = vi.spyOn(logger, 'infoFile');
+    cleanups.push(async () => log.mockRestore());
+    await first.stop();
+    // Far enough from the steps of the retry ladder (0.25, 2, 4 and 8 s) to tell the two apart.
+    const limitedUntil = Date.now() + 8_000;
+    const busy = await listen(first.port, { identity: RIGHT, accepts: token, limitedUntil }, [token]);
+    await vi.waitFor(() => expect(state?.lastErrorMessage).toBe('Home identity probe returned 429'), { timeout: 5_000 });
+    for (let request = 0; request < 10; request += 1) {
+      await expect(axios.get(`${serverUrl}/v1/anything`, { headers: { Authorization: `Bearer ${token}` } })).rejects.toThrow('429');
+    }
+    expect(busy.paths).toEqual(['/v1/features']);
+    expect(log).toHaveBeenCalledWith('[API MACHINE] Home connection state', expect.objectContaining({
+      phase: 'offline', nextRetryAt: expect.any(Number), lastErrorMessage: 'Home identity probe returned 429' }));
+
+    await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 30_000 });
+    expect(Date.now() - limitedUntil).toBeLessThan(2_000);
+  });
+}, 60_000);
 
 it.each([
   ['another Home', { identity: WRONG, accepts: 'another-account' }],

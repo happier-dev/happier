@@ -74,6 +74,17 @@ describe('createLoopbackReadinessProbe', () => {
     expect(axiosGet).not.toHaveBeenCalled();
   });
 
+  it.each(['Home identity', 'Authenticated'] as const)('carries the wait a busy Home names in a 429 to the %s probe', async (refused) => {
+    vi.stubGlobal('fetch', vi.fn(async () => refused === 'Home identity'
+      ? new Response('{}', { status: 429, headers: { 'retry-after': '59' } })
+      : new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } } }),
+        { status: 200, headers: { 'content-type': 'application/json' } })));
+    axiosGet.mockResolvedValueOnce({ status: 429, headers: new AxiosHeaders({ 'Retry-After': '59' }) });
+
+    await expect(createLoopbackReadinessProbe({ serverUrl: 'https://home.example.test', token: 'account-token' })())
+      .resolves.toEqual({ status: 'retry_later', retryAfterMs: 59_000, errorMessage: `${refused} probe returned 429` });
+  });
+
   it.each([
     new AxiosHeaders({ 'Retry-After': '3', 'X-Happier-Retry-Reason': 'server_restarting' }),
     { 'retry-after': '3', 'x-happier-retry-reason': 'server_restarting' },

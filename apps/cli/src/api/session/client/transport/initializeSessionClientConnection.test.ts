@@ -77,7 +77,7 @@ vi.mock('@happier-dev/connection-supervisor', () => ({
     onStateChange?: (state: Record<string, unknown>) => void;
     onConnected?: () => Promise<void> | void;
     onDisconnected?: (value: { event: { reason?: string } }) => Promise<void> | void;
-    onAuthFailed?: () => Promise<void> | void;
+    onAuthFailed?: (value: { probe: { status: 'auth_failed'; statusCode: number } }) => Promise<void> | void;
   }) => {
     supervisorState.onStateChange = params.onStateChange ?? null;
     return {
@@ -88,7 +88,7 @@ vi.mock('@happier-dev/connection-supervisor', () => ({
       triggerConnected: async () => await params.onConnected?.(),
       stop: async () => {},
       triggerDisconnected: async () => await params.onDisconnected?.({ event: { reason: 'test' } }),
-      triggerAuthFailed: async () => await params.onAuthFailed?.(),
+      triggerAuthFailed: async () => await params.onAuthFailed?.({ probe: { status: 'auth_failed', statusCode: 401 } }),
       captureProbeReportScope: () => ({ epoch: 1 }),
       reportProbeResult: supervisorState.reportProbeResult,
     };

@@ -13,6 +13,9 @@ const answered = new Map<string, string | null>();
 /** For each origin, the entries saved for every Home address on it, read once per connection. */
 const savedAddresses = new Map<string, ReadonlyMap<string, readonly SavedEntry[]>>();
 const comparing = new Map<string, Promise<ReadinessProbeResult>>();
+type RetryLater = Extract<ReadinessProbeResult, { status: 'retry_later' }>;
+/** Until when a Home asked not to be asked again. A lost connection does not end this wait. */
+const announcedWaits = new Map<string, Readonly<{ readiness: RetryLater; until: number }>>();
 
 /** Reads like a refused connection for the caller: nothing signed was sent. */
 export class SavedHttpHomeUnavailableError extends Error {
@@ -32,9 +35,20 @@ function readAddress(url: string): string {
 }
 
 /** Every comparison settles this answer, so a reconnect probe closes or reopens the way for all signed requests. */
-export function recordSavedHttpHomeAnswer(serverUrl: string, answeringIdentityId: string | undefined): void {
-  if (answeringIdentityId) answered.set(readAddress(serverUrl), answeringIdentityId);
+export function recordSavedHttpHomeAnswer(serverUrl: string, answeringIdentityId: string | undefined, readiness?: ReadinessProbeResult): void {
+  const address = readAddress(serverUrl);
+  if (readiness?.status === 'retry_later' && readiness.retryAfterMs) {
+    announcedWaits.set(address, { readiness, until: Date.now() + readiness.retryAfterMs });
+  } else announcedWaits.delete(address);
+  if (answeringIdentityId) answered.set(address, answeringIdentityId);
   else forgetSavedHttpHomeAnswer(serverUrl);
+}
+
+/** The Home's own refusal with the rest of its wait, so signed requests and reconnects do not each ask a busy Home again. */
+export function readSavedHttpHomeAnnouncedWait(serverUrl: string): RetryLater | undefined {
+  const wait = announcedWaits.get(readAddress(serverUrl));
+  const retryAfterMs = wait ? wait.until - Date.now() : 0;
+  return wait && retryAfterMs > 0 ? { ...wait.readiness, retryAfterMs } : undefined;
 }
 
 /** The person signs in to the Home that just identified itself at this address, so nothing saved is compared there on this connection. */

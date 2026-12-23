@@ -9,7 +9,7 @@ import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
-import { holdsSignedRequests, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { holdsSignedRequests, readSavedHttpHomeAnnouncedWait, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -19,6 +19,11 @@ import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransp
 
 function isHomeHttpRefusal(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/** A Home that is down for a moment or limits its requests can name when to come back. */
+function isHomeRetryLaterStatus(status: number | undefined): boolean {
+  return status !== undefined && (status >= 500 || status === 429);
 }
 
 function refuseHomeReadiness(code: string, errorMessage: string, status?: number): ReadinessProbeResult {
@@ -102,7 +107,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       if (
         snapshot.status === 'error'
         && snapshot.reason === 'response_status'
-        && (snapshot.httpStatus ?? 0) >= 500
+        && isHomeRetryLaterStatus(snapshot.httpStatus)
       ) {
         return {
           status: 'retry_later',
@@ -135,8 +140,10 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
   };
   if (!isHeld) return probe;
   return async () => {
+    const waiting = readSavedHttpHomeAnnouncedWait(serverUrl);
+    if (waiting) return waiting;
     const readiness = await probe();
-    recordSavedHttpHomeAnswer(serverUrl, readiness.status === 'ready' ? answeringIdentityId : undefined);
+    recordSavedHttpHomeAnswer(serverUrl, readiness.status === 'ready' ? answeringIdentityId : undefined, readiness);
     return readiness;
   };
 }
@@ -209,7 +216,7 @@ export function createLoopbackReadinessProbe(params: Readonly<{
         };
       }
 
-      if (authResponse.status >= 500) {
+      if (isHomeRetryLaterStatus(authResponse.status)) {
         return {
           status: 'retry_later',
           ...readRetryLaterHints(AxiosHeaders.from(authResponse.headers as Parameters<typeof AxiosHeaders.from>[0])),
