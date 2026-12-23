@@ -4,17 +4,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
-import { withGeminiEngine, withKiloEngine } from './acp';
-import { withClaudeEngine } from './claude';
-import { withCodexEngine } from './codex';
 import { canSteer, openSession, startRun, withFailingClose, type EngineConversation } from './host';
-import type { SimulatedEngine } from './types';
-
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
+import type { SimulatedEngine, WithSimulatedEngine } from './types';
 
 let home: string;
 beforeEach(() => {
@@ -33,18 +24,20 @@ const TOOL = { name: 'Bash', input: { command: 'ls' } };
 
 /**
  * Faults these scenarios found and their fix has not landed yet, by their row in the engine plan. Such a scenario must
- * fail; once its fault is fixed it turns this file red until its line is deleted here.
+ * fail; once its fault is fixed it turns that Agent's test red until its line is deleted here.
  */
 const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Codex, background Run: asks only once': 'A5: the lasting answer reaches Codex as a refusal',
   'Claude, background Run: adds a message': 'A11: the message waits although Claude can take it now',
   'Codex, background Run: adds a message': 'A11: the message waits although Codex can take it now',
+  'Claude, Session: says why the vendor refused': 'A6: the person reads "Provider stream failed"',
   'Claude, background Run: says why the vendor refused': 'A6: the person reads "Provider stream failed"',
   'Codex, background Run: says why the vendor refused': 'A6, N18: the person reads "Provider session failed"',
   'Codex, Session: says why the vendor refused': 'N18: the person reads "Agent startup was rejected by its native API"',
 };
 
-describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemini', withGeminiEngine], ['Kilo', withKiloEngine]] as const)('%s', (agent, withEngine) => {
+/** Every scenario against one engine, as a Session and as a background Run. */
+export const describeEngine = (agent: string, withEngine: WithSimulatedEngine) => describe(agent, () => {
   describe.each([['Session', openSession], ['background Run', startRun]] as const)('as a %s', (surface, start) => {
     /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
     const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>) => {
