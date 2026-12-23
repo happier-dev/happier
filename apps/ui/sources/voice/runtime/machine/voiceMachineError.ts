@@ -162,8 +162,13 @@ export function createVoiceMachineError(params: Readonly<{
         // Voice setup lets the person switch services while the native Run owns any automatic recovery.
         ...(params.kind === 'provider_error' && params.reason === 'usage_limit'
             ? { recoveryAction: 'review_credentials' as const, presentation: 'error' as const, retryPolicy: 'never' as const } : {}),
-        ...(hostedVoiceStopped
-            ? { recoveryAction: 'none' as const, presentation: 'error' as const, retryPolicy: 'never' as const } : {}),
+        ...(hostedVoiceStopped ? {
+            presentation: 'error' as const,
+            // Only a new call helps here, and the person can start it at once.
+            ...(params.reason === 'voice_session_cap_reached' || params.reason === 'voice_lease_expired'
+                ? { recoveryAction: 'retry' as const, retryPolicy: 'user_action' as const }
+                : { recoveryAction: 'none' as const, retryPolicy: 'never' as const }),
+        } : {}),
         ...(params.reason === 'empty_transcript'
             || (params.kind === 'transport_disconnect' && params.reason === 'voice_capture_recovered')
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
