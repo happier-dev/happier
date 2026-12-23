@@ -150,8 +150,8 @@ describe('useSessionComputerRecording', () => {
     it.each([
         { newer: false, shows: 'recording-1' }, { newer: true, shows: 'recording-2' },
     ])('shows the clip when the call that started it ends, unless the person has a newer one: $newer', async ({ newer, shows }) => {
-        const { mediaTarget: _mediaTarget, ...source } = recording;
-        const running = ComputerRecordingSessionV1Schema.parse({ ...source,
+        const { mediaTarget: _mediaTarget, ...fields } = base;
+        const running = ComputerRecordingSessionV1Schema.parse({ ...fields, status: 'recording',
             sourceIdentity: { kind: 'machine-person', personId: 'requester' }, destination: { kind: 'capture' } });
         const finished = (fields: object) => ComputerRecordingSessionV1Schema.parse({ ...running, status: 'finalized',
             outcomeReason: 'user_stopped', stoppedAtMs: 90_000, ...fields });

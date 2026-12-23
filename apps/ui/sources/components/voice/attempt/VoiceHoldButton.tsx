@@ -12,8 +12,9 @@ const isActivationKey = (key: string | undefined): boolean => key === 'Enter' ||
  * held key. Every placement uses this one gesture, so holding means the same wherever the mark stands.
  */
 export function VoiceHoldButton({ beginHoldToTalk, isActivelyFocused, onHoldChange, onPress, testID, ...button }: Readonly<
-    Omit<React.ComponentProps<typeof IconButton>, 'testID' | 'onPress' | 'onPressIn' | 'onPressOut' | 'onFocusChange' | 'onKeyDown' | 'onLongPress'> & {
+    Omit<React.ComponentProps<typeof IconButton>, 'testID' | 'icon' | 'iconName' | 'onPress' | 'onPressIn' | 'onPressOut' | 'onFocusChange' | 'onKeyDown' | 'onLongPress'> & {
         testID: string;
+        icon: React.ReactNode;
         onPress: () => void;
         isActivelyFocused?: boolean;
         /** Omitted until the device preference opts in; the owner may decline admission. */

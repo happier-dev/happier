@@ -188,7 +188,9 @@ export async function executeVoiceConversationAction(
 ): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>
     | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
-    const current = await readConversation(parsed.success && 'target' in parsed.data ? parsed.data.target : undefined);
+    const requested = parsed.success && 'target' in parsed.data ? parsed.data.target : undefined;
+    // What to watch is not where a call starts.
+    const current = await readConversation(requested?.kind === 'run' || requested?.kind === 'marked_region' ? undefined : requested);
     const unavailable = (code: string) => ({ status: 'unavailable' as const, code, voice: current.voice,
         ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) });
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');

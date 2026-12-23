@@ -10,6 +10,7 @@ import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWe
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPublicPcmVoiceConversationForTest } from '@/voice/registry/externalVoiceProviderActivation.testkit';
 import { createDeferred, renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { createRealtimeBargeInCoordinator } from './createRealtimeBargeInCoordinator';
 
 vi.mock('react-native', async () => (
@@ -416,7 +417,7 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     } }).ok).toBe(true);
     const picture = feature.readHeldComputerObservation('Selected picture');
     expect(await picture?.readImage(lifetime.signal)).toMatchObject({ kind: 'image' });
-    await conversation.composed.runtime.adapter.setMuted?.({ muted });
+    await conversation.composed.runtime.adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted });
     expect(conversation.browser.micTrack.enabled).toBe(!muted);
     const field = await renderScreen(createElement(ConfidentialSecretApproval, {
       artifactId: 'secret-approval', serverId: scope.serverId, isOpen: true, isDeciding: false, blocked: null,

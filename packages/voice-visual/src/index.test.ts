@@ -92,6 +92,19 @@ it('keeps the marked picture instead of capturing over it', async () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
+it('starts a recording without a length when the call names no operands', async () => {
+    const { feature, scope, attempt, pickerInput } = setup();
+    const source = { machineId: 'remote', provider: 'cua', target: { kind: 'display', displayId: 'display' } } as const;
+    const share = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Provider' },
+        { sourceId: 'selected-source', accountLifetime: pickerInput.accountLifetime, signal: attempt.signal }).share();
+    if (!('marks' in share)) throw new Error('Expected the Computer share');
+    const dispatch = vi.fn(async () => ({ ok: true as const, result: { status: 'started' } }));
+    await expect(feature.executeComputerAction('computer.recording.start', null, scope, dispatch))
+        .resolves.toEqual({ ok: true, result: { status: 'started' } });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 'selected-source', destination: { kind: 'capture' } }),
+        expect.anything());
+});
+
 it('closes native guidance when the Voice attempt ends while the source stays live', async () => {
     const { feature, attempt } = setup();
     const source = new AbortController();

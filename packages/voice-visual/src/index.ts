@@ -151,7 +151,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const heldResult = readHeldResult();
                 if (heldResult) return heldResult;
                 const request = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start
-                    ? { durationMs: operands.durationMs, destination: { kind: 'capture' } }
+                    ? { durationMs: operands?.durationMs, destination: { kind: 'capture' } }
                     : operands;
                 const result = await dispatch({ ...request, ...share.source, sourceId: share.sourceId }, {
                     account: share.accountScope, machineId: share.source.machineId, signal: lifetime.signal,

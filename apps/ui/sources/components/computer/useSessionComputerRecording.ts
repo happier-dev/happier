@@ -11,6 +11,7 @@ import { presentBrowserRecordingActionFailure, presentRecordingStartRefusal, pre
 import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
 import { isFinishedComputerCapture, readAnsweredComputerRecording, readComputerRecordings, type PublishedComputerRecording } from '@/sync/domains/computer/computerRecording';
+import { findLast } from '@/utils/findLast';
 
 /** The person's recorder for the shared source; the viewer's menu and capsule, and the pane's bar, read this one control. */
 export type ComputerRecordingControl = Readonly<{
@@ -87,7 +88,7 @@ export function useSessionComputerRecording(input: Readonly<{
             if (!result.ok) { retainFailure(result); return; }
             if (!Array.isArray(result.result)) return;
             const recordings = readComputerRecordings(result.result);
-            const finishedCapture = recordings.findLast(isFinishedComputerCapture);
+            const finishedCapture = findLast(recordings, isFinishedComputerCapture);
             // A slower list never replaces what this viewer just started: the read can predate the start.
             setOwned(current => current?.sourceId === sourceId && (current.recording || current.finishedCapture) ? current
                 : { sourceId, recording: recordings.find(isRunning) ?? null, ...(finishedCapture ? { finishedCapture } : {}) });

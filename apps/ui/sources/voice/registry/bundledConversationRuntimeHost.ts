@@ -84,7 +84,7 @@ import {
 } from '@/voice/runtime/connection/createHostWebRtcConnection';
 import { createWebSocketPcmMedia } from '@/voice/runtime/connection/WebSocketPcmMedia';
 import { createVoiceConversationController } from '@/voice/runtime/controller/VoiceConversationController';
-import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { createVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { deriveLocalVoiceSessionSnapshot } from '@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot';
 import {
@@ -797,7 +797,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           attemptId,
           error: error as Parameters<typeof voiceConversationRuntimeMachine.setError>[0]['error'],
         })),
-      setCaptureNotice: (controlSessionId, adapterId, notice, attemptId) =>
+      setCaptureNotice: (controlSessionId: string, adapterId: string, notice: VoiceMachineError, attemptId: number) =>
         generation.runIfCurrent(() => voiceConversationRuntimeMachine.setCaptureNotice({ controlSessionId, adapterId, attemptId, notice })),
       setMuted: (controlSessionId: string, adapterId: string, attemptId: number, muted: boolean) =>
         generation.runIfCurrent(() => voiceConversationRuntimeMachine.setMuted({

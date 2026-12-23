@@ -12,6 +12,7 @@ import { isFinishedComputerCapture, openComputerRecording, readComputerRecording
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
+import { findLast } from '@/utils/findLast';
 
 type SendOptions = NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
 type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source']; label: string;
@@ -45,7 +46,7 @@ async function readHeldRecording(share: VoiceVisualComputerBinding, recordingId:
             externalActionTarget: { kind: 'machine', machineId }, signal,
         });
         if (!listed.ok) return listed;
-        return readComputerRecordings(listed.result).findLast(isFinishedComputerCapture)?.recordingId === recordingId ? null : unavailable;
+        return findLast(readComputerRecordings(listed.result), isFinishedComputerCapture)?.recordingId === recordingId ? null : unavailable;
     };
     const refused = await refusal();
     if (refused) return refused;

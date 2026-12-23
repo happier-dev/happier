@@ -72,8 +72,9 @@ it('reports one region change after the Computer viewer closes and releases its 
   const attempt = new AbortController();
   const scope = { serverId: 'home', accountId: 'requester' };
   const accountLifetime = { scope, isCurrent: () => !attempt.signal.aborted, onRetire: () => ({ dispose() {} }) };
-  const feature = await registerVoiceVisualFeature({ attemptId: 'region', signal: attempt.signal, readAccountScope: () => scope });
-  if (!feature.available) throw new Error('Expected the mounted visual attempt');
+  const registration = await registerVoiceVisualFeature({ attemptId: 'region', signal: attempt.signal, readAccountScope: () => scope });
+  if (!registration.available) throw new Error('Expected the mounted visual attempt');
+  const feature = registration;
   const source = { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'main' } } as const;
   const binding = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Voice' }, {
     sourceId: 'screen', signal: attempt.signal, accountLifetime,

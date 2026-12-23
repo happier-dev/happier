@@ -131,14 +131,15 @@ async function startCall({ recordingAsks = false } = {}) {
             return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload), { homeId, grantId: transferId, accountId });
         }
         const { actionId, input } = DaemonComputerActionExecuteRequestV1Schema.parse(request.payload);
-        const result = await recorder.dispatch(actionId as ComputerRecordingActionIdV1, input, source.sourceIdentity, undefined,
-            { surface: 'ui', authority: 'present_user' }, accountId);
+        const recordingAction = actionId as ComputerRecordingActionIdV1;
+        const result = await recorder.dispatch(recordingAction, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingAction].parse(input), source.sourceIdentity, undefined,
+            { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
         const prepared = ComputerRecordingCapturePreparedV1Schema.safeParse(result);
         if (prepared.success) transferId = prepared.data.prepared.transferId;
         return { protocolVersion: 1, result };
     });
 
-    const machine = { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+    const machine = { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] as const } } };
     const shared = { machine, tokenEpoch: 0, requesterInvocation: 'optional' as const };
     const selected = { selectedTarget: source.target, sourceId: source.sourceId, consentGranted: true,
         approvalDisplay: { machineDisplayName: 'Laptop', requiresTargetSelection: false } };
@@ -147,8 +148,8 @@ async function startCall({ recordingAsks = false } = {}) {
         await beforeStart;
         return recorder.start(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.start].parse(input), source, undefined, accountId);
     };
-    const stopRecording = (input: unknown) => recorder.dispatch(recordingIds.stop, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input),
-        source.sourceIdentity, undefined, { surface: 'voice', authority: 'account_automation' }, accountId);
+    const stopRecording = (input: unknown, actionRequestId?: string | null) => recorder.dispatch(recordingIds.stop, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input),
+        source.sourceIdentity, undefined, { surface: 'voice', authority: 'account_automation', actionRequestId }, accountId);
     // The Machine runs the real Action executor, which owns the Ask of a recording start and replays it once decided.
     const account = await captureLazyActionAccountContext(serverId);
     const read = (artifactId: string) => account.fetchArtifact(artifactId);
@@ -170,12 +171,12 @@ async function startCall({ recordingAsks = false } = {}) {
         },
         isApprovalExecutionOriginCurrent: async () => true,
         // A start reads what the person selected before it asks.
-        runtimeActionExecute: ({ actionId, input }) => actionId === recordingIds.start ? startRecording(input)
-            : actionId === recordingIds.stop ? stopRecording(input) : Promise.resolve(selected),
+        runtimeActionExecute: ({ actionId, input, context }) => actionId === recordingIds.start ? startRecording(input)
+            : actionId === recordingIds.stop ? stopRecording(input, context.actionRequestId) : Promise.resolve(selected),
     }));
     const onDaemon = async (actionId: 'approval.request.decide' | typeof recordingIds.start | typeof recordingIds.stop, input: unknown, requestId?: string) => {
         const execution = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_held', runtimeAccountId: accountId,
-            machineId: SOURCE_MACHINE, actionCaller: { kind: 'host' }, ...(requestId ? { actionRequestId: requestId } : {}),
+            actionCaller: { kind: 'host' }, ...(requestId ? { actionRequestId: requestId } : {}),
             // What the Machine restores from the App's signed Voice call.
             ...(actionId !== 'approval.request.decide' ? { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
                 externalActionTarget: { kind: 'machine', machineId: SOURCE_MACHINE } } as const : { surface: 'ui', authority: 'present_user' } as const),
@@ -242,7 +243,7 @@ async function startCall({ recordingAsks = false } = {}) {
     const startsRecording = (input: Record<string, unknown> = {}) => call('action_execute', { actionId: recordingIds.start, input });
     const presses = (actionId: typeof recordingIds.stop | typeof recordingIds.list, recordingId?: string) => recorder.dispatch(actionId,
         { machineId: SOURCE_MACHINE, sourceId: source.sourceId, ...(recordingId ? { recordingId } : {}) } as Parameters<typeof recorder.dispatch>[1],
-        source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user' }, accountId);
+        source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
         startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
@@ -271,8 +272,11 @@ async function startCall({ recordingAsks = false } = {}) {
                 { surface: 'ui', authority: 'present_user', serverId }) };
         },
         send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
-        drafts: () => ({ text: getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document.composer.text.value,
-            files: [OPEN, DRAFTED, TARGET].flatMap(sessionId => readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...scope, sessionId }))) }),
+        drafts() {
+            const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document;
+            return { text: document && 'composer' in document ? document.composer.text.value : undefined,
+                files: [OPEN, DRAFTED, TARGET].flatMap(sessionId => readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...scope, sessionId }))) };
+        },
         async end() {
             hangUp();
             unregister();

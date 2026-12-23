@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import {
     beginVoiceSessionRuntimePreparation,
     getRegisteredVoiceVisualFeature,
@@ -274,7 +275,7 @@ it.runIf(packagePresent)('discards a pending Computer capture after Stop sharing
             accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
         }).share();
         if (!('marks' in share)) throw new Error('Expected the Computer selection');
-        const response = Promise.withResolvers<ActionExecuteResult>();
+        const response = createDeferred<ActionExecuteResult>();
         const dispatch = vi.fn(() => response.promise);
         const source = feature.readHeldComputerObservation('Window', async (binding, signal) =>
             (await feature.executeComputerAction('computer.capture', {}, scope, dispatch, signal, binding)).ok);

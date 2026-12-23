@@ -107,7 +107,7 @@ export function useSettingReveal(
     const focused = useIsFocused();
     const reducedMotion = useReducedMotionPreference();
     const scrollSourceRef = usePopoverScrollSourceRef();
-    const hostRef = React.useRef<View>(null);
+    const hostRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const highlightRef = React.useRef<Animated.Value | null>(null);
     const lastRevealRequest = React.useRef(revealRequest);
     if ((active || revealRequest !== lastRevealRequest.current) && highlightRef.current === null) {
