@@ -1451,8 +1451,12 @@ through the ACP session request. For conversation launches, Gemini writes
 directly to the selected home’s native project journal. The private launch
 registry starts with the selected home’s mappings, and Gemini’s retained
 `.project_root` markers let later launches recover newly created mappings.
-Connected resume admission checks the selected project’s journal after any
-cross-home import. Readiness probes use disposable state.
+The connected-service materializer publishes refreshed Gemini credentials
+atomically in the existing session home, preserving its journal for the active
+process and later resumes. A resume into a different home imports only the
+requested conversation. Connected resume admission checks the selected
+project’s journal after any import. Conversation launches require a writable
+journal. Readiness probes use disposable state.
 
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does

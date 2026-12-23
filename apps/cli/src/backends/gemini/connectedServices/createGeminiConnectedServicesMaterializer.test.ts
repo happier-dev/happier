@@ -10,7 +10,7 @@ import {
   type ConnectedServiceId,
 } from '@happier-dev/protocol';
 
-import { createGeminiConnectedServicesMaterializer } from './createGeminiConnectedServicesMaterializer';
+import { materializeConnectedServicesForSpawn } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
 
 const SESSION_ID = '12740866-141f-4f73-afab-76bd38cf2e87';
 const CHAT_FILE_NAME = `session-2026-05-20T07-57-${SESSION_ID.slice(0, 8)}.jsonl`;
@@ -60,15 +60,15 @@ function buildMaterializerInput(params: Readonly<{
 }>) {
   return {
     agentId: 'gemini' as const,
-    activeServerDir: params.rootDir,
-    rootDir: params.rootDir,
+    activeServerDir: join(params.rootDir, 'server'),
+    baseDir: join(params.rootDir, 'materializations'),
+    materializationKey: 'gemini-resume',
     sessionDirectory: params.cwd,
     recordsByServiceId: new Map<ConnectedServiceId, ConnectedServiceCredentialRecordV1>([
       ['gemini', buildGeminiRecord()],
     ]),
     processEnv: { HOME: params.sourceHome } as NodeJS.ProcessEnv,
     vendorResumeId: params.vendorResumeId ?? null,
-    cleanupRoot: () => {},
   };
 }
 
@@ -79,8 +79,7 @@ describe('createGeminiConnectedServicesMaterializer', () => {
     const cwd = '/workspace/my-project';
     const sourcePath = await writeNativeGeminiChatFixture({ homeDir: sourceHome, slug: 'my-project', cwd });
 
-    const materializer = createGeminiConnectedServicesMaterializer();
-    const result = await materializer(buildMaterializerInput({
+    const result = await materializeConnectedServicesForSpawn(buildMaterializerInput({
       rootDir,
       sourceHome,
       cwd,
@@ -88,9 +87,10 @@ describe('createGeminiConnectedServicesMaterializer', () => {
     }));
 
     expect(result).not.toBeNull();
-    const destinationPath = join(rootDir, 'home', '.gemini', 'tmp', 'my-project', 'chats', CHAT_FILE_NAME);
+    const home = result!.env.GEMINI_CLI_HOME!;
+    const destinationPath = join(home, '.gemini', 'tmp', 'my-project', 'chats', CHAT_FILE_NAME);
     expect(await readFile(destinationPath, 'utf8')).toBe(await readFile(sourcePath, 'utf8'));
-    const projects = JSON.parse(await readFile(join(rootDir, 'home', '.gemini', 'projects.json'), 'utf8'));
+    const projects = JSON.parse(await readFile(join(home, '.gemini', 'projects.json'), 'utf8'));
     expect(projects).toEqual({ projects: { [cwd]: 'my-project' } });
     expect(result?.diagnostics ?? []).toEqual([]);
   });
@@ -99,8 +99,7 @@ describe('createGeminiConnectedServicesMaterializer', () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'gemini-materializer-'));
     const sourceHome = await mkdtemp(join(tmpdir(), 'gemini-native-home-'));
 
-    const materializer = createGeminiConnectedServicesMaterializer();
-    const result = await materializer(buildMaterializerInput({
+    const result = await materializeConnectedServicesForSpawn(buildMaterializerInput({
       rootDir,
       sourceHome,
       cwd: '/workspace/my-project',
@@ -123,8 +122,7 @@ describe('createGeminiConnectedServicesMaterializer', () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'gemini-materializer-'));
     const sourceHome = await mkdtemp(join(tmpdir(), 'gemini-native-home-'));
 
-    const materializer = createGeminiConnectedServicesMaterializer();
-    const result = await materializer(buildMaterializerInput({
+    const result = await materializeConnectedServicesForSpawn(buildMaterializerInput({
       rootDir,
       sourceHome,
       cwd: '/workspace/my-project',

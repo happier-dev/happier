@@ -111,6 +111,20 @@ describe('createGeminiMcpCliEnvironment', () => {
     });
   });
 
+  it('reports the journal path when the selected home cannot hold a native journal', () => {
+    withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
+      const geminiDir = join(sourceHome, '.gemini');
+      mkdirSync(geminiDir);
+      writeFileSync(join(geminiDir, 'tmp'), 'not a directory');
+
+      expect(() => createGeminiMcpCliEnvironment({ processEnv: { HOME: sourceHome } }))
+        .toThrow(expect.objectContaining({
+          code: 'gemini_journal_unavailable',
+          journalRoot: join(geminiDir, 'tmp'),
+        }));
+    });
+  });
+
   it('fails closed when copied Gemini settings with MCP servers cannot be parsed', () => {
     withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
       const geminiDir = join(sourceHome, '.gemini');

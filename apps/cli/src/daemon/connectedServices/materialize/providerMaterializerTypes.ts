@@ -53,6 +53,8 @@ export function collectBlockingConnectedServicesMaterializationDiagnostics(
 export type ConnectedServicesMaterializeResult = Readonly<{
   env: Record<string, string>;
   targetMaterializedRoot?: string | null;
+  /** Publish only this staged file when the session already owns the target home. */
+  retainedHomeCredentialPath?: string;
   afterPromote?: (input: Readonly<{
     env: Record<string, string>;
     targetMaterializedRoot: string | null;

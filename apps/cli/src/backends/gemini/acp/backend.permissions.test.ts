@@ -34,19 +34,25 @@ afterEach(() => {
   tempDirs.clear();
 });
 
-function getBackendArgsForMode(params: { permissionMode: PermissionMode; env?: Record<string, string> }): string[] {
+async function getBackendArgsForMode(params: { permissionMode: PermissionMode; env?: Record<string, string> }): Promise<string[]> {
   process.env.PATH = '';
   process.env.HAPPIER_GEMINI_PATH = createFakeBin('gemini');
+  const home = createTempDirSync('happier-gemini-journal-');
+  tempDirs.add(home);
   const result = createGeminiBackend({
-    cwd: '/tmp',
-    env: params.env ?? {},
+    cwd: home,
+    env: { GEMINI_CLI_HOME: home, ...params.env },
     permissionMode: params.permissionMode,
     // Keep tests isolated from local config model overrides.
     model: null,
   });
 
-  const backend = result.backend as unknown as AcpBackendLike;
-  return backend.options.args;
+  try {
+    const backend = result.backend as unknown as AcpBackendLike;
+    return backend.options.args;
+  } finally {
+    await result.backend.dispose();
+  }
 }
 
 function readFlagValue(args: string[], flag: string): string | null {
@@ -73,16 +79,16 @@ describe('Gemini ACP backend permissions', () => {
     { mode: 'bypassPermissions', approvalMode: 'yolo', sandbox: false },
   ])(
     'maps permissionMode=$mode to --approval-mode $approvalMode and sandbox=$sandbox',
-    ({ mode, approvalMode, sandbox }) => {
-      const args = getBackendArgsForMode({ permissionMode: mode as PermissionMode });
+    async ({ mode, approvalMode, sandbox }) => {
+      const args = await getBackendArgsForMode({ permissionMode: mode as PermissionMode });
       expect(args[0]).toBe('--acp');
       expect(readFlagValue(args, '--approval-mode')).toBe(approvalMode);
       expect(args.includes('--sandbox')).toBe(sandbox);
     },
   );
 
-  it('enables --sandbox when HAPPIER_GEMINI_USE_SANDBOX is truthy', () => {
-    const args = getBackendArgsForMode({
+  it('enables --sandbox when HAPPIER_GEMINI_USE_SANDBOX is truthy', async () => {
+    const args = await getBackendArgsForMode({
       permissionMode: 'default',
       env: {
         HAPPIER_GEMINI_USE_SANDBOX: 'true',

@@ -15,7 +15,7 @@ function isRetryableAtomicRenameConflict(error: unknown): boolean {
   return code === 'EPERM' || code === 'EEXIST';
 }
 
-async function renameWithBoundedConflictRetry(sourcePath: string, destinationPath: string): Promise<void> {
+export async function publishPreparedFileAtomically(sourcePath: string, destinationPath: string): Promise<void> {
   for (let attempt = 1; attempt <= ATOMIC_RENAME_MAX_ATTEMPTS; attempt += 1) {
     try {
       await rename(sourcePath, destinationPath);
@@ -41,7 +41,7 @@ export async function writeJsonAtomic(path: string, value: unknown): Promise<voi
   try {
     await writeFile(tmpPath, JSON.stringify(value, null, 2), { mode: 0o600 });
     await bestEffortChmod0600(tmpPath);
-    await renameWithBoundedConflictRetry(tmpPath, path);
+    await publishPreparedFileAtomically(tmpPath, path);
     await bestEffortChmod0600(path);
   } catch (error) {
     await unlink(tmpPath).catch(() => {});

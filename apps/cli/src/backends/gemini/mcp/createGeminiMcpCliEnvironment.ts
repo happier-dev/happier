@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -139,14 +139,28 @@ function scrubCopiedGeminiSettingsMcpServers(targetEnv: EnvLike): void {
   writeFileSync(targetPaths.userSettingsPath, JSON.stringify(nextSettings, null, 2), 'utf8');
 }
 
+class GeminiJournalUnavailableError extends Error {
+  readonly code = 'gemini_journal_unavailable';
+
+  constructor(readonly journalRoot: string, cause: unknown) {
+    super(`Gemini needs a writable conversation journal at ${journalRoot}. Check the selected Gemini home and try again.`, { cause });
+    this.name = 'GeminiJournalUnavailableError';
+  }
+}
+
 function projectGeminiJournal(sourceEnv: EnvLike, targetEnv: EnvLike): void {
   const { geminiDir: sourceDir } = resolveGeminiConfigPaths(sourceEnv);
   const { geminiDir: targetDir } = resolveGeminiConfigPaths(targetEnv);
   const journalRoot = resolve(sourceDir, 'tmp');
 
-  mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
-  mkdirSync(targetDir, { recursive: true });
-  symlinkSync(journalRoot, join(targetDir, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    mkdirSync(journalRoot, { recursive: true, mode: 0o700 });
+    accessSync(journalRoot, constants.W_OK);
+    mkdirSync(targetDir, { recursive: true });
+    symlinkSync(journalRoot, join(targetDir, 'tmp'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    throw new GeminiJournalUnavailableError(journalRoot, error);
+  }
 
   // Gemini atomically replaces its launch registry. Seed existing mappings and keep newer
   // project ownership in the native .project_root markers inside the retained journal.

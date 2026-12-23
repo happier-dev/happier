@@ -48,6 +48,10 @@ function hasGatewayAuthMetadata(raw: Record<string, unknown> | null): boolean {
   return meta !== null;
 }
 
+export function resolveMaterializedGeminiHome(rootDir: string): string {
+  return join(rootDir, 'home');
+}
+
 type UnsupportedGeminiConnectedServiceCredentialShape = 'token' | 'vertex' | 'gateway';
 
 class UnsupportedGeminiConnectedServiceCredentialError extends Error {
@@ -62,7 +66,7 @@ class UnsupportedGeminiConnectedServiceCredentialError extends Error {
 export async function materializeGeminiConnectedServiceAuth(params: Readonly<{
   rootDir: string;
   record: ConnectedServiceCredentialRecordV1;
-}>): Promise<Readonly<{ env: Record<string, string> }>> {
+}>): Promise<Readonly<{ env: Record<string, string>; credentialPath: string }>> {
   const raw = readCredentialRaw(params.record);
 
   if (hasGatewayAuthMetadata(raw)) {
@@ -78,11 +82,11 @@ export async function materializeGeminiConnectedServiceAuth(params: Readonly<{
   // Gemini CLI uses oauth-personal when it can find local OAuth credentials at ~/.gemini/oauth_creds.json.
   // We materialize an isolated HOME so the spawned Gemini process can authenticate without requiring
   // user-interactive `gemini auth` on the remote machine.
-  const homeDir = join(params.rootDir, 'home');
-  const oauthCredsPath = join(homeDir, '.gemini', 'oauth_creds.json');
+  const homeDir = resolveMaterializedGeminiHome(params.rootDir);
+  const credentialPath = join(homeDir, '.gemini', 'oauth_creds.json');
 
   const record = requireConnectedServiceOauthCredentialRecord(params.record);
-  await writeJsonAtomic(oauthCredsPath, {
+  await writeJsonAtomic(credentialPath, {
     access_token: record.oauth.accessToken,
     token_type: record.oauth.tokenType ?? 'Bearer',
     scope: record.oauth.scope ?? 'https://www.googleapis.com/auth/cloud-platform',
@@ -109,7 +113,5 @@ export async function materializeGeminiConnectedServiceAuth(params: Readonly<{
   if (process.platform === 'win32') {
     env.USERPROFILE = homeDir;
   }
-  return {
-    env,
-  };
+  return { env, credentialPath };
 }

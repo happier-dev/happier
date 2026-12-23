@@ -1,6 +1,6 @@
 import { notifyProviderAccountSettingsMaterialized } from '@/daemon/lifecycle/providerAccountSettingsMaterializations';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, realpath, rename, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 
 import type {
@@ -14,6 +14,7 @@ import type {
 import type { CatalogAgentId } from '@/backends/types';
 import { getConnectedServiceMaterializer } from '@/backends/catalog';
 import { replaceDirectoryAtomically } from '@/utils/fs/replaceDirectoryAtomically';
+import { publishPreparedFileAtomically } from '@/utils/fs/writeJsonAtomic';
 import { logger } from '@/ui/logger';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
@@ -28,7 +29,7 @@ import type {
   ConnectedServicesProviderMaterializerInput,
 } from './providerMaterializerTypes';
 import { resolveConnectedServiceMaterializedRootDir } from './resolveConnectedServiceMaterializedRootDir';
-import { resolveConnectedServicePreviousStateRoot } from './resolveConnectedServicePreviousStateRoot';
+import { isConnectedServiceStateRootWithin, resolveConnectedServicePreviousStateRoot } from './resolveConnectedServicePreviousStateRoot';
 import { resolveConnectedServiceTargetMaterializedRoot } from './resolveConnectedServiceTargetMaterializedRoot';
 
 export type ConnectedServiceResolvedSelection =
@@ -211,6 +212,70 @@ function rewritePathRoot(
     : !rel.startsWith('..') && !isAbsolute(rel)
       ? join(toRoot, rel)
       : value;
+}
+
+async function statIfPresent(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function resolveRetainedHomeCredential(params: Readonly<{
+  baseDir: string;
+  rootDir: string;
+  attemptRoot: string;
+  stagedCredentialPath: string;
+}>): Promise<string | null> {
+  const root = await statIfPresent(params.rootDir);
+  if (!root) return null;
+
+  const credentialPath = relative(params.attemptRoot, params.stagedCredentialPath);
+  if (!credentialPath || !isConnectedServiceStateRootWithin(params.attemptRoot, params.stagedCredentialPath)) {
+    throw new Error('Retained connected-service credential must belong to the staged materialization');
+  }
+  const target = join(params.rootDir, credentialPath);
+  const expectedParent = join(await realpath(params.baseDir), relative(params.baseDir, dirname(target)));
+  if (!root.isDirectory() || relative(expectedParent, await realpath(dirname(target))) !== '') {
+    throw new Error('Retained connected-service credential must belong to the session materialization home');
+  }
+  return target;
+}
+
+async function promoteRetainedHomeCredential(params: Readonly<{
+  stagedPath: string;
+  targetPath: string;
+  writeArtifacts: <T>(write: () => Promise<T>) => Promise<T>;
+  afterPromote: () => Promise<void>;
+}>): Promise<void> {
+  const backupPath = `${params.stagedPath}.previous`;
+  const previous = await params.writeArtifacts(async () => {
+    const existing = await statIfPresent(params.targetPath);
+    if (!existing) return false;
+    if (!existing.isFile()) throw new Error('Retained connected-service credential must be a regular file');
+    await copyFile(params.targetPath, backupPath);
+    return true;
+  });
+  let published = false;
+  try {
+    await params.writeArtifacts(async () => {
+      await publishPreparedFileAtomically(params.stagedPath, params.targetPath);
+      published = true;
+    });
+    await params.afterPromote();
+  } catch (error) {
+    if (published) {
+      try {
+        if (previous) await publishPreparedFileAtomically(backupPath, params.targetPath);
+        else await rm(params.targetPath, { force: true });
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], 'Could not restore the previous connected-service credential');
+      }
+    }
+    throw error;
+  }
 }
 
 async function resolveFreshMaterializationRecords(params: Readonly<{
@@ -443,38 +508,46 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
       return { ...materialized, materializationRoot: durableRoot,
         cleanupMaterializationRoot: () => { void cleanupRoot(); }, env: buildPromotedEnv() };
     }
+    let reusedHome = false;
     await runSerializedPromotion(rootDir, async () => {
       assertOpen();
       assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
-      promotion = replaceDirectoryAtomically({
-        stagedDir: attemptRoot,
-        targetDir: rootDir,
-        writeArtifacts,
-        afterPromote: async () => {
-          await materialized.afterPromote?.({
-            env: materializedEnv,
-            targetMaterializedRoot,
-            finalRootDir: rootDir,
-          });
-          assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
-          await params.validatePromotedMaterialization?.({
-            env: buildPromotedEnv(),
-            targetMaterializedRoot,
-            materializationRoot: rootDir,
-            diagnostics: materialized.diagnostics,
-          });
-          assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
-        },
-      }).then(() => {
-        promotedDisposableRoot = true;
+      const afterPromote = async () => {
+        await materialized.afterPromote?.({
+          env: materializedEnv,
+          targetMaterializedRoot,
+          finalRootDir: rootDir,
+        });
+        assertOpen();
+        assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
+        await params.validatePromotedMaterialization?.({
+          env: buildPromotedEnv(),
+          targetMaterializedRoot,
+          materializationRoot: rootDir,
+          diagnostics: materialized.diagnostics,
+        });
+        assertOpen();
+        assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
+      };
+      const stagedPath = params.materializationPurpose === 'probe' ? null : materialized.retainedHomeCredentialPath;
+      const retainedCredential = stagedPath
+        ? await resolveRetainedHomeCredential({ baseDir: params.baseDir, rootDir, attemptRoot, stagedCredentialPath: stagedPath })
+        : null;
+      reusedHome = retainedCredential !== null;
+      promotion = (stagedPath && retainedCredential
+        ? promoteRetainedHomeCredential({ stagedPath, targetPath: retainedCredential, writeArtifacts, afterPromote })
+        : replaceDirectoryAtomically({ stagedDir: attemptRoot, targetDir: rootDir, writeArtifacts, afterPromote })
+      ).then(() => {
+        promotedDisposableRoot = !reusedHome;
         assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
       });
       await promotion;
+      if (reusedHome) await cleanupRoot();
     });
     assertActiveAttempt({ rootDir, attemptId, cleanupRoot });
     const cleanupFinalRoot = bestEffortCleanupDirectory(rootDir);
-    const cleanupOnFailure = materialized.cleanupOnFailure ? cleanupFinalRoot : materialized.cleanupOnFailure;
-    const cleanupOnExit = materialized.cleanupOnExit ? cleanupFinalRoot : materialized.cleanupOnExit;
+    const cleanupOnFailure = materialized.cleanupOnFailure && !reusedHome ? cleanupFinalRoot : materialized.cleanupOnFailure;
+    const cleanupOnExit = materialized.cleanupOnExit && !reusedHome ? cleanupFinalRoot : materialized.cleanupOnExit;
     return {
       ...materialized,
       materializationRoot: rootDir,
