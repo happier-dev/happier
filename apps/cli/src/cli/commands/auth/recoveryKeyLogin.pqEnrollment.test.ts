@@ -292,22 +292,22 @@ describe('CLI recovery-key login PQ enrollment', () => {
       expect(stored).toBeNull();
       return;
     }
-    if (custody === 'active') {
+    if (mode === 'plain') {
       expect(JSON.parse(modeChunks.join(''))).toMatchObject({
         ok: false, error: { code: 'account_mode_downgrade_unverified' },
       });
-      expect(stored?.token === previousToken).toBe(true);
-      expect(stored?.encryption?.type).toBe('legacy');
-      expect(stored?.encryption?.type === 'legacy' && secret.equals(stored.encryption.secret)).toBe(true);
+      if (custody === 'absent') {
+        expect(stored).toBeNull();
+      } else {
+        expect(stored).toMatchObject({ token: previousToken, encryption: { type: 'legacy' },
+          ...(custody === 'historical' ? { accountE2eeCustody: 'historical' } : {}) });
+        expect(stored?.encryption?.type === 'legacy' && secret.equals(stored.encryption.secret)).toBe(true);
+        expect(stored && persistence.readAccountE2eeCustody(stored)).toBe(custody);
+      }
       return;
     }
     expect(process.exitCode ?? 0, modeChunks.join('')).toBe(0);
     expect(stored?.token === token).toBe(true);
-    if (custody === 'historical') {
-      expect(stored && persistence.readAccountE2eeCustody(stored)).toBe('historical');
-      expect(stored?.encryption?.type === 'legacy' && secret.equals(stored.encryption.secret)).toBe(true);
-      return;
-    }
-    expect(stored?.encryption?.type ?? null).toBe(mode === 'plain' ? null : 'dataKey');
+    expect(stored?.encryption?.type).toBe('dataKey');
   });
 });

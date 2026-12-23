@@ -47,7 +47,8 @@ import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { formatDifferentHomeRefusal, getServerProfile, ServerProfileIdentityMismatchError } from '@/server/serverProfiles';
-import { promptSecretInput } from '@/terminal/prompts/promptInput';
+import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
+import { confirmKeepEncryptionKeys } from './keepEncryptionKeys';
 import { logger } from '@/ui/logger';
 import { isMachineSignInRefusedError } from '@/api/machine/machineRegistrationErrors';
 import { projectSafeAuthError } from './errorDiagnostic';
@@ -1163,28 +1164,27 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         let plain = false;
         if (accountId) {
           phase = 'account_pq_enrollment';
-          const stored = await readStoredCredentialCustodyForServerId(serverId);
-          const pendingCredentials = stored && readAccountIdFromToken(stored.token) === accountId
-            ? stored : { token, encryption: null };
+          contentRoot = deriveAccountContentRootV2(parsed.bytes);
           const currentness = await fetchAccountEncryptionCurrentnessFromServer({
             serverBaseUrl: serverApiUrl,
             token,
-            credentials: pendingCredentials,
+            credentials: { encryption: { contentRoot } },
             allowCredentialRecovery: false,
             timeoutMs: configuration.sessionControlHttpTimeoutMs,
             ...(signal ? { signal } : {}),
-          }).catch(error => {
+          }).catch(async error => {
             // Predecessor Homes can lack currentness and cannot require PQ enrollment.
             if (error instanceof AccountEncryptionCurrentnessUnavailableError && readHttpStatus(error.cause) === 404) return null;
-            throw error;
+            if (!(error instanceof CliAccountModeDowngradeUnverifiedError) || jsonRequested || !isInteractiveTerminal()
+              || !await confirmKeepEncryptionKeys(signal)) throw error;
+            plain = true;
+            return null;
           });
-          plain = currentness?.mode === 'plain';
-          if (!plain && parsed.locator) {
+          if (parsed.locator) {
             legacyContentKey = await recoverNativeOriginalContentKey({
               captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
             });
           } else if (currentness?.mode === 'e2ee' && currentness.signedXWingRecipient) {
-            contentRoot = deriveAccountContentRootV2(parsed.bytes);
             await requireOwnAccountSealRecipientV1({
               signedXWingRecipient: currentness.signedXWingRecipient, homeId: serverIdentityId,
               own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
@@ -1214,14 +1214,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           }
         }
         assertStillCaptured(captured);
-        // Register with the custody this sign-in saves, so every later registration claims the same content key.
-        if (!plain) {
-          legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
-          contentRoot ??= deriveAccountContentRootV2(parsed.bytes);
-        }
-        const encryption = legacyContentKey && contentRoot ? { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
-          publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey } : null;
-        const credentials = { token, encryption };
+        legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
+        contentRoot ??= deriveAccountContentRootV2(parsed.bytes);
+        const encryption = { type: 'dataKey' as const, machineKey: legacyContentKey, contentRoot,
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey };
         // Save the Home first: a refusal here still signs out, and leaves no Machine this computer can't use.
         phase = 'credential_persistence';
         if (observation.kind === 'available') {
@@ -1253,7 +1249,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const signOut = retireUnadmittedSignIn;
         retireUnadmittedSignIn = undefined;
         const registration = await registerMachineWithAuthenticatedHomeRuntime({
-          credentials,
+          credentials: { token, encryption: plain ? null : encryption },
           ...(rePair ? { rePair } : { forceNew: true }),
           runtimeOrigin: serverApiUrl,
         }).catch(error => {
@@ -1265,14 +1261,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         if (!rePair) signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
-        if (encryption) {
-          await writeCredentialsDataKey({ token, ...encryption });
-        } else {
-          await writeCredentialsTokenOnly({ token });
-        }
+        await writeCredentialsDataKey({ token, ...encryption, ...(plain ? { accountE2eeCustody: 'historical' } : {}) });
         await saveSignedInHome(captured);
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
-        if (encryption) {
+        if (!plain) {
           phase = 'machine_content_root_acknowledgment';
           const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
             import('@/daemon/identity/currentMachineInstallation'),
@@ -1317,8 +1309,11 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const diagnostic = projectSafeAuthError(error);
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
-    const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
-      || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
+    const message = error instanceof CliAccountModeDowngradeUnverifiedError
+      ? 'The Home reports this Account as unencrypted. To keep your keys for older encrypted history, '
+        + 'retry this sign-in in an interactive terminal and choose Keep keys and continue.'
+      : error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
+      || error instanceof ServerProfileIdentityMismatchError
       || isMachineSignInRefusedError(error)
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;

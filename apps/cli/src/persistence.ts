@@ -1054,6 +1054,12 @@ export function isMachineCliSignIn(credentials: StoredCredentials | null | undef
   return signIn?.provenance.kind === 'terminal' || signIn?.provenance.kind === 'account' && !signIn.legacy;
 }
 
+/** This computer saved the Account key after the daemon read its sign-in. Only a fresh daemon uses it everywhere. */
+export function receivedAccountKeyAfterStart(started: StoredCredentials | undefined, stored: StoredCredentials): boolean {
+  return started?.encryption?.type === 'dataKey' && !started.encryption.contentRoot
+    && stored.encryption?.type === 'dataKey' && stored.encryption.contentRoot !== undefined;
+}
+
 /** A running own Machine can use a root durably added to its exact installed credential. */
 export async function readCurrentMachineContentRootCredential(
   serverId: string,
@@ -1283,13 +1289,15 @@ export async function writeCredentialsDataKey(credentials: {
   contentRoot?: Uint8Array;
   token: string;
   refreshCredential?: string;
+  accountE2eeCustody?: Credentials['accountE2eeCustody'];
 }): Promise<void> {
-  const { token, refreshCredential, ...material } = credentials;
+  const { token, refreshCredential, accountE2eeCustody, ...material } = credentials;
   if (material.contentRoot && material.contentRoot.length !== 32) throw new Error('Invalid Account content root length');
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
     await writeProfileCredentialFile(path, { token, ...(refreshCredential ? { refreshCredential } : {}),
+      ...(accountE2eeCustody ? { accountE2eeCustody } : {}),
       encryption: { ...material, type: 'dataKey' } });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);

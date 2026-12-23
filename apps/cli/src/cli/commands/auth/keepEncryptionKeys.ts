@@ -7,6 +7,12 @@ import { readAccountE2eeCustody, readStoredCredentialCustodyForServerId, writeAc
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 
+export function confirmKeepEncryptionKeys(signal?: AbortSignal): Promise<boolean> {
+  console.log(warn('This Account isn\'t encrypted on its Home'));
+  console.log(gray('  Keep this computer\'s keys for older encrypted history. If you expected encryption, answer no.'));
+  return promptConfirmYesNo('Keep keys and continue?', { default: 'no', maxAttempts: 1, ...(signal ? { signal } : {}) });
+}
+
 /**
  * The person's one local confirmation that moves this computer's active keys
  * to history when the Home reports the Account as unencrypted. A Home's
@@ -33,10 +39,7 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
   } catch (error) {
     if (!isAccountModeDowngradeUnverifiedError(error)) throw error;
   }
-  console.log(warn('This Account isn\'t encrypted on its Home'));
-  console.log(gray('  This computer still holds encryption keys for it. If you expected encryption, answer no.'));
-  const keep = await promptConfirmYesNo('Keep this computer\'s keys for your older encrypted history and continue unencrypted?',
-    { default: 'no', ...(signal ? { signal } : {}) });
+  const keep = await confirmKeepEncryptionKeys(signal);
   if (!keep) {
     console.log(gray('  Nothing changed. Account writes from this computer stay paused.'));
     return;

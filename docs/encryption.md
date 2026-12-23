@@ -682,6 +682,11 @@ Custody becomes historical only through this device:
   this Home** with the same action. It asks once per device. This includes an Account
   that never had encryption in 0.2, because 0.2 kept a key in the app for it. It is a
   local human decision, deliberately not an Agent-invocable Action;
+- a sign-in in the app that names its method (password, recovery key, provider) while the
+  Home reports plain asks the same question with the same words
+  (`confirmUnencryptedAccountSignIn`), if this device holds the Account's active keys or
+  the person just typed the recovery key. Declining leaves the saved sign-in and its keys
+  as they were. Creating an Account on a Home that starts Accounts plain doesn't ask;
 - a computer that comes from 0.2 decides it when it reads its key file. If the file
   states no custody and 0.2's own settings cache for the same Account and Home was
   plain, the key becomes historical (`readReleasedPlainAccountSettings`). The next
@@ -695,7 +700,13 @@ Custody becomes historical only through this device:
   retained keys with their current custody, so an active pin stays active, and
   `happier auth email login` refuses a Home-chosen `plain_password` flow with
   `account_mode_downgrade_unverified` before the password is sent while the
-  selected Home's stored credential pins active keys.
+  selected Home's stored credential pins active keys;
+- a CLI recovery-key sign-in on a Home that reports Plain asks **Keep keys and
+  continue?**. An affirmative answer saves the supplied key material for older
+  encrypted history and registers an unencrypted Machine. Without an interactive
+  terminal, in JSON mode, or on declining, the CLI refuses the sign-in with
+  `account_mode_downgrade_unverified` before registering a Machine or replacing
+  stored credentials.
 
 An enrolled daemon that detects this refusal while refreshing its Machine
 snapshot retires its RPC codec. On the current authenticated Home transport it

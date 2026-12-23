@@ -32,6 +32,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { readAccountSettingsV2Raw, sealAccountSettingsV2RawContent, updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 
 
 // Load the Ink auth UI eagerly so module-readiness errors surface instead of
@@ -43,6 +44,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import * as terminal from '@/terminal/prompts/promptInput';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
 import { handleAuthCommand } from './auth';
 import { logger } from '@/ui/logger';
@@ -215,7 +217,13 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it.each(['e2ee', 'plain'] as const)('signs in with a tagged recovery key on a %s Account and reopens retained E2EE Settings', async mode => {
+  it.each([
+    { mode: 'e2ee', interaction: 'json' },
+    { mode: 'plain', interaction: 'json' },
+    { mode: 'plain', interaction: 'no-terminal' },
+    { mode: 'plain', interaction: 'decline' },
+    { mode: 'plain', interaction: 'accept' },
+  ] as const)('signs in with a tagged recovery key on a $mode Account ($interaction)', async ({ mode, interaction }) => {
     const app = fastify();
     const homeId = 'srv_home';
     const accountId = 'account-1';
@@ -295,6 +303,12 @@ describe('native email and recovery CLI commands', () => {
       } : {}),
     });
     let readingSettings = false;
+    let machineRegistrations = 0;
+    let signOuts = 0;
+    app.addHook('onRequest', async request => {
+      if (request.method === 'POST' && request.url === '/v1/machines') machineRegistrations++;
+    });
+    app.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async () => { signOuts++; return { status: 'signed_out' }; });
     let settingsCurrentnessReads = 0;
     let settingsAuthenticatedIdentityReads = 0;
     app.get('/v1/account/encryption/currentness', async () => {
@@ -345,16 +359,36 @@ describe('native email and recovery CLI commands', () => {
     });
     const restore = installNativeAuthTransport(app, mode);
     const output = captureConsoleJsonOutput<unknown>();
+    vi.spyOn(terminal, 'isInteractiveTerminal').mockReturnValue(interaction !== 'no-terminal');
+    const prompt = vi.spyOn(terminal, 'promptInput').mockResolvedValue(interaction === 'accept' ? 'yes' : '');
     try {
-      await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret, locator), '--json']);
-      expect(output.json()).toMatchObject({ ok: true, data: { accountId } });
+      await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret, locator),
+        ...(interaction === 'json' ? ['--json'] : [])]);
+      if (mode === 'plain' && interaction !== 'accept') {
+        if (interaction === 'json') {
+          expect(output.json()).toMatchObject({ ok: false, error: { code: 'account_mode_downgrade_unverified' } });
+        } else {
+          expect(process.exitCode).toBe(1);
+        }
+        expect(prompt).toHaveBeenCalledTimes(interaction === 'decline' ? 1 : 0);
+        expect(await readStoredCredentials()).toBeNull();
+        expect(machineRegistrations).toBe(0);
+        expect(historyRequested).toBe(false);
+        expect(signOuts).toBe(1);
+        return;
+      }
+      if (interaction === 'json') expect(output.json()).toMatchObject({ ok: true, data: { accountId } });
+      expect(process.exitCode ?? 0).toBe(0);
+      expect(machineRegistrations).toBe(1);
+      expect(signOuts).toBe(0);
       const credentialFile = await readFile(configuration.privateKeyFile, 'utf8');
       expect(credentialFile.includes(encodeBase64(secret))).toBe(false);
       const stored = await readStoredCredentials();
       expect(stored?.token).toBe(terminalBearer);
-      expect(historyRequested).toBe(mode === 'e2ee');
+      expect(historyRequested).toBe(true);
       if (mode === 'plain') {
-        expect(stored?.encryption).toBeNull();
+        expect(prompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Keep keys and continue?'));
+        expect(stored).toMatchObject({ accountE2eeCustody: 'historical', encryption: { type: 'dataKey', machineKey: legacyContentKey, contentRoot } });
         return;
       }
       const identifiers = (material: AccountScopedCryptoMaterial) => {
