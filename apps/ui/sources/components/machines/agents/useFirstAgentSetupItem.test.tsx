@@ -13,6 +13,7 @@ vi.mock('react-native-unistyles', async () => {
 
 const network = await installSessionOpsNetworkBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -42,7 +43,7 @@ async function setup(machines: Machine[], draftMachineId?: string, onRender?: ()
     const home = await network.addHome(`https://first-agent-${machines[0]!.id}.test`, 'account-setup');
     setActiveServerId(home.id);
     const scope = { serverId: home.id, accountId: 'account-setup' };
-    storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])), machineListByServerId: { [home.id]: machines } });
+    await publishMachineInventoryForTest(scope, machines);
     if (draftMachineId) {
         writeNewSessionDraft({ scope, draftId: HOME_COMPOSER_DRAFT_ID,
             patch: { text: 'Review this change', authoring: { executionTarget: { kind: 'machine', target: { serverId: home.id, machineId: draftMachineId } } } }, materializationIntent: 'userEdit' });
