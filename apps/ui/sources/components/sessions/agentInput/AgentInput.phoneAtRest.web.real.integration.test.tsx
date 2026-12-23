@@ -37,6 +37,7 @@ const { installSessionPaneRuntimeTestHarness } =
   await import('@/components/sessions/panes/sessionPaneRuntimeTestHarness');
 const runtime = installSessionPaneRuntimeTestHarness();
 const { AgentInput } = await import('./AgentInput');
+const { projectAgentInputAttachmentRowItems } = await import('./agentInputContracts');
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -191,4 +192,39 @@ it('keeps Start as Code beside the full Agent chip at a 390px viewport', async (
     expect(Math.abs(startAs.top - agent.top)).toBeLessThanOrEqual(1);
     expect(agent.right).toBeLessThanOrEqual(card.right);
     expect(agent.clipped).toBe(false);
+});
+
+describe("a file that couldn't be uploaded, as a browser lays its chip out", () => {
+  const reason = "Couldn't upload · Not available on someone else’s computer yet";
+  async function measureFailedChip(width: number) {
+    setWindowWidth(width);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => { root!.render(
+      <runtime.Wrapper>
+        <div style={{ width, padding: '0 16px', boxSizing: 'border-box' }}>
+          <AgentInput value="" placeholder="Message" onChangeText={() => {}} onSend={() => {}} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+            attachmentRowItems={projectAgentInputAttachmentRowItems({ transferAttachments: [{
+              key: 'note', label: 'note.txt', status: 'error', error: reason, onRemove: () => {} }] })} />
+        </div>
+      </runtime.Wrapper>); });
+    const layout = await measureWebLayout(container, { viewport: { width, height: 844 }, settle: (replay) => act(replay) });
+    return { reason: layout.rect('agent-input-attachment-error:note'), remove: layout.rect('agent-input-attachment-remove:note'),
+      card: layout.rect('agent-input-material-surface') };
+  }
+
+  it('gives the reason the free width of a wide composer', async () => {
+    const chip = await measureFailedChip(1024);
+    // The whole sentence is about twice the 200 px it used to be cut at.
+    expect(chip.reason.width).toBeGreaterThan(260);
+    expect(chip.remove.left).toBeGreaterThanOrEqual(chip.reason.right);
+  });
+
+  it('keeps the remove control in the card on a phone, where the reason is cut', async () => {
+    const chip = await measureFailedChip(390);
+    expect(chip.remove.right).toBeLessThanOrEqual(chip.card.right);
+    expect(chip.reason.right).toBeLessThanOrEqual(chip.remove.left);
+  });
 });

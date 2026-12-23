@@ -283,11 +283,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.state.danger.textForeground,
         flexShrink: 1,
         ...Typography.variant('micro', 'semiBold'),
-        maxWidth: 180,
     },
     attachmentErrorFeedback: {
         alignItems: 'center',
         flexDirection: 'row',
+        flexShrink: 1,
+        minWidth: 0,
         gap: theme.space.s4,
     },
     attachmentImageSurface: {
@@ -810,6 +811,10 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         );
     };
 
+    // A chip takes the width its name and reason need, up to the whole rail: its remove control stays in view.
+    const chipStyle = compactRailViewport.width > 0
+        ? [styles.attachmentChip, { maxWidth: compactRailViewport.width - ATTACHMENT_CORNER_REMOVE_OVERHANG }]
+        : styles.attachmentChip;
     const renderCompactItem = (item: AgentInputAttachmentsRowItem) => {
         if (isBadgeAttachmentRowItem(item)) {
             const badge = item;
@@ -860,7 +865,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                         createFocusReturnRef={createFocusReturnRef}
                     >
                         {({ anchorRef, onPress, onRemove }) => (
-                            <View style={styles.attachmentChip} testID={badge.testID}>
+                            <View style={chipStyle} testID={badge.testID}>
                                 <HappierPressable
                                     controlRef={attachmentFocusRef(badge.key, anchorRef)}
                                     accessibilityLabel={resolveAttachmentAccessibilityLabel(badge)}
@@ -879,7 +884,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
             }
 
             return (
-                <View key={badge.key} style={styles.attachmentChip} testID={badge.testID}>
+                <View key={badge.key} style={chipStyle} testID={badge.testID}>
                     {previewContent}
                     {renderRemoveButton(badge.onRemove, true)}
                 </View>
@@ -1039,7 +1044,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                     createFocusReturnRef={createFocusReturnRef}
                 >
                     {({ anchorRef, onPress, onRemove }) => (
-                        <View style={styles.attachmentChip} testID={att.testID}>
+                        <View style={chipStyle} testID={att.testID}>
                             <HappierPressable
                                 controlRef={attachmentFocusRef(att.key, anchorRef)}
                                 accessibilityLabel={resolveAttachmentAccessibilityLabel(att)}
@@ -1058,7 +1063,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         }
 
         return (
-            <View key={att.key} style={styles.attachmentChip} testID={att.testID}>
+            <View key={att.key} style={chipStyle} testID={att.testID}>
                 {fallbackContent}
                 {renderFallbackRemoveButton(att.onRemove, true)}
             </View>
