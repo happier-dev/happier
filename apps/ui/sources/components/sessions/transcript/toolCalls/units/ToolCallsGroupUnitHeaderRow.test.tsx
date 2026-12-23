@@ -91,6 +91,19 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
         expect(screen.findByType(DisclosureCaret).props.expanded).toBe(false);
     });
 
+    it('counts nothing while the only call is the one its live line names', async () => {
+        const common = createTranscriptSessionCommonPropsFixture();
+        const screen = await renderHeaderRow({
+            ...common,
+            toolChromeCommon: { ...common.toolChromeCommon, transcriptToolCallsCollapsedPreviewCount: 0 },
+            toolMessages: [createToolCallMessageFixture({ id: 'm1', tool: { ...createToolCallMessageFixture().tool, state: 'running' } })],
+        });
+
+        expect(screen.findByTestId('transcript-tool-calls-running')).not.toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-header')?.props.accessibilityLabel).toBe('session.toolCalls');
+        expect(screen.getTextContent()).not.toContain('· 0');
+    });
+
     it('derives a running status spinner when any tool is still running', async () => {
         const screen = await renderHeaderRow({
             toolMessages: [

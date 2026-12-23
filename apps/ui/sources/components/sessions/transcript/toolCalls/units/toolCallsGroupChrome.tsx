@@ -190,7 +190,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
             <TranscriptFoldHeader
                 testID="transcript-tool-calls-header"
                 caretTestID="transcript-tool-calls-header-caret"
-                accessibilityLabel={`${title}: ${count}`}
+                accessibilityLabel={count > 0 ? `${title}: ${count}` : title}
                 expanded={props.expanded}
                 onToggle={props.onToggleExpanded}
                 pressFeedback={props.chromeMode === 'activity_feed' ? 'fill' : 'dim'}
@@ -199,7 +199,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 title={(
                     <Text style={chromeStyles.title} numberOfLines={1}>
                         {title}
-                        <Text style={chromeStyles.subtitle}> · {count}</Text>
+                        {count > 0 ? <Text style={chromeStyles.subtitle}> · {count}</Text> : null}
                     </Text>
                 )}
                 trailing={status}
