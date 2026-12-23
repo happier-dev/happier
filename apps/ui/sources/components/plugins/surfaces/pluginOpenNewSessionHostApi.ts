@@ -12,6 +12,7 @@ import {
 
 import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
 import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -290,7 +291,7 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
         if (parsed.data.kind === 'existing') {
             const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
                 recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
-            if (result.status === 'applied') return null;
+            if (result.status === 'applied' || isSideChatOpenPresented(result)) return null;
             return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
         }
         const pluginSource = recordRef ? {
