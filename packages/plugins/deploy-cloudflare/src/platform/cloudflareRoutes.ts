@@ -224,14 +224,24 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
     const root = `${collectionUrl}/${encodeURIComponent(tunnelId)}`;
     const configurationUrl = `${root}/configurations`;
     const cname = `${tunnelId}.cfargotunnel.com`;
-    const previous = exactTunnelAbsent ? { config: {} } : await configuration(configurationUrl);
+    const hostnames = new Set([...input.owned, ...input.desired].map(route => route.hostname));
+    const hostnameList = [...hostnames];
+    const [configOutcome, dnsOutcome] = exactTunnelAbsent
+      ? [{ status: 'fulfilled' as const, value: { config: {} as NativeObject } },
+        await Promise.allSettled([Promise.all(hostnameList.map(hostname => dnsRecords(hostname)))])
+          .then(results => results[0]!)]
+      : await Promise.allSettled([
+        configuration(configurationUrl),
+        Promise.all(hostnameList.map(hostname => dnsRecords(hostname))),
+      ]);
+    if (configOutcome.status === 'rejected') throw configOutcome.reason;
+    const previous = configOutcome.value;
     const prepared = prepareOwnedCloudflareIngress({ config: previous.config, owned: input.owned, desired: input.desired });
     if (prepared.kind === 'refused') return prepared;
     if (ownership.size !== input.dnsOwnership.length) throw new CloudflareProviderRefusal('route_conflict');
-    const hostnames = new Set([...input.owned, ...input.desired].map(route => route.hostname));
-    const hostnameList = [...hostnames];
+    if (dnsOutcome.status === 'rejected') throw dnsOutcome.reason;
     const observed = new Map<string, NativeObject[]>();
-    const prefetched = await Promise.all(hostnameList.map(hostname => dnsRecords(hostname)));
+    const prefetched = dnsOutcome.value;
     for (let i = 0; i < hostnameList.length; i++) {
       const hostname = hostnameList[i]!;
       const records = prefetched[i]!;

@@ -1,3 +1,4 @@
+import { mapBounded } from './mapBounded.js';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { cloudflareContainerToolchain, runCloudflareBuild, stagedRealPath,
@@ -70,27 +71,31 @@ if (preview) {
 }
 writeFileSync('/workspace/worker.prepared.json', JSON.stringify(prepared));
 `, async scratchRoot => {
-    const body = await readFile(await stagedRealPath(scratchRoot, 'worker.bundle'), { signal: context.signal });
+    const [body, preparedBytes] = await Promise.all([
+      stagedRealPath(scratchRoot, 'worker.bundle').then(path => readFile(path, { signal: context.signal })),
+      stagedRealPath(scratchRoot, 'worker.prepared.json').then(path => readFile(path, { signal: context.signal })),
+    ]);
     const firstLine = body.subarray(0, body.indexOf('\r\n')).toString('ascii');
     if (!firstLine.startsWith('--')) throw new Error('Worker multipart output is unavailable');
     const contentType = `multipart/form-data; boundary=${firstLine.slice(2)}`;
-    const form = await new Response(Uint8Array.from(body).buffer, { headers: { 'content-type': contentType } }).formData();
+    const form = await new Response(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength), { headers: { 'content-type': contentType } }).formData();
     const rawMetadata = form.get('metadata');
     const metadata: unknown = typeof rawMetadata === 'string' ? JSON.parse(rawMetadata) : null;
-    const preparedBytes = await readFile(await stagedRealPath(scratchRoot, 'worker.prepared.json'), { signal: context.signal });
     const prepared: unknown = JSON.parse(preparedBytes.toString('utf8'));
     if (!isObject(prepared)) throw new Error('Worker preparation output is unavailable');
     let assets: PreparedWorkerBuild['assets'];
     if (prepared.assets !== undefined) {
       if (!Array.isArray(prepared.assets) || !isObject(prepared.assetConfig)) throw new Error('Worker asset manifest is unavailable');
-      const files: WorkerAsset[] = [];
-      for (const asset of prepared.assets) {
+      const rawAssets = prepared.assets.map(asset => {
         if (!isObject(asset) || typeof asset.path !== 'string' || typeof asset.url !== 'string' || !asset.url.startsWith('/')
           || typeof asset.hash !== 'string' || !asset.hash || typeof asset.size !== 'number' || !Number.isSafeInteger(asset.size) || asset.size < 0
           || typeof asset.contentType !== 'string') throw new Error('Worker asset output is unavailable');
-        files.push({ ...asset, path: await stagedRealPath(scratchRoot, asset.path), url: asset.url,
-          hash: asset.hash, size: asset.size, contentType: asset.contentType });
-      }
+        return asset as { path: string; url: string; hash: string; size: number; contentType: string };
+      });
+      const files = await mapBounded(rawAssets, 32, async asset => ({
+        ...asset, path: await stagedRealPath(scratchRoot, asset.path), url: asset.url,
+        hash: asset.hash, size: asset.size, contentType: asset.contentType,
+      }));
       assets = { files, config: prepared.assetConfig };
     }
     if (!isObject(metadata) || (typeof metadata.main_module !== 'string' || !(form.get(metadata.main_module) instanceof Blob)) && !assets) {

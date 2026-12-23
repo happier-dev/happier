@@ -1,3 +1,4 @@
+import { mapBounded } from './mapBounded.js';
 import { readFile } from 'node:fs/promises';
 import { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION, cloudflareContainerToolchain,
   runCloudflareBuild, stagedRealPath, type CloudflareBuildContext } from './cloudflareBuild.js';
@@ -86,24 +87,31 @@ export async function preparePagesBuild(input: PagesBuildInput, context: PagesBu
       || !('assets' in metadata) || !Array.isArray(metadata.assets) || !('multipartFiles' in metadata) || !Array.isArray(metadata.multipartFiles)) {
       throw new Error('Pages build metadata is unavailable');
     }
-    const assets: PreparedPagesBuild['assets'][number][] = [];
     const projectRoot = await stagedRealPath(scratchRoot, 'project');
     const outputPath = await stagedRealPath(projectRoot, metadata.outputDirectory);
-    for (const asset of metadata.assets as unknown[]) {
+    const rawAssets = (metadata.assets as unknown[]).map(asset => {
       if (typeof asset !== 'object' || asset === null || !('path' in asset) || typeof asset.path !== 'string'
         || !('hash' in asset) || typeof asset.hash !== 'string' || !('contentType' in asset) || typeof asset.contentType !== 'string') throw new Error('Invalid Pages asset');
-      await stagedRealPath(outputPath, asset.path);
-      assets.push({ path: asset.path, hash: asset.hash, contentType: asset.contentType });
-    }
-    const multipartFiles: PreparedPagesBuild['multipartFiles'][number][] = [];
-    for (const file of metadata.multipartFiles as unknown[]) {
+      return { path: asset.path, hash: asset.hash, contentType: asset.contentType };
+    });
+    const rawMultipartFiles = (metadata.multipartFiles as unknown[]).map(file => {
       if (typeof file !== 'object' || file === null || !('name' in file) || typeof file.name !== 'string'
         || !('path' in file) || typeof file.path !== 'string') throw new Error('Invalid Pages multipart file');
       const contentType = 'contentType' in file ? file.contentType : undefined;
       if (contentType !== undefined && typeof contentType !== 'string') throw new Error('Invalid Pages multipart content type');
-      multipartFiles.push({ name: file.name, path: await stagedRealPath(scratchRoot, file.path),
-        ...(contentType === undefined ? {} : { contentType }) });
-    }
+      return { name: file.name, path: file.path, ...(contentType === undefined ? {} : { contentType }) };
+    });
+    const [assets, multipartFiles] = await Promise.all([
+      mapBounded(rawAssets, 32, async asset => {
+        await stagedRealPath(outputPath, asset.path);
+        return asset;
+      }),
+      Promise.all(rawMultipartFiles.map(async file => ({
+        name: file.name,
+        path: await stagedRealPath(scratchRoot, file.path),
+        ...(file.contentType === undefined ? {} : { contentType: file.contentType }),
+      }))),
+    ]);
     const multipartFields: Record<string, string> = {};
     if ('multipartFields' in metadata && typeof metadata.multipartFields === 'object' && metadata.multipartFields !== null) {
       for (const [name, value] of Object.entries(metadata.multipartFields)) {

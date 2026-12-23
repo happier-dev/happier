@@ -1,3 +1,4 @@
+import { mapBounded } from './mapBounded.js';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,29 +18,6 @@ const maxBucketBytes = 40 * 1024 * 1024;
 const maxBucketFiles = 2000;
 const maxAssetReadConcurrency = 16;
 const maxAssetBucketUploadConcurrency = 3;
-
-async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>,
-  options?: Readonly<{ signal?: AbortSignal; shouldStop?: () => boolean }>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  let failed = false;
-  let firstError: unknown;
-  async function worker() {
-    while (!failed && !options?.signal?.aborted && !options?.shouldStop?.() && next < items.length) {
-      const index = next++;
-      try {
-        results[index] = await fn(items[index]!);
-      } catch (error) {
-        if (!failed) { failed = true; firstError = error; }
-        return;
-      }
-    }
-  }
-  await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-  if (failed) throw firstError;
-  options?.signal?.throwIfAborted();
-  return results;
-}
 
 async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context: PluginInvocationContext): Promise<DeploymentTargetRoleResultV1> {
   const io = { http: context.services.http, signal: context.signal, now: () => Date.now() };
@@ -108,12 +86,20 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
   const form = new FormData();
   form.set('manifest', JSON.stringify(Object.fromEntries(prepared.assets.map(asset => [`/${asset.path}`, asset.hash]))));
   for (const [name, value] of Object.entries(prepared.multipartFields ?? {})) form.set(name, value);
-  const files: { name: string; contentType: string; sha256: string }[] = [];
-  for (const file of prepared.multipartFiles) {
+  const loadedMultipartFiles = await Promise.all(prepared.multipartFiles.map(async file => {
     const bytes = await readFile(file.path, { signal: context.signal });
     const contentType = file.contentType ?? 'application/octet-stream';
-    form.set(file.name, new Blob([Uint8Array.from(bytes).buffer], { type: contentType }), file.name);
-    files.push({ name: file.name, contentType, sha256: createHash('sha256').update(bytes).digest('hex') });
+    return {
+      name: file.name,
+      contentType,
+      blob: new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)], { type: contentType }),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    };
+  }));
+  const files: { name: string; contentType: string; sha256: string }[] = [];
+  for (const file of loadedMultipartFiles) {
+    form.set(file.name, file.blob, file.name);
+    files.push({ name: file.name, contentType: file.contentType, sha256: file.sha256 });
   }
   // The source stays uncommitted: the existing invocation cleanup owns scratch.
   const result = pagesResult(await createPagesDeployment(input, form, io));

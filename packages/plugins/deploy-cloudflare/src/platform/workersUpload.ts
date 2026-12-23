@@ -1,3 +1,4 @@
+import { mapBounded } from './mapBounded.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { readFile } from 'node:fs/promises';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetRoleResultV1ProtocolSchema as output,
@@ -14,28 +15,6 @@ import { cloudflareRoleSchema, type CloudflareRoleInput, type WorkerSelection } 
 
 const maxAssetReadConcurrency = 16;
 const maxAssetBucketUploadConcurrency = 3;
-
-async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>, signal?: AbortSignal): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  let failed = false;
-  let firstError: unknown;
-  async function worker() {
-    while (!failed && !signal?.aborted && next < items.length) {
-      const index = next++;
-      try {
-        results[index] = await fn(items[index]!);
-      } catch (error) {
-        if (!failed) { failed = true; firstError = error; }
-        return;
-      }
-    }
-  }
-  await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-  if (failed) throw firstError;
-  signal?.throwIfAborted();
-  return results;
-}
 
 async function encode(form: FormData) {
   const response = new Response(form);
@@ -117,7 +96,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
       const entries = await mapBounded(assets, maxAssetReadConcurrency, async asset => {
         const bytes = await readFile(asset.path, { signal: context.signal });
         return [asset.hash, new Blob([bytes.toString('base64')], { type: asset.contentType })] as const;
-      }, context.signal);
+      }, { signal: context.signal });
       const form = new FormData();
       for (const [hash, blob] of entries) form.set(hash, blob, hash);
       const encoded = await encode(form);
@@ -126,7 +105,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
         failureCause: projectActionFailureCauseV1(uploaded, `deployment.cloudflare.${uploaded.phase}`) }),
         { phase: `deployment.cloudflare.${uploaded.phase}`, causeKind: 'native_failure', error: uploaded });
       if (isObject(uploaded.value) && typeof uploaded.value.jwt === 'string' && uploaded.value.jwt) completionJwt = uploaded.value.jwt;
-    }, context.signal);
+    }, { signal: context.signal });
     if (!completionJwt) throw new PluginError({ code: 'outcome_unknown', details: { phase: 'send' } });
     // Wrangler's asset helper also carries build compatibility settings. The
     // upload API owns those at the top level; Preview carries rule files as modules.
