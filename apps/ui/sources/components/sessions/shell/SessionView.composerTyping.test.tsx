@@ -1,13 +1,14 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import renderer from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { quotaTestProviderUsageSnapshot, quotaTestProviderUsageResponse } from '@/hooks/server/connectedServices/qualifiedConnectedAccountQuotaTestHarness';
 import { writeProviderAccountUsageRecordIdToMetadata } from '@happier-dev/protocol/sessions/metadata/providerAccountUsageRefsV1';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
@@ -146,13 +147,21 @@ let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
 let sideChatBindingCase = false;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
+let restoreWebStorage: (() => void) | null = null;
 beforeEach(({ task }) => {
+  // The platform is chosen before the Account is restored: a sign-in saved on a phone isn't there for the web App.
+  platformState.os = task.name.includes('web render') ? 'web' : 'ios';
+  if (platformState.os === 'web') {
+    const undo = [installLocalStorageMock().restore, installWebLockManagerMock().restore];
+    restoreWebStorage = () => { for (const restore of undo) restore(); };
+  }
   draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null;
   // Only the new cases extend their external Home contracts; preserve existing local-draft fixtures.
   syncDraftCase = task.name.includes('first draft-status') || task.name.includes('before its draft read lands');
   pendingEditCase = task.name.includes('real queued submission');
   sideChatBindingCase = task.name.includes('existing Side Chat waits for its renderer binding');
 });
+afterEach(() => { restoreWebStorage?.(); restoreWebStorage = null; });
 const runtime = installSessionPaneRuntimeTestHarness({
   configureSocket: socket => {
     if (sideChatBindingCase) socket.id = 'side-chat-test-renderer';
@@ -270,6 +279,7 @@ const { submitSessionDraft } = await import('@/components/sessions/composer/subm
 const { SessionComposerAgentInput } = await import('@/components/sessions/composer/SessionComposerAgentInput');
 const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
+const { clearSessionDraftValuesForSession } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
 const { getSessionComposerDraftSnapshot, flushSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
@@ -329,10 +339,12 @@ function publishSessionOwnerMetadata(
 }
 
 describe('SessionView composer typing', () => {
+  // A draft outlives its mount: one a case keeps only on this device would conflict with the next case's Home.
+  afterEach(() => { if (!syncDraftCase) clearSessionDraftValuesForSession(runtime.accountScope, 's1'); });
+
   beforeEach(async () => {
     actionOperationStore.reset();
     commitPreferredLanguage('en');
-    platformState.os = 'ios';
     submittedMessages.length = 0;
     composerInventoryEnabled = false;
     composerProjectionRequests.length = 0;
@@ -576,12 +588,15 @@ describe('SessionView composer typing', () => {
     }
   });
 
-  it('adds no controller renders when a Session open revalidates equal provider readings', async () => {
+  it('adds no controller renders for equal provider readings after a Session is reopened', async () => {
     const base = quotaTestProviderUsageSnapshot();
     const recordKey = { ...base.recordKey, providerId: 'codex' };
     const snapshot = { ...base, providerId: 'codex', recordKey, recordId: buildProviderAccountUsageRecordId(recordKey) };
     storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
-    publishSessionOwnerMetadata(metadata => ({ ...metadata, ...writeProviderAccountUsageRecordIdToMetadata(metadata, {
+    // Only a Session that states which account it signs in with shows that account's usage.
+    publishSessionOwnerMetadata(metadata => ({ ...metadata,
+      connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' } } },
+      ...writeProviderAccountUsageRecordIdToMetadata(metadata, {
       recordId: snapshot.recordId, updatedAtMs: snapshot.observedAtMs,
     }) }));
     const reads = vi.fn(async () => Response.json(quotaTestProviderUsageResponse(snapshot)));
@@ -590,27 +605,16 @@ describe('SessionView composer typing', () => {
     await flushHookEffects({ cycles: 12, turns: 12 });
     expect(reads).toHaveBeenCalledTimes(1);
     await first.unmount();
-    const held = createDeferred<Response>();
-    reads.mockImplementationOnce(() => held.promise);
     const screen = await renderScreen();
     try {
       await flushHookEffects({ cycles: 12, turns: 12 });
-      expect(reads).toHaveBeenCalledTimes(2);
-      const beforeAnswer = shellRenders.mock.calls.length;
-      await renderer.act(async () => held.resolve(Response.json(quotaTestProviderUsageResponse({
-        ...snapshot, observedAtMs: snapshot.observedAtMs + 1,
-      }))));
-      await flushHookEffects({ cycles: 12, turns: 12 });
-      expect(shellRenders.mock.calls.length - beforeAnswer, 'equal revalidation after Session open').toBe(0);
+      expect(reads, 'a reading that is still fresh is not read again').toHaveBeenCalledTimes(1);
       const beforeWake = shellRenders.mock.calls.length;
-      reads.mockImplementationOnce(async () => Response.json(quotaTestProviderUsageResponse({
-        ...snapshot, observedAtMs: snapshot.observedAtMs + 2,
-      })));
       await renderer.act(async () => publishHomeAccountChange(runtime.serverId,
         [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] }));
       await flushHookEffects({ cycles: 12, turns: 12 });
-      expect(reads).toHaveBeenCalledTimes(3);
-      expect(shellRenders.mock.calls.length - beforeWake, 'loading and observation stamps are not controller facts').toBe(0);
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(shellRenders.mock.calls.length - beforeWake, 'reading the same usage again is not a controller fact').toBe(0);
       // A real reading must still reach the controller through the same HTTP producer.
       const beforeChange = shellRenders.mock.calls.length;
       reads.mockImplementationOnce(async () => Response.json(quotaTestProviderUsageResponse({
@@ -619,7 +623,7 @@ describe('SessionView composer typing', () => {
       await renderer.act(async () => publishHomeAccountChange(runtime.serverId,
         [PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] }));
       await flushHookEffects({ cycles: 12, turns: 12 });
-      expect(reads).toHaveBeenCalledTimes(4);
+      expect(reads).toHaveBeenCalledTimes(3);
       expect(shellRenders.mock.calls.length - beforeChange).toBeGreaterThan(0);
     } finally { await screen.unmount(); }
   });
@@ -811,6 +815,9 @@ describe('SessionView composer typing', () => {
   });
 
   it('keeps typing out of the loaded shell while the draft persists, restores and submits', async () => {
+    // A Session shared with edit access uses the Home Pending transport served by this fixture.
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]);
     const screen = await renderScreen();
     expect(screen.tree.findAllByType('AgentInput' as React.ElementType)).toHaveLength(1);
 
@@ -1167,6 +1174,9 @@ describe('SessionView composer typing', () => {
   });
 
   it('retains the composer connection line and restore payload across a host rerender with equal facts', async () => {
+    // An attached terminal's own footer takes the place of this line.
+    const attached = storage.getState().sessions.s1!;
+    storage.getState().applySessions([{ ...attached, agentStateVersion: attached.agentStateVersion + 1, agentState: { controlledByUser: false } }]);
     publishSessionOwnerMetadata(metadata => ({ ...metadata,
       sessionGuardStateV1: { v: 1, kind: 'stopping', rule: 'idle_sessions', stopAt: Date.now() + 300_000 } }));
     const host: SessionComposerRenderer = composer => React.createElement('SessionComposerHost', null, composer.content);
@@ -1195,6 +1205,9 @@ describe('SessionView composer typing', () => {
   });
 
   it('hosts the same composer contract in the screen or a sheet without copying the draft or send path', async () => {
+    // A Session shared with edit access uses the Home Pending transport served by this fixture.
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+      access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]);
     let placement = 'SessionComposerHost';
     const models: SessionComposerModel[] = [];
     const renderComposer: SessionComposerRenderer = composer => {
@@ -1248,19 +1261,18 @@ describe('SessionView composer typing', () => {
   });
 
   it('keeps the composer usable when a web render has no DOM selection source', async () => {
-    platformState.os = 'web';
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
       const { Platform } = await import('react-native');
       expect(Platform.OS).toBe('web');
       expect(typeof document).toBe('undefined');
       screen = await renderScreen();
-      expect(screen.tree.findAllByType('AgentInput' as React.ElementType)).toHaveLength(1);
+      const mounted = screen;
+      await vi.waitFor(() => expect(mounted.tree.findAllByType('AgentInput' as React.ElementType)).toHaveLength(1));
       await typeCharacters(screen, '', 'A draft without DOM selection');
       expect(composerText(findAgentInput(screen))).toBe('A draft without DOM selection');
     } finally {
       await screen?.unmount();
-      platformState.os = 'ios';
     }
   });
 });
