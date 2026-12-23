@@ -9,6 +9,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/
 import { addSessionPersonalAttentionReasonV1, QUIET_SESSION_PERSONAL_ATTENTION_V1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import { createDeferred, measureMountedCollections, renderHook, standardCleanup } from '@/dev/testkit';
@@ -60,6 +61,8 @@ function record(id: string, active: boolean, manager?: { sessionId: string }, fl
 it('keeps phone My work open after selecting and reopening an empty Runs Space', async () => {
     const accountId = 'c1-phone-my-work';
     const runsSpace = 'runs-only';
+    const pickedSpace = 'only-added';
+    const reviewId = 'review-outside-every-space';
     const session = record('session-outside-the-runs-space', true);
     const homes = await serveSessionActionHome({
         homes: [{
@@ -74,6 +77,12 @@ it('keeps phone My work open after selecting and reopening an empty Runs Space',
                     filter: normalizeSessionListFilterV1({ show: ['runs'] }),
                     includeNeedsYouEverywhere: false,
                     membership: { mode: 'filter_or_manual', tags: [] },
+                }, {
+                    id: pickedSpace, entityKind: 'sessionWork', name: 'Picked',
+                    icon: { kind: 'icon', name: 'list' },
+                    filter: normalizeSessionListFilterV1({ show: ['sessions', 'runs', 'discussions', 'reviews'] }),
+                    includeNeedsYouEverywhere: false,
+                    membership: { mode: 'manual_only', tags: [] },
                 }] },
             },
         }],
@@ -86,6 +95,13 @@ it('keeps phone My work open after selecting and reopening an empty Runs Space',
                     sessions: [session], nextCursor: null, hasNext: false,
                     attentionNextCursor: null, attentionHasNext: false,
                 }));
+            }
+            if (request.path === '/v1/reviews/list') {
+                return Response.json(ReviewListResponseV1Schema.parse({ items: [{ reviewId, projectSourceId: null, workflowId: null,
+                    subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1,
+                    finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 1 },
+                    needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true, requestedVerdict: false,
+                        pendingDecisions: true, canSubmitVerdict: false } }], cursor: null }));
             }
             return serveEmptyRunWindow(request, accountId)
                 ?? createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
@@ -144,6 +160,23 @@ it('keeps phone My work open after selecting and reopening an empty Runs Space',
                 await screen.pressByTestIdAsync(option);
                 expect(readCollectionSpaceId(scopeKey, 'sessionWork')).toBe(runsSpace);
                 await expectRunsSpace(screen);
+
+                // A Review belongs to My work. A Space that only shows added Sessions has no place for it.
+                const reviewRow = `my-work-review:${reviewId}`;
+                const choose = async (id: string, expected: Readonly<{ name: string; review: boolean }>) => {
+                    await screen.pressByTestIdAsync(title);
+                    await waitForHomeGovernance(() => expect(screen.findByTestId('session-list-space-menu:' + id)).not.toBeNull());
+                    await screen.pressByTestIdAsync('session-list-space-menu:' + id);
+                    await waitForHomeGovernance(async () => {
+                        await measureMountedCollections(screen, { width: 390 });
+                        expect({ title: screen.findByTestId(title)?.props.accessibilityLabel,
+                            review: screen.findByTestId(reviewRow) !== null })
+                            .toEqual({ title: expect.stringContaining(expected.name), review: expected.review });
+                    });
+                };
+                await choose('my-work', { name: 'My work', review: true });
+                await choose(pickedSpace, { name: 'Picked', review: false });
+                await choose(runsSpace, { name: 'Runs only', review: false });
             } finally { await screen.unmount(); }
             const reopened = await mount();
             try {

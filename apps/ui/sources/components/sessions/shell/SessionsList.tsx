@@ -430,9 +430,11 @@ function VisibleSessionsListViewContent(
     const mixedWork = supportsMyWorkSources(props.filterController);
     const { displayFilters, spaceMembership } = props.filterController;
     const savedFilter = spaceMembership?.filter;
-    const discussions = mixedWork && canSessionListFilterIncludeKindV1(displayFilters, 'discussions')
+    // A Space that only shows added Sessions has no Discussions or Reviews, as it has no Runs.
+    const sourcesShown = mixedWork && spaceMembership?.membership.mode !== 'manual_only';
+    const discussions = sourcesShown && canSessionListFilterIncludeKindV1(displayFilters, 'discussions')
         && (!savedFilter || canSessionListFilterIncludeKindV1(savedFilter, 'discussions'));
-    const includeReviews = mixedWork && canSessionListFilterIncludeKindV1(displayFilters, 'reviews')
+    const includeReviews = sourcesShown && canSessionListFilterIncludeKindV1(displayFilters, 'reviews')
         && (!savedFilter || canSessionListFilterIncludeKindV1(savedFilter, 'reviews'));
     const mixedDemand = discussions || includeReviews;
     const queryHomes = React.useMemo(() => mixedDemand ? props.filterController.queryHomes.map(home => home.serverId) : NO_MY_WORK_HOMES,
