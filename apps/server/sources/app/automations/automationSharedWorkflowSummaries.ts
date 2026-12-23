@@ -15,9 +15,9 @@ import { decodeAutomationRunLifecycleConfiguration } from './automationRunLifecy
 import { projectAutomationPullRequestWatches, type AutomationPullRequestWatchProjectionTrigger } from './automationPullRequestWatch';
 import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx,
     type ArtifactHeaderForCaller } from '@/app/artifacts/artifactAccessService';
-import { artifactAccessFactsSelect, artifactGrantFacts, withArtifactAccessFactsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { artifactAccessFactsSelect, resolveArtifactAccessFromFacts, withArtifactAccessFactsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
-import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
 import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from './automationActionTriggerConfiguration';
 import { automationActionIndexSelect, canProjectSharedAutomationTriggerSummary, readAutomationActionWorkflowRevisionsInTx, projectAutomationActionIndexRows,
     type AutomationActionIndexDefinition } from './automationActionIndex';
@@ -51,6 +51,7 @@ export const workflowSummaryArtifactCandidateKinds = [...getArtifactTeamResource
 /** Resolve Artifact access and bodyVersion in one Artifact pass so Action index never queries Artifacts twice. */
 async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: Readonly<{
     accountId: string;
+    authentication?: SessionAccessAuthentication;
     artifactIds?: readonly string[];
     discoverCandidates?: boolean;
 }>): Promise<Readonly<{
@@ -95,10 +96,10 @@ async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: 
         }
     }
     if (rows.length === 0) return { accessById, revisions };
-    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.accountId)) {
-        const decision = resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.accountId);
+    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.accountId, undefined, undefined, input.authentication)) {
+        const decision = resolveArtifactAccessFromFacts(row, input.accountId);
         if (!decision) continue;
-        accessById.set(row.id, { ownerAccountId: row.accountId, access: decision.level });
+        accessById.set(row.id, { ownerAccountId: decision.ownerAccountId, access: decision.level });
         revisions.set(row.id, row.bodyVersion);
     }
     return { accessById, revisions };
@@ -401,7 +402,7 @@ export async function readWorkflowTriggerSummaries(input: Readonly<{
 }
 
 export async function readAutomationActionIndex(input: Readonly<{
-    accountId: string; selection?: ActionAutomationIndexSelectionV1; actionId?: string;
+    accountId: string; authentication?: SessionAccessAuthentication; selection?: ActionAutomationIndexSelectionV1; actionId?: string;
 }>) {
     const selectedScopes = input.selection ? [
         ...[...new Set(input.selection.automationIds)].map(id => ({ id })),
@@ -418,7 +419,7 @@ export async function readAutomationActionIndex(input: Readonly<{
         // A seed has no such roots, so discover the caller's Workflow candidates once with access + revisions.
         const discovered = selectedScopes
             ? null
-            : await readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx, { accountId: input.accountId, discoverCandidates: true });
+            : await readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx, { accountId: input.accountId, authentication: input.authentication, discoverCandidates: true });
         const scopes: Prisma.AutomationWhereInput[] = selectedScopes
             ? portableQueryChunks({ values: selectedScopes, bindingsPerValue: 1, fixedBindings: 12 }).map(scope => {
                 const ids = scope.flatMap(item => 'id' in item ? [item.id] : []);
@@ -449,7 +450,7 @@ export async function readAutomationActionIndex(input: Readonly<{
             && meta.workflowDefinitionId !== null ? [meta.workflowDefinitionId] : []))];
         const artifactAccess = discovered ?? (sharedIds.length === 0
             ? { accessById: new Map<string, WorkflowSummaryArtifactAccess>(), revisions: new Map<string, number>() }
-            : await readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx, { accountId: input.accountId, artifactIds: sharedIds }));
+            : await readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx, { accountId: input.accountId, authentication: input.authentication, artifactIds: sharedIds }));
         // Admit before loading full Automation definitions so unauthorized shared rows are never opened.
         const admittedIds = [...candidateMeta.entries()].flatMap(([automationId, meta]) =>
             meta.accountId === input.accountId || (meta.workflowDefinitionId !== null && artifactAccess.accessById.has(meta.workflowDefinitionId))

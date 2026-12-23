@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { getArtifactTeamResourceStoredKindsV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from "@happier-dev/protocol/artifacts/deploymentArtifactKindsV1";
 
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
@@ -11,7 +12,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
-import { admitArtifactHintBatchInTx, listArtifactHeaderPageForCaller } from "./artifactAccessService";
+import { admitArtifactHintBatchInTx, listArtifactHeaderPageForCaller, resolveArtifactAccessInTx } from "./artifactAccessService";
 import { countTeamSharedArtifactsInTx } from "./artifactTeamResourceQuery";
 import { updateArtifactHintsBatch } from "./artifactWriteService";
 
@@ -147,5 +148,20 @@ describe("Team shared Artifact pages on SQLite", () => {
         }
         expect.soft(nonOwnerHeaderPointReads).toBe(0);
         expect.soft(candidateIds.size).toBe(first.items.length);
+    });
+
+    it("opens a Team-owned Artifact that carries a deployment kind for its Team only", async () => {
+        const [member, outsider] = await Promise.all([1, 2].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
+        const team = await db.team.create({ data: { name: "Deployment kind owners" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: member!.id, role: "member" } });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), ownerTeamId: team.id, teamEncryptionMode: "plain",
+            kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Environment" })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const read = (actorAccountId: string) => inReadSnapshot(tx => resolveArtifactAccessInTx(tx, { actorAccountId, artifactId: artifact.id }));
+
+        expect(await read(member!.id)).toMatchObject({ owner: { kind: "team", teamId: team.id }, level: "view" });
+        expect(await read(outsider!.id)).toBeNull();
     });
 });

@@ -15,11 +15,12 @@ import { rejoinAutomationOccurrenceInsertRace } from './automationOccurrencePers
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { readAutomationActionIndex } from './automationSharedWorkflowSummaries';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { AutomationSessionSendSelectionV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
 /** Only the existing requester-visible index can establish an empty selection. */
 export async function selectProtectedSessionSendAutomations(input: Readonly<{
-    accountId: string; actionId: string; serverIdentityId: string; sessionId: string;
+    accountId: string; authentication: SessionAccessAuthentication; actionId: string; serverIdentityId: string; sessionId: string;
 }>): Promise<ReturnType<typeof AutomationSessionSendSelectionV1Schema.parse>> {
     const { rows } = await readAutomationActionIndex(input);
     const subjects: readonly AutomationSubjectContextV1[] = [{

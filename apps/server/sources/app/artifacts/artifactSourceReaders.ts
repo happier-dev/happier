@@ -8,10 +8,10 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels,
     readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind,
     mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
-import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
+import { resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
 import { isHostedDeploymentArtifactStoredKind, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
-import { artifactGrantFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
+import { artifactGrantFacts, resolveArtifactAccessFromFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { qualifyTeamOperationAuthenticationsInTx, resolveTeamActorContextsInTx,
@@ -208,7 +208,8 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
             },
         });
         for (const row of rows) {
-            if (row.contentArtifact._count.deploymentTargetLinks !== 1) continue;
+            // Link custody is Account-owned; a Team-owned Artifact adds no Link readers.
+            if (row.contentArtifact._count.deploymentTargetLinks !== 1 || row.contentArtifact.accountId === null) continue;
             fetchedRows.push({
                 id: row.id,
                 environmentId: row.environmentId,
@@ -351,7 +352,7 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             && isPlainArtifactDataKeyBytes(row.dataEncryptionKey);
         if (hostedCandidate) hostedCandidates.add(row.id);
         const direct = actorAccountId !== undefined
-            && resolveResourceGrantAccessFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] }), actorAccountId);
+            && resolveArtifactAccessFromFacts({ ...row, sourceReaderAccounts: [] }, actorAccountId);
         if (!direct) needsSourceAudience.add(row.id);
         return hostedCandidate || !direct;
     });

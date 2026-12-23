@@ -5,6 +5,7 @@ import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSe
 import { admitAutomationActionOccurrencesV1, selectProtectedSessionSendAutomations } from '@/app/automations/automationActionAdmissionService';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import type { Fastify } from '../../types';
 
 export function registerAutomationSessionSendSelectionRoute(app: Fastify): void {
@@ -16,7 +17,7 @@ export function registerAutomationSessionSendSelectionRoute(app: Fastify): void 
         if (binding?.target.kind !== 'session') return reply.code(403).send({ error: 'credential_scope_denied' });
         if (!await isServerFeatureEnabledForHome('workflows', { request })) return reply.send({ status: 'ready' });
         return reply.send(await selectProtectedSessionSendAutomations({
-            accountId: binding.accountId, actionId: binding.actionId, serverIdentityId: binding.serverIdentityId,
+            accountId: binding.accountId, authentication: readSessionAccessAuthenticationFromRequest(request), actionId: binding.actionId, serverIdentityId: binding.serverIdentityId,
             sessionId: binding.target.sessionId,
         }));
     });

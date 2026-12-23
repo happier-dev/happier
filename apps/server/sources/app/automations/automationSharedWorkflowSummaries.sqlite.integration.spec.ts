@@ -28,6 +28,20 @@ import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { removeArtifactAccessGrantInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
+function createActionTriggerRow(input: Readonly<{ automationId: string; triggerId: string;
+    subject?: { kind: 'machine'; serverId: string; machineId: string } }>) {
+    const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase: 'after',
+        actionIds: ['session.archive'], ...(input.subject ? { subject: input.subject } : {}) });
+    const { actionIds, ...structural } = projectAutomationActionTriggerStructuralV1(definition);
+    return { ...structural, reachesOthers: input.subject !== undefined, id: input.triggerId,
+        actionId: actionIds.length === 1 ? actionIds[0]! : null,
+        actionIdsJson: JSON.stringify(actionIds),
+        definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, automationId: input.automationId, triggerId: AutomationTriggerIdSchema.parse(input.triggerId),
+                triggerRevision: 0, triggerKind: 'action' },
+            definition })) };
+}
+
 describe('Team workflow schedule summaries', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-schedules-' }); }, 180_000);
@@ -352,17 +366,8 @@ describe('Team workflow schedule summaries', () => {
         await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: visibleWorkflowId,
             accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });
 
-        const actionDefinition = (automationId: string, id: string, reachesOthers: boolean) => {
-            const definition = AutomationActionTriggerSchema.parse({ kind: 'action', phase: 'after',
-                actionIds: ['session.archive'], ...(reachesOthers ? { subject } : {}) });
-            const { actionIds, ...structural } = projectAutomationActionTriggerStructuralV1(definition);
-            return { ...structural, reachesOthers, id,
-                actionId: actionIds.length === 1 ? actionIds[0]! : null,
-                actionIdsJson: JSON.stringify(actionIds),
-                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-                    binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(id), triggerRevision: 0, triggerKind: 'action' },
-                    definition })) };
-        };
+        const actionDefinition = (automationId: string, triggerId: string, reachesOthers: boolean) =>
+            createActionTriggerRow({ automationId, triggerId, ...(reachesOthers ? { subject } : {}) });
 
         const sharedId = randomUUID();
         const sharedTriggerId = randomUUID();
@@ -410,13 +415,54 @@ describe('Team workflow schedule summaries', () => {
         expect(seed.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
         expect(seed.index.rows.find(row => row.automationId === sharedId)?.workflowRevision).toBe(9);
         expect(seed.calls.filter(c => c.model === 'AutomationTrigger' && c.action === 'findMany')).toHaveLength(1);
-        // One indexed query per access arm (owned + direct/team/group grants) instead of a full-table OR scan.
-        expect(seed.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(4);
+        // One indexed query per access arm (owned, Team-owned, and direct/team/group grants) instead of a full-table OR scan.
+        expect(seed.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(5);
         expect(seed.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
 
         const selected = await observeIndex({ automationIds: [ownId], workflowDefinitionIds: [visibleWorkflowId, deniedWorkflowId] });
         expect(selected.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
         expect(selected.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(1);
         expect(selected.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
+    });
+
+    it('lists own and Team-owned Workflows together, and the Team-owned one only for its Team', async () => {
+        const [colleague, viewer, outsider] = await Promise.all([1, 2, 3].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Workflow owners' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: colleague!.id, role: 'owner' }, { teamId: team.id, accountId: viewer!.id, role: 'member' }] });
+        const subject = { kind: 'machine' as const, serverId: await getOrCreateServerIdentityId(), machineId: randomUUID() };
+        const createWorkflowWithAction = async (automationAccountId: string,
+            owner: { accountId: string } | { ownerTeamId: string; teamEncryptionMode: 'plain' }) => {
+            const workflowDefinitionId = randomUUID();
+            const automationId = randomUUID();
+            await db.artifact.create({ data: { id: workflowDefinitionId, ...owner, bodyVersion: 3,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), 'base64'),
+                body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+            await db.automation.create({ data: { id: automationId, accountId: automationAccountId, workflowDefinitionId,
+                name: 'action', templateCiphertext: 'opaque', templateVersion: 1,
+                triggers: { create: createActionTriggerRow({ automationId, triggerId: randomUUID(), subject }) } } });
+            return automationId;
+        };
+        const ownId = await createWorkflowWithAction(viewer!.id, { accountId: viewer!.id });
+        const teamOwnedId = await createWorkflowWithAction(colleague!.id, { ownerTeamId: team.id, teamEncryptionMode: 'plain' });
+
+        const viewed = await readAutomationActionIndex({ accountId: viewer!.id });
+        expect(viewed.rows.map(row => row.automationId).sort()).toEqual([ownId, teamOwnedId].sort());
+        expect(viewed.rows.find(row => row.automationId === teamOwnedId)?.workflowRevision).toBe(3);
+        expect((await readAutomationActionIndex({ accountId: outsider!.id })).rows).toEqual([]);
+
+        // A Team that requires a sign-in method keeps its Workflow for the member who used that method.
+        await db.account.update({ where: { id: viewer!.id }, data: { publicKey: `viewer-${randomUUID()}` } });
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+        const readSignedInWith = async (methodId: string) => (await readAutomationActionIndex({ accountId: viewer!.id,
+            authentication: { env: { ...process.env, HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1' },
+                authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId }] },
+        })).rows.map(row => row.automationId).sort();
+        expect(await readSignedInWith('key_challenge')).toEqual([ownId, teamOwnedId].sort());
+        expect(await readSignedInWith('email_password')).toEqual([ownId]);
+        await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: viewer!.id }, data: { status: 'suspended' } });
+        expect(await readSignedInWith('key_challenge')).toEqual([ownId]);
     });
 });
