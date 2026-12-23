@@ -1698,6 +1698,7 @@ it('adopts a Store pack through the Account writer and posts its published stick
         await waitForHomeGovernance(() => expect(producerScreen.findByTestId('expression-sticker-test-blue-dot')).not.toBeNull());
         const discussionPostPath = '/v1/discussions/committed-thread/messages';
         const postsBefore = homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST').length;
+        expect(catalogReads, 'the picker shows the copied pack without asking the Store').toEqual([catalogUrl]);
         await producerScreen.pressByTestIdAsync('expression-sticker-test-blue-dot');
         await waitForHomeGovernance(() => expect(
             homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST'),
@@ -1706,7 +1707,8 @@ it('adopts a Store pack through the Account writer and posts its published stick
         const posted = fixture.messages.at(-1);
         if (!posted) throw new Error('Expected the mounted Discussion composer to persist the sticker');
         expect(posted.content).toMatchObject({ t: 'encrypted' });
-        expect(catalogReads).toEqual([catalogUrl]);
+        // The posted message, now shown in the page, reads its exact pinned picture once, as every reader of it does.
+        await waitForHomeGovernance(() => expect(catalogReads).toEqual([catalogUrl, catalogUrl]));
 
         await producerScreen.unmount();
         producerMounted = false;
@@ -1717,7 +1719,7 @@ it('adopts a Store pack through the Account writer and posts its published stick
             kind: 'pack_asset', packId: publishedPackId, assetId: pack.items[0]!.id,
             version: source.version, label: pack.items[0]!.label,
         } } }] });
-        expect(catalogReads).toEqual([catalogUrl]);
+        expect(catalogReads).toEqual([catalogUrl, catalogUrl]);
         const { DiscussionMessageContent } = await import('./DiscussionMessageContent');
         const { PostedExpressionList } = await import('@/components/expressions/PostedExpressionList');
         const { MediaPicture } = await import('@/components/ui/media/MediaPicture');
@@ -1732,7 +1734,7 @@ it('adopts a Store pack through the Account writer and posts its published stick
                 accessibilityLabel: 'Test blue dot',
             });
         });
-        expect(catalogReads).toEqual([catalogUrl, catalogUrl]);
+        expect(catalogReads).toEqual([catalogUrl, catalogUrl, catalogUrl]);
     } finally {
         await consumerScreen?.unmount();
         if (producerMounted) await producerScreen.unmount();
