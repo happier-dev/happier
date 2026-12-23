@@ -34,10 +34,11 @@ describe('Before-check Voice receipt composition', () => {
     let stored: ApprovalRequest | null = null;
     const executor = createActionExecutor({
       actionAutomations: { ...port, wait: async () => ({ state: 'failed', errorCode: 'command_failed' }) },
-      approvalsCreate: async ({ request }) => {
-        stored = request;
-        approvals.push(request);
-        return { artifactId: 'human-override' };
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const saved = await prepareNewRequest?.('human-override') ?? request;
+        stored = saved;
+        approvals.push(saved);
+        return { artifactId: 'human-override', request: saved };
       },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
@@ -59,7 +60,7 @@ describe('Before-check Voice receipt composition', () => {
       }, context);
       expect(runMachines).toEqual([explicitMachine ? 'operand-machine' : undefined]);
       expect(approvals).toHaveLength(1);
-      expect(stored).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } });
+      await vi.waitFor(() => expect(stored).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } }));
       expect(effect).not.toHaveBeenCalled();
       const projected = projectVoiceApprovalGuidance(context, ACTION, execution);
       const toolName = getActionSpec(ACTION).bindings!.voiceClientToolName!;
