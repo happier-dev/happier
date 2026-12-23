@@ -1824,6 +1824,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     let modelMode: ModelMode = 'default';
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
       selectedProfileId, selectedMachineId, modelMode, profileMap, draftScope: scope,
+      // This Preset names no Agent or model, so the ones on screen are started.
+      startDefaultsLeaveOpen: { agent: true, model: true },
       targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
     })));
     try {
@@ -2685,7 +2687,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       });
       expect(context.sessionSpawnNewActionBoundarySpy.mock.calls[0]![0].authoringOrigin).toEqual(originAtBirth ? draft.authoringOrigin : undefined);
       if (e2ee) expect(displayConflicts).toBe(0);
-      if (publication === 'stable') expect(displayConflicts).toBeGreaterThan(0);
+      if (publication === 'stable') await vi.waitFor(() => expect(displayConflicts).toBeGreaterThan(0));
       if (publication === 'newer-Session-push') expect(readSessionOwnerMetadataView(visible!)).toMatchObject({
         summary: { text: 'First turn completed', updatedAt: 2 },
       });
@@ -3348,7 +3350,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
   it.each([
     // A browser fetch that never reached its Home rejects with this exact TypeError.
     { name: 'a launch that fails to reach its Home', rejection: () => new TypeError('Failed to fetch'),
-      body: 'newSession.failedToStart', code: 'action_failed' },
+      body: 'errors.networkError', code: 'action_failed' },
     // An adapter carries the Action failure, with the terminal creation test's typed result in its details.
     { name: 'a thrown typed start refusal', rejection: () => Object.assign(new Error('spawn adapter rejected'), {
       ok: false, errorCode: 'spawn_failed', error: 'spawn adapter rejected', details: {

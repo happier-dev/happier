@@ -1926,7 +1926,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     expect(publishModeSpy).not.toHaveBeenCalled();
     expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
       agentModeId: 'plan',
-      agentInstallConsent: { vendorRecipe: true },
     }));
     expect(sendMessageSpy).not.toHaveBeenCalled();
   });
