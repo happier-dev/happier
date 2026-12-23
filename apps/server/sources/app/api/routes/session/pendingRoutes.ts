@@ -26,6 +26,7 @@ import {
     isSessionAgentTransitionDividerLocalId,
     PendingDeliveryBlockedReasonSchema,
     PendingLocalIdSchema,
+    PENDING_FOREGROUND_STATES,
     PendingRequestedActionV1Schema,
     PendingActivationFailureRequestV1Schema,
     SessionStoredMessageContentSchema,
@@ -827,7 +828,7 @@ export function sessionPendingRoutes(app: Fastify) {
                         deliveryTiming: z
                             .union([z.literal("after_foreground_ready"), z.literal("after_runtime_idle")])
                             .optional(),
-                        foregroundState: z.enum(["ready", "active_steerable", "active_unsteerable"]).optional(),
+                        foregroundState: z.enum(PENDING_FOREGROUND_STATES).optional(),
                     })
                     .optional(),
             },

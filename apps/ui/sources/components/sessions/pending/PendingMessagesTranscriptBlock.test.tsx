@@ -354,7 +354,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
         expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
             localId: 'p1',
-            deliveryIntent: 'interrupt_and_send',
+            deliveryIntent: 'steer_now',
         }));
         expect(deletePendingMessage).toHaveBeenCalledTimes(1);
 
@@ -552,9 +552,9 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sendPendingMessageNow).toHaveBeenCalledTimes(1);
     });
 
-    it('explains that background work continues when sending to the foreground agent now', async () => {
+    it('sends the existing row without confirming or authorizing interrupt when only background work is active', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        modalConfirm.mockResolvedValueOnce(false);
+        modalConfirm.mockResolvedValue(true);
         sessionValue = {
             active: true,
             presence: 'online',
@@ -574,18 +574,14 @@ describe('PendingMessagesTranscriptBlock', () => {
 
         await hoverPendingMessageRow(screen, 'p1');
         const sendNow = screen.findByTestId('pendingMessages.sendNow:p1');
-        expect(sendNow?.props.accessibilityLabel).toBe(
-            t('session.pendingMessages.actions.sendToAgentNow'),
-        );
 
         await screen.pressByTestIdAsync('pendingMessages.sendNow:p1');
 
-        expect(modalConfirm).toHaveBeenCalledWith(
-            t('session.pendingMessages.sendConfirm.backgroundTitle'),
-            t('session.pendingMessages.sendConfirm.backgroundBody'),
-            { confirmText: t('session.pendingMessages.actions.sendToAgentNow') },
-        );
-        expect(sendPendingMessageNow).not.toHaveBeenCalled();
+        expect(sendPendingMessageNow).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+            localId: 'p1', deliveryIntent: 'steer_now',
+        }));
+        expect(modalConfirm).not.toHaveBeenCalled();
+        expect(sendNow?.props.accessibilityLabel).toBe(t('session.pendingMessages.actions.sendNow'));
     });
 
     it('keeps the durable server row after send-now when provider acceptance owns resolution', async () => {
@@ -610,7 +606,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sessionAbort).toHaveBeenCalledTimes(0);
         expect(sendPendingMessageNow).toHaveBeenCalledWith('s1', expect.objectContaining({
             localId: 'p1',
-            deliveryIntent: 'interrupt_and_send',
+            deliveryIntent: 'steer_now',
         }));
         expect(deletePendingMessage).toHaveBeenCalledTimes(0);
         expect(discardPendingMessage).toHaveBeenCalledTimes(0);

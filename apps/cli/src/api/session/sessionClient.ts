@@ -13,6 +13,7 @@ import { readTranscriptSidechainId } from '@/session/shared/readTranscriptSidech
 import { createSerializedWorkQueueDiagnostics, type SerializedWorkDiagnosticContext } from '@/utils/serializedWorkQueueDiagnostics';
 import {
     isConditionalPendingSteerClaim,
+    type PendingForegroundState,
     normalizeSessionMetadataForRead,
     projectSessionMetadataForWire,
     readPendingLocalId,
@@ -2233,7 +2234,7 @@ export class ApiSessionClient extends EventEmitter {
 
     private resolvePendingForegroundState(
         activeTurnSteerability?: PendingForegroundSteerability,
-    ): 'ready' | 'active_steerable' | 'active_unsteerable' {
+    ): PendingForegroundState {
         const hasActiveForegroundTurn = (
             this.sessionTurnLifecycle.hasActiveTurn()
             && !this.canBypassStaleLocalActiveTurnBlock()
@@ -6520,7 +6521,7 @@ export class ApiSessionClient extends EventEmitter {
         expectedPendingVersion?: number;
         expectedRuntimeActivityRevision?: number;
         pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
-        foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+        foregroundState?: PendingForegroundState;
         onDiagnosticPhase?: (phase: PendingMaterializationDiagnosticPhase) => void;
     } = {}): Promise<{
         didMaterialize: boolean;

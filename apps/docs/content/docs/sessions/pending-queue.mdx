@@ -50,7 +50,11 @@ For each pending message you can:
 - **Move up / Move down**: changes the order the agent will process messages.
 - **Edit**: update the message text before it runs.
 - **Remove**: deletes the pending message (it won’t be processed).
-- **Send now**: stops the current turn and sends the message immediately.
+- **Send now** starts a new turn when the foreground is ready, including while background work continues.
+- **Steer now** gives the message to a running turn when the agent supports steering.
+- **Send now (interrupt)** asks you to confirm stopping the foreground turn before sending.
+
+These controls reflect the delivery behavior in development builds. A message can still wait for an earlier submission to finish reaching the agent.
 
 ### Discarded messages
 
@@ -66,13 +70,15 @@ From Discarded messages you can:
 
 Go to **Settings → Session → Message sending** and pick what happens when you send while the agent is working:
 
-- **Steer into the current turn (default):** the agent reads your message right away and keeps working, like typing into its own terminal. If the agent cannot take a message mid-turn, for example because the session does not support steering, the message waits in Pending until the turn ends and its row shows that it is waiting.
+- **Steer into the current turn (default)** gives your message to a steerable turn. If the foreground is ready, the message can start a new turn while background work continues. If the agent cannot take a message mid-turn, the row shows that it is waiting.
 - **Queue until the turn ends:** the message stays in Pending, where you can edit, reorder, or remove it, and is sent when the turn finishes. Use **Steer now** on a row to add one message to the turn anyway.
 - **Interrupt and send:** Happier stops the current turn, then sends your message.
 
 Every message is saved to Pending first, so it is not lost if the agent goes offline or is not ready yet. With **Steer into the current turn**, a message may appear in Pending for a moment before the agent picks it up.
 
-For a single message you can override the setting from the send button's menu (long-press or right-click): **Steer now**, **Queue**, or **Send now (interrupt)**.
+For a single message you can override the setting from the send button's menu. Long-press or right-click to see **Send now** when the foreground is ready, or **Steer now** and **Send now (interrupt)** when those actions apply to an active turn. **Queue** follows your Pending queue timing setting.
+
+When Queue is your default, press Command+Enter on Apple platforms or Control+Enter elsewhere to send the draft without interrupting. If the composer is empty, the shortcut applies to the first Pending message.
 
 ### Automatic resume after sending
 
@@ -118,5 +124,5 @@ Automatic reconnect resume additionally requires a current server and the daemon
 
 - If you’re queuing multiple thoughts, use **Move up / Move down** to ensure the agent processes them in the intended order.
 - If you decide something is no longer relevant, **Remove** it before it runs.
-- If you need something handled immediately, **Send now** is the fastest path.
+- Use **Send now** when you want to send one queued message while background work continues.
 - During local to remote switching, a short queued or waiting state is normal and helps avoid losing messages or interrupting an active local turn.

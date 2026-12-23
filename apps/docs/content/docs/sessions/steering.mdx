@@ -24,7 +24,7 @@ The main session composer's **Stop run** control follows the active agent's turn
 
 In the app, open **Settings → Session → Message sending** and choose what happens when you send while the agent is working:
 
-- **Steer into the current turn**: add your message to the active turn. If the session cannot steer right now, the message waits in Pending until the turn ends. That includes while the agent waits for a permission or question answer, and when the agent refuses the steer; the running turn continues either way.
+- **Steer into the current turn** lets a steerable turn read your message. If the foreground is ready, your message can start a turn while background work continues. If an active foreground turn cannot accept steering, the message waits in Pending until there is an available input slot.
 - **Queue until the turn ends**: keep the message in Pending; it is sent after the turn.
 - **Interrupt and send**: stop the current turn, then send.
 
@@ -34,25 +34,19 @@ See [Pending queue](/sessions/pending-queue#message-sending-settings) for detail
 
 When the selected recipient is a **running execution run**, Happier shows a **Delivery** chip next to the composer.
 
-The app currently exposes two modes:
-
 ### Steer
 
-This is the default for execution runs.
+The updated Run composer uses **Steer** by default. A run that supports steering can accept the message during its active turn. If that turn cannot accept steering, Happier keeps the current turn running and leaves your message in the composer. If the run is ready for a follow-up, your message starts a new turn.
 
-Behavior:
+Older app versions can interrupt the current turn when steering is unavailable.
 
-- if the backend supports steering, Happier steers the active turn,
-- otherwise Happier aborts the current turn and immediately sends a new turn,
-- the run stays alive either way.
+### Prompt
+
+Start a new turn when the run is ready for a follow-up. If the run is busy, your message stays in the composer for you to send later.
 
 ### Interrupt
 
-Behavior:
-
-- Happier always aborts the current turn,
-- then immediately sends your message as a new turn,
-- the run continues from there instead of being fully stopped.
+Choose **Interrupt** and confirm to cancel any active turn and start a new one with your message.
 
 ## Important distinction: interrupting a turn is not stopping a run
 

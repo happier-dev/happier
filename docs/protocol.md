@@ -167,6 +167,13 @@ active. The CLI publishes the same work transitions to runtime activity and its
 public run observers. Reachability and retained handle lifetime remain separate
 from this current-work projection.
 
+Current development source accepts `delivery: 'steer'` on `execution.run.send`.
+It uses provider steering during an active turn and rejects the request with
+`execution_run_steer_unsupported` if steering is unavailable. An idle long-lived
+run can accept the same request as a new turn. The released `steer_if_supported`
+value retains its cancel-and-send fallback for existing callers that choose it.
+Older hosts reject the new delivery value before running the operation.
+
 ### Client -> server WebSocket events
 - `ping` -> callback `{}`
 

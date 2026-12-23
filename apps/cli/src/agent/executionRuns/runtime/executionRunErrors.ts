@@ -11,6 +11,11 @@ export const EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_CODE = 'execution_run_send_outco
 export const EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_MESSAGE =
   'The input may have been accepted before the provider request failed';
 
+export const EXECUTION_RUN_STEER_UNSUPPORTED = {
+  errorCode: 'execution_run_steer_unsupported',
+  error: 'The current Run turn cannot accept steering',
+} as const;
+
 export type ExecutionRunSendOutcomeUnknownError = Error & Readonly<{
   executionRunErrorCode: typeof EXECUTION_RUN_SEND_OUTCOME_UNKNOWN_CODE;
 }>;

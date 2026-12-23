@@ -890,6 +890,36 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await screen.unmount();
     });
 
+    it('sends an alternate draft directly when Queue is configured and the foreground is ready', async () => {
+        settingsState.current = {
+            ...settingsState.current,
+            sessionMessageSendMode: 'server_pending',
+            sessionBusySteerSendPolicy: 'server_pending',
+        };
+        sessionStateOverrides.current = {
+            active: true,
+            presence: 'online',
+            thinking: false,
+            agentStateVersion: 1,
+            runtimeActivityState: 'active',
+            runtimeActivityActiveCount: 1,
+            runtimeActivityObservedAt: Date.now(),
+        };
+        publishLiveSessionState.current?.(sessionStateOverrides.current);
+        const screen = await renderSessionView({ routeServerId: 'server-cache' });
+        const composer = findAgentInput(screen);
+        await act(async () => { composer.props.onChangeText('follow up during background work'); });
+        await act(async () => { composer.props.onSend({ deliveryIntent: composer.props.alternateSendMode }); });
+        await act(async () => { await Promise.all(pendingFireAndForget); });
+
+        expect(enqueuePendingMessageSpy).toHaveBeenCalledTimes(1);
+        expect(enqueuePendingMessageSpy.mock.calls[0]?.slice(0, 2)).toEqual(['s1', 'follow up during background work']);
+        expect(enqueuePendingMessageSpy.mock.calls[0]?.[4]).toMatchObject({
+            requestedAction: { v: 1, kind: 'steer_now' },
+        });
+        await screen.unmount();
+    });
+
     it('shows an offline queued banner and authorizes the exact durable row for processing when online', async () => {
         const row = durablePendingRow('queued-row', 'enqueue');
         pendingMessagesState.current = { messages: [row], discarded: [], isLoaded: true };

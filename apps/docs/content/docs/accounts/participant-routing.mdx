@@ -88,28 +88,7 @@ This is useful when a review, delegate, or other execution run is already workin
 
 When the selected recipient is an execution run, Happier shows a **Delivery** chip.
 
-The app currently exposes two user-facing modes:
-
-### Steer
-
-This is the default.
-
-Behavior:
-
-- if the backend supports in-flight steering, Happier steers the current turn immediately,
-- otherwise Happier aborts the current turn and sends your message as the next turn,
-- the run itself keeps going; Happier does **not** kill the whole run just because steering is unavailable.
-
-Use this when you want the least disruptive follow-up.
-
-### Interrupt
-
-Behavior:
-
-- Happier always aborts the current turn,
-- then immediately sends your new instruction as a new turn.
-
-Use this when the current turn is clearly headed in the wrong direction and you want to replace it now.
+Choose how to deliver the message to that run. See [Execution-run delivery modes](/sessions/steering#execution-run-delivery-modes) for each mode and what happens if the run is busy.
 
 ## When a run can receive messages
 
