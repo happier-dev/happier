@@ -14060,6 +14060,7 @@ const nativePasswordTranslations = { ca: {
         createAccount: 'Crea el compte',
         cloudTermsSummary: 'Happier ofereix eines, no un servei gestionat. Tret que la llei exigeixi una altra cosa, la responsabilitat es limita al més gran entre 100 $ o les tarifes que hagis pagat en els 12 mesos anteriors. Llegeix les Condicions per veure’n totes les condicions i excepcions.',
         cloudTermsConsent: 'Accepto les Condicions del servei de Happier Cloud i reconec la Política de privadesa.',
+        cloudMachineTermsConsent: 'Accepto les Condicions de Happier Cloud i permeto que aquesta automatització iniciï màquines a la infraestructura que Happier gestiona. Happier pot executar ordres en aquestes màquines.',
         cloudTeamTermsConsent: 'Accepto les Condicions de Happier Cloud abans de crear el meu primer Equip.',
         cloudAlwaysOnTermsConsent: 'Accepto les Condicions de Happier Cloud abans d’activar Always-On per primera vegada.',
         cloudHostedSecretTermsConsent: 'Accepto les Condicions de Happier Cloud abans de permetre que un worker allotjat utilitzi aquest secret.',

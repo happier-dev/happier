@@ -13954,6 +13954,7 @@ const nativePasswordTranslations = { 'zh-Hans': {
         createAccount: '创建账户',
         cloudTermsSummary: 'Happier 提供的是工具，而非托管服务。除法律另有要求外，我们的责任上限为 100 美元与你在过去 12 个月内已支付费用中的较高者。完整条件和例外情况请阅读条款。',
         cloudTermsConsent: '我同意 Happier Cloud 服务条款，并已知悉隐私政策。',
+        cloudMachineTermsConsent: '我同意 Happier Cloud 条款，并允许此自动化在 Happier 运营的基础设施上启动机器。Happier 可以在这些机器上运行命令。',
         cloudTeamTermsConsent: '创建我的第一个团队之前，我同意 Happier Cloud 条款。',
         cloudAlwaysOnTermsConsent: '首次启用 Always-On 之前，我同意 Happier Cloud 条款。',
         cloudHostedSecretTermsConsent: '允许托管工作器使用此密钥之前，我同意 Happier Cloud 条款。',

@@ -14095,6 +14095,7 @@ const nativePasswordTranslations = { fr: {
         createAccount: 'Créer le compte',
         cloudTermsSummary: 'Happier fournit des outils, pas un service managé. Sauf disposition légale contraire, la responsabilité est plafonnée au plus élevé entre 100 $ et les frais que tu as payés au cours des 12 derniers mois. Lis les Conditions pour connaître l’ensemble des conditions et exceptions.',
         cloudTermsConsent: 'J’accepte les Conditions d’utilisation de Happier Cloud et je prends connaissance de la Politique de confidentialité.',
+        cloudMachineTermsConsent: 'J’accepte les Conditions de Happier Cloud et j’autorise cette Automation à démarrer des machines sur l’infrastructure exploitée par Happier. Happier peut exécuter des commandes sur ces machines.',
         cloudTeamTermsConsent: 'J’accepte les Conditions de Happier Cloud avant de créer ma première Team.',
         cloudAlwaysOnTermsConsent: 'J’accepte les Conditions de Happier Cloud avant d’activer Always-On pour la première fois.',
         cloudHostedSecretTermsConsent: 'J’accepte les Conditions de Happier Cloud avant d’autoriser un worker hébergé à utiliser ce secret.',

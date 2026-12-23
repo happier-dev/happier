@@ -14014,6 +14014,7 @@ const nativePasswordTranslations = { ja: {
         createAccount: 'アカウントを作成',
         cloudTermsSummary: 'Happier はツールを提供するものであり、マネージドサービスではありません。法律で別途定められている場合を除き、責任の上限は 100 ドルまたは直近 12 か月間にお支払いいただいた料金のいずれか大きい額です。詳しい条件と例外は利用規約をご確認ください。',
         cloudTermsConsent: 'Happier Cloud 利用規約に同意し、プライバシーポリシーを確認しました。',
+        cloudMachineTermsConsent: 'Happier Cloud 利用規約に同意し、このオートメーションが Happier の運用するインフラ上でマシンを起動することを許可します。Happier はそれらのマシン上でコマンドを実行できます。',
         cloudTeamTermsConsent: '最初のチームを作成する前に、Happier Cloud 利用規約に同意します。',
         cloudAlwaysOnTermsConsent: '初めて Always-On を有効にする前に、Happier Cloud 利用規約に同意します。',
         cloudHostedSecretTermsConsent: 'ホスト型ワーカーにこのシークレットを使わせる前に、Happier Cloud 利用規約に同意します。',
