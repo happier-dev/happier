@@ -19,6 +19,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
+import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -147,6 +149,7 @@ let syncDraftCase = false;
 let pendingEditCase = false;
 let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
+let sendActionReply: ((body: unknown) => Response) | null = null;
 let sideChatBindingCase = false;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
 let restoreWebStorage: (() => void) | null = null;
@@ -157,7 +160,7 @@ beforeEach(({ task }) => {
     const undo = [installLocalStorageMock().restore, installWebLockManagerMock().restore];
     restoreWebStorage = () => { for (const restore of undo) restore(); };
   }
-  draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null;
+  draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null; sendActionReply = null;
   // Only the new cases extend their external Home contracts; preserve existing local-draft fixtures.
   syncDraftCase = task.name.includes('first draft-status') || task.name.includes('before its draft read lands');
   pendingEditCase = task.name.includes('real queued submission');
@@ -222,6 +225,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 }, agentState: { version: patch.agentState.expectedVersion } }));
     }
     if (path === '/v1/machines/managed/actions/get' && managedWakeRead) return managedWakeRead();
+    if (path === '/v1/actions/session.message.send' && sendActionReply) return sendActionReply(JSON.parse(String(init?.body)));
     if (path === '/v4/connect/qualified/provider-account-usage/record' && providerUsageRead) return providerUsageRead();
     if (/^\/v[12]\/account\/session-drafts\//.test(path)) {
       if (path.endsWith('/list')) { await heldDraftRead?.promise; return Response.json({ items: [...draftRecords.values()] }); }
@@ -819,6 +823,51 @@ describe('SessionView composer typing', () => {
     expect(storedDraftText()).toBe(typed);
     expect(submittedMessages).toHaveLength(0);
     await screen.unmount();
+  });
+
+  it.each([
+    { name: 'in the transcript', holds: 'transcript', code: 'action_outcome_unknown', accepted: true, alerts: false },
+    { name: 'only as this device\'s unsent row', holds: 'local_outbound', code: 'action_outcome_unknown', accepted: false, alerts: true },
+    { name: 'nowhere', holds: 'nothing', code: 'action_outcome_unknown', accepted: false, alerts: true },
+    { name: 'in the transcript, but the failure is another one', holds: 'transcript', code: 'action_not_admitted', accepted: true, alerts: true },
+  ] as const)('settles a Send whose confirmation failed with $code when the message stands $name', async ({ holds, code, accepted, alerts }) => {
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alert).mockClear();
+    const text = 'sent while the daemon restarts';
+    // A Session the Home runs answers this Action itself, so the refusal needs no Machine authorization fixture.
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    let sends = 0;
+    sendActionReply = body => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      const { localId } = SessionSendUserTextInputSchema.parse(envelope.input);
+      if (!localId) throw new Error('Expected the composer to name its message');
+      sends += 1;
+      if (holds === 'transcript') {
+        storage.getState().applyMessages('s1', [{
+          id: 'arrived', localId, seq: 1, createdAt: 1_000, isSidechain: false, role: 'user', content: { type: 'text', text },
+        }]);
+      } else if (holds === 'local_outbound') {
+        storage.getState().upsertPendingMessage('s1', {
+          id: localId, localId, createdAt: 1_000, updatedAt: 1_000, source: 'local_outbound', text, rawRecord: {},
+        });
+      }
+      const refusal = projectExternalActionHttpError(code, envelope.requestId);
+      return Response.json(refusal.payload, { status: refusal.statusCode });
+    };
+    const screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', text);
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(submitComposerSnapshotSpy).toHaveBeenCalledTimes(1));
+      const admission = await submitComposerSnapshotSpy.mock.results[0]!.value;
+      expect(sends, JSON.stringify(admission)).toBe(1);
+      expect(admission.status).toBe(accepted ? 'accepted' : 'rejected');
+      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(accepted ? '' : text));
+      expect(vi.mocked(Modal.alert).mock.calls).toHaveLength(alerts ? 1 : 0);
+    } finally {
+      await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
   });
 
   it('withdraws a Guard countdown on the first draft edit with one Keep per warning, without Session content churn', async () => {

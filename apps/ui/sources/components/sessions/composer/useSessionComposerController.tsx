@@ -249,7 +249,7 @@ import { sendVoiceSessionComposerText } from "@/voice/binding/sendVoiceSessionCo
 import { createDefaultActionExecutor } from "@/sync/ops/actions/defaultActionExecutor";
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
-import { ActionApprovalRequestCreatedResultSchema } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { PendingResetStartSetResultV1Schema } from "@happier-dev/protocol/sessions/pending/pendingRequestedActionV1";
 import { usageResetStartFailureMessage } from "@/components/settings/usage/widgets/plans/usageResetStartFailure";
 import { executeSessionComposerResolution } from "@/sync/domains/input/slashCommands/executeSessionComposerResolution";
@@ -8272,11 +8272,11 @@ export function useSessionComposerController({
                             recordOutboundAccepted();
                             return true;
                         };
-                        const clearReviewDraftsAfterSubmit = (result: Awaited<ReturnType<typeof submitAppSessionComposerMessage>>) => {
+                        const clearReviewDraftsAfterSubmit = (result: Awaited<ReturnType<typeof submitAppSessionComposerMessage>>, localId: string | undefined) => {
                             // Custody belongs to the Account's accepted submission, even when the phone Ask host
                             // has hidden/frozen its composer before the receipt arrives. Unaccepted drafts stay put.
                             if (shouldSendReviewComments && (result.persistence !== 'none'
-                                || hasCanonicalOutboundHandoffForLocalId(sessionId, result.localId ?? null))) {
+                                || hasCanonicalOutboundHandoffForLocalId(sessionId, localId ?? null))) {
                                 clearSentReviewCommentDrafts();
                             }
                         };
@@ -8651,14 +8651,16 @@ export function useSessionComposerController({
                                         },
                                     });
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                                    clearReviewDraftsAfterSubmit(result);
+                                    // A lost confirmation names no message; the composer still knows which one it sent.
+                                    const submittedLocalId = result.localId ?? attachmentUpload.messageLocalId;
+                                    clearReviewDraftsAfterSubmit(result, submittedLocalId);
                                     if (!composerPresentationMountedRef.current) return { status: 'rejected' };
                                     if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
                                     if (result.type === 'send_failed' || result.type === 'rejected') {
                                         // An unavailable ACK does not revoke custody already
                                         // published by canonical Pending or the transcript.
-                                        if (acceptCanonicalOutboundHandoff(result.localId, clearAttachmentsAfterProjectionHandoff)) {
-                                            alertComposerActionResultFailure(result);
+                                        if (acceptCanonicalOutboundHandoff(submittedLocalId, clearAttachmentsAfterProjectionHandoff)) {
+                                            if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) alertComposerActionResultFailure(result);
                                             return { status: 'accepted' };
                                         }
                                         if (result.persistence === 'none') {
@@ -8956,15 +8958,17 @@ export function useSessionComposerController({
                                 });
 
                                 if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                                clearReviewDraftsAfterSubmit(result);
+                                // A lost confirmation names no message; the composer still knows which one it sent.
+                                const submittedLocalId = result.localId ?? directSendAttempt?.localId;
+                                clearReviewDraftsAfterSubmit(result, submittedLocalId);
                                 if (!composerPresentationMountedRef.current) return { status: 'rejected' };
 
                                 if (result.type === 'wake_failed') presentSubmitWakeFailure(result);
                                 if (result.type === 'send_failed' || result.type === 'rejected') {
-                                    if (acceptCanonicalOutboundHandoff(result.localId, () => admissionHandoff.accept())) {
+                                    if (acceptCanonicalOutboundHandoff(submittedLocalId, () => admissionHandoff.accept())) {
                                         if (directSendAttempt) clearSessionMessagingDraftMutationAttempt({ scope: outboundAccountLifetime.scope,
                                             sessionId, localId: directSendAttempt.localId });
-                                        alertComposerActionResultFailure(result);
+                                        if (!isActionOutcomeUnknownErrorCodeV1(result.errorCode)) alertComposerActionResultFailure(result);
                                         return { status: 'accepted' };
                                     }
                                     if (result.persistence === 'none') {
