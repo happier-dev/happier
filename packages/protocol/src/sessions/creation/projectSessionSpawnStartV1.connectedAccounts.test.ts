@@ -179,3 +179,22 @@ it.each([{}, { approvalProfileId: null }])('projects an independent Start as JSO
   if (!Object.hasOwn(approval, 'approvalProfileId')) expect(action).not.toHaveProperty('approvalProfileId');
   expect(action).not.toHaveProperty('capabilitySelection');
 });
+
+it('leaves an inherited approval profile to its source instead of submitting it as a chosen one', () => {
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const start = (approvalProfileId?: string | null) => projectSessionSpawnStartV1({ agentTarget,
+    executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/workspace/project' },
+    ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+  }, {
+    routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+    managed: { teamDefaults: { team: { approvalProfileId: 'team-profile' }, groups: {} } },
+  });
+  // A Team's profile may only tighten the member's own approvals; a chosen one replaces them.
+  const inherited = start();
+  if (!inherited.ok) throw new Error(inherited.refusal.code);
+  expect(inherited.input.approvalProfileId).toBeUndefined();
+  expect(inherited.managed.approvalProfileId).toMatchObject({ value: 'team-profile', teamOrGroupDerived: true });
+  expect(start('chosen-profile')).toMatchObject({ ok: true, input: { approvalProfileId: 'chosen-profile' } });
+  expect(start(null)).toMatchObject({ ok: true, input: { approvalProfileId: null } });
+});

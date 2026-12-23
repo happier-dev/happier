@@ -109,7 +109,8 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       modelSelection: fields.modelSelection ?? undefined,
       configuration: configuration ?? undefined,
       permissionMode: fields.permissionMode,
-      approvalProfileId: fields.approvalProfileId,
+      // An inherited profile stays with its source: a Team's may only tighten the member's own approvals.
+      approvalProfileId: decision.managed.approvalProfileId.source === 'explicit' ? fields.approvalProfileId : undefined,
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,
