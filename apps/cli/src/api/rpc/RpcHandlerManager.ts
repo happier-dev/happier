@@ -67,7 +67,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting,
     doesWorkspaceSyncTargetRoutingMatchWriterTarget, doesWorkspaceSyncProjectSourceRequestMatchRouting,
     doesWorkspaceSyncSeedRootMatchRouting, doesWorkspaceSyncFinitePrepareRequestMatchRouting,
-    doesWorkspaceSyncTargetPrepareMatchAdmittedAction, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
+    doesWorkspaceSyncTargetPrepareMatchAdmittedAction, isOwnAccountProjectSourceRequest, markTrustedMachineRpcStruct } from '@/api/machine/machineRpcAuthorization';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
@@ -667,7 +667,8 @@ export class RpcHandlerManager {
             || request.method !== `${this.scopePrefix}:${targetMethod}`)) {
             return await deny('workspace_target_routing');
         }
-        if ((isWorkspaceSourcePhase || workspaceSyncSourceRouting) && (!isWorkspaceSourcePhase
+        if ((isWorkspaceSourcePhase || workspaceSyncSourceRouting) && !(this.authorizeRequest && isOwnAccountProjectSourceRequest(request))
+            && (!isWorkspaceSourcePhase
             || !workspaceSyncSourceRouting?.success || !machineAdmission?.success || !this.authorizeRequest
             || request.method !== `${this.scopePrefix}:${isFiniteSource ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN
                 : isProjectSource ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN

@@ -131,7 +131,7 @@ type ProjectRequester = Readonly<{
   externalAction?: NonNullable<Parameters<typeof callExactMachineRpc>[0]['externalAction']>;
   sessionProjectFiles?: true;
 }>;
-async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: RpcHandlerContext): Promise<ProjectRequester> {
+async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: RpcHandlerContext, from?: 'own_computer'): Promise<ProjectRequester> {
   const fail = (code: string, reason: string): never => {
     throw Object.assign(new Error(code), { code, details: { reason, phase: 'requester_projection' } });
   };
@@ -158,7 +158,8 @@ async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: Rpc
           ...(authorization.binding.sessionActionSource ? { defaultSessionMachineId: authorization.binding.sessionActionSource.machineId } : {}),
         } } } : {}) };
   }
-  if (context.callerAuthority !== 'present_user' || context.callerInputConstraints || context.sessionActionOrigin
+  // Another computer of this Account asks with its own sign-in, which is never a present person.
+  if (from !== 'own_computer' && context.callerAuthority !== 'present_user' || context.callerInputConstraints || context.sessionActionOrigin
     || context.authorization || context.localActionContext) return fail('requester_authority_unavailable', 'native_requester_not_present_owner');
   if (admission.actorAccountId !== runtime.accountId || admission.custodianAccountId !== runtime.accountId) return fail('requester_account_unavailable', 'native_requester_account_mismatch');
   const credentials = await runtime.readCredentials();
@@ -518,6 +519,11 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           }
           if (sameSyncEndpoint && action.kind === 'create_relationship') return refused('workspace_sync_child_unavailable');
           if (sameSyncEndpoint) remoteSyncSource = undefined;
+          // The other computer sees only this Account's sign-in, not what limited the Session's start.
+          // An API token or an Agent therefore can't reach that computer's folder through this copy.
+          const root = requester.sessionProjectFiles ? context.callerInputAuthorization?.binding : undefined;
+          if (remoteSyncSource && root && ('grant' in root || root.sessionActionOrigin || root.workflowActionOrigin))
+            return refused('requester_authority_unavailable');
         }
         sync = { adapter: runtime.workspaceSyncAdapter!, context, request: {
           operationId: requester.rows.authorization?.binding.workspaceSyncAdmission
@@ -894,14 +900,16 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
   try {
     context.signal.throwIfAborted();
     if (!await context.verifyMachineAdmissionCurrent()) return refused('machine_access_denied');
-    const requester = await resolveProjectRequester(authorityRuntime, context);
+    const requester = await resolveProjectRequester(authorityRuntime, context, 'own_computer');
     const credentials = requester.credentials;
     return await runWithServerHttpBaseUrl<Promise<ProjectOpenSyncMaterializationResultV1>>(runtime.serverHttpBaseUrl, async () => {
       if (input.source.kind === 'source') {
         const admitted = await admitOpenSource({ ...input, source: input.source }, runtime, requester, context);
         if (admitted.kind === 'refused') return refused(admitted.code);
       }
-      const snapshot = await readProjectAccountRows({ ...requester.rows, selection: { kinds: ['workspace-ref'] } });
+      // The new computer has just published its folder; the later copy steps read this computer's own rows,
+      // which only a read of both kinds brings up to date.
+      const snapshot = await readProjectAccountRows({ ...requester.rows, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
       const selected = input.source.kind === 'workspace'
         ? input.source.checkout ?? { serverId: runtime.serverId, id: input.source.workspaceId }
         : input.source.kind === 'source' ? input.source.checkout : undefined;

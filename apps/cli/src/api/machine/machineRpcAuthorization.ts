@@ -698,6 +698,24 @@ export type MachineRpcAdmissionBoundary = Readonly<{
 }>;
 
 /**
+ * A Session's new computer asks the person's own source computer for the Project files with that
+ * person's Account sign-in alone; a Session root carries no Project Open source proof. Only the
+ * Account that owns this computer, with Manage and no Agent or token limit, may ask this way.
+ */
+export function isOwnAccountProjectSourceRequest(request: Readonly<{
+  method: string; machineAdmission?: unknown; callerInputAuthorization?: unknown; callerInputConstraints?: unknown;
+  sessionActionOrigin?: unknown; workspaceSyncSourceRouting?: unknown; workspaceSyncSourceExecution?: unknown;
+}>): boolean {
+  if (!request.method.endsWith(`:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`)
+    || request.callerInputAuthorization !== undefined || request.callerInputConstraints !== undefined
+    || request.sessionActionOrigin !== undefined || request.workspaceSyncSourceRouting !== undefined
+    || request.workspaceSyncSourceExecution !== undefined) return false;
+  const admission = SocketRpcMachineAdmissionContextV1Schema.safeParse(request.machineAdmission);
+  return admission.success && admission.data.role === 'manage'
+    && admission.data.actorAccountId === admission.data.custodianAccountId;
+}
+
+/**
  * Home is the authenticated connection, not a caller-local server profile label.
  * Bind Machine inputs to that connection's admitted installation and custodian.
  * Session/indirect inputs may omit machineId; explicit Machine targets must match.
@@ -1946,7 +1964,8 @@ async function authorizeMachineRpcRoute(
     request.workspaceSyncTargetRouting !== undefined
   )
     return forbidden();
-  if (isProjectSource || isFiniteSource) {
+  const ownProjectSource = isOwnAccountProjectSourceRequest(request);
+  if (isProjectSource && !ownProjectSource || isFiniteSource) {
     const routing = safeParseTrustedMachineRpcStruct(
       request.workspaceSyncSourceRouting,
       'workspaceSyncSourceRouting',
@@ -2178,7 +2197,8 @@ async function authorizeMachineRpcRoute(
         copyPreview?.success &&
         copyPreview.data.targetMachineId === machine.machineId
           ? { machineId: copyPreview.data.targetMachineId }
-          : request.params;
+          // The body names the computer that receives the files; the source owner checks its own root.
+          : ownProjectSource ? { machineId: machine.machineId } : request.params;
       let targetPredicate: RpcAdmissionPredicate = 'machine_target';
       if (
         !sourceRouting &&

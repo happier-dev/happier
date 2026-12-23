@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
-import { createProjectAccountSnapshotMutation, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { createProjectAccountSnapshotMutation, getActiveProjectAccountRowsSnapshot, readProjectAccountRows, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -2088,10 +2088,88 @@ describe('Project Open RPC', () => {
     expect(await source({ ...input, source: { ...input.source, checkout: { ...input.source.checkout, rootPath: '/invented-source' } } }, context))
       .toEqual({ kind: 'refused', code: 'source_machine_mismatch' });
     expect(post.mock.calls.every(([url]) => url.endsWith('/list'))).toBe(true);
-    post.mockClear();
+    // The person's other computer asks with its own sign-in, which is never a present person.
     expect(await source(input, { ...context, callerAuthority: 'account_automation' }))
-      .toEqual({ kind: 'refused', code: 'requester_authority_unavailable' });
+      .toEqual({ kind: 'refused', code: 'source_machine_mismatch' });
+    post.mockClear();
+    expect(await source(input, { ...context, callerAuthority: 'account_automation',
+      machineAdmission: { ...context.machineAdmission!, actorAccountId: 'other' } }))
+      .toEqual({ kind: 'refused', code: 'requester_account_unavailable' });
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('copies from a source computer that has not yet heard of the new computer\'s folder', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const ref = (id: string, machineId: string, rootPath: string): ProjectAccountRowV1 => {
+      const key = { kind: 'workspace-ref' as const, serverId: 'srv_test_home', id };
+      return { key, revision: 0, content: { t: 'plain', v: { key, value: { id, serverId: 'srv_test_home', machineId, rootPath, createdAtMs: 1 } } } };
+    };
+    const rows = [ref('source', 'machine', '/source')];
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    vi.spyOn(axios, 'get').mockImplementation(plainMachineRead);
+    const credentials = { token, encryption: null };
+    await readProjectAccountRows({ credentials, serverId: 'srv_test_home', publication: 'installed' });
+    onTestFinished(() => { withdrawActiveProjectAccountRowsSnapshot(); });
+    // The new computer publishes its folder and asks at once, before the Account change reaches this one.
+    rows.push(ref('target', 'target', '/target'));
+    let known: unknown;
+    const runtime: ProjectOpenRuntime = { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
+      readCredentials: async () => credentials,
+      workspaceSyncAdapter: { prepare: async () => {
+        known = getActiveProjectAccountRowsSnapshot()?.workspaceRefs.map(row => row.id);
+        throw new WorkspaceSyncPreparationRefusal('workspace_sync_unavailable');
+      } } as unknown as ProjectOpenRuntime['workspaceSyncAdapter'] };
+    const fields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const result = await register(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, runtime)({ serverId: 'srv_test_home', machineId: 'target',
+      source: { kind: 'workspace', workspaceId: 'source',
+        checkout: { serverId: 'srv_test_home', workspaceId: 'source', machineId: 'machine', rootPath: '/source' } },
+      materialization: { kind: 'sync', targetPath: '/target', workspaceAction: { kind: 'copy_once',
+        contentPolicy: { ...fields, policyDigest: computeWorkspaceSyncPolicyDigest(fields) } } } }, { signal: new AbortController().signal,
+      callerAuthority: 'account_automation', machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true });
+    expect(known, JSON.stringify(result)).toEqual(expect.arrayContaining(['source', 'target']));
+  });
+
+  it.each([
+    ['an API token', { grant: { actions: [] } }],
+    ['an Agent in a Session', { sessionActionSource: { machineId: 'machine', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'spawn' } }],
+    ['a Workflow step', { workflowActionOrigin: { requestId: 'spawn' } }],
+    ['the person', {}],
+  ] as const)('asks another computer for its folder only for a Session started by the person (%s)', async (name, limit) => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const key = { kind: 'workspace-ref' as const, serverId: 'srv_test_home', id: 'source' };
+    const rows: ProjectAccountRowV1[] = [{ key, revision: 0, content: { t: 'plain', v: { key, value: {
+      id: 'source', serverId: 'srv_test_home', machineId: 'other', rootPath: '/source', createdAtMs: 1 } } } }];
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    vi.spyOn(axios, 'get').mockImplementation(plainMachineRead);
+    const target = await mkdtemp(join(tmpdir(), 'happier-limited-copy-'));
+    onTestFinished(() => rm(target, { recursive: true, force: true }));
+    const fields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const credentials = { token, encryption: null };
+    const result = await openProject({ serverId: 'srv_test_home', machineId: 'machine', source: { kind: 'workspace', workspaceId: 'source',
+      checkout: { serverId: 'srv_test_home', workspaceId: 'source', machineId: 'other', rootPath: '/source' } },
+      materialization: { kind: 'sync', targetPath: join(target, 'project'), workspaceAction: { kind: 'copy_once',
+        contentPolicy: { ...fields, policyDigest: computeWorkspaceSyncPolicyDigest(fields) } } } } as OpenProjectInputV1,
+    { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
+      readCredentials: async () => credentials, workspaceSyncAdapter: {} as ProjectOpenRuntime['workspaceSyncAdapter'] },
+    { signal: new AbortController().signal, callerAuthority: 'account_automation', machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true,
+      callerInputAuthorization: { v: 1, token: 'root', binding: { actionId: 'session.spawn_new', requestId: 'spawn',
+        accountId: 'account', custodianAccountId: 'account', serverIdentityId: 'srv_test_home', machineId: 'machine', installationId: 'installation',
+        target: { kind: 'machine', machineId: 'machine' }, ...limit } } as unknown as ExternalActionExecutionAuthorizationV1,
+      sessionProjectOpenRows: { credentials, serverId: 'srv_test_home', sessionCustody: { serverId: 'srv_test_home', accountId: 'account',
+        serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true } } });
+    if (name === 'the person') {
+      // The source computer isn't running here; the request reaches it only after this one publishes its folder.
+      expect(rows.length, JSON.stringify(result)).toBeGreaterThan(1);
+      return;
+    }
+    // An Agent's Open needs its own checkout first, which this computer doesn't offer here.
+    expect(result).toMatchObject({ kind: 'refused', code: name === 'an Agent in a Session'
+      ? 'workspace_private_checkout_required' : 'requester_authority_unavailable' });
+    expect(rows).toHaveLength(1);
   });
 
   it('encodes a rolled-back native engine refusal on the SOURCE materialization RPC', async () => {

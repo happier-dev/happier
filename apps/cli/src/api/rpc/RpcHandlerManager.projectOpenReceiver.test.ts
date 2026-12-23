@@ -162,3 +162,37 @@ describe('Project Open writer-target ingress', () => {
     expect(effects).toBe(admitted ? 1 : 0);
   });
 });
+
+// A Session started on a new computer copies its Project from the computer the person chose. That
+// call carries only the person's own Account credentials, so the source decides it as their own.
+describe('Project files requested by another computer of the same person', () => {
+  const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+  const input = OpenProjectInputV1Schema.parse({ serverId: 'home', machineId: 'target',
+    source: { kind: 'workspace', workspaceId: 'original', checkout: {
+      serverId: 'home', workspaceId: 'original', machineId: 'source', rootPath: '/original' } },
+    materialization: { kind: 'sync', targetPath: '/project', workspaceAction: { kind: 'copy_once',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } });
+  const own = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'source',
+    installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+  it.each([
+    ['its own daemon', {}, 1],
+    ['another person with Manage', { machineAdmission: { ...own, actorAccountId: 'guest' } }, 0],
+    ['a Can use admission', { machineAdmission: { ...own, role: 'use' as const } }, 0],
+    ['no admission', { machineAdmission: undefined }, 0],
+    ['another computer\'s admission', { machineAdmission: { ...own, machineId: 'elsewhere' } }, 0],
+    ['a limited API token', { callerInputConstraints: { models: API_TOKEN_FULL_GRANT_V1.models,
+      permissionModes: API_TOKEN_FULL_GRANT_V1.permissionModes } }, 0],
+    ['an Agent in a Session', { sessionActionOrigin: { sessionId: 'session' } }, 0],
+  ] as const)('answers %s', async (_name, change, expected) => {
+    const boundary: MachineRpcAdmissionBoundary = { machineId: 'source', resolveInstallationId: () => 'source-installation',
+      resolveCustodianAccountId: async () => 'owner', resolveHomeServerIdentityId: async () => 'home',
+      verifyMachineAdmission: async () => true };
+    const rpc = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: request => authorizeMachineRpcRequest(request, boundary) });
+    let effects = 0;
+    rpc.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, () => { effects++; return { kind: 'materialized' }; });
+    const result = await rpc.handleRequest({ method: `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`,
+      params: input, callerAuthority: 'account_automation' as const, machineAdmission: own, ...change } as never);
+    expect(effects, JSON.stringify(result)).toBe(expected);
+  });
+});
