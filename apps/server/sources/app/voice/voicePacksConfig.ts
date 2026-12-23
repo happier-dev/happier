@@ -56,7 +56,10 @@ export function isVoicePackCheckoutReady(env: NodeJS.ProcessEnv): boolean {
     return Boolean(readPolarConfig(env)?.webhookSecret) && isServerFeatureEnabledForRequest("voice.happierVoice", env);
 }
 
-/** Re-read only pack orders' disputes; signed events supply identity, never credit or payment facts. */
+/** The signed order.paid event being answered: it dates the payment. Whether the order is paid still comes from the order itself. */
+export type PolarPaidOrderNotice = Readonly<{ orderId: string; paidAt: Date }>;
+
+/** Re-read only pack orders' disputes; signed events supply identity and the payment date, never credit or payment facts. */
 export async function readPolarVoicePackOrders(
     polar: PolarClient,
     orders: readonly PolarOrder[],
@@ -64,6 +67,7 @@ export async function readPolarVoicePackOrders(
     knownOrderIds: readonly string[],
     customer: PolarCustomerProof,
     checkoutOrderId?: string,
+    paidOrder?: PolarPaidOrderNotice,
 ): Promise<readonly PolarVoicePackOrder[]> {
     const accountId = customer.externalCustomerId;
     const config = readVoicePacksConfig(env);
@@ -94,6 +98,7 @@ export async function readPolarVoicePackOrders(
         const previous = paidAtByOrder.get(event.metadata.order_id);
         if (!previous || timestamp < previous) paidAtByOrder.set(event.metadata.order_id, timestamp);
     }
+    if (paidOrder && !paidAtByOrder.has(paidOrder.orderId)) paidAtByOrder.set(paidOrder.orderId, paidOrder.paidAt);
     // A won dispute leaves the payment with us, so the buyer keeps the pack.
     const reversed = new Set(disputes.filter(dispute => dispute.status === "prevented" || dispute.status === "lost")
         .map(dispute => dispute.order_id));

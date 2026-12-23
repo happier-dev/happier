@@ -26,6 +26,7 @@ import { readBillingConfig } from "./readBillingConfig";
 import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
 import { polarCheckoutUnavailable, readPolarCheckoutForCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
+import type { PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
 import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
@@ -44,6 +45,7 @@ import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
 
 const PolarWebhookEnvelopeSchema = z.object({
     type: z.string(),
+    timestamp: z.optional(z.iso.datetime({ offset: true })),
     data: z.looseObject({ metadata: z.nullish(z.record(z.string(), z.unknown())) }),
 });
 
@@ -176,8 +178,8 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             secret: config.polar.webhookSecret,
             readOrder: polar.getOrder,
             removeRevokedReferralCredits: (orderId) => removeRevokedPolarReferralCredits(polar, orderId),
-            reconcile: async (ref, request, paidCheckout) => await reconcileBillingForRef(ref, {
-                polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request), paidCheckout,
+            reconcile: async (ref, request, paidCheckout, paidOrder) => await reconcileBillingForRef(ref, {
+                polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request), paidCheckout, paidOrder,
             }),
             readCheckout: (ref, checkoutId) => readPolarCheckoutForCustomer(polar, ref, checkoutId),
             reconcileTeam: async (teamId, request) =>
@@ -277,7 +279,7 @@ function registerRevenueCatWebhookRoute(app: Fastify, authorization: string, rec
 function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
     env?: NodeJS.ProcessEnv;
     secret: string;
-    reconcile: (ref: string, request: object, paidCheckout?: PaidPolarCheckout) => Promise<unknown>;
+    reconcile: (ref: string, request: object, paidCheckout?: PaidPolarCheckout, paidOrder?: PolarPaidOrderNotice) => Promise<unknown>;
     reconcileTeam: BillingReconcile;
     readCheckout: (ref: string, checkoutId: string) => ReturnType<typeof readPolarCheckoutForCustomer>;
     readOrder: (id: string) => Promise<PolarOrder>;
@@ -337,7 +339,10 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     // another Account, the same proof the receipt route uses, so the first event can settle it alone.
                     const checkoutId = !order && envelope.type.startsWith('order.') ? envelope.data.checkout_id : undefined;
                     const checkout = typeof checkoutId === 'string' ? await deps.readCheckout(ref, checkoutId) : undefined;
-                    await deps.reconcile(ref, request, checkout?.status === 'paid' ? checkout : undefined);
+                    // Polar can deliver this event before its event list has it, and does not deliver it again.
+                    const paidOrder = envelope.type === 'order.paid' && typeof envelope.data.id === 'string' && envelope.timestamp
+                        ? { orderId: envelope.data.id, paidAt: new Date(envelope.timestamp) } : undefined;
+                    await deps.reconcile(ref, request, checkout?.status === 'paid' ? checkout : undefined, paidOrder);
                 }
                 if (order) {
                     const env = deps.env ?? await readRequestHomeEnv(request);

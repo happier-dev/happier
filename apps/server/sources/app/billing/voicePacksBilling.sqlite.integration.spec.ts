@@ -12,8 +12,8 @@ const signingKey = Buffer.from("voice-pack-polar-fixture-key");
 const productId = "897b5f06-d925-45a8-8de7-af2815372d02";
 
 
-function deliverPolarEvent(app: ReturnType<typeof createAuthenticatedTestApp>, type: string, data: object, valid = true) {
-    const body = JSON.stringify({ type, data });
+function deliverPolarEvent(app: ReturnType<typeof createAuthenticatedTestApp>, type: string, data: object, valid = true, at = new Date().toISOString()) {
+    const body = JSON.stringify({ type, timestamp: at, data });
     const id = "event-1";
     const timestamp = String(Math.floor(Date.now() / 1000));
     const signature = createHmac("sha256", signingKey).update(`${id}.${timestamp}.${body}`).digest("base64");
@@ -162,6 +162,12 @@ describe("Voice Pack verified Polar ingestion", () => {
             showMissingEventOrder = true;
             expect((await receipt(pendingCheckoutId)).json()).toEqual({ ok: true, checkoutReceipt: { status: "pending" } });
             expect(await db.voicePackCreditEntry.count({ where: { polarOrderId: { in: [pending.id, other.id] } } })).toBe(0);
+            // Polar can deliver the event before its own event list shows it; the signed event dates the payment then.
+            expect((await deliverPolarEvent(app, "order.paid",
+                { id: pending.id, checkout_id: pendingCheckoutId, metadata: pending.metadata }, true, purchasedAt)).statusCode).toBe(200);
+            expect(await balance()).toBe(24_000);
+            expect((await db.voicePackCreditEntry.findFirstOrThrow({ where: { polarOrderId: pending.id } })).createdAt.toISOString()).toBe(purchasedAt);
+            await db.voicePackCreditEntry.deleteMany({ where: { polarOrderId: pending.id } });
             showMissingEventOrder = false;
 
             paid.status = "refunded";

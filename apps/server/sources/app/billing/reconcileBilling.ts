@@ -12,7 +12,7 @@ import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountP
 import { admittedAlwaysOnChangePhases, admitLapsedAlwaysOnAddOnRevocationInTx } from "@/app/plans/alwaysOnAddOnChange";
 import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
-import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
+import { readPolarVoicePackOrders, type PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 import { eraseExpiredBackupVaultForAccount, reconcileVerifiedBackupVaultInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
 import { deliverDueBackupVaultLapseNotices } from "@/app/backupVault/lapseNotices";
@@ -81,6 +81,7 @@ type ReconcileBillingDeps = Readonly<{
     env: NodeJS.ProcessEnv;
     now?: () => Date;
     paidCheckout?: PaidPolarCheckout;
+    paidOrder?: PolarPaidOrderNotice;
     /** Grant writes and start/expiry sweeps use verified persisted facts, without provider HTTP. */
     localOnly?: boolean;
     recoverAlwaysOnAddOns?: (snapshot: ObservedAlwaysOnAddOnChanges) => Promise<void>;
@@ -377,7 +378,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const knownOrderIds = knownPackOrders.get(id) ?? [];
         const customer = provePolarCustomer(id, { checkout: paidCheckout, subscriptions, orders, creditedOrderIds: knownOrderIds });
         const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
-            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownOrderIds, customer, checkoutOrder?.id) : [];
+            ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownOrderIds, customer, checkoutOrder?.id, deps.paidOrder) : [];
         const addOns = addOnConfig && deps.polar ? {
             managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
             serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
