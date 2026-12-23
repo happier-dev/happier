@@ -678,34 +678,59 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     const {
       readOrCreateVoiceSpokenDecisionLedger,
       recordActiveVoiceSpokenRequestObserved,
+      registerActiveVoiceDecisionLedger,
     } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const controller = makePlaybackController();
     streamDeltas.current = ['First sentence. ', 'Second sentence.'];
 
-    const releaseFirst = speechBoundary.holdNextPlayback('device');
-    onInterruptDuringStream.current = () => {
-      void releaseFirst.started.then(() => {
-        // Arrives mid-stream after the first chunk already started playing.
-        recordActiveVoiceSpokenRequestObserved('permission:sess-stream:perm-mid');
-        releaseFirst();
+    const ledger = readOrCreateVoiceSpokenDecisionLedger(voiceAgentSessions);
+    const unregisterConversationLedger = registerActiveVoiceDecisionLedger(ledger);
+    try {
+      const releaseFirst = speechBoundary.holdNextPlayback('device');
+      onInterruptDuringStream.current = () => {
+        void releaseFirst.started.then(() => {
+          // Arrives mid-stream after the first chunk already started playing.
+          recordActiveVoiceSpokenRequestObserved('permission:sess-stream:perm-mid');
+          releaseFirst();
+        });
+      };
+
+      ledger.recordRequestObserved('permission:sess-stream:perm-before');
+
+      await sendVoiceTextTurn({
+        sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        settings: buildAccountSettings(),
+        userText: 'check approvals',
+        playbackController: controller,
+        voiceAgentSessions,
       });
-    };
 
-    const handle = voiceAgentSessions.readVoiceAgentHandle?.(VOICE_AGENT_GLOBAL_SESSION_ID);
-    const ledger = readOrCreateVoiceSpokenDecisionLedger(handle ?? voiceAgentSessions);
-    ledger.recordRequestObserved('permission:sess-stream:perm-before');
+      const turn2 = ledger.beginPersonTurn();
+      expect(ledger.canDecide('permission:sess-stream:perm-before', 'person', turn2)).toBe(true);
+      expect(ledger.canDecide('permission:sess-stream:perm-mid', 'person', turn2)).toBe(false);
 
-    await sendVoiceTextTurn({
-      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      settings: buildAccountSettings(),
-      userText: 'check approvals',
-      playbackController: controller,
-      voiceAgentSessions,
-    });
+      // Between turns (after turn 1 ended), a new permission arrives via host observation.
+      // Because the conversation owns the registration (not the turn), it is recorded,
+      // read out on the next turn, and accepted when the person says yes in the following turn.
+      recordActiveVoiceSpokenRequestObserved('permission:sess-stream:perm-between-turns');
+      expect(ledger.canDecide('permission:sess-stream:perm-between-turns', 'person', turn2)).toBe(false);
 
-    const nextTurn = ledger.beginPersonTurn();
-    expect(ledger.canDecide('permission:sess-stream:perm-before', 'person', nextTurn)).toBe(true);
-    expect(ledger.canDecide('permission:sess-stream:perm-mid', 'person', nextTurn)).toBe(false);
+      streamDeltas.current = ['An agent needs permission to run tests.'];
+      await sendVoiceTextTurn({
+        sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        settings: buildAccountSettings(),
+        userText: 'anything waiting?',
+        playbackController: controller,
+        voiceAgentSessions,
+      });
+
+      const turn3 = ledger.beginPersonTurn();
+      expect(ledger.canDecide('permission:sess-stream:perm-between-turns', 'person', turn3)).toBe(true);
+      expect(ledger.consumeDecision('permission:sess-stream:perm-between-turns', 'person', turn3)).toBe(true);
+      expect(ledger.canDecide('permission:sess-stream:perm-between-turns', 'person', turn3)).toBe(false);
+    } finally {
+      unregisterConversationLedger();
+    }
   });
 
 });

@@ -960,7 +960,7 @@ async function resumeNativeVoiceListening(
 function startNativePermissionInput(admission: LocalVoiceCaptureAdmission, captureAttempt: LocalVoiceCaptureAttempt): void {
   const sessionId = captureAttempt.controlSessionId;
   const unregisterLocalDecisionLedger = registerActiveVoiceDecisionLedger(
-    readOrCreateVoiceSpokenDecisionLedger(voiceAgentSessions.readVoiceAgentHandle(sessionId) ?? voiceAgentSessions),
+    readOrCreateVoiceSpokenDecisionLedger(voiceAgentSessions),
   );
   admission.captureAbortController.signal.addEventListener('abort', unregisterLocalDecisionLedger, { once: true });
   activeNativePermissionInput?.dispose();

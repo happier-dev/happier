@@ -17,7 +17,7 @@ import { voiceOutputStatusStore } from '@/voice/runtime/outputStatus/voiceOutput
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
-import { readOrCreateVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readOrCreateVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
   createDurableVoiceTextTurnError,
@@ -242,10 +242,7 @@ async function dispatchVoiceTextTurn(
     const canonicalOutputTurnIds = new Set<string>();
     let streamingPlaybackError: unknown = null;
     let disposeStreamingSpeech = async () => {};
-    const resolveTurnDecisionLedger = () => readOrCreateVoiceSpokenDecisionLedger(
-      params.voiceAgentSessions.readVoiceAgentHandle?.(sessionId) ?? params.voiceAgentSessions,
-    );
-    const unregisterTurnDecisionLedger = registerActiveVoiceDecisionLedger(resolveTurnDecisionLedger());
+    const decisionLedger = readOrCreateVoiceSpokenDecisionLedger(params.voiceAgentSessions);
     try {
       throwIfAborted();
       let currentOutputTurnId: string | null = null;
@@ -377,7 +374,7 @@ async function dispatchVoiceTextTurn(
         if (params.signal?.aborted || canonicalTurnCancelled || streamingPlaybackError !== null) return;
         const trimmed = chunkText.trim();
         if (!trimmed) return;
-        pendingReadoutAtStreamStart ??= resolveTurnDecisionLedger().snapshotPendingReadout();
+        pendingReadoutAtStreamStart ??= decisionLedger.snapshotPendingReadout();
         queuedChunkCount += 1;
         pendingChunks.push(trimmed);
         // Emit eagerly (no terminal marker) so audio starts as deltas stream;
@@ -395,7 +392,7 @@ async function dispatchVoiceTextTurn(
           // Nothing was ever enqueued (no speakable text): nothing to await.
           return;
         }
-        const pendingAtEnd = pendingReadoutAtStreamStart ?? resolveTurnDecisionLedger().snapshotPendingReadout();
+        const pendingAtEnd = pendingReadoutAtStreamStart ?? decisionLedger.snapshotPendingReadout();
         // If an interrupt already advanced the playback epoch (barge-in/abort),
         // abort the queue handle directly so `done` resolves instead of draining
         // no-op chunks. Mirrors the old chain's epoch short-circuit.
@@ -418,7 +415,7 @@ async function dispatchVoiceTextTurn(
             throw streamingPlaybackError;
           }
           if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch) && pendingAtEnd.size > 0) {
-            resolveTurnDecisionLedger().markObservedRequestsReadOut(pendingAtEnd);
+            decisionLedger.markObservedRequestsReadOut(pendingAtEnd);
           }
         } finally {
           pendingReadoutAtStreamStart = null;
@@ -495,7 +492,7 @@ async function dispatchVoiceTextTurn(
         if (await params.waitForPendingReadout?.()) return;
         throwIfAborted();
         if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
-        const pendingAtSpeakStart = resolveTurnDecisionLedger().snapshotPendingReadout();
+        const pendingAtSpeakStart = decisionLedger.snapshotPendingReadout();
         await speakAssistantText({
           sessionId,
           text: assistantText,
@@ -508,7 +505,7 @@ async function dispatchVoiceTextTurn(
           },
         });
         if (!params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch) && pendingAtSpeakStart.size > 0) {
-          resolveTurnDecisionLedger().markObservedRequestsReadOut(pendingAtSpeakStart);
+          decisionLedger.markObservedRequestsReadOut(pendingAtSpeakStart);
         }
       };
 
@@ -591,7 +588,6 @@ async function dispatchVoiceTextTurn(
       }
       throw error instanceof Error ? error : new Error('send_failed');
     } finally {
-      unregisterTurnDecisionLedger();
       await disposeStreamingSpeech();
       for (const turnId of canonicalOutputTurnIds) {
         voiceOutputStatusStore.clear({ sessionId, turnId });

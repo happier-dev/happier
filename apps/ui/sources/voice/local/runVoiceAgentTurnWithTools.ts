@@ -182,9 +182,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const currentExecutionTarget = binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
     controlSessionId: binding.controlSessionId, serverId }) : null;
   const effectiveTurnOrigin: SpokenActionTurnOrigin = params.turnOrigin ?? 'person';
-  const decisionLedger = readOrCreateVoiceSpokenDecisionLedger(
-    params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId) ?? params.voiceAgentSessions,
-  );
+  const decisionLedger = readOrCreateVoiceSpokenDecisionLedger(params.voiceAgentSessions);
   const personTurnSeq = effectiveTurnOrigin === 'person' ? decisionLedger.beginPersonTurn() : undefined;
   let tools: ReturnType<typeof createVoiceToolHandlers> | undefined;
   const getTools = () => tools ??= createVoiceToolHandlers({

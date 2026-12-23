@@ -98,16 +98,23 @@ export function readOrCreateVoiceSpokenDecisionLedger(owner: object): VoiceSpoke
   return ledger;
 }
 
-const activeVoiceDecisionLedgers = new Set<VoiceSpokenDecisionLedger>();
+const activeVoiceDecisionLedgers = new Map<VoiceSpokenDecisionLedger, number>();
 
 export function registerActiveVoiceDecisionLedger(ledger: VoiceSpokenDecisionLedger): () => void {
-  activeVoiceDecisionLedgers.add(ledger);
-  return () => { activeVoiceDecisionLedgers.delete(ledger); };
+  activeVoiceDecisionLedgers.set(ledger, (activeVoiceDecisionLedgers.get(ledger) ?? 0) + 1);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const next = (activeVoiceDecisionLedgers.get(ledger) ?? 1) - 1;
+    if (next <= 0) activeVoiceDecisionLedgers.delete(ledger);
+    else activeVoiceDecisionLedgers.set(ledger, next);
+  };
 }
 
 export function recordActiveVoiceSpokenRequestObserved(requestKey: string): void {
   if (!requestKey) return;
-  for (const ledger of activeVoiceDecisionLedgers) {
+  for (const ledger of activeVoiceDecisionLedgers.keys()) {
     ledger.recordRequestObserved(requestKey);
   }
 }
