@@ -92,8 +92,10 @@ export async function listLeavingSessions(params: Readonly<{
         },
     });
     if (result.kind === 'off') return { count: 0, sessions: [] };
+    const { batchId, newestLeavesAt } = result.page;
     return {
         count: result.page.count,
+        ...(batchId && newestLeavesAt !== null ? { dismissal: { through: newestLeavesAt, batchId } } : {}),
         sessions: result.page.sessions.sort(compareLeavingSessions).map(({ id, leavesAt }) => ({ id, leavesAt, title: titles.get(id) ?? null })),
     };
 }

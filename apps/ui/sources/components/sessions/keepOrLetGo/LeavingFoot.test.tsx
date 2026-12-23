@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -11,6 +13,7 @@ import { createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
 import { retentionFeatures } from '@/dev/testkit/fixtures/retentionFeatures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { alwaysOnAccountPlanFixture } from '@/dev/testkit/fixtures/alwaysOnAccountPlan';
@@ -26,7 +29,9 @@ import {
     retireLeavingSessions,
 } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { storage } from '@/sync/domains/state/storage';
+import { getAppliedActiveServerSnapshot, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 
 import { LeavingFoot } from './LeavingFoot';
@@ -55,6 +60,7 @@ type Reads = { leaving: number; features: number; plan: number; other: number };
 describe('LeavingFoot', () => {
     let reads: Reads;
     let leavingResponse: () => Response | Promise<Response>;
+    let readBatch: ((sessionIds: string[]) => Response) | undefined;
     let featuresPayload: unknown;
     let planPeriod: number;
     let disposeAccount: (() => Promise<void>) | undefined;
@@ -67,7 +73,8 @@ describe('LeavingFoot', () => {
         planPeriod = 30;
         featuresPayload = retentionFeatures(NOW - DAY_MS, RULE.retentionDays);
         leavingResponse = () => new Response(JSON.stringify(leavingPage([leavingRow('s1', 3), leavingRow('s2', 5)])), { status: 200 });
-        setRuntimeFetch(async (input) => {
+        readBatch = undefined;
+        setRuntimeFetch(async (input, init) => {
             const url = String(input);
             if (url.includes('/v2/sessions/leaving')) {
                 reads.leaving += 1;
@@ -82,6 +89,10 @@ describe('LeavingFoot', () => {
             }
             if (url.endsWith('/health')) return new Response('{}', { status: 200 });
             const pathname = new URL(url).pathname;
+            if (pathname === '/v2/sessions/read-batch' && readBatch) {
+                const batch = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                return readBatch(batch.sessionIds);
+            }
             if (pathname === '/v1/account/plan') {
                 reads.plan += 1;
                 const plan = alwaysOnAccountPlanFixture(planPeriod === 30 ? 'free' : 'proAtLimit');
@@ -114,6 +125,9 @@ describe('LeavingFoot', () => {
         });
         expect(stored).not.toBeNull();
         const binding = await activateStorageAccountScope({ accountId, serverId });
+        // The fixture applies a placeholder address; an Action reads the sign-in of the Home's own one.
+        const applied = getAppliedActiveServerSnapshot();
+        publishAppliedActiveServerSnapshot({ ...applied, serverUrl, generation: applied.generation + 1 });
         const previousSettingsScope = storage.getState().settingsScope;
         storage.setState({ settingsScope: { accountId, serverId } });
         disposeAccount = async () => {
@@ -169,6 +183,11 @@ describe('LeavingFoot', () => {
         const head = Array.from({ length: 200 }, (_, index) => leavingRow('head-' + index, 3));
         const latest = NOW + 5 * DAY_MS;
         let batchId = 'initial-cohort';
+        readBatch = sessionIds => Response.json({
+            results: sessionIds.map(id => ({ sessionId: id, detail: { status: 200, body: {
+                session: createPlainSessionCurrentProjectionRecordFixture({ id }),
+            } } })),
+        });
         leavingResponse = () => Response.json({
             rule: RULE, count: 203, newestLeavesAt: latest, batchId, sessions: head, nextCursor: 'tail',
         });
@@ -178,12 +197,49 @@ describe('LeavingFoot', () => {
         await act(async () => screen.pressByTestId('leaving-foot-dismiss'));
         await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).toBeNull());
         await act(async () => { await refreshLeavingSessions(); });
-        expect(screen.findByTestId('leaving-foot')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).toBeNull());
 
         batchId = 'replacement-cohort';
         await act(async () => { await refreshLeavingSessions(); });
         expect(screen.getTextContent()).toContain('203 sessions leaving');
         expect(reads.leaving).toBe(3);
+    });
+
+    it('uses the Leaving list Action result to dismiss exactly the reviewed batch', async () => {
+        await signInForDismissal();
+        const page = leavingPage([leavingRow('first-session', 3)]);
+        let batchId = 'initial-cohort';
+        readBatch = sessionIds => Response.json({
+            results: sessionIds.map(id => ({ sessionId: id, detail: { status: 200, body: {
+                session: createPlainSessionCurrentProjectionRecordFixture({ id }),
+            } } })),
+        });
+        leavingResponse = () => Response.json({ ...page, batchId });
+        const screen = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
+        await flush();
+        expect(screen.findByTestId('leaving-foot')).not.toBeNull();
+
+        const execute = createFrontDoorActionExecute();
+        const context = { surface: 'cli' as const, serverId: getActiveServerSnapshot().serverId };
+        const listed = await execute('session.retention.leaving.list', {}, context);
+        expect(listed).toMatchObject({
+            ok: true,
+            result: {
+                count: 1,
+                dismissal: { through: page.newestLeavesAt, batchId },
+            },
+        });
+        if (!listed.ok) throw new Error('The Leaving list Action failed');
+        const dismissal = readRecord(listed.result).dismissal;
+        await act(async () => {
+            await expect(execute(SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, dismissal, context))
+                .resolves.toMatchObject({ ok: true, result: { dismissed: true } });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).toBeNull());
+
+        batchId = 'replacement-cohort';
+        await act(async () => { await refreshLeavingSessions(); });
+        expect(screen.findByTestId('leaving-foot')).not.toBeNull();
     });
 
     it('keeps the Home total when the whole first page gets pinned', async () => {

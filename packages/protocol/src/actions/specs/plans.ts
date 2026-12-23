@@ -759,7 +759,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     surfaces: { ...UI_SURFACES, agent: true, mcp: true, cli: true },
     bindings: { mcpToolName: 'session_retention_leaving_list' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'retention', 'leaving', 'list'], visibility: 'canonical' }] },
-    outputSchema: z.object({ count: natural, sessions: z.array(z.object({ id: nonEmpty, leavesAt: natural, title: z.nullable(z.string()) })) }),
+    outputSchema: z.object({
+      count: natural,
+      sessions: z.array(z.object({ id: nonEmpty, leavesAt: natural, title: z.nullable(z.string()) })),
+      dismissal: z.optional(z.object({ through: natural, batchId: nonEmpty })),
+    }),
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'List sessions leaving', fields: [] },
   },
