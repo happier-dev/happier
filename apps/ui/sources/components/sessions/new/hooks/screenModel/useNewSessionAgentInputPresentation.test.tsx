@@ -165,6 +165,20 @@ describe('useNewSessionAgentInputPresentation', () => {
             text: 'machineRequester.keyPending(machine=Host one)', isPulsing: false, recovery: 'machine',
         });
         expect(canAttemptMachineSpawn({ scope, selectedMachineId: 'm1', machine, spawnReadiness: readiness })).toBe(false);
+        const availableMachine = machine;
+        const sharedAccess = {
+            custodian: { accountId: 'owner-account', displayName: 'Owner' },
+            role: 'use', resourceMode: 'e2ee', accessState: 'key_pending', reason: 'recipient_key_pending',
+        } as const;
+        machine = { ...availableMachine, isShared: true, metadata: null, access: sharedAccess,
+            availability: { kind: 'locked', reason: 'recipient_key_pending' } };
+        readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId: 'm1', machine });
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus).toMatchObject({ text: 'errors.machineKeyPending', recovery: 'machine' });
+        machine = { ...machine, access: { ...sharedAccess, reason: 'encryption_material_unavailable' } };
+        await hook.rerender();
+        expect(hook.getCurrent().connectionStatus?.text).toBe('machineRequester.keyPending(machine=machine.thisMachineInSentence)');
+        machine = availableMachine;
         // A machine whose details this device cannot read is "this machine" in the sentence, never its raw id.
         const readableMachine = machine;
         machine = { ...machine, metadata: null, availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } as unknown as Machine;

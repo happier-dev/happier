@@ -2587,7 +2587,7 @@ export function useCreateNewSession(params: Readonly<{
                         phase: 'spawning', error: new Error('spawn_failed'), retryable: true,
                     });
                     submittedLaunch.attempt(launchAttempt);
-                    const message = contentRootPending ? t('machineRequester.keyPending', {
+                    const message = contentRootPending ? t('machineRequester.ownMachineKeyPending', {
                         machine: current.selectedMachine?.metadata?.displayName || current.selectedMachine?.metadata?.host
                             || t('machine.thisMachineInSentence'),
                     }) : resolveSessionSpawnNewResultFailureMessage(spawnFailure,

@@ -990,6 +990,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `${machine} でセッションを開始しています。`,
         offline: ({ machine }: { machine: string }) => `${machine} はオフラインです。下書きはここに保持されます。`,
         keyPending: ({ machine }: { machine: string }) => `${machine} への安全なアクセスを待っています。`,
+        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} にはまだアカウントの鍵がありません。そのコンピューターで Happier を起動したまま、もう一度お試しください。解決しない場合は、復旧キーでサインインしたデバイスで Happier を開いてください。`,
         refused: ({ machine }: { machine: string }) => `現在のアクセス権では ${machine} でセッションを開始できません。`,
         credentialUnavailable: "このセッションのサインインを準備できませんでした。",
         failed: ({ machine }: { machine: string }) => `${machine} でセッションを開始できませんでした。`,

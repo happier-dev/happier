@@ -118,6 +118,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         machineIds: params.selectedMachine ? [params.selectedMachine.id] : [] }], [params.targetServerId, params.selectedMachine?.id]);
     const selectedMachineReachability = useMachinePresenceSnapshot(readPresenceMachines, readReachability, presenceTargets);
     const selectedMachineReadinessStatus = params.selectedMachineSpawnReadiness?.status;
+    const selectedMachineKeyPending = params.selectedMachine?.access?.reason === 'recipient_key_pending';
     const hostResolvedMachine = Boolean(params.selectedMachineId)
         && params.selectedMachineId === params.hostBoundMachineId;
     const canAttemptSpawn = canAttemptMachineSpawn({
@@ -164,7 +165,9 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         if (canAttemptSpawn) return undefined;
         return {
             text: selectedMachineReadinessStatus === 'keyUnavailable'
-                ? t('machineRequester.keyPending', { machine: selectedMachineLabel })
+                ? selectedMachineKeyPending
+                    ? t('errors.machineKeyPending')
+                    : t('machineRequester.keyPending', { machine: selectedMachineLabel })
                 : t('newSession.machineOfflineInlineTitle'),
             color: params.theme.colors.state.danger.textForeground,
             dotColor: params.theme.colors.state.danger.foreground,
@@ -179,6 +182,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         wakeDescription,
         selectedMachineReachability,
         selectedMachineReadinessStatus,
+        selectedMachineKeyPending,
         selectedMachineLabel,
         params.theme.colors.state.danger.foreground,
         params.theme.colors.state.danger.textForeground,

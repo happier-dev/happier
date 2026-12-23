@@ -990,6 +990,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `正在 ${machine} 上启动你的会话。`,
         offline: ({ machine }: { machine: string }) => `${machine} 已离线。你的草稿保留在这里。`,
         keyPending: ({ machine }: { machine: string }) => `正在等待对 ${machine} 的安全访问。`,
+        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} 还没有你账户的密钥。请让 Happier 在那台电脑上保持运行，然后重试。如果问题仍然存在，请在你用恢复密钥登录过的设备上打开 Happier。`,
         refused: ({ machine }: { machine: string }) => `以你当前的访问权限，无法在 ${machine} 上启动会话。`,
         credentialUnavailable: "无法为此会话准备登录凭据。",
         failed: ({ machine }: { machine: string }) => `你的会话无法在 ${machine} 上启动。`,

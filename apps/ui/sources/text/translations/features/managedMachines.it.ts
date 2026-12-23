@@ -990,6 +990,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `Avvio della tua sessione su ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} è offline. La tua bozza resta qui.`,
         keyPending: ({ machine }: { machine: string }) => `In attesa dell’accesso sicuro a ${machine}.`,
+        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} non ha ancora la chiave del tuo account. Lascia Happier in esecuzione su quel computer e riprova. Se il problema persiste, apri Happier sul dispositivo su cui hai effettuato l’accesso con la chiave di recupero.`,
         refused: ({ machine }: { machine: string }) => `Non puoi avviare una sessione su ${machine} con il tuo accesso attuale.`,
         credentialUnavailable: "Non è stato possibile preparare l’accesso per questa sessione.",
         failed: ({ machine }: { machine: string }) => `Non è stato possibile avviare la tua sessione su ${machine}.`,
