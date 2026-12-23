@@ -20,6 +20,7 @@ import { createAuggieAgentRuntime } from '../../../../../packages/plugins/auggie
 import { createCodeBuddyAgentRuntime } from '../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
 import { createFxAgentRuntime } from '../../../../../packages/plugins/fx/src/agent/runtime/factory';
 import { createAntigravityAgentRuntime } from '../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
+import { createCustomAcpAgentRuntime } from '../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createOhMyPiAgentRuntime } from '../../../../../packages/plugins/ohmypi/src/agent/runtime/engine';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
@@ -36,6 +37,8 @@ type AcpWire = Readonly<{
   continueAfterDenial?: true;
   steering?: 'injected' | 'kiro' | 'fx' | 'prompt';
   emptyReplyFails?: true;
+  /** The person configured this Agent with their own executable. */
+  configured?: true;
 }>;
 
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any }>;
@@ -252,6 +255,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     try {
       const runtime = await createRuntime({ plugin: { id: `happier.agent.${agentId}`, version: '0.0.0' }, agent: { id: agentId }, signal });
       await run({ agentId, cwd, runtime, env,
+        ...(wire.configured ? { configuredAcp: { id: 'own-agent', name: 'own-agent', title: 'My own agent', createdAt: 1, updatedAt: 1, env: {},
+          launch: { kind: 'command' as const, command: process.execPath, args: [relay] },
+          capabilities: { supportsLoadSession: true, supportsModes: 'unknown' as const, supportsModels: 'unknown' as const, supportsConfigOptions: 'unknown' as const, promptImageSupport: 'unknown' as const } } } : {}),
         ...(agentId === 'gemini' ? { launchSecret: { name: 'GEMINI_API_KEY', value: 'gemini-fixture-key' } } : {}),
         services: { exec, settings, connectedAccounts, logger: { debug() {}, info() {}, warn() {}, error() {} } },
         model: 'chosen-model', effort: 'low', effortOption, ...(!wire.continueAfterDenial ? { refusalEndsTurn: true } : {}), vendor: {
@@ -311,6 +317,7 @@ export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);
 export const withFxEngine = acpEngine('fx', createFxAgentRuntime, { steering: 'fx' });
 export const withAntigravityEngine = acpEngine('antigravity', createAntigravityAgentRuntime, { effortOption: 'thought_level', steering: 'prompt' });
+export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, { configured: true });
 export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
 
 const devin = DEVIN_MANIFEST.contributes.agents![0]!;

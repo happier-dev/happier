@@ -13,6 +13,7 @@ import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { createLease, createNativeAgentRuntimeSessionPlanFixture,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
@@ -75,6 +76,10 @@ function readAgent(engine: SimulatedEngine) {
   return { agent, pluginId: agent.pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id) };
 }
 
+/** A configured Agent starts from the definition that came with the start; no Account is signed in here. */
+const readConfigured = async ({ configuredAcp }: SimulatedEngine) => configuredAcp
+  ? await resolveAccountConfiguredAcpLaunch(configuredAcp.id, undefined, { definition: configuredAcp, accountId: 'engine-account' }) : null;
+
 const services = (engine: SimulatedEngine) => async (input: Readonly<{ signal: AbortSignal; session?: Readonly<{ id: string; current: HostCurrentSessionUiServices }>;
   readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null }>) => ({ ...createUnavailablePluginServices(), ...engine.services,
   // The person's side of a Session reaches the plugin through the same interaction service as in the App.
@@ -99,7 +104,9 @@ const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(
   const [requestId, { nativeChoices }] = open[0]!;
   if (!nativeChoices) return { requestId };
   const choice = nativeChoices.choices.find(({ decision, scope }) => answer === 'approved_for_session'
-    ? scope !== 'once' && (decision === 'approved' || decision === answer) : scope === 'once' && decision === answer);
+    ? scope !== 'once' && (decision === 'approved' || decision === answer) : scope === 'once' && decision === answer)
+    // Some Agents offer a single "Reject", which they call an abort.
+    ?? (answer === 'denied' ? nativeChoices.choices.find(({ decision }) => decision === 'abort') : undefined);
   if (!choice) throw new Error(`The person is not offered '${answer}', only: ${nativeChoices.choices.map(offered => offered.label).join(', ')}`);
   return { requestId, nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: choice.id } };
 });
@@ -147,19 +154,22 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   const readState = () => session.getAgentStateSnapshot() as AgentState;
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
   const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
+  const configured = await readConfigured(engine);
   const plan = await createNativeAgentRuntimeSessionPlanFixture({
+    ...(configured ? { sessionCapabilities: configured.sessionCapabilities, sessionProjection: configured.sessionProjection,
+      resolveAcpHostLaunch: configured.resolveHostLaunch, acpRuntimeDefinition: configured.runtimeDefinition } : {}),
     runtime: engine.runtime, agent, backend, lease: { ...createLease(agent.id), pluginId },
     createInvocationServices: services(engine), createSessionHostServiceOwners: () => ({ ...createSessionHostServiceOwners(), ...engine.sessionOwners }),
     sessionInput: buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
-      backendTarget: { kind: 'backend', backendId: agent.id }, modelId: engine.model, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
+      backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
       ...(resume ? { resume } : {}),
       environmentVariables: { ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
   const opened = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: {}, machineId: 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
-    permissionHandler, getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
+    permissionHandler, getPermissionMode: () => 'default', setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
@@ -181,7 +191,7 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   });
   const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
-  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
+  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
     deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
@@ -253,8 +263,12 @@ export async function resolveRunEngine(engine: SimulatedEngine) {
       hostAccess: declared.hostAccess, isCurrent: () => true }) } } : declared;
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
+  const configured = await readConfigured(engine);
   const engineAdapter = await resolveBackendRuntimeCore({
     backend, agent, executionSurfaces, runtimeOwner, runtimeRegistry: null, nativeAgentRuntime: engine.runtime,
+    ...(configured ? { startupRuntimeDescriptorV1: configured.runtimeDescriptorV1, nativeAgentSessionCapabilities: configured.sessionCapabilities,
+      nativeAgentSessionProjection: configured.sessionProjection, nativeAgentAcpRuntimeDefinition: configured.runtimeDefinition,
+      resolveNativeAgentAcpHostLaunch: configured.resolveHostLaunch } : {}),
     createNativeAgentInvocationServices: services(engine),
     nativeAgentRuntimeIdentity: { pluginId, pluginVersion: '0.0.0', agentId: agent.id,
       localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true },
@@ -297,7 +311,7 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   let inputs = 0;
   const nextInput = () => `input-${++inputs}`;
   const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, intent: 'agent', modelSelection: null, modelId: engine.model,
-    backendTarget: { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
+    backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
     retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },

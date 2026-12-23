@@ -1,5 +1,6 @@
 import type { AgentConnectedAccountLaunchContributionV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 
 /** One request in which the vendor was asked to run its model, as the vendor saw it. */
@@ -51,6 +52,8 @@ export type SimulatedEngine = Readonly<{
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
   /** What the plugin declares about its connected accounts; needed for a Run on one. */
   connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+  /** The person's own definition, for an Agent they configured with their executable. */
+  configuredAcp?: AcpCatalogDefinitionV1;
   cwd: string;
   env?: Readonly<Record<string, string>>;
   launchSecret?: Readonly<{ name: string; value: string }>;
