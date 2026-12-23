@@ -48,9 +48,11 @@ const { Encryption } = await import('@/sync/encryption/encryption');
 const { parseToken, parseTokenPayload } =
   await import('@/utils/auth/parseToken');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-const { disconnectActiveServerConnection, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
+const { disconnectActiveServerConnection, isAppliedActiveServerCredentialAdmitted, restoreConnectionToActiveServer, switchConnectionToActiveServer } =
   await import('@/sync/runtime/orchestration/connectionManager');
 const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
+const { readHomeAdmission } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
 const { ensureRecoveryAccountPqRecipientAtHome } = await import('./enrollCreatedAccountPq');
 const { exchangeLegacyHomeCredentialOnce } =
   await import('./legacyHomeCredentialExchange');
@@ -888,6 +890,36 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       } finally {
         action.dispose();
       }
+    },
+    integrationTimeout,
+  );
+
+  it(
+    'renews the released 0.2 sign-in of an Account without a key when the App opens',
+    async () => {
+      const home = await focusHome();
+      // Released 0.2 provider and certificate sign-ins without a key: no public key, Plain, a bearer and nothing else.
+      const account = await homeDb.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+      const credentials = { token: await releasedTokenGenerator.new({ user: account.id }) };
+      expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
+      expect(readOriginalAccountActionAuthentication(credentials.token)).toBeNull();
+
+      await restoreConnectionToActiveServer(credentials);
+      screen = await renderScreen(<AuthProvider initialCredentials={credentials}><></></AuthProvider>);
+      await vi.waitFor(() => {
+        const live = getCurrentAuth()?.credentials;
+        // Sending a message and every other Action start from this proof.
+        expect(live && readOriginalAccountActionAuthentication(live.token), JSON.stringify(requests.slice(-20)))
+          .toEqual({ kind: 'account', tokenEpoch: 0 });
+        expect(isAppliedActiveServerCredentialAdmitted(home.id, live!)).toBe(true);
+      }, { timeout: integrationTimeout });
+
+      expect(authPaths()).toEqual([]);
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(stored).toEqual(getCurrentAuth()?.credentials);
+      expect(parseToken(stored!.token)).toBe(account.id);
+      expect(readHomeAdmission({ serverId: home.id, serverUrl: homeUrl })).toBeNull();
+      expect(await teamsListStatus(home.id, stored!)).toEqual({ status: 200, error: null });
     },
     integrationTimeout,
   );
