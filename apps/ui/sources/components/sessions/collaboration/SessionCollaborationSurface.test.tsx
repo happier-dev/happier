@@ -12,6 +12,7 @@ import { resolveTeamSignInDestination } from '@/components/teams/entry/teamSignI
 import { createDeferred, createSessionListRenderableSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getServerProfileById, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -549,6 +550,33 @@ describe('SessionCollaborationSurface', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
         expect(screen.findByTestId('session-access-editor:collaboration')).not.toBeNull();
         expect(pane.findByTestId('session-access-editor:collaboration')).toBeNull();
+    });
+
+    it.each(['Retry', 'reconnect'] as const)('says one outage once in Share and recovers the whole sheet on %s', async (recovery) => {
+        const profile = await upsertServerProfile({ name: 'Share outage Home', serverUrl: `https://share-outage-${recovery.toLowerCase()}.example.test` });
+        credentials.serverId = profile.id;
+        await publishFeatures(profile.id, ['sharing.session'], ['sharing.public', 'sessions.conversations']);
+        serveSession(profile.id);
+        const home = homeFor(profile.id);
+        home.snapshotResponse = home.accessResponse = () => { throw new Error('offline'); };
+        publishSessionCollaborationIntent({ serverId: profile.id, sessionId: 'same-id' }, 'access');
+        await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: profile.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        const screen = await renderPresentedSessionShare();
+        const accessRetry = 'session-access-editor:collaboration:list:session-access:option:issue';
+        await vi.waitFor(() => expect(screen.findByTestId(accessRetry)).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId('session-external-sharing-loading')).toBeNull());
+        expect(screen.findByTestId('session-external-sharing-retry')).toBeNull();
+
+        home.snapshotResponse = home.accessResponse = undefined;
+        const before = snapshotRequests(profile.id).length;
+        if (recovery === 'Retry') await screen.pressByTestIdAsync(accessRetry);
+        else await act(async () => { publishHomeAccountChange(profile.id, undefined, { source: 'connected', changesCatchUp: true }); });
+        await vi.waitFor(() => expect(screen.findByTestId(accessRetry)).toBeNull());
+        expect(snapshotRequests(profile.id).length).toBeGreaterThan(before);
+        await vi.waitFor(() => expect(screen.findByTestId('session-external-sharing-loading')).toBeNull());
+        expect(screen.findByTestId('session-external-sharing-retry')).toBeNull();
     });
 
     it('names Share from the exact Home snapshot while another Home has the same Session id', async () => {

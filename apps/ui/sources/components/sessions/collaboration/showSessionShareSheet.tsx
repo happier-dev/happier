@@ -90,11 +90,13 @@ function SessionShareAccountContent(props: CustomModalInjectedProps & SessionSha
                 shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" />
         </View>,
     } : undefined;
+    const sharingAvailability = <SessionExternalSharingAvailabilitySection snapshot={snapshot}
+        availability={snapshot.kind === 'ready' ? externalAvailability : null} />;
     return <>
-        <SessionExternalSharingAvailabilitySection snapshot={snapshot} availability={snapshot.kind === 'ready' ? externalAvailability : null} />
+        {availability === 'available' ? null : sharingAvailability}
         {availability === 'loading' ? <SurfaceStateCard testID="session-collaboration-admission-loading" kind="loading" title={t('common.loading')} />
             : availability === 'available' ? <SessionShareAccessContent scope={props.scope} sessionId={props.target.sessionId}
-                snapshot={snapshot} query={props.query} publicLink={publicLink} openRowRequest={openRowRequest}
+                snapshot={snapshot} sharingAvailability={sharingAvailability} query={props.query} publicLink={publicLink} openRowRequest={openRowRequest}
                 openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onClose}
                 publishHeaderActions={setChrome ? publishHeaderActions : undefined} />
                 : <>
@@ -110,6 +112,7 @@ function SessionShareAccessContent(props: Readonly<{
     scope: ServerAccountScope;
     sessionId: string;
     snapshot: ReturnType<typeof useExactSessionSnapshot>;
+    sharingAvailability: React.ReactElement;
     query?: string;
     publicLink?: React.ComponentProps<typeof SessionAccessEditor>['publicLink'];
     openRowRequest?: Readonly<{ key: string }>;
@@ -127,10 +130,15 @@ function SessionShareAccessContent(props: Readonly<{
     const responsibleAccountId = useSessionListRowSelector(props.scope.serverId, props.sessionId, (row) => row?.responsibleAccountId);
     const setQuery = access.actions.setQuery;
     React.useEffect(() => { if (props.query !== undefined) setQuery(props.query); }, [props.query, setQuery]);
-    return <SessionAccessEditor {...access} presentation="full" responsibleAccountId={responsibleAccountId ?? null}
+    // One outage fails both reads of this sheet: the access list says it, and its Retry asks for both again.
+    const sharedOutage = snapshot.kind === 'unavailable' && access.model.content.phase === 'error'
+        && access.model.content.issue?.retryable === true;
+    const retryBoth = () => { snapshot.retry(); access.actions.retryContent(); };
+    return <>{sharedOutage ? null : props.sharingAvailability}<SessionAccessEditor {...access}
+        actions={sharedOutage ? { ...access.actions, retryContent: retryBoth } : access.actions} presentation="full" responsibleAccountId={responsibleAccountId ?? null}
         templateSource={snapshot.session ? { session: snapshot.session, serverId: props.scope.serverId } : undefined}
         publicLink={props.publicLink} openRowRequest={props.openRowRequest}
         openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onRequestClose}
         publishHeaderActions={props.publishHeaderActions} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
-        testID="session-access-editor:collaboration" />;
+        testID="session-access-editor:collaboration" /></>;
 }

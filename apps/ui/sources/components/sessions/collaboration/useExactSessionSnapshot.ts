@@ -9,6 +9,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { readExternalSessionTranscriptStorageState } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { useSessionListRowSelector } from '@/sync/store/hooks';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     runWithServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -107,6 +109,11 @@ export function useExactSessionSnapshot(
         sessionId,
         (row) => (hostedKnown || !row ? null : `${row.seq}:${row.updatedAt}`),
     );
+    // The row carries every sharing fact; only a read lost to an outage needs the Home's reconnect.
+    const unavailable = state.key === key && state.kind === 'unavailable';
+    React.useEffect(() => unavailable ? subscribeHomeAccountChange((event) => {
+        if (event.source === 'connected' && areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) retry();
+    }, { serverIds: [scope.serverId], reconnect: { readNotCurrent: () => true } }) : undefined, [retry, scope.serverId, unavailable]);
     // The inputs of the read in flight or last settled. Learning that the
     // Session is hosted stops progress tracking without changing any fact the
     // read reflects.
