@@ -103,7 +103,7 @@ describe('Popover responsive placement lifecycle', () => {
                 {viewport.width in openerRects
                     ? <button key={viewport.width} data-testid="page-share" onClick={event => setAnchor(resolvePressTriggerAnchor(event))}>Share</button>
                     : null}
-                <Popover open={anchor !== undefined} anchor={anchor} accessibilityLabel="Share" fit="shift"
+                <Popover open={anchor !== undefined} onRequestClose={() => setAnchor(undefined)} anchor={anchor} accessibilityLabel="Share" fit="shift"
                     placement="bottom" maxHeightCap={600} maxWidthCap={480} edgePadding={8}
                     portal={{ web: { target: 'body' }, matchAnchorWidth: false, anchorAlign: 'auto' }}>
                     {({ maxHeight }) => <div data-testid="share-body" data-max-height={maxHeight} />}
