@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { TranscriptItemHeightValiditySignature } from './transcriptItemHeightCache';
 import { createTranscriptMeasurementHost } from './transcriptMeasurementHost';
+import { resolveFontScaleKey } from './rowRenderKeys';
 
 function signature(
     overrides: Partial<TranscriptItemHeightValiditySignature> = {},
@@ -21,6 +22,17 @@ function signature(
 }
 
 describe('transcriptMeasurementHost', () => {
+    it('does not reserve a measured row at a different Appearance text size after reopening', () => {
+        const host = createTranscriptMeasurementHost();
+        const larger = signature({ itemId: 'message-larger-text', fontScaleKey: resolveFontScaleKey(1.7) });
+        const standard = signature({ itemId: larger.itemId, fontScaleKey: resolveFontScaleKey(1) });
+        host.reconciler.recordMeasuredHeight({ signature: larger, heightPx: 168 });
+        host.resetForSession({ sessionId: 'another-session' });
+
+        expect(host.reconciler.resolveReservation(standard)).toBeUndefined();
+        expect(host.reconciler.resolveReservation(larger)).toEqual({ kind: 'exact', minHeight: 168 });
+    });
+
     it('resets per-session host state while preserving exact stable-row height cache entries', () => {
         const host = createTranscriptMeasurementHost();
         const stable = signature();

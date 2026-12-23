@@ -9007,6 +9007,8 @@ const enSettingsAppearance = {
     large: 'Large',
     xlarge: 'Extra large',
     xxlarge: 'Extra extra large',
+    huge: 'Huge',
+    giant: 'Giant',
   },
   pageSectionSurface: 'Section style',
   pageSectionSurfaceDescription: 'Show settings and similar pages as open rows or inside cards',

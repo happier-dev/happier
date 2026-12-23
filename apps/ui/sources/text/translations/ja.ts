@@ -8797,6 +8797,8 @@ localTailscale: {
       large: "大",
       xlarge: "特大",
       xxlarge: "超特大",
+      huge: "巨大",
+      giant: "最大",
     },
     pageSectionSurface: "セクションのスタイル",
     pageSectionSurfaceDescription: "設定などのページを、枠のない行またはカードで表示します",

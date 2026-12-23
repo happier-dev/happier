@@ -7288,6 +7288,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             large: '大',
             xlarge: '特大',
             xxlarge: '超特大',
+            huge: '巨大',
+            giant: '最大',
         },
         pageSectionSurface: '區段樣式',
         pageSectionSurfaceDescription: '以無邊框的列或卡片顯示設定及類似頁面',

@@ -11,6 +11,7 @@ import { Dimensions, findNodeHandle, Platform, View } from 'react-native';
 import { useCallback } from 'react';
 import { buildMessageRouteId, type Message } from "@happier-dev/session-core/messages";
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
+import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
 import { useSessionScreenFocusSignal, useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -1042,6 +1043,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             tool: message.tool,
         });
     }, [approvalRequests, props.forkMessageMetadataById, props.sessionId, props.toolChromeCommon.toolCalls, reducerState]);
+    const rowFontScaleKey = resolveFontScaleKey(useLocalSetting('uiFontScale'));
     const itemsPipeline = useTranscriptItemsPipeline({
         groupThinking: props.messageDisplayCommon?.sessionThinkingDisplayMode === 'inline',
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,
@@ -1071,7 +1073,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         resolveThinkingFolded,
-        rowFontScaleKey: resolveFontScaleKey(),
+        rowFontScaleKey,
         rowWidthBucket: listLayoutWidthBucket,
         sessionActive: props.sessionActive,
         sessionId: props.sessionId,

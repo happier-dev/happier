@@ -8211,6 +8211,8 @@ export const zhHans: TranslationStructure = {
       large: "大",
       xlarge: "特大",
       xxlarge: "超特大",
+      huge: "巨大",
+      giant: "最大",
     },
     pageSectionSurface: "分区样式",
     pageSectionSurfaceDescription: "以无边框的行或卡片显示设置及类似页面",

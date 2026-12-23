@@ -8231,6 +8231,8 @@ export const ru: TranslationStructure = {
       large: "Большой",
       xlarge: "Очень большой",
       xxlarge: "Очень очень большой",
+      huge: "Огромный",
+      giant: "Гигантский",
     },
     pageSectionSurface: "Стиль разделов",
     pageSectionSurfaceDescription: "Показывать настройки и похожие страницы открытыми строками или в карточках",

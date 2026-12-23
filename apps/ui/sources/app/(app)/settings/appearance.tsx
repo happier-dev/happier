@@ -97,6 +97,7 @@ const isKnownAvatarStyle = (style: string): style is AvatarStyle => (readAvatarS
 
 export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen() {
     const router = useRouter();
+    const textSizePresetIds = React.useMemo(readUiFontScalePresetIds, []);
     const openPersonalize = useOpenPersonalize();
     const { theme } = useUnistyles();
     // On a phone the theme counts would be squeezed beside the summary, so they join it instead.
@@ -193,18 +194,6 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
         ];
     }, []);
 
-    const textSizeMenuItems = React.useMemo((): readonly DropdownMenuItem[] => {
-        return [
-            { id: 'xxsmall', title: t('settingsAppearance.textSizeOptions.xxsmall') },
-            { id: 'xsmall', title: t('settingsAppearance.textSizeOptions.xsmall') },
-            { id: 'small', title: t('settingsAppearance.textSizeOptions.small') },
-            { id: 'default', title: t('settingsAppearance.textSizeOptions.default') },
-            { id: 'large', title: t('settingsAppearance.textSizeOptions.large') },
-            { id: 'xlarge', title: t('settingsAppearance.textSizeOptions.xlarge') },
-            { id: 'xxlarge', title: t('settingsAppearance.textSizeOptions.xxlarge') },
-        ];
-    }, []);
-
     const detailsTabsMenuItems = React.useMemo(() => {
         return [
             { id: 'preview', title: t('settingsAppearance.detailsPaneTabsBehaviorOptions.preview') },
@@ -267,13 +256,9 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     }, [uiFontScale]);
 
     const selectUiFontSizeIndex = React.useCallback((index: number) => {
-        const presetId = readUiFontScalePresetIds()[index];
+        const presetId = textSizePresetIds[index];
         if (presetId) setUiFontScale(UI_FONT_SCALE_PRESETS[presetId]);
-    }, [setUiFontScale]);
-    const textSizeLabels = React.useMemo(
-        () => new Map(textSizeMenuItems.map((item) => [item.id, item.title])),
-        [textSizeMenuItems],
-    );
+    }, [setUiFontScale, textSizePresetIds]);
 
     const applyThemeSelection = useApplyThemeSelection();
 
@@ -415,16 +400,16 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         rightElement={
                             <Slider
                                 testID="settings-appearance-textSize-slider"
-                                value={readUiFontScalePresetIds().indexOf(selectedTextSizeId)}
+                                value={textSizePresetIds.indexOf(selectedTextSizeId)}
                                 min={0}
-                                max={readUiFontScalePresetIds().length - 1}
+                                max={textSizePresetIds.length - 1}
                                 step={1}
                                 trackWidth={180}
-                                formatValueText={(index) => textSizeLabels.get(readUiFontScalePresetIds()[index] ?? 'default') ?? ''}
+                                formatValueText={(index) => t(`settingsAppearance.textSizeOptions.${textSizePresetIds[index] ?? 'default'}`)}
                                 leading={<Text style={[styles.textSizeGlyph, styles.textSizeGlyphSmall]}>{t('settingsAppearance.textSizeGlyph')}</Text>}
                                 trailing={<Text style={[styles.textSizeGlyph, styles.textSizeGlyphLarge]}>{t('settingsAppearance.textSizeGlyph')}</Text>}
                                 onValueChange={selectUiFontSizeIndex}
-                                onValuePreview={index => previewUiFontScale(index === undefined ? undefined : UI_FONT_SCALE_PRESETS[readUiFontScalePresetIds()[index]])}
+                                onValuePreview={index => previewUiFontScale(index === undefined ? undefined : UI_FONT_SCALE_PRESETS[textSizePresetIds[index]])}
                             />
                         }
                     />

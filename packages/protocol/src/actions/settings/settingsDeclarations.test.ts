@@ -9,6 +9,11 @@ import { BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1,
   buildBuiltInAccountSettingMutationV1, readPortablePlatformAccountSettingBindingV1,
   readBuiltInSettingsOperationPolicyV1, resolveBuiltInAccountSettingResetValueV1, readBuiltInSettingsWriteSafetyV1 } from './settingsDeclarations.js';
 
+it('lets the text-size Settings Action select the two largest Appearance steps', () => {
+  const declaration = readBuiltInSettingDeclarationV1('appearance.textSize');
+  expect(declaration?.storage?.allowedValues).toEqual(expect.arrayContaining([1.5, 1.7]));
+});
+
 it('keeps anchor-level access and Agent safety for fields in the same Account setting', () => {
   const source = { anchor: 'appearance.atmosphereSource' };
   const picture = { anchor: 'appearance.atmospherePictureRef' };
