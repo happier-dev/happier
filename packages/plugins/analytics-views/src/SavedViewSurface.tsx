@@ -57,8 +57,14 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 onPress={async () => {
                     setChartOpenFailure({ status: 'idle' });
                     try {
-                        await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1,
-                            { editChartArtifactId: input.data.artifactId }, { presentation: 'temporary' });
+                        const chart = { editChartArtifactId: input.data.artifactId };
+                        try {
+                            await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1, chart, { presentation: 'temporary' });
+                        } catch (error) {
+                            // An App from before temporary pages refuses the request unread. It opens the editor as any page.
+                            if (!(error instanceof Error && 'code' in error && error.code === 'invalid_payload')) throw error;
+                            await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1, chart);
+                        }
                     } catch (error) {
                         setChartOpenFailure(projectPluginActionRejectionV1(error, t));
                     }

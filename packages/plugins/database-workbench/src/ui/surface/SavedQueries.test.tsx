@@ -995,8 +995,11 @@ describe('saved queries in the Console', () => {
       }
       return { ok: true, result: await invokeAnalyticsView(action.localId, input, remote) };
     });
-    const mountSavedView = async (key: string) => {
-      const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>();
+    const mountSavedView = async (key: string, olderApp = false) => {
+      const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(({ presentation }) => {
+        // The closed request of an App from before 680e33e85c2 knows only `window`.
+        if (olderApp && presentation !== undefined && presentation !== 'window') throw new PluginError({ code: 'invalid_payload' });
+      });
       let pendingContent: ReturnType<typeof readDetail> | undefined;
       let readContent: Awaited<ReturnType<typeof readDetail>> | undefined;
       const admitContent = () => pendingContent ??= readDetail(key);
@@ -1032,13 +1035,14 @@ describe('saved queries in the Console', () => {
 
     const openChartEditor = async (view: Awaited<ReturnType<typeof mountSavedView>>, key: string, openerKeepsAWayBack = true) => {
       await view.surface.press(await view.surface.getByRole('button', { name: 'Edit chart' }));
-      await vi.waitFor(() => expect(view.openSurface, 'Edit chart opens Database Workbench').toHaveBeenCalledOnce());
-      const launch = view.openSurface.mock.calls[0]?.[0];
+      await vi.waitFor(() => expect(view.openSurface, 'Edit chart opens Database Workbench')
+        .toHaveBeenCalledTimes(openerKeepsAWayBack ? 1 : 2));
+      const launch = view.openSurface.mock.calls.at(-1)?.[0];
       expect(launch).toMatchObject({
         view: { pluginId: SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId, localId: 'saved-query-chart-editor' },
         input: { editChartArtifactId: artifactId },
-        presentation: 'temporary',
       });
+      expect(launch?.presentation).toBe(openerKeepsAWayBack ? 'temporary' : undefined);
       if (!launch || typeof launch.view === 'string') throw new Error('Expected the qualified chart editor destination');
       expect(plugin.manifest.contributes.ui?.views).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: launch.view.localId, container: 'appPage', target: { kind: 'app' } }),
@@ -1124,7 +1128,7 @@ describe('saved queries in the Console', () => {
     await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
     expect(unsaved.at(-1), 'Saved edits no longer hold the page').toBe(false);
     await editor.dispose();
-    const reopened = await mountSavedView('reopened-orders-view');
+    const reopened = await mountSavedView('reopened-orders-view', true);
     expect(reopened.payload).toMatchObject({
       detail: { chartSelection: { measure: 'total' } },
       document: { root: { children: expect.arrayContaining([expect.objectContaining({
@@ -1142,7 +1146,7 @@ describe('saved queries in the Console', () => {
         'The same View should reopen with the edited parameter').toBe('6');
     });
     await reopenedEditor.surface.press(await reopenedEditor.surface.getByRole('button', { name: 'Cancel' }));
-    // Opened without a way back (a View from an older version), it opens the View again.
+    // An older App gives the page no way back, so it opens the View again.
     await vi.waitFor(() => expect(reopenedEditor.returnToView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       view: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID },
       input: { artifactId },

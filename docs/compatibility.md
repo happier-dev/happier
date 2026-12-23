@@ -13607,6 +13607,16 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a mounted page's closed `openSurface` request also accepts the
+presentation `temporary`. An App from before `680e33e85c2` refuses the whole
+request as `invalid_payload` before it navigates. A plugin that asks for a
+temporary page therefore repeats the request without a presentation after that
+refusal, and the page opens as an ordinary one without `pageBack()`. The saved
+View's **Edit chart** does this, and the chart editor then opens the View again on
+Save or Cancel. A plugin from an older daemon never asks for `temporary`, and a
+newer App opens its pages as before. No stored data or released 0.2 contract
+changes.
+
 In unreleased 0.3, the closed database target list result has an optional
 `dotenvDiscovery`, and its closed input has an optional `include` that asks for
 it. The daemon adds the result field only when the request names it. Readers before
