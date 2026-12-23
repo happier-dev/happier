@@ -4,6 +4,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import type { PlanetDotPose } from '@happier-dev/brand/planet';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { happierFocusRingStyle, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { StorySheetFrame, useStoryFrameSize } from '@/components/ui/storyDeck/StorySheetFrame';
@@ -115,8 +116,6 @@ const styles = StyleSheet.create((theme) => ({
     rankRow: { gap: theme.space.s8 },
     rankRows: { gap: theme.space.s20 },
     tapZones: { flexDirection: 'row', zIndex: 1 },
-    tapZoneBack: { flex: 1 },
-    tapZoneForward: { flex: 2 },
     bottom: { position: 'absolute', zIndex: 3 },
     footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: FOOTER_HEIGHT },
     footerText: { ...Typography.variant('meta') },
@@ -363,12 +362,14 @@ export function RecapStorySurface(props: RecapStorySurfaceProps): React.ReactEle
                     </StoryEnter>
                 </View>
 
-                {/* Story tap zones: left third rewinds, right two-thirds advance. */}
+                {/* Story tap zones: left third rewinds, right two-thirds advance. The frame clips them, so the focus ring sits inside. */}
                 <View style={[styles.fill, styles.tapZones]}>
-                    <Pressable testID="usage-recap-story-back" accessibilityRole="button" accessibilityLabel={t('common.back')}
-                        style={styles.tapZoneBack} onPress={tap(back)} />
-                    <Pressable testID="usage-recap-story-forward" accessibilityRole="button" accessibilityLabel={t('common.continue')}
-                        style={styles.tapZoneForward} onPress={tap(forward)} />
+                    <HappierPressable testID="usage-recap-story-back" accessibilityRole="button" accessibilityLabel={t('common.back')}
+                        style={state => ({ flex: 1, ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.border.focus, placement: 'inset' }) })}
+                        onPress={tap(back)} />
+                    <HappierPressable testID="usage-recap-story-forward" accessibilityRole="button" accessibilityLabel={t('common.continue')}
+                        style={state => ({ flex: 2, ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.border.focus, placement: 'inset' }) })}
+                        onPress={tap(forward)} />
                 </View>
 
                 <View pointerEvents="box-none" style={[styles.top, { left: inset, width, top: topInset + 16 }]}>
