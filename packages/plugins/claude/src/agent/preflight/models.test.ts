@@ -8,17 +8,27 @@ import type {
 } from '@happier-dev/plugin-sdk/exec';
 
 import {
+    probeClaudeInstalledSupportRaw,
     probeClaudeSupportsEffortRaw,
+    probeClaudeSupportsStartupInstructionsRaw,
     probeClaudeSupportsSystemPromptSnapshotOffRaw,
 } from './models.js';
 import { createClaudeNativeRuntime } from '../runtime/nativeRuntime.js';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
-function createExecRunFixture(params: Readonly<{
+/** One installed-support probe set: help and two hidden-flag parse probes. */
+const PROBE_SPAWNS_PER_BINARY = 3;
+
+type ExecRunFixtureOutput = Readonly<{
     exitCode?: number | null;
     stdout?: string;
     stderr?: string;
+}>;
+
+function createExecRunFixture(params: ExecRunFixtureOutput & Readonly<{
     executablePath?: string;
+    /** Per-argv output of the installed binary; defaults to the shared output for every argv. */
+    respond?: (args: readonly string[]) => ExecRunFixtureOutput;
 }> = {}) {
     const runs: Array<Readonly<{
         input: PluginExecSpawnRequest & { timeoutMs?: number };
@@ -68,6 +78,37 @@ async function writeInstalledClaude(contents = '#!/bin/sh\n'): Promise<string> {
 }
 
 describe('probeClaudeSupportsEffortRaw', () => {
+    it('detects the hidden snapshot-off and instruction-file flags that installed Claude omits from --help', async () => {
+        // Output recorded from Claude Code 2.1.318 and 2.1.325: both flags work but neither is listed in --help.
+        const installedClaude = (args: readonly string[]): ExecRunFixtureOutput => {
+            if (args[0] === '--system-prompt-snapshot') {
+                return { exitCode: 1, stderr: "error: option '--system-prompt-snapshot <on|off>' argument 'happier-probe' is invalid. Allowed choices are on, off.\n" };
+            }
+            if (args[0] === '--append-system-prompt-file') {
+                return { exitCode: 1, stderr: "error: option '--append-system-prompt-file <file>' argument missing\n" };
+            }
+            return { stdout: '  --append-system-prompt <prompt>\n  --effort <level>\n' };
+        };
+        // A Claude without the flags prints its version for --version and rejects the unknown option.
+        const legacyClaude = (args: readonly string[]): ExecRunFixtureOutput => {
+            if (args.includes('--version')) return { stdout: '2.1.200 (Claude Code)\n' };
+            if (args[0] === '--append-system-prompt-file') {
+                return { exitCode: 1, stderr: "error: unknown option '--append-system-prompt-file'\n" };
+            }
+            return { stdout: '  --append-system-prompt <prompt>\n' };
+        };
+        for (const [executablePath, respond, supported] of [
+            ['/managed/hidden-flags/claude', installedClaude, true],
+            ['/managed/hidden-flags-legacy/claude', legacyClaude, false],
+        ] as const) {
+            const fixture = createExecRunFixture({ executablePath, respond });
+            const input = { exec: fixture.exec, cwd: '/workspace', timeoutMs: 2_500 };
+            await expect(Promise.all([
+                probeClaudeSupportsSystemPromptSnapshotOffRaw(input),
+                probeClaudeSupportsStartupInstructionsRaw(input),
+            ])).resolves.toEqual([supported, supported]);
+        }
+    });
     it('requires both installed file transport and snapshot-off to apply a plan on resume', async () => {
         for (const [index, stdout] of [
             '--append-system-prompt-file <path>\n--system-prompt-snapshot <on|off>',
@@ -106,7 +147,7 @@ describe('probeClaudeSupportsEffortRaw', () => {
             probeClaudeSupportsEffortRaw(input),
             probeClaudeSupportsSystemPromptSnapshotOffRaw(input),
         ])).resolves.toEqual([true, true]);
-        expect(supported.runs).toHaveLength(1);
+        expect(supported.runs).toHaveLength(PROBE_SPAWNS_PER_BINARY);
         for (const fixture of [unsupported, failed]) {
             await expect(probeClaudeSupportsSystemPromptSnapshotOffRaw({
                 exec: fixture.exec, cwd: '/workspace', timeoutMs: 2_500,
@@ -150,10 +191,14 @@ describe('probeClaudeSupportsEffortRaw', () => {
             timeoutMs: 2_500,
         })).resolves.toBe(false);
 
-        expect(supported.runs).toEqual([{
+        expect(supported.runs).toEqual([
+            ['--help'],
+            ['--system-prompt-snapshot', 'happier-probe', '--version'],
+            ['--append-system-prompt-file'],
+        ].map((args) => ({
             input: {
                 executable: { kind: 'systemTool', id: 'claude-cli' },
-                args: ['--help'],
+                args,
                 cwd: { root: 'workspace', relativePath: '' },
                 env: {
                     CI: '1',
@@ -164,10 +209,10 @@ describe('probeClaudeSupportsEffortRaw', () => {
                 timeoutMs: 2_500,
             },
             options: undefined,
-        }]);
+        })));
     });
 
-    it('collapses concurrent and repeated probes of one Claude CLI into a single spawn', async () => {
+    it('collapses concurrent and repeated probes of one Claude CLI into a single probe set', async () => {
         const fixture = createExecRunFixture({
             stdout: '  --effort <level>',
             executablePath: await writeInstalledClaude(),
@@ -183,7 +228,7 @@ describe('probeClaudeSupportsEffortRaw', () => {
 
         expect(concurrent).toEqual([true, true, true, true, true]);
         expect(repeated).toBe(true);
-        expect(fixture.runs).toHaveLength(1);
+        expect(fixture.runs).toHaveLength(PROBE_SPAWNS_PER_BINARY);
     });
 
     it('holds the help fact per installed binary until its stat identity changes, with no expiry', async () => {
@@ -199,16 +244,16 @@ describe('probeClaudeSupportsEffortRaw', () => {
 
         await expect(probe(upgraded)).resolves.toBe(true);
         await expect(probe(legacy)).resolves.toBe(false);
-        expect(upgraded.runs).toHaveLength(1);
-        expect(legacy.runs).toHaveLength(1);
+        expect(upgraded.runs).toHaveLength(PROBE_SPAWNS_PER_BINARY);
+        expect(legacy.runs).toHaveLength(PROBE_SPAWNS_PER_BINARY);
 
         await expect(probe(upgraded)).resolves.toBe(true);
-        expect(upgraded.runs).toHaveLength(1);
+        expect(upgraded.runs).toHaveLength(PROBE_SPAWNS_PER_BINARY);
 
         // Replacing the binary at the same path is observed once.
         await writeFile(installed, '#!/bin/sh\n# updated\n');
         await expect(probe(upgraded)).resolves.toBe(true);
         await expect(probe(upgraded)).resolves.toBe(true);
-        expect(upgraded.runs).toHaveLength(2);
+        expect(upgraded.runs).toHaveLength(2 * PROBE_SPAWNS_PER_BINARY);
     });
 });

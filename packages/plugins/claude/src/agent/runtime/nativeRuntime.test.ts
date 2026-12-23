@@ -223,6 +223,7 @@ describe('createClaudeNativeRuntime', () => {
       expect(openSession).toHaveBeenCalledWith(expect.objectContaining({
         supportsEffort: true, supportsSystemPromptSnapshotOff: true,
       }));
+      expect(probe.run).toHaveBeenCalledTimes(3);
       expect(probe.systemTools.resolve).toHaveBeenCalledTimes(1);
     } finally {
       await rm(directory, { recursive: true, force: true });
