@@ -64,7 +64,7 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({
 }));
 
 vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
-  executionRunAuthorityCeiling: (await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>()).executionRunAuthorityCeiling,
+  ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(),
   callMachineRpc,
   callExactMachineRpc: callMachineRpc,
   readMachineRpcRequestDisposition,
@@ -167,6 +167,9 @@ beforeEach(() => {
     if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
     if (path === ACP_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    if (path.startsWith('/v1/machines/')) return { status: 200, data: { machine: ExternalActionMachineBootstrapV1Schema.parse({
+      id: decodeURIComponent(path.slice('/v1/machines/'.length)), managedMachineRef: null, kind: 'persistent', active: true,
+      revokedAt: null, replacedByMachineId: null }) } };
     if (!String(url).endsWith('/v1/account/encryption/currentness')) throw new Error(`Unexpected HTTP read: ${url}`);
     return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
   });
@@ -914,7 +917,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'captured through session Action\n');
     const credentials = {
       token: ownerToken,
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     const executeCanonicalAction = vi.fn(async (actionId: string, _input: unknown) => {
@@ -972,7 +975,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   }));
 
   it.each(['scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest'] as const)('keeps delayed %s admission and its typed refusal under the caller lifetime', async actionId => {
-    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: null };
     const controller = new AbortController();
     let release!: () => void;
     let dispatched!: () => void;
@@ -1006,7 +1009,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('captures selected-session inventory without model admission', () => withLocalScmMachine(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-capture-deps-' });
-    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: null };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     const executeCanonicalAction = vi.fn(async () => { throw new Error('Capture must not admit an analysis run'); });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
@@ -1025,7 +1028,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('reads pinned comparison evidence without recapturing later pending files', () => withLocalScmMachine(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-pinned-capture-deps-' });
     directories.push(fixture.rootPath);
-    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: null };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
     const executeCanonicalAction = vi.fn(async () => { throw new Error('Pinned reads must not admit another action'); });
@@ -1047,7 +1050,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('reads PR evidence through the canonical constrained source Action from page one', () => withLocalScmMachine(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-pr-source-deps-' });
     directories.push(fixture.rootPath);
-    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: null };
     serveSessionRecord({ id: 'session-1', active: true, machineId: SCM_TEST_MACHINE_ID, path: fixture.rootPath, local: true });
     // The contributed plugin process is the system boundary; canonical Action
     // admission, source-input shaping, and evidence capture stay real.
@@ -1092,7 +1095,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it('refuses selected-session evidence outside the machine filesystem policy before capture or admission', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-summary-permission-' });
-    const credentials = { token: ownerToken, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) } };
+    const credentials = { token: ownerToken, encryption: null };
     serveSessionRecord({ id: 'session-1', active: true, path: fixture.rootPath, local: true });
     const executeCanonicalAction = vi.fn(async () => ({ ok: true as const, result: { runId: 'denied-run', callId: 'call', sidechainId: 'sidechain' } }));
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
@@ -1594,7 +1597,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('starts no attached Team-bound run when the Session moves after exact-machine capability admission', async () => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     const rawSession = { id: 'session-1', active: true, machineId: 'machine-capable' };
     serveSessionRecord(rawSession);
@@ -1654,7 +1657,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       ok: false,
       errorCode: 'execution_run_target_unavailable',
       error: 'execution_run_target_unavailable',
-      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+      details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'admitted_machine_mismatch' },
     });
 
     expect(callMachineRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
@@ -1784,7 +1787,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('retains the unavailable V2 capability method refusal before start dispatch', async () => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
     callMachineRpc.mockRejectedValueOnce(createRpcCallError({
@@ -1832,7 +1835,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('classifies a malformed V2 capability fact as protocol-unsupported before start dispatch', async () => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
     callMachineRpc.mockResolvedValueOnce(runProtocolDescribeResponse({ version: 1, features: { detachedScope: true } }));
@@ -1873,7 +1876,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('classifies a failed V2 capability probe as target-unavailable before start dispatch', async () => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
     callMachineRpc.mockRejectedValueOnce(new Error('machine offline'));
@@ -1961,7 +1964,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     const caller = new AbortController();
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     callMachineRpc.mockImplementation(async ({ method }: Readonly<{ method: string }>) => {
       if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
@@ -2029,7 +2032,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it('uses the host-stamped detached machine for V2 preflight and start instead of the origin Session machine', async () => {
     const credentials = {
       token: ownerToken,
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     serveSessionRecord({ id: 'origin-session', active: true, machineId: 'machine-origin' });
     callMachineRpc.mockImplementation(async ({ method }: Readonly<{ method: string }>) => {
