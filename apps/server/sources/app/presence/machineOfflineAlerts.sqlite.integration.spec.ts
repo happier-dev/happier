@@ -10,6 +10,8 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAlwaysOnServerEnrollmentRoutes } from '@/app/api/routes/machines/registerAlwaysOnServerEnrollmentRoutes';
 import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createMachinePresenceDeadlineOwner, stopLocalMachinePresenceTimeout } from './timeout';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
@@ -377,5 +379,35 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         expect(countSqlTable(staleRecovery.summary!, 'AccountPushToken')).toBe(0);
         expect(messages()).toEqual([]);
         expect(await db.simpleCache.count({ where: { key: { in: requestKeys } } })).toBe(0);
+    });
+
+    it('tells the person once when a server this Home looks after stays away, and refuses another person\'s server', async () => {
+        const owner = await account();
+        const outsider = await account();
+        const [server, foreign] = await Promise.all([machine(owner.id), machine(outsider.id)]);
+        const token = `ExponentPushToken[${randomUUID()}]`;
+        await db.accountPushToken.create({ data: { accountId: owner.id, token, remoteAlerts: device } });
+        // "Looked after by" in the App: the enrolment, then the existing offline alert for the same server.
+        const lookAfter = async (machineId: string, status: number) => await withAuthenticatedTestApp(app => {
+            registerAlwaysOnServerEnrollmentRoutes(app);
+        }, async app => {
+            const enrolled = await app.inject({ method: 'POST', url: '/v1/machines/always-on/enrollment/set',
+                headers: { 'x-test-user-id': owner.id }, payload: { machineId, enabled: true } });
+            expect(enrolled.statusCode, enrolled.body).toBe(status);
+            if (status !== 200) return;
+            const settings = accountSettingsParse(buildMachineOfflineAlertSettingMutation(accountSettingsParse({}), machineId, true));
+            expect(await inTx(tx => writeAccountSettingsInTx({ tx, accountId: owner.id, expectedVersion: 0,
+                next: { kind: 'v2', content: { t: 'plain', v: settings }, remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(settings) },
+            }))).toMatchObject({ status: 'success' });
+        });
+        await lookAfter(foreign.id, 404);
+        await lookAfter(server.id, 200);
+
+        await expireMachines();
+        await expireMachines();
+
+        const told = messages().filter(message => message.to === token);
+        expect(told).toEqual([expect.objectContaining({
+            data: expect.objectContaining({ type: 'machine_alert', phase: 'offline', accountId: owner.id, machineId: server.id }) })]);
     });
 });

@@ -35,7 +35,7 @@ import { getPreferredLanguage, t, tLoose } from '@/text';
  * `homeUnsupported` means the check is not one the Home can run.
  */
 export type AlwaysOnLookAfterOutcome =
-    | Readonly<{ kind: 'done' }>
+    | Readonly<{ kind: 'done'; offlineAlertUnsaved?: true }>
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'checkout' }>
     | Readonly<{ kind: 'checkoutUnavailable' }>
@@ -148,7 +148,7 @@ export async function buyServerMonitorPack(params: Readonly<{
  * The one sequence behind every "Looked after by" control: the person's press is the confirmation, so each Action
  * runs through the shared front door as surface-confirmed. A Home selling Always-On to an Account without it opens
  * that plan's checkout (the purchase owner Plans & Supporter uses); an Account at its managed-server limit buys one more first; then the Machine is enrolled
- * (or left). The plan is re-read after any change, so every surface shows the Home's new counts.
+ * (or left), and its offline alert turned on (or off) with it. The plan is re-read after any change, so every surface shows the Home's new counts.
  */
 export async function setMachineLookedAfterByHome(params: Readonly<{
     scope: ServerAccountScope;
@@ -179,7 +179,13 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
                 input: { machineId, enabled, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
                 outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
         }
-        if (set.kind === 'succeeded') return DONE;
+        if (set.kind === 'succeeded') {
+            // Looking after a server includes its existing offline alert: the one check and notice the Machine page also switches.
+            const alert = await scopedHomeActionExecutor(scope).confirmed('settings.set',
+                { anchor: 'notifications.machineOffline', key: machineId, value: enabled }, { surface: 'ui' });
+            // The enrollment holds either way; an unsaved alert is said beside it and its own switch retries it.
+            return alert.ok ? DONE : { kind: 'done', offlineAlertUnsaved: true };
+        }
         // The subscription grew, but the Home raises capacity only once its signed webhook lands: a press, not a limit.
         return addedServer && set.failure.code === 'managed_server_limit' ? CAPACITY_PENDING : refused(set.failure);
     } catch (error) {

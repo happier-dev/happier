@@ -97,11 +97,14 @@ export type AlwaysOnLookAfter = Readonly<{
 /** The Home's own refusals for a check it cannot run (as opposed to no room or no plan). */
 const MONITOR_HOME_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
     'observation_monitor_requires_machine', 'machine_monitor_requires_separate_source', 'monitor_interval_too_short',
-    'heartbeat_endpoint_unavailable', 'bundled_monitor_unavailable',
+    'heartbeat_endpoint_unavailable',
 ]);
 
 /** What an Always-On change's typed outcome says in place; null when there is nothing to say. */
 export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: string): string | null {
+    if (outcome.kind === 'done' && outcome.offlineAlertUnsaved) {
+        return `${t('machineVitals.alerts.offline.title')}: ${t('machineVitals.alerts.saveFailed')}`;
+    }
     if (outcome.kind === 'done' || outcome.kind === 'cancelled') return null;
     if (outcome.kind === 'checkout') return t('alwaysOnLookAfter.checkoutOpened', { home });
     if (outcome.kind === 'planChangePending') return t('alwaysOnLookAfter.addOnChangePending');

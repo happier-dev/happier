@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Linking, Platform } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BILLING_PLAN_CHANGE_PATH_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
 
@@ -13,6 +14,7 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -53,8 +55,9 @@ const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { Modal } = await import('@/modal');
+const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { t } = await import('@/text');
-await import('@/sync/ops/actions/defaultActionExecutor');
+await loadSyncSingletonForTests();
 
 const ENROLLMENT_PATH = '/v1/machines/always-on/enrollment/set';
 const ADD_ON_PATH = '/v1/billing/always-on/add-ons/set';
@@ -122,6 +125,14 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
   });
   homes.answer(serverId, '/v1/account/plan', { body: plan(state) });
   homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: CHECKOUT_URL } });
+  // The Home keeps the Account's settings: a Machine it looks after already has its offline alert.
+  let settings = { version: 1, v: { machineOfflineAlertsV1: { machineIds: state === 'proEnrolled' ? ['vps'] : [] as string[] } } };
+  if (!signedInMode) homes.answer(serverId, '/v2/account/settings', { select: input => {
+    const write = AccountSettingsV2UpdateRequestSchema.safeParse(input);
+    if (!write.success) return { body: { content: { t: 'plain', v: settings.v }, version: settings.version } };
+    settings = { version: settings.version + 1, v: settingsParse(write.data.content?.t === 'plain' ? write.data.content.v : {}) };
+    return { body: { success: true, version: settings.version } };
+  } });
   const account = await captureLazyActionAccountContext(serverId);
   if (state === 'free') {
     const activeAccount = await activateStorageAccountScope(account.accountLifetime.scope);
@@ -168,8 +179,9 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
     .map(({ path, input }) => ({ path, input }));
   const notice = () => screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.lookedAfterBy.notice'
     && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
+  const offlineAlertMachineIds = () => settings.v.machineOfflineAlertsV1.machineIds;
   await settle(() => field());
-  return { serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice };
+  return { offlineAlertMachineIds, serverId, serverUrl, scope: account.accountLifetime.scope, screen, settle, field, row, choose, has, text, apply, actionRequests, notice };
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
@@ -400,6 +412,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.settle(() => expect(view.actionRequests()).toEqual([
       { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: false } },
     ]));
+    await view.settle(() => expect(view.offlineAlertMachineIds()).toEqual([]));
   });
 
   it('self-hosted (plans: []): the Home is offered with no price and its press enrolls the Machine', async () => {
@@ -413,6 +426,8 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     await view.settle(() => expect(view.actionRequests()).toEqual([
       { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true } },
     ]));
+    // Looking after it means the Home says when it stays offline, through the Machine's own offline alert.
+    await view.settle(() => expect(view.offlineAlertMachineIds()).toEqual(['vps']));
   });
 
   it('heads the choice sheet with the caretaker directly: no empty header-only section before it (D5-10)', async () => {
