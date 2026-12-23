@@ -38,7 +38,6 @@ import { createPrivateGscOAuth, type PrivateGscOAuthSettings } from './privateGs
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
 import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
-import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
 import { readPlatformDeploymentTarget } from '@/app/workers/platformTargetRole';
 import {
@@ -65,7 +64,6 @@ type WorkerBrokerSettings = Readonly<{
     gscOAuth?: PrivateGscOAuthSettings;
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
-    repairEnv?: NodeJS.ProcessEnv;
 }>;
 
 const brokerPinFields = {
@@ -170,11 +168,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 provisionStore.closeAccountArms(homeId, accountId)]).then(() => true, () => false);
             return closed ? { ok: true as const } : reply.code(503).send(uncertain());
         });
-        if (settings.repairEnv) {
-            await installPrivateRepairBrokerFamily(app, {
-                pool: store.pool, brokerId: settings.brokerId, env: settings.repairEnv, authenticatedHome,
-            });
-        }
     } catch (error) {
         await app.close().catch(() => undefined);
         throw error;

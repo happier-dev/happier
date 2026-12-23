@@ -28,7 +28,6 @@ it('toggles enrollment through its Machine Action with the configured slot limit
     const homeId = `srv_${'e'.repeat(32)}`;
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', homeId);
     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
-    vi.stubEnv('HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN', undefined);
     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
     await db.machine.createMany({ data: machines.map(id => ({ id, accountId: owner.id, metadata: '{}', active: true })) });
     await db.machine.update({ where: { id: first }, data: { installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 2) } });
@@ -73,15 +72,13 @@ it('toggles enrollment through its Machine Action with the configured slot limit
                     enrolledMachines: expect.arrayContaining(expected.map(entry => expect.objectContaining(entry))),
                 });
                 expect(plan.usage.managedServers).toBe(expected.length);
-                expect(plan.offers?.alwaysOn?.managedServers.repairAccessSupported).toBeUndefined();
                 expect(plan.offers?.alwaysOn?.managedServers.enrolledMachines).toHaveLength(expected.length);
             };
             await expectEnrollments([]);
             const set = (machineId: string, enabled: boolean, accountId = owner.id,
-                termsAcceptance?: { version: '2026-12-06' }, requestRepairAccess = false) => app.inject({
+                termsAcceptance?: { version: '2026-12-06' }) => app.inject({
                 method: 'POST', url: '/v1/machines/always-on/enrollment/set',
                 headers: { 'x-test-user-id': accountId }, payload: { machineId, enabled,
-                    ...(requestRepairAccess ? { requestRepairAccess: true } : {}),
                     ...(termsAcceptance ? { termsAcceptance } : {}) },
             });
             expect((await set(first, true, outsider.id)).statusCode).toBe(404);
@@ -95,11 +92,10 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             await expectEnrollments([]);
             for (const machineId of machines.slice(0, 3)) {
                 const enabled = await set(machineId, true, owner.id,
-                    machineId === first ? { version: '2026-12-06' } : undefined, machineId === first);
+                    machineId === first ? { version: '2026-12-06' } : undefined);
                 expect(enabled.statusCode, enabled.body).toBe(200);
                 expect(enabled.json()).toEqual({ ok: true, machineId, enabled: true, canControlPower: false });
             }
-            expect(await db.machineRepairCredential.count()).toBe(0);
             expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
                 expect.objectContaining({ termsVersion: '2026-12-06', context: 'always_on', acceptedAt: expect.any(Date) }),
             ]);
@@ -117,10 +113,9 @@ it('toggles enrollment through its Machine Action with the configured slot limit
             expect(full.statusCode, full.body).toBe(409);
             expect(full.json()).toMatchObject({ error: 'managed_server_limit', included: 3, current: 3, pricePreview });
             expect((await set(first, false)).json()).toMatchObject({ ok: true, enabled: false });
-            const reenabled = await set(first, true, owner.id, undefined, true);
+            const reenabled = await set(first, true);
             expect(reenabled.statusCode, reenabled.body).toBe(200);
             expect(reenabled.json()).toEqual({ ok: true, machineId: first, enabled: true, canControlPower: true });
-            expect(await db.machineRepairCredential.count({ where: { machineId: first } })).toBe(0);
             expect((await set(first, false)).statusCode).toBe(200);
             expect((await set(fourth, true)).json()).toMatchObject({ ok: true, enabled: true });
             expect(await inTx(tx => countAccountManagedServersInTx(tx, owner.id))).toBe(3);

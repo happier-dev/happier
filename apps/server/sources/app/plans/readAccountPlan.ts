@@ -5,7 +5,6 @@ import { normalizePlanBillingSource, SERVER_MONITOR_ADD_ON_PACK_SIZE, withoutHos
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
-import { readPrivateRepairBrokerRelayToken } from '@/app/machines/privateRepairBrokerHome';
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
 import { isPolarAccountPlanInterval } from "@/app/billing/billingFacts";
@@ -245,7 +244,6 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 managedServers: {
                     active: enrolledMachines.length,
                     enrolledMachines,
-                    ...(readPrivateRepairBrokerRelayToken(params.env) && { repairAccessSupported: true as const }),
                     included: alwaysOnCapacity.managedServers.included,
                     addOnUnits: alwaysOnCapacity.managedServers.addOnUnits,
                     unitPriceCents: alwaysOnCapacity.monthlyOffer?.addOns.managedServers.amountMinor ?? null,

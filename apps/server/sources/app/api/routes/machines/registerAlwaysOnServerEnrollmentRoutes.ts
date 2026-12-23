@@ -8,8 +8,6 @@ import type { Fastify } from '../../types';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '../../utils/requirePresentUser';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
-import { readPrivateRepairBrokerEnrollment } from '@/app/machines/privateRepairBrokerHome';
-import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inTx } from '@/storage/inTx';
 import { z } from 'zod/mini';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
@@ -26,7 +24,7 @@ export function registerAlwaysOnServerEnrollmentRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const { machineId, enabled, termsAcceptance, requestRepairAccess } = request.body;
+        const { machineId, enabled, termsAcceptance } = request.body;
         const accountId = request.userId;
         const result = await inTx(async tx => {
             const failure = await setManagedServerEnrollmentInTx(tx, accountId, { machineIds: [machineId], enabled });
@@ -45,18 +43,6 @@ export function registerAlwaysOnServerEnrollmentRoutes(app: Fastify): void {
         });
         if (!result.ok) return reply.code(result.error === 'machine_unavailable' ? 404
             : result.error === 'terms_acceptance_required' ? 403 : 409).send(result);
-        if (!enabled || requestRepairAccess !== true) return reply.send(result);
-
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        reply.raw.once('close', abort);
-        try {
-            const enrollment = await readPrivateRepairBrokerEnrollment({ homeId: await getOrCreateServerIdentityId(),
-                accountId, machineId }, controller.signal);
-            return reply.send('kind' in enrollment && enrollment.kind === 'pending_activation'
-                ? { ...result, repairPublicKey: enrollment.enrollment.repairPublicKey } : result);
-        } finally {
-            reply.raw.off('close', abort);
-        }
+        return reply.send(result);
     });
 }

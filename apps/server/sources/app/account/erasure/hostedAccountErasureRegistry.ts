@@ -8,7 +8,6 @@ import { cancelPolarAccountSubscriptionsForErasure } from '@/app/billing/account
 import { BILLING_SERVER_CONFIG } from '@/app/billing/billingServerConfig';
 import { createPolarClient, readPolarConfig } from '@/app/billing/polarClient';
 import { submitPrivateProvisionLifecycleRequest } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
-import { withdrawPrivateRepairBrokerAccount } from '@/app/machines/privateRepairBrokerHome';
 import { closeDeploymentBrokerAccount } from '@/app/deployments/privateBroker/deploymentBrokerGrantClose';
 import { inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
@@ -33,11 +32,10 @@ const participants = {
         return true;
     },
     backup_vault: ({ accountId, env }: HostedAccountErasure) => eraseBackupVaultForAccount(accountId, env),
-    private_repair: ({ accountId, env }: HostedAccountErasure) => withdrawPrivateRepairBrokerAccount(accountId, env),
     deployment_access: ({ accountId, env }: HostedAccountErasure) => closeDeploymentBrokerAccount(accountId, env),
 } satisfies Record<ServiceStep, (erasure: HostedAccountErasure) => Promise<boolean>>;
 
-const outsideServices = ['billing', 'backup_vault', 'private_repair', 'deployment_access'] as const satisfies readonly ServiceStep[];
+const outsideServices = ['billing', 'backup_vault', 'deployment_access'] as const satisfies readonly ServiceStep[];
 
 function outsideErasureServiceRemoved(step: OutsideStep, env: NodeJS.ProcessEnv): boolean {
     switch (step) {
@@ -47,8 +45,6 @@ function outsideErasureServiceRemoved(step: OutsideStep, env: NodeJS.ProcessEnv)
                 && !readServerConfigRaw(env, BILLING_SERVER_CONFIG.POLAR_SERVER);
         case 'backup_vault':
             return !env.HAPPIER_BACKUP_VAULT__B2?.trim() && !env.HAPPIER_BACKUP_VAULT__CONFIG?.trim();
-        case 'private_repair':
-            return !env.HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN?.trim();
         case 'cloud_machines':
         case 'deployment_access':
             return !env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim() && !env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();

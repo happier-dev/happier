@@ -8,14 +8,12 @@ import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol
 import { PrivateWebhookEnrollmentPackageV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import { MachineRepairBrokerGuestEnrollmentPinV1Schema } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { createPrivateGscOAuth } from './privateGscOAuth';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 import { pinPrivateProvisionBrokerFromOperator } from './privateProvisionBrokerOperator';
-import { pinPrivateRepairBrokerFromOperator } from './privateRepairBrokerFamily';
 
 export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Promise<void> {
     const databaseUrl = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL?.trim();
@@ -76,17 +74,12 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                     }
                     return;
                 }
-                if (kind === 'managed_provision' || kind === 'machine_repair') {
+                if (kind === 'managed_provision') {
                     const store = await connectPrivateBrokerStore(databaseUrl);
                     try {
-                        const enrollment = kind === 'managed_provision'
-                            ? await pinPrivateProvisionBrokerFromOperator(store.pool, {
-                                brokerId, key: { keyId, publicKey, privateKey }, instructions: operatorInput,
-                            })
-                            : await pinPrivateRepairBrokerFromOperator(store.pool, { brokerId, env, instructions: operatorInput })
-                                .then(enrollment => MachineRepairBrokerGuestEnrollmentPinV1Schema.parse({
-                                    v: 1, operatorBrokerPublicKey: enrollment.brokerDispatchPublicKey, enrollment,
-                                }));
+                        const enrollment = await pinPrivateProvisionBrokerFromOperator(store.pool, {
+                            brokerId, key: { keyId, publicKey, privateKey }, instructions: operatorInput,
+                        });
                         process.stdout.write(`${JSON.stringify(enrollment)}\n`);
                         return;
                     } finally {
@@ -110,7 +103,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                     HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,
                 },
                 databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: env.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST },
-                repairEnv: env, gscOAuth,
+                gscOAuth,
             });
             try {
                 if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });

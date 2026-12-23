@@ -81,9 +81,7 @@ import { registerMachineReplacementRoutes } from "./registerMachineReplacementRo
 import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes";
 import { registerMachineInstallationDataKeyRoutes } from "./registerMachineInstallationDataKeyRoutes";
 import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
-import { registerMachineRepairSetupReceiptRoute } from './registerMachineRepairSetupReceiptRoute';
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
-import { registerMachineRepairBrokerLiveRelay } from './registerMachineRepairBrokerLiveRelay';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { MachineInstallationBindingV2Schema, MachineInstallationKeySelfBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -370,9 +368,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     registerMachineAdmissionRoutes(app);
     registerMachineInstallationDataKeyRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
-    registerMachineRepairSetupReceiptRoute(app);
     registerMachineMaintenanceRoutes(app);
-    registerMachineRepairBrokerLiveRelay(app, process.env);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineDriveReachRoutes(app);
