@@ -294,16 +294,19 @@ export async function retireCompletedCommandReplica(
       const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, sourceDir: source, env });
       const name = resolveMutagenSessionName(targetName, source);
       const listed = await runProcess({ label: '', command: 'mutagen',
-        args: ['sync', 'list', name, '--template', MUTAGEN_SYNC_LIST_JSON_TEMPLATE], env: runtime.env });
+        args: ['sync', 'list', '--template', MUTAGEN_SYNC_LIST_JSON_TEMPLATE], env: runtime.env });
       if (listed?.code !== 0) return { state: 'pending', reason: 'synchronization inventory unavailable' };
       const sessions = JSON.parse(listed.out || '[]');
-      const matches = sessions.filter(session => session.name === name);
+      const matches = sessions.filter(session => session.name === name
+        || (session.beta?.path === target.repoDir && session.beta.host === mutagenSshHost(target.ssh)));
       const [session] = matches;
-      if (matches.length !== 1 || !matchesCommandReplicaSession(session, source, target)) return { state: 'retained' };
+      // Without a session nothing writes the copy, and no later run retires it.
+      if (matches.length > 1 || (session && !(session.name === name
+        && matchesCommandReplicaSession(session, source, target)))) return { state: 'retained' };
 
       // Pause just this writer. Retaining the session lets the next cold
       // preparation resume/reset it without rebuilding a live peer's project.
-      if (!session.paused) {
+      if (session && !session.paused) {
         const paused = await runProcess({ label: `sync:${targetName}`, command: 'mutagen',
           args: ['sync', 'pause', session.identifier], env: runtime.env });
         if (paused?.code !== 0) return { state: 'pending', reason: 'synchronization pause failed' };
