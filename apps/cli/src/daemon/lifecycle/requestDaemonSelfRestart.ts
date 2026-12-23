@@ -1,5 +1,6 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { omitServerOnlyEnv } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { readDaemonState } from '@/persistence';
 import { logger } from '@/ui/logger';
@@ -273,7 +274,8 @@ export async function requestDaemonSelfRestart(params: Readonly<{
 
   const runtimeId = typeof params.runtimeId === 'string' ? params.runtimeId.trim() : '';
   const restartEnv: Record<string, string | undefined> = {
-    ...env,
+    // Only a daemon with a Stack context carries this kind. Other people's own variables pass unchanged.
+    ...(env.HAPPIER_STACK_PROCESS_KIND === 'daemon' ? omitServerOnlyEnv(env) : env),
     HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
     ...(runtimeId ? { HAPPIER_DAEMON_RUNTIME_ID: runtimeId } : {}),
     ...(takeover ? { HAPPIER_DAEMON_TAKEOVER: '1' } : {}),

@@ -60,7 +60,7 @@ import {
 } from './utils/stack/runtime_state.mjs';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from './runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { sourceDaemonCommandEnv } from './runtime/launch/sourceDaemonCommandEnv.mjs';
-import { omitServerOnlyEnv } from './utils/server/server_only_env.mjs';
+import { omitServerOnlyEnv } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
 import { recordSourceReloadRecovery } from './runtime/shared/source_reload_refusal.mjs';
 import { isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
 import { isPidAlive, observePidLiveness } from './utils/proc/pids.mjs';

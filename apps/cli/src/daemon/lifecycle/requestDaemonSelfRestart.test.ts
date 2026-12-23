@@ -434,6 +434,27 @@ describe('requestDaemonSelfRestart', () => {
     expect(retire).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a Stack daemon leaves Server settings out of its successor', { HAPPIER_STACK_PROCESS_KIND: 'daemon' }, {}],
+    ['any other daemon hands on its whole environment', {}, { DATABASE_URL: 'fixture', S3_SECRET_KEY: 'fixture' }],
+  ])('%s', async (_name, processKind, expectedServerSettings) => {
+    const kept = { ...processKind, OPENAI_API_KEY: 'fixture', HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' };
+    const spawnSuccessor = vi.fn(async (_options?: Readonly<{ env?: NodeJS.ProcessEnv }>) => ({ unref: vi.fn() }));
+    await requestDaemonSelfRestart({
+      expectedCliVersion: '2.0.0', ownPid: process.pid, timeoutMs: 25, pollMs: 1,
+      spawnDetachedDaemonStartSyncImpl: spawnSuccessor,
+      readDaemonStateImpl: vi.fn(async () => makeState()),
+      confirmReplacementStateImpl: vi.fn(async () => true),
+      exitProcess: vi.fn(),
+      env: { ...kept, DATABASE_URL: 'fixture', S3_SECRET_KEY: 'fixture' },
+    });
+
+    expect(spawnSuccessor.mock.calls[0]?.[0]?.env).toEqual({
+      ...kept, ...expectedServerSettings,
+      HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart', HAPPIER_DAEMON_TAKEOVER: '1',
+    });
+  });
+
   it('counts successor spawn against the same restart confirmation deadline', async () => {
     const readDaemonState = vi.fn(async () => makeState({ runtimeId: 'runtime-1' }));
     const exitProcess = vi.fn();

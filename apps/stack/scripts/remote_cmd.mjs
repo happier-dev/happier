@@ -3,7 +3,7 @@ import './utils/env/env.mjs';
 import { pathToFileURL } from 'node:url';
 import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { run } from './utils/proc/proc.mjs';
-import { omitServerOnlyEnv } from './utils/server/server_only_env.mjs';
+import { omitServerOnlyEnv } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 
 function takeFlagValue(args, name) {

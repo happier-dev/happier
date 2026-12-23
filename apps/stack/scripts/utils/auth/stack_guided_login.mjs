@@ -14,7 +14,7 @@ import {
   readStackRuntimeStateFile,
 } from '../stack/runtime_state.mjs';
 import { readEnvObjectFromFile } from '../env/read.mjs';
-import { omitServerOnlyEnv } from '../server/server_only_env.mjs';
+import { omitServerOnlyEnv } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
 import { getWebappUrlEnvOverride, resolveServerUrls, resolveStackServerEndpoint } from '../server/urls.mjs';
 import { resolveStackRuntimeLaunchContext } from '../../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { resolveCliEntrypoint } from '../../runtime/launch/resolveCliEntrypoint.mjs';
