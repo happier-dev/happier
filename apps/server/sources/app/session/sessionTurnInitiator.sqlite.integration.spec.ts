@@ -6,7 +6,7 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import * as lifecycleAdmission from "@/app/automations/automationSessionLifecycleAdmission";
-import { applySessionTurnMutation, updateSessionAgentState, updateSessionMetadataEnvelopeTuple, updateSessionRuntimeActivityProjection } from "./sessionWriteService";
+import { applySessionTurnMutation, createSessionMessage, updateSessionAgentState, updateSessionMetadataEnvelopeTuple, updateSessionRuntimeActivityProjection } from "./sessionWriteService";
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { setAccountSessionFollow } from './follow/accountFollowService';
 import { sourceKeyForSessionFollowSourceV1 } from './follow/sessionFollowSourceIdentity';
@@ -271,6 +271,34 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
             expect(completedPublicationCount()).toBe(scenario === 'failed_lead' ? 0 : 1);
         },
     );
+
+    it('counts a turn as finished when its last output reached the Home well after its end was observed', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const endedAt = Date.now() - 4_000;
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            active: true, lastActiveAt: new Date(endedAt),
+        } });
+        const turn = { v: 1 as const, sessionId: session.id, turnId: 'slow-output-turn' };
+        const mutate = (mutation: Parameters<typeof applySessionTurnMutation>[0]['mutation']) =>
+            applySessionTurnMutation({ actorUserId: account.id, authentication, mutation });
+        const publish = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+        expect(await mutate({ ...turn, action: 'begin', mutationId: randomUUID(), observedAt: endedAt - 10_000 }))
+            .toMatchObject({ ok: true, didApply: true });
+        // The Runner stores its last output before reporting the earlier observed completion.
+        expect(await createSessionMessage({
+            inputAdmission: 'transcriptOnly', actorUserId: account.id, sessionId: session.id, messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Late answer' } } },
+        })).toMatchObject({ ok: true, didWrite: true });
+        expect(await mutate({ ...turn, action: 'complete', mutationId: randomUUID(), observedAt: endedAt }))
+            .toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'completed' });
+        expect(publish.mock.calls.flatMap(([{ payload }]) =>
+            payload.body.t === 'session-finished' && payload.body.sessionId === session.id ? [payload.body.turnId] : []))
+            .toEqual([turn.turnId]);
+        expect(await db.sessionTurn.findUniqueOrThrow({ where: {
+            sessionId_turnId: { sessionId: session.id, turnId: turn.turnId },
+        } })).toMatchObject({ terminalAt: BigInt(endedAt) });
+    });
 
     it.each(["user", "agent_session", "host", "workflow"] as const)(
         "persists %s facts unchanged and exposes them to parent-turn settlement admission",

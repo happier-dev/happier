@@ -410,6 +410,7 @@ export type PostgresFoldedSessionMutationContextRow = Readonly<{
   encryptionMode: string;
   agentStateVersion: number | string;
   latestTurnStatusObservedAt: bigint | number | string | null;
+  meaningfulActivityAt: Date | string | null;
   projectKey: string | null;
   runtimeMachineTarget: unknown;
   launchProfileDigest: string | null;
@@ -604,6 +605,7 @@ export function getPostgresSessionCursorAudienceAndFencesSql(
            "encryptionMode",
            "agentStateVersion",
            "latestTurnStatusObservedAt",
+           "meaningfulActivityAt",
            "projectKey",
            "runtimeMachineTarget",
            "launchProfileDigest",
@@ -642,6 +644,7 @@ export function getPostgresSessionCursorAudienceAndFencesSql(
              'encryptionMode', ls."encryptionMode",
              'agentStateVersion', ls."agentStateVersion",
              'latestTurnStatusObservedAt', ls."latestTurnStatusObservedAt"::text,
+             'meaningfulActivityAt', to_char(ls."meaningfulActivityAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
              'projectKey', ls."projectKey",
              'runtimeMachineTarget', ls."runtimeMachineTarget",
              'launchProfileDigest', ls."launchProfileDigest",

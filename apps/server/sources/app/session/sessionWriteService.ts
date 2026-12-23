@@ -877,7 +877,7 @@ function buildLegacyThinkingProjectionWriteData(params: Readonly<{
 }
 
 const SESSION_MUTATION_CONTEXT_SELECT = {
-    tag: true, encryptionMode: true, agentStateVersion: true, latestTurnStatusObservedAt: true,
+    tag: true, encryptionMode: true, agentStateVersion: true, latestTurnStatusObservedAt: true, meaningfulActivityAt: true,
     projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true, runtimeActivityScheduledWake: true,
     ...selectSessionActivityBadgeInputs(),
 } as const;
@@ -1022,6 +1022,7 @@ type PostgresMutationContextRawRow = Readonly<{
     encryptionMode: string;
     agentStateVersion: number | string;
     latestTurnStatusObservedAt: bigint | number | string | null;
+    meaningfulActivityAt: Date | string | null;
     projectKey: string | null;
     runtimeMachineTarget: Prisma.JsonValue | null;
     launchProfileDigest: string | null;
@@ -1062,6 +1063,7 @@ const POSTGRES_SESSION_MUTATION_CONTEXT_SQL = `SELECT
     s."encryptionMode",
     s."agentStateVersion",
     s."latestTurnStatusObservedAt",
+    s."meaningfulActivityAt",
     s."projectKey",
     s."runtimeMachineTarget",
     s."launchProfileDigest",
@@ -1318,6 +1320,7 @@ async function buildPostgresMutationContextResultFromRow(
         encryptionMode: raw.encryptionMode,
         agentStateVersion: Number(raw.agentStateVersion),
         latestTurnStatusObservedAt: parsePgNullableBigInt(raw.latestTurnStatusObservedAt),
+        meaningfulActivityAt: parsePgNullableDate(raw.meaningfulActivityAt),
         projectKey: raw.projectKey,
         runtimeMachineTarget: raw.runtimeMachineTarget,
         launchProfileDigest: raw.launchProfileDigest,
@@ -4446,8 +4449,13 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         // The update returns this Session's publication fields for the recipient fanout below and its
         // recipient projection for the after-commit push (no re-read).
         // A touch changes activity/input presentation, not the current status's clock.
+        // The Runner commits the last output before reporting when it observed the end.
+        // Settle the Session projection through that already committed activity.
+        const statusObservedAtMs = shouldMaterialize && terminalStatus !== null
+            ? Math.max(params.turnMutation.observedAt, session.meaningfulActivityAt?.getTime() ?? 0)
+            : params.turnMutation.observedAt;
         const statusObservedAt = params.turnMutation.action === "touch_active"
-            ? session.latestTurnStatusObservedAt : observedAt;
+            ? session.latestTurnStatusObservedAt : toObservedAtBigInt(statusObservedAtMs);
         const publication = await tx.session.update({
             where: { id: params.turnMutation.sessionId },
             select: SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
@@ -4489,7 +4497,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 sessionId: params.turnMutation.sessionId,
                 recipientAccountIds: access.recipientAccountIds,
                 publication,
-                hint: params.turnMutation.action === "touch_active" ? {} : { latestTurnStatusObservedAt: params.turnMutation.observedAt },
+                hint: params.turnMutation.action === "touch_active" ? {} : { latestTurnStatusObservedAt: statusObservedAtMs },
                 usageAccountingChanged: false,
                 // Turn rows and the latest-status projection: no transcript seq, metadata or archive change.
                 memoryInputsChanged: false,
