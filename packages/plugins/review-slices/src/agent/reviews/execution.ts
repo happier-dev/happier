@@ -35,6 +35,9 @@ function flattenCodexConfig(config: Readonly<Record<string, JsonValue>>, prefix 
   }));
 }
 
+const REVIEW_FAILED = { code: 'clawpatch_review_failed', severity: 'error',
+  message: 'clawpatch could not finish. Check the native installation and selected model access.' } as const;
+
 /** The host admits scope and validates the profile's options once. This leaf
  * translates that admitted input into the native repository-only contract. */
 export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
@@ -44,7 +47,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
       return createFiniteExecutionRunHostRuntime({
         request, signal: context.signal,
         unsupportedSendDiagnostic: { code: 'clawpatch_follow_up_unsupported', severity: 'error', message: 'Start a new clawpatch round for another run.' },
-        mapFailure: () => ({ code: 'clawpatch_review_failed', severity: 'error', message: 'clawpatch could not finish. Check the native installation and selected model access.' }),
+        mapFailure: () => REVIEW_FAILED,
         async execute({ signal, emit }) {
           const review = request.input.structuredInput as ReviewStartInput;
           const scope = review.scmReviewScope;
@@ -91,6 +94,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
                 text: `${progress.phase === 'start' ? 'Started' : 'Finished'} slice ${progress.featureId} (${progress.index}/${progress.total}).\n` });
             },
           });
+          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: REVIEW_FAILED };
           const output: ReviewFindingsV2 = {
             runRef: { runId: request.runId, callId: request.runId, backendId: 'clawpatch' },
             reviewOutcome: result.status === 'completed' ? 'complete' : result.status,
@@ -105,7 +109,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             questions: [], assumptions: [], generatedAtMs: Date.now(),
           };
           emit({ kind: 'output-delta', channel: 'assistant', text: JSON.stringify(output) });
-          // A valid document must reach host normalization/materialization even
+          // Findings must reach host normalization/materialization even
           // when reviewOutcome is failed. Runtime failure skips that host path.
           return { status: 'complete' };
         },

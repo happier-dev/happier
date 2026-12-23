@@ -55,6 +55,28 @@ describe('native clawpatch review', () => {
       expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic });
     } finally { await runtime.dispose(); }
   });
+  it('fails instead of completing when the native run failed and reviewed nothing', async () => {
+    const f = await fixture('failed');
+    const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'reviewed-nothing', cwd: f.directory,
+      profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+      input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
+        scope: 'repository', status: 'supported', worktreeRoot: f.directory,
+      } } },
+    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: { ...f.fs,
+      // The native record when model access is refused before any slice is reviewed.
+      readFile: async (path, options) => {
+        const bytes = await f.fs.readFile(path, options);
+        return path.relativePath.endsWith('/runs/native-run.json')
+          ? Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(bytes).toString('utf8')), findingIds: [] })) : bytes;
+      } },
+    } } as unknown as AgentExecutionRunRuntimeContextV1);
+    try {
+      const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
+        if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
+      }); });
+      expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'clawpatch_review_failed' } });
+    } finally { await runtime.dispose(); }
+  });
   it('preserves native findings and reports process cleanup failure', async () => {
     const f = await fixture('success', undefined, true);
     const onCleanupFailure = vi.fn();
