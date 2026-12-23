@@ -1,5 +1,8 @@
 
 project_doc_max_bytes = 98304
+# Measured on 23 December 2026: 73 % of a helper's cost is its own conversation read again at every step
+# (about 125,000 tokens on average, compacted only near 200,000).
+model_auto_compact_token_limit = 120000
 
 developer_instructions = """
 # Codex-only subagent context policy
@@ -13,7 +16,12 @@ developer_instructions = """
 
 # Codex long-operation waits and resumption
 
-- Apply the task-local waiting and recovery policy in AGENTS.md. Prefer actual completion notifications; otherwise use the existing handle's interruptible wait. A wait ends as soon as the command ends, so always ask for the full 300 seconds: one `exec` cell that starts with `// @exec: {"yield_time_ms": 300000}` and calls `write_stdin` with empty input and `yield_time_ms: 300000`. Give the cell and the call the same value; a cell that returns after 1000 ms only makes you ask again, and every step reads the whole conversation again. Never poll in one-second steps and never read a running job's log to see whether it moved. Let a command print only its result (`2>&1 | tail -40`). These are waiting preferences, not deadlines or evidence of a stall. Wait shorter only when you must interact with the command.
+- Apply the task-local waiting and recovery policy in AGENTS.md. Prefer actual completion notifications; otherwise use the existing handle's interruptible wait. Every step you make reads your whole conversation again, so a command and its result are ONE step. Run every command that may take longer than a few seconds in one `exec` cell that returns only when it has ended, exactly like this:
+  // @exec: {"yield_time_ms": 300000}
+  let r = await tools.exec_command({cmd: "COMMAND 2>&1 | tail -40", yield_time_ms: 30000}); let out = r.output;
+  while (r.session_id) { r = await tools.write_stdin({session_id: r.session_id, chars: "", yield_time_ms: 300000}); out += r.output; }
+  text(out);
+  If the cell itself comes back as still running, call `wait` on it with `yield_time_ms: 300000`. Never start a command with a yield of a second, never sleep, poll, or read a running job's log, and never start the same test twice. Print only what you need to decide; send the rest to a file. Several tests or reads that don't depend on each other go into one cell with `Promise.allSettled`. Wait shorter only when you must interact with the command.
 - While all useful work is waiting on a healthy operation, this policy supersedes the generic periodic-commentary cadence and advice against waits longer than 60 seconds. Explain what is pending once, preserve user interruption, and report meaningful changes and terminal results promptly. Do not schedule model turns or perform status checks solely to produce commentary. Continue normal progress updates during active work.
 - Use longer waits only when the tool remains responsive to completion or user interruption; do not substitute long blind sleeps. A heartbeat may end a wait early: requesting a larger timeout does not guarantee fewer model turns. Use a supported completion-only mechanism when available, and do not invent notification support or claim an unresolved runtime limitation is fixed.
 - With the current agents tools, followup_task resumes an idle existing agent; send_message alone does not start it. Inspect the available tool contract if names or behavior differ. Do not replace a resumable agent merely because it hit a usage limit.
