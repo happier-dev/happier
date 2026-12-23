@@ -1108,7 +1108,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const failures = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
       if (failures.length === 1) throw failures[0]!.reason;
       if (failures.length > 1) throw new AggregateError(failures.map(failure => failure.reason), 'Runner retirement failed');
-    })();
+    })().catch((error: unknown) => {
+      runtimeDisposePromise = null;
+      throw error;
+    });
     return runtimeDisposePromise;
   };
   let startupCoordinatorStarted = false;

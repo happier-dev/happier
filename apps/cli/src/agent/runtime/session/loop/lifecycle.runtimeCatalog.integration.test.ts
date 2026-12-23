@@ -986,7 +986,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     await runPromise;
   });
 
-  it('keeps the runner alive when explicit killSession runtime disposal fails', async () => {
+  it('lets concurrent Stops share a cleanup attempt and a second Stop retry after failure', async () => {
     const baseParams = createLifecycleParams({ policyAgentId: 'claude' });
     let killSession: (() => Promise<void>) | null = null;
     let releasePromptLoop!: () => void;
@@ -997,8 +997,9 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const runtime = baseParams.runtime as unknown as {
       resetOrDisposeRuntime: ReturnType<typeof vi.fn>;
     };
+    let attempts = 0;
     runtime.resetOrDisposeRuntime.mockImplementation(async (reason?: string) => {
-      if (reason === 'session_closed') throw disposalError;
+      if (reason === 'session_closed' && ++attempts === 1) throw disposalError;
     });
     const requestTermination = vi.fn();
     const params: SessionLoopLifecycleParams = {
@@ -1027,11 +1028,21 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const explicitStop = killSession as (() => Promise<void>) | null;
     if (!explicitStop) throw new Error('Expected killSession handler registration');
 
-    await expect(explicitStop()).rejects.toBe(disposalError);
-    expect(requestTermination).not.toHaveBeenCalled();
-
-    releasePromptLoop();
-    await runPromise;
+    try {
+      const firstAttempt = await Promise.allSettled([explicitStop(), explicitStop()]);
+      expect(firstAttempt).toEqual([
+        { status: 'rejected', reason: disposalError },
+        { status: 'rejected', reason: disposalError },
+      ]);
+      expect(attempts).toBe(1);
+      expect(requestTermination).not.toHaveBeenCalled();
+      await expect(explicitStop()).resolves.toBeUndefined();
+      expect(attempts).toBe(2);
+      expect(requestTermination).toHaveBeenCalledOnce();
+    } finally {
+      releasePromptLoop();
+      await runPromise.catch(() => undefined);
+    }
   });
 
   it.each(['host shutdown', 'foreground Stop', 'session Stop', 'daemon Stop', 'unavailable Stop intent'] as const)('retains questions only across %s while retiring native permissions', async retirement => {
