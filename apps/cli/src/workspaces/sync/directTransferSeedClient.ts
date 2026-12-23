@@ -167,6 +167,12 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
       payload: isRootPayload ? 'root' : 'blob', sizeBytes, observedPath: opened.tunnel?.observedPath, carrier,
       cause: cause && { name: cause.name, code: 'code' in cause ? cause.code : undefined },
     });
+    // The root payload comes before any write, so an untyped transport failure is definite.
+    // Files behind it may be fetched while the target is being written.
+    if (isRootPayload && !input.signal?.aborted && error instanceof Error && !('code' in error)) {
+      throw Object.assign(new Error('Workspace files could not be fetched from their computer', { cause: error }),
+        { code: 'target_bootstrap_offline', effectAttempted: false });
+    }
     throw error;
   } finally {
     await opened.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Transfer endpoint cleanup failed'));

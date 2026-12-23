@@ -86,6 +86,8 @@ export function assertWorkspaceSyncSeedExportSucceeded(response: unknown): void 
     error: redactBugReportSensitiveText('error' in response && typeof response.error === 'string'
       ? response.error : 'Workspace source seed export failed'),
     errorCode: readActionErrorCodeV1(response) ?? 'action_failed',
+    // Without a seed the target has written nothing, so this is a definite failure.
+    effectAttempted: false,
     failureCause: projectActionFailureCauseV1(response, 'workspace.seed.export', { allowUnknownErrorCode: true }),
   });
 }
