@@ -562,7 +562,9 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     const beta = 'com.example.beta';
     const gamma = 'com.example.gamma';
     const removed = 'com.example.removed';
-    const installed = [[alpha, 'Springboard Notes'], [beta, 'Springboard Notes'], [gamma, 'Field Notes']] as const;
+    // Installed from a local folder: the Home's census reports it without its manifest.
+    const localFolder = 'local.unnamed';
+    const installed = [[alpha, 'Springboard Notes'], [beta, 'Springboard Notes'], [gamma, 'Field Notes'], [localFolder, null]] as const;
     const collection = (pluginId: string, collectionId: string, storedSizeBytes: number): StorageInventoryItemV1 => ({
       id: collectionId, kind: 'pluginCollections', storedSizeBytes, createdAt: null,
       location: { kind: 'pluginCollection', pluginId, collectionId },
@@ -571,7 +573,8 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     const machineId = 'notes-machine';
     const disconnect = await serve(null, {
       pages: [[collection(alpha, 'notes', 20_000), collection(beta, 'notes', 18_000),
-        collection(alpha, 'archive', 16_000), collection(gamma, 'notes', 14_000), collection(removed, 'notes', 12_000)], []],
+        collection(alpha, 'archive', 16_000), collection(gamma, 'notes', 14_000), collection(removed, 'notes', 12_000),
+        collection(localFolder, 'notes', 10_000)], []],
       pluginAvailability: {
         requests: availabilityRequests,
         response: PluginAccountAvailabilityMaterializationsReadResponseV1Schema.parse({
@@ -585,8 +588,8 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
               pluginId, machineId, serverIdentityId: STORAGE_HOME_IDENTITY, materializationId: pluginId,
               version: '1.0.0', enabled: true, trustState: 'trusted', sourceClass: 'localPath', portableRelease: false,
               observedAt: 1, uiArtifacts: [],
-              declaredManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
-                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, displayName, contributes: {} }),
+              ...(displayName === null ? {} : { declaredManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId,
+                version: '1.0.0', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, displayName, contributes: {} }) }),
             })),
           }],
         }),
@@ -599,11 +602,12 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         const row = (key: string) => screen.findHostByTestId(`storage:item:pluginCollections-${key}`);
         const secondary = (key: string) => screen.findHostByTestId(`storage:item:pluginCollections-${key}:title-suffix`);
         await vi.waitFor(() => {
-          expect(itemOrder(screen)).toHaveLength(5);
+          expect(itemOrder(screen)).toHaveLength(6);
           expect(textOf(row(`${alpha}/notes`))).toContain('Springboard Notes');
           expect(textOf(row(`${beta}/notes`))).toContain('Springboard Notes');
           expect(textOf(row(`${gamma}/notes`))).toContain('Field Notes');
           expect(textOf(row(`${removed}/notes`))).toContain(`${removed}/notes`);
+          expect(textOf(row(`${localFolder}/notes`))).toContain(`${localFolder}/notes`);
         });
         expect(textOf(row(`${alpha}/notes`))).toContain(storage(20_000));
         expect(textOf(row(`${beta}/notes`))).toContain(storage(18_000));

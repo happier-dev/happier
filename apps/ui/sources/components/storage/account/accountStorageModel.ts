@@ -195,7 +195,7 @@ function projectCollectionNames(items: readonly StorageInventoryItemV1[], catalo
         }
         localIds.set(collectionId, (localIds.get(collectionId) ?? 0) + 1);
     }
-    return { installed, titlesByPlugin, localIdsByTitle };
+    return { titlesByPlugin, localIdsByTitle };
 }
 
 /**
@@ -231,7 +231,8 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
                 const repeatedLocalId = (localIds?.get(location.collectionId) ?? 0) > 1;
                 const qualifier = repeatedLocalId ? rowId : (localIds?.size ?? 0) > 1 ? location.collectionId : undefined;
                 pluginCollectionName = { title, ...(qualifier === undefined ? {} : { qualifier }) };
-            } else if (catalogComplete && !collectionNames.installed.has(location.pluginId)) {
+            } else if (catalogComplete) {
+                // A removed plugin, or one from a local folder: the Home's census carries no name for either.
                 pluginCollectionName = { title: rowId };
             }
         }
