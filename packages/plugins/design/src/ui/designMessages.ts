@@ -64,7 +64,9 @@ export async function failureText(error: unknown, fallback: string, presentFailu
 /** Why a variant or round failed: its own sentence, else the host's words for its code. A bare code is never shown. */
 export async function designFailureWords(cause: Readonly<{ code: string; message?: string }>, presentFailure: PresentDesignFailure | undefined, signal: AbortSignal) {
     return readableDesignMessage(cause.message) ?? readableDesignMessage(cause.code)
-        ?? (await failureText(new PluginError({ code: cause.code }), '', presentFailure, signal) || undefined);
+        // The variant or round failed inside a Workflow step, so the host reads its Agent's causes too.
+        ?? (await failureText(new PluginError({ code: cause.code, failureCause: {
+            phase: 'workflow.step', errorClass: 'Error', errorCode: cause.code, httpStatus: null } }), '', presentFailure, signal) || undefined);
 }
 
 /** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */

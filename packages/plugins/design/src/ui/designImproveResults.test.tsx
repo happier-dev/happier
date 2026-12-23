@@ -225,6 +225,9 @@ it('says why a round failed in the host’s words for its typed cause, never as 
     const presentFailure = vi.fn(async (error: unknown) => (error as { code?: string }).code === 'provider_unavailable'
         ? 'The model for this round is not available right now.' : undefined);
     const { element, tabs } = await mountImprovement([], { presentFailure, failedRound: { code: 'provider_unavailable' } });
+    // The host is told it reads a step's failure, so the Agent's own causes have words.
+    await vi.waitFor(() => expect(presentFailure).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+        failureCause: expect.objectContaining({ phase: 'workflow.step', errorCode: 'provider_unavailable' }) }) }), expect.anything()));
     await act(async () => tabs()[2]!.click());
     await vi.waitFor(() => expect(element.textContent).toContain('The model for this round is not available right now.'));
     expect(element.textContent).not.toContain('provider_unavailable');
