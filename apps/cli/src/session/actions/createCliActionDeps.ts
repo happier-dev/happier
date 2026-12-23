@@ -167,7 +167,6 @@ import { DeploymentTemplateInstantiateResultV1Schema } from '@happier-dev/protoc
 import { resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 
 
 
@@ -644,28 +643,21 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const transport = await resolveTransportForSession(input.sessionId, caller?.signal);
     if (!transport.ok) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'session_transport_absent') });
     const metadata = readTransportSessionOwnerMetadata(transport);
-    const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata?.machineId);
-    if (!machineId) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'session_machine_absent') });
+    if (!normalizeStringValue(transport.rawSession.machineId) && !normalizeStringValue(metadata?.machineId)) {
+      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'session_machine_absent') });
+    }
     const action = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 };
     // The Account collection owns the link. Keep the actual invoking host's
     // caller/target authority; the Session identifies the binding, not a new principal.
     const context: ActionExecutorContext = { ...caller, defaultSessionId: input.sessionId };
-    let response: unknown;
     // The standalone CLI composes its placement-aware dispatcher in the final
     // executor. Reuse it here so approval replay takes the ordinary Action route.
     const invokeContributedAction = readEffectiveDeps?.().invokeContributedAction ?? params.invokeContributedAction;
-    if (invokeContributedAction) {
-      const result = await invokeContributedAction({ action, input, context, ...(caller?.signal ? { signal: caller.signal } : {}) });
-      if (!result.ok) throw createActionExecuteFailureError(result);
-      response = result.result;
-    } else {
-      if ((caller?.actionCaller && caller.actionCaller.kind !== 'host') || caller?.surface === 'agent' || caller?.surface === 'mcp') {
-        throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'caller_fallback_unsupported') });
-      }
-      response = await callMachineAction({ machineId, method: 'action.invoke',
-        request: createTargetedActionRpcRequestV1({ action, input }, { kind: 'machine', machineId }, { defaultSessionId: input.sessionId }),
-        ...(caller?.signal ? { signal: caller.signal } : {}) });
-    }
+    // Only that route names who asks. A plain Machine call would act for the computer's owner.
+    if (!invokeContributedAction) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'caller_fallback_unsupported') });
+    const result = await invokeContributedAction({ action, input, context, ...(caller?.signal ? { signal: caller.signal } : {}) });
+    if (!result.ok) throw createActionExecuteFailureError(result);
+    const response = result.result;
     caller?.signal?.throwIfAborted();
     if (isActionExecuteFailure(response)) {
       throw createActionExecuteFailureError(response);

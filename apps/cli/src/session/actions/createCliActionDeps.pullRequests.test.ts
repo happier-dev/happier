@@ -14,7 +14,7 @@ import type { JsonValue, PluginInvocationContext, PluginServices } from '@happie
 import { CHANNELS_PLUGIN, PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '@happier-dev/plugins-channels/manifest';
 import { TRIAGE_PLUGIN } from '@happier-dev/plugins-triage/manifest';
 import { GITHUB_PLUGIN } from '@happier-dev/plugins-scm-github/manifest';
-import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { createTargetedActionRpcRequestV1, TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -54,11 +54,16 @@ vi.mock('@/session/transport/rpc/machineRpc', async (original) => ({
 const sessionId = 'c111111111111111111111111';
 const pullRequest = { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com', nameWithOwner: 'acme/widgets' },
   number: 42, title: 'Fix', url: 'https://github.com/acme/widgets/pull/42', baseBranch: 'main', headBranch: 'fix', state: 'open' };
+/** Stands in for the host's own signed plugin route, which every full Action executor supplies. */
+const hostInvokesPlugin: NonNullable<Parameters<typeof createCliActionDeps>[0]['invokeContributedAction']> = async ({ action, input, context }) => ({
+  ok: true, result: await boundary.rpc({ machineId: 'session-machine', method: 'action.invoke',
+    request: createTargetedActionRpcRequestV1({ action, input }, { kind: 'machine', machineId: 'session-machine' }, { defaultSessionId: context.defaultSessionId }) }),
+});
 describe('CLI session pull request binding', () => {
   beforeEach(() => {
     boundary.get.mockReset(); boundary.post.mockReset(); boundary.request.mockReset(); boundary.rpc.mockReset();
     boundary.post.mockImplementation(async (url: string) => {
-      if (url.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [], nextCursor: null } };
+      if (new URL(url).pathname.endsWith('/v3/automations/query')) return { status: 200, data: { automations: [], nextCursor: null } };
       if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
       throw new Error(`unexpected_http:${url}`);
     });
@@ -75,7 +80,7 @@ describe('CLI session pull request binding', () => {
     boundary.rpc.mockResolvedValue({ kind: 'links', sessionId: echoSessionId, pullRequestLinks: [{
       provider: 'github', repository: 'acme/widgets', number: 42, url: pullRequest.url,
     }] });
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null,
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null, invokeContributedAction: hostInvokesPlugin,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
         features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {},
       }) }),
@@ -140,7 +145,7 @@ describe('CLI session pull request binding', () => {
       await expect(read(foreignSessionId, 'agent')).resolves.toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
       expect(definition.surfaces).toMatchObject({ ui: true, agent: true, mcp: true });
       expect(targets).toEqual([sessionId, sessionId, foreignSessionId].map(id => ({ accountId: requesterAccountId, sessionId: id })));
-      expect(reads.mock.calls.map(([query]) => query.prefix?.[2])).toEqual([sessionId, sessionId]);
+      expect(reads.mock.calls.map(([query]) => query.prefixes?.map(prefix => prefix[2]))).toEqual([[sessionId, sessionId], [sessionId, sessionId]]);
     } finally { await kit.dispose(); }
   });
   it.each(['session_transport_absent', 'session_machine_absent', 'caller_fallback_unsupported', 'channels_result_invalid', 'channels_session_mismatch', 'channels_operation_mismatch', 'malformed_failure_envelope'] as const)(
@@ -159,20 +164,22 @@ describe('CLI session pull request binding', () => {
         : reason === 'channels_session_mismatch' ? { kind: 'links', sessionId: 'other-session', pullRequestLinks: [] }
           : reason === 'channels_operation_mismatch' ? { kind: 'links', sessionId, pullRequestLinks: [] }
             : scenario === 'malformed_failure_envelope' ? { ok: false } : { malformed: true });
-      const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null,
+      const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null, ...(reason === 'caller_fallback_unsupported' ? {} : { invokeContributedAction: hostInvokesPlugin }),
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     });
       expect(await deps.scmActionExecute!({ actionId: 'scm.pullRequest.openOrReuse', input: { cwd: '/repo' },
-        context: { surface: reason === 'caller_fallback_unsupported' ? 'agent' : 'cli', defaultSessionId: sessionId,
+        context: { surface: 'cli', defaultSessionId: sessionId,
           externalActionTarget: { kind: 'machine', machineId: 'scm-machine' } },
         executeCanonicalAction: async () => ({ ok: false, errorCode: 'unavailable', error: 'unavailable' }),
       })).toMatchObject({ success: true, pullRequest, outcome: { kind: 'effect_applied_with_warning',
         effect: { kind: 'pull_request', number: 42, url: pullRequest.url },
         message: expect.stringContaining(reason) } });
+      // Without the host's signed route nothing is sent: an unsigned link would land in the computer owner's Account.
+      if (reason === 'caller_fallback_unsupported') expect(boundary.rpc.mock.calls.map(([call]) => call.method)).toEqual(['scm.pullRequest.openOrReuse']);
     });
   it('lists Session triggers with unavailable PR links when the Session Machine is offline', async () => {
     boundary.rpc.mockRejectedValue(new Error('Machine offline'));
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null,
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null, invokeContributedAction: hostInvokesPlugin,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
         features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {},
       }) }),
@@ -188,7 +195,7 @@ describe('CLI session pull request binding', () => {
       if (request.method === 'action.invoke') { effects.push(request); return { kind: 'attached', bindingId: 'binding-one' }; }
       throw new Error(`unexpected_rpc:${request.method}`);
     });
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null,
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null, invokeContributedAction: hostInvokesPlugin,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     });
     await expect(deps.scmActionExecute!({ actionId: 'scm.pullRequest.openOrReuse', input: { cwd: '/repo', base: { kind: 'branch', name: 'main' } },
@@ -240,7 +247,7 @@ describe('CLI session pull request binding', () => {
     boundary.rpc.mockImplementation(async ({ method }: { method: string }) => method === 'action.invoke'
       ? { ok: false, errorCode: 'denied', error: 'denied' }
       : { success: true, pullRequest, result: 'created', nextAction: { kind: 'none' } });
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null,
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null, invokeContributedAction: hostInvokesPlugin,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     });
     await expect(deps.scmActionExecute!({ actionId: 'scm.pullRequest.openOrReuse', input: { cwd: '/repo' },
@@ -269,7 +276,7 @@ describe('CLI session pull request binding', () => {
     boundary.get.mockImplementation(async (url: string) => {
       if (workflowTrigger && url.endsWith('/v1/machines/session-machine')) return { status: 200, data: { machine: {
         id: 'session-machine', kind: 'persistent', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-        access: { custodian: { accountId, displayName: 'Fixture owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        accessClass: 'full', access: { custodian: { accountId, displayName: 'Fixture owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
       } } };
       const response = await ordinaryRead(url);
       if (url.endsWith(`/v2/sessions/${sessionId}`)) {
@@ -528,7 +535,7 @@ describe('CLI session pull request binding', () => {
       attaches++;
       return invokeCore('session-pull-request-binding-v1', input);
     });
-    const hostParams = { token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
+    const hostParams = { token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null, invokeContributedAction: hostInvokesPlugin,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) }),
     } satisfies Parameters<typeof createCliActionDeps>[0];
     const diagnostic = vi.spyOn(logger, 'warnLocalFile');
@@ -576,13 +583,14 @@ describe('CLI session pull request binding', () => {
 
         const ordinaryPost = boundary.post.getMockImplementation()!;
         boundary.post.mockImplementation(async (url: string, input: unknown) => {
-          if (url.endsWith('/v3/automations/query')) {
+          if (new URL(url).pathname.endsWith('/v3/automations/query')) {
             expect(input).toMatchObject({ scopeSessionId: sessionId, details: true });
             return { status: 200, data: { automations: savedRow ? [structuredClone(savedRow)] : [], nextCursor: null } };
           }
           return ordinaryPost(url, input);
         });
-        boundary.request.mockImplementation(async ({ url, method, data }: { url: string; method: string; data: unknown }) => {
+        boundary.request.mockImplementation(async ({ url: address, method, data }: { url: string; method: string; data: unknown }) => {
+          const url = address.split('?')[0]!; // Requests also carry query facts about this client.
           if (method === 'GET' && savedRow && url.endsWith(`/v3/automations/${savedRow.id}`)) {
             return { status: 200, data: structuredClone(savedRow) };
           }
