@@ -597,6 +597,30 @@ it('keeps a long acknowledgement deadline through timer chunks and cancels only 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('emits rpc-cancel when an issued request with a requestId times out locally', async () => {
+  vi.useFakeTimers();
+  try {
+    const cancelled: unknown[] = [];
+    const socket = {
+      connected: true,
+      emit: (event: string, payload: unknown) => { if (event === 'rpc-cancel') cancelled.push(payload); },
+      emitWithAck: () => new Promise<unknown>(() => {}),
+    };
+    const pending = emitWithAckCancellable({
+      socket,
+      event: 'rpc-call',
+      payload: { requestId: 'rpc-timeout-cancel' },
+      requestId: 'rpc-timeout-cancel',
+      timeoutMs: 1_000,
+    }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await pending).toMatchObject({ message: 'operation has timed out' });
+    expect(cancelled).toEqual([{ requestId: 'rpc-timeout-cancel' }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('preserves the raw callback acknowledgement convention when a long deadline bypasses the native scope', async () => {
   const response = { status: 'success', sessionId: 'callback-spawn' };
   // Socket.IO uses (error, value) in its timeout scope, but (value) on the raw socket.
