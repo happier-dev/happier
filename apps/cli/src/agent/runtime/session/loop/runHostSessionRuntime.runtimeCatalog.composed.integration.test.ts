@@ -12272,24 +12272,14 @@ describe('runHostSessionRuntime', () => {
       ok: true,
       target: { type: 'latest_turn' as const },
     }));
-    const sessionRestore = vi.fn(async () => ({
-      ok: true,
-      status: 'succeeded' as const,
-      source: 'happier_scm' as const,
-      restoredScopes: ['workspace' as const],
-      receipts: [],
-    }));
-
     setSessionRuntimeFactory(harness.config, () => ({
       operations: {
         ...harness.runtime,
         rollbackConversation,
-        sessionRestore,
       },
       nativeRuntime: {
         ...harness.runtime,
         rollbackConversation,
-        sessionRestore,
       },
     }));
 
@@ -12309,18 +12299,6 @@ describe('runHostSessionRuntime', () => {
       const rollback = swappedSessionFixture.handlers.get(SESSION_RPC_METHODS.SESSION_ROLLBACK);
       expect(rollback).toBeTypeOf('function');
       await rollback?.({ v: 1, target: { type: 'latest_turn' } });
-      const restore = swappedSessionFixture.handlers.get(SESSION_RPC_METHODS.SESSION_RESTORE);
-      expect(restore).toBeTypeOf('function');
-      await restore?.({
-        v: 1,
-        sessionId: 'session-2',
-        scopes: ['workspace'],
-        candidate: {
-          source: 'happier_scm',
-          checkpointRef: 'refs/happier/checkpoints/scope/turn-final/turn-1',
-        },
-        confirmation: { sourceChoiceConfirmed: true },
-      });
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
@@ -12328,16 +12306,6 @@ describe('runHostSessionRuntime', () => {
     expect(rollbackConversation).toHaveBeenCalledWith({
       v: 1,
       target: { type: 'latest_turn' },
-    });
-    expect(sessionRestore).toHaveBeenCalledWith({
-      v: 1,
-      sessionId: 'session-2',
-      scopes: ['workspace'],
-      candidate: {
-        source: 'happier_scm',
-        checkpointRef: 'refs/happier/checkpoints/scope/turn-final/turn-1',
-      },
-      confirmation: { sourceChoiceConfirmed: true },
     });
   });
 

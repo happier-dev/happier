@@ -288,7 +288,6 @@ export type {
   AgentTerminalSessionStateUpdate,
   AgentTerminalSurface,
   AttachSurface,
-  CheckpointSurface,
 } from './surfaces.js';
 
 // Canonical package projections. These are direct exports so runtime values retain
@@ -396,7 +395,6 @@ export type {
 } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
 export type {
   AcpSessionOperationsV1,
-  AgentAuthorRestoreCheckpointResult,
   AgentSessionLaunchHintsV1,
   AgentSurfaceBaseFailureCodeV1,
   AgentSurfaceDiagnosticV1,
@@ -406,15 +404,6 @@ export type {
   AttachFailureCode,
   AttachRequest,
   AttachSessionMetadata,
-  CheckpointAvailabilityOperationV1,
-  CheckpointAvailabilityRequestV1,
-  CheckpointDescriptorV1,
-  CheckpointProviderTargetRefV1,
-  CheckpointRestoreAnchorEvidenceV1,
-  CheckpointRestoreAnchorV1,
-  CheckpointRestoreScopeV1,
-  CheckpointTimingV1,
-  CreateCheckpointRequestV1,
   ForkAvailabilityRequestV1,
   ForkPointV1,
   ForkRequestV1,
@@ -437,14 +426,8 @@ export type {
   HandoffRuntimeLocalMetadataRequestV1,
   HandoffRuntimeLocalMetadataV1,
   HandoffSurfaceV1,
-  ListCheckpointsRequestV1,
   RecoverableTurnFailureRetryDecision,
   ReplayForkChildLaunchRequestV1,
-  ResolveCheckpointRestoreTargetRequestV1,
-  RestoreCheckpointByAnchorRequestV1,
-  RestoreCheckpointByTargetRequestV1,
-  RestoreCheckpointFailureCodeV1,
-  RestoreCheckpointRequestV1,
   RuntimeConfigUpdateOutcomeV1,
   RuntimeOutboundTranscriptToolNormalizationV1,
   ToolNormalizationSourceV3,

@@ -6447,23 +6447,6 @@ describe('createCliActionDeps session lifecycle bindings', () => {
     });
     const signal = new AbortController().signal;
     const deps = createDeps();
-    const checkpointRequest = {
-      v: 1 as const,
-      sessionId: 'session-1',
-      scopes: ['workspace' as const],
-      candidate: { source: 'happier_scm' as const },
-      timing: 'idle' as const,
-    };
-    const restoreRequest = {
-      v: 1 as const,
-      sessionId: 'session-1',
-      scopes: ['workspace' as const],
-      candidate: {
-        source: 'happier_scm' as const,
-        checkpointRef: 'refs/happier/checkpoints/session/turn-final/turn-1',
-      },
-      confirmation: { sourceChoiceConfirmed: true },
-    };
     const codeRollbackRequest = {
       v: 1 as const,
       sessionId: 'session-1',
@@ -6482,8 +6465,6 @@ describe('createCliActionDeps session lifecycle bindings', () => {
       target,
     });
     await deps.checkpointCodeRollback?.({ request: codeRollbackRequest, signal });
-    await deps.sessionCheckpoint?.({ request: checkpointRequest, signal });
-    await deps.sessionRestore?.({ request: restoreRequest, signal });
 
     expect(callSessionRpc.mock.calls.map(([call]) => ({
       method: call.method,
@@ -6498,16 +6479,6 @@ describe('createCliActionDeps session lifecycle bindings', () => {
       {
         method: `session-1:${SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK}`,
         request: codeRollbackRequest,
-        signal,
-      },
-      {
-        method: `session-1:${SESSION_RPC_METHODS.SESSION_CHECKPOINT}`,
-        request: checkpointRequest,
-        signal,
-      },
-      {
-        method: `session-1:${SESSION_RPC_METHODS.SESSION_RESTORE}`,
-        request: restoreRequest,
         signal,
       },
     ]);

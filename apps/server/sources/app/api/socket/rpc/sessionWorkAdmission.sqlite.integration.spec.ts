@@ -129,8 +129,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
             SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
             SESSION_RPC_METHODS.SESSION_COMPACT, SESSION_RPC_METHODS.SESSION_GOAL_SET,
             SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
-            SESSION_RPC_METHODS.SESSION_ROLLBACK, SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK,
-            SESSION_RPC_METHODS.SESSION_CHECKPOINT, SESSION_RPC_METHODS.SESSION_RESTORE];
+            SESSION_RPC_METHODS.SESSION_ROLLBACK, SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK];
         try {
             const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
             const editorGrant = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,

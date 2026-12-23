@@ -42,7 +42,7 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { readControllerConnectedAccountReadiness } from '@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness';
-import { readAgentSessionCompactionAvailability } from '@/agents/backendCatalog/currentAgentCapabilities';
+import { readAgentSessionCompactionAvailability, readAgentSessionRollbackModes } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
@@ -90,8 +90,11 @@ export async function readUiSessionStatus(
     const pending = listPendingRequests(readPendingRequestFactsFromSession(session), []);
     const pendingRequests = projectSessionStatusPendingRequestsV1(pending);
     const awareness: ProtocolSessionAwarenessResult = projectProtocolSessionAwareness(session, Date.now());
+    const capabilityQuery = { agentId: resolveAgentIdFromSessionMetadata(metadata), metadata };
+    const rollbackModes = readAgentSessionRollbackModes(capabilityQuery);
     const result = { ok: true as const, session: summary, awareness,
-      compaction: readAgentSessionCompactionAvailability({ agentId: resolveAgentIdFromSessionMetadata(metadata), metadata }),
+      compaction: readAgentSessionCompactionAvailability(capabilityQuery),
+      ...(rollbackModes ? { rollbackModes } : {}),
       ...(observedControls ? { observedControls } : {}),
       pendingRequests,
       agentState: session.agentState ? { controlledByUser: session.agentState.controlledByUser === true, pendingRequestsCount: pending.length } : null,

@@ -658,7 +658,6 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
     terminalPresentationFeatures?: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[1]['features'];
 }>): BackendExecutionSurfaces {
     const runtimeSurfaces = params.runtime.surfaces;
-    const checkpoint = runtimeSurfaces?.checkpoint ?? null;
     const surfaceBindingParams = {
         runtime: params.runtime,
         agentId: params.agentId,
@@ -708,7 +707,6 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         attach,
         handoff,
         fork,
-        checkpoint,
     };
     if (!params.declaredAgentSurfaceFamilies.has('terminalRuntime')) {
         params.diagnostics.push({
@@ -726,7 +724,6 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
             attach,
             handoff,
             fork,
-            checkpoint,
         };
     }
 
@@ -948,6 +945,5 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
         attach,
         handoff,
         fork,
-        checkpoint,
     };
 }

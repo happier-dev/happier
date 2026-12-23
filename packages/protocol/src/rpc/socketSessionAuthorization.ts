@@ -168,8 +168,6 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.EXECUTION_RUN_ACTION]: { authority: 'sessionOwner', machineScope: true, startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_ROLLBACK]: { authority: 'submitAgentInput', actionId: SESSION_ROLLBACK_ACTION_ID_V1, startsAgentWork: true, signedSessionEffect: 'exact' },
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK]: { authority: 'submitAgentInput', startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_CHECKPOINT]: { authority: 'submitAgentInput', startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_RESTORE]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_INSPECT]: 'readTranscript',
   [SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_START]: { authority: 'sessionOwner', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_STOP]: 'submitAgentInput',

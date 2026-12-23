@@ -35,7 +35,6 @@ describe('terminal runtime launch requirement helper', () => {
       attach: null,
       handoff: null,
       fork: null,
-      checkpoint: null,
     });
     const resolvedLaunch = await requireTerminalRuntimeLaunch('acme.runtime.backend');
     await expect(resolvedLaunch({})).resolves.toBe('launched');

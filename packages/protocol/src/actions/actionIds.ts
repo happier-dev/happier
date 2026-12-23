@@ -890,8 +890,6 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.continue_with_replay',
     SESSION_ROLLBACK_ACTION_ID_V1,
     'session.checkpoint_code_rollback',
-    'session.checkpoint',
-    'session.restore',
     'session.handoff',
     SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
     'session.handoff.prepare_target.resume',

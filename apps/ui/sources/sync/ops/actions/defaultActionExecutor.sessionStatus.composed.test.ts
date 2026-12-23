@@ -113,6 +113,25 @@ it.each([
   ]);
 });
 
+it.each([
+  ['files-only', ['workspace_only']],
+  ['both', ['conversation_only', 'conversation_and_workspace']],
+  ['none', []],
+  ['unpublished', undefined],
+] as const)('says before a rewind what the opened Agent can take back: %s', async (id, rollbackModes) => {
+  const serverId = await homes.addHome({ name: 'Rewind', serverUrl: 'https://rewind-status.test', accountId: 'alice', currentAccount: true });
+  const session = createSessionFixture({ id, encryptionMode: 'plain', access: createSessionAccessFixture('owner'),
+    metadata: { ...createSessionFixture().metadata, flavor: 'external/agent',
+      runtimeDescriptorV1: { v: 1, agentId: 'external/agent', agent: {} },
+      agentRuntimeCapabilitiesV1: { sessionCapabilities: UNSUPPORTED_AGENT_SESSION_CAPABILITIES,
+        ...(rollbackModes ? { rollbackModes: [...rollbackModes] } : {}) } } });
+  homes.answer(serverId, `/v2/sessions/${id}`, { body: createPlainSessionByIdResponseFixture(session) });
+  const result = await createDefaultActionExecutor().execute('session.status.get', { sessionId: id },
+    { surface: 'ui', serverId, expectedAccountId: 'alice' });
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(Reflect.get(SessionStatusActionResultV1Schema.parse(result.result), 'rollbackModes')).toEqual(rollbackModes);
+});
+
 it('keeps supported, native unsupported and unknown compact evidence distinct in the public status Action', async () => {
   const serverId = await homes.addHome({ name: 'Compact', serverUrl: 'https://compact-status.test', accountId: 'alice', currentAccount: true });
   for (const [id, publication, expected] of [

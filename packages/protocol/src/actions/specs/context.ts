@@ -51,8 +51,6 @@ export const CURRENT_SESSION_CONTEXT_ACTION_IDS = new Set<ActionId>([
   'session.fork',
   'session.rollback',
   'session.checkpoint_code_rollback',
-  'session.checkpoint',
-  'session.restore',
   'session.handoff',
   'session.handoff.prepare_target',
   'review.engines.list',

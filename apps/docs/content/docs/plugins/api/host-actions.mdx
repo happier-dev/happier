@@ -23437,26 +23437,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `state` (select, required): Change
 - `reason` (textarea): Reason
 
-## `session.checkpoint`
-
-**Create checkpoint** — Create a source-qualified checkpoint for the selected session.
-
-- Safety: `danger`; side effect: `write`.
-- Approval: `optional` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
-
-### Input guidance
-
-- `sessionId` (select, required): Session id
-- `scopes` (multiselect, required): Scopes
-- `v` (number): V
-- `candidate` (json): Candidate
-- `timing` (select): Timing
-- `label` (text): Label
-- `confirmation` (json): Confirmation
-
 ## `session.checkpoint_code_rollback`
 
 **Rollback code to checkpoint** — Apply a checkpoint-backed code rollback for the selected session turn.
@@ -24990,31 +24970,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (text, required): Session id
 - `responsibleAccountId` (json, required): Responsible account id
 
-## `session.restore`
-
-**Restore checkpoint** — Restore a selected session checkpoint source.
-
-- Safety: `danger`; side effect: `danger`.
-- Approval: `optional` result; `deferred` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `rpc`, `api`.
-
-### Input guidance
-
-- `sessionId` (select, required): Session id
-- `scopes` (multiselect, required): Scopes
-- `candidate.source` (select, required): Source
-- `v` (number): V
-- `anchor` (json): Anchor
-- `candidate.backendId` (json): Backend id
-- `candidate.anchor` (json): Anchor
-- `candidate.target` (json): Target
-- `candidate.checkpointRef` (json): Checkpoint ref
-- `candidate.turnId` (json): Turn id
-- `candidate.parts` (json): Parts
-- `confirmation` (json): Confirmation
-
 ## `session.retention.leaving.dismiss`
 
 **Dismiss leaving notice** — Hide a batch of sessions leaving or the scheduled retention policy notice on this device.
@@ -25172,7 +25127,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.rollback`
 
-**Rollback conversation** — Roll back conversation state in the selected session.
+**Rollback conversation** — Rewind the selected Session to an earlier turn. The Agent decides what goes back, so read rollbackModes from session.status.get first and pass one of them as mode: conversation_only leaves the files as they are, conversation_and_workspace also restores the files, and workspace_only restores the files and leaves the conversation. An empty list means that this Agent cannot rewind. Omitting mode asks for conversation_only. Take the turn from session.transcript.get with roles ["user"]: pass the seq of that message as target &#123;"type":"before_user_message","userMessageSeq":seq&#125;. The rewind goes back to just before that message. Omitting target rewinds the latest turn.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `deferred` flow.

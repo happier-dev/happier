@@ -86,8 +86,6 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'session.board.item.remove': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.rollback': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.checkpoint_code_rollback': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
-  'session.checkpoint': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
-  'session.restore': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.terminalComposer.clear': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pendingInput.interruptAndRun': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'session.pending.action.set': HOST_DOMAIN_PLUGIN_CALLER_POLICY,

@@ -35,7 +35,6 @@ describe('SessionHostBridge (opencode session plan)', () => {
       attach: null,
       handoff: null,
       fork: null,
-      checkpoint: null,
     });
 
     const createdPlan = {

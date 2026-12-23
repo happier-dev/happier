@@ -722,8 +722,6 @@ export const SESSION_RPC_METHODS = {
   EXECUTION_RUN_ACTION: 'execution.run.action',
   SESSION_ROLLBACK: 'session.rollback',
   SESSION_CHECKPOINT_CODE_ROLLBACK: 'session.checkpointCodeRollback',
-  SESSION_CHECKPOINT: 'session.checkpoint',
-  SESSION_RESTORE: 'session.restore',
   SESSION_AGENT_REALTIME_INSPECT: 'session.agentRealtime.inspect',
   SESSION_AGENT_REALTIME_START: 'session.agentRealtime.start',
   SESSION_AGENT_REALTIME_STOP: 'session.agentRealtime.stop',

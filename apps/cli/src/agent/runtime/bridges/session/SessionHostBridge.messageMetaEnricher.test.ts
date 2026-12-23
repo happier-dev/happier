@@ -34,7 +34,6 @@ vi.mock('@/agent/runtime/registry/engineRegistry', () => ({
     attach: null,
     handoff: null,
     fork: null,
-    checkpoint: null,
   }),
 }));
 

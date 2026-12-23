@@ -29,7 +29,6 @@ import type {
   AgentAccountUsageSnapshot,
   AgentAccountUsageSourceContext,
   AgentAccountUsageSourceContextInput,
-  AgentAuthorRestoreCheckpointResult,
   AgentAcpAuthenticationContext,
   AgentAcpAuthenticationDefinition,
   AgentAcpAuthenticationSelection,
@@ -322,7 +321,6 @@ import type {
   AgentSurfaceDiagnosticV1,
   AgentSurfaceOperationReceiptV1,
   AgentSurfaceResultV1,
-  CheckpointSurface,
   ForkAvailabilityRequestV1,
   ForkPointV1,
   ForkRequestV1,
@@ -460,16 +458,6 @@ type _AttachSurfaceIdentityUpdates = AssertTrue<
     NonNullable<
       NonNullable<
         Extract<Awaited<ReturnType<AttachSurface['attach']>>, { ok: true }>['receipt']
-      >['sessionStateUpdates']
-    >[number]['fieldId'],
-    'identity.runtimeDescriptor' | 'identity.providerSessionId'
-  >
->;
-type _CheckpointSurfaceIdentityUpdates = AssertTrue<
-  Equal<
-    NonNullable<
-      NonNullable<
-        Awaited<ReturnType<NonNullable<CheckpointSurface['restore']>>>['receipt']
       >['sessionStateUpdates']
     >[number]['fieldId'],
     'identity.runtimeDescriptor' | 'identity.providerSessionId'

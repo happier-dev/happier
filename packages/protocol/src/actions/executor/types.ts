@@ -274,12 +274,6 @@ import type {
   CheckpointCodeRollbackResult,
 } from '../../sessions/control/rollback/checkpointCodeRollback.js';
 import type {
-  SessionCheckpointRequestV1,
-  SessionCheckpointResultV1,
-  SessionRestoreRequestV1,
-  SessionRestoreResultV1,
-} from '../../sessions/control/checkpoints/v1.js';
-import type {
   PluginPermissionGrantDismissRequestActionInputV1,
   PluginPermissionGrantGrantActionInputV1,
   PluginPermissionGrantListActionInputV1,
@@ -2405,16 +2399,6 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<CheckpointCodeRollbackResult | unknown>;
-  sessionCheckpoint?: (args: Readonly<{
-    request: SessionCheckpointRequestV1;
-    serverId?: string | null;
-    signal?: AbortSignal;
-  }>) => Promise<SessionCheckpointResultV1 | unknown>;
-  sessionRestore?: (args: Readonly<{
-    request: SessionRestoreRequestV1;
-    serverId?: string | null;
-    signal?: AbortSignal;
-  }>) => Promise<SessionRestoreResultV1 | unknown>;
   sessionWorkspaceReturn?: (args: Readonly<{
     actionId: import('../specs/session/projectFilesReturn.js').SessionWorkspaceReturnActionIdV1;
     input: import('../specs/session/projectFilesReturn.js').SessionWorkspaceReturnInputV1;

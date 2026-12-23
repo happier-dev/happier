@@ -5403,8 +5403,6 @@
     "src/session/backendTargets/resolveConcreteBackendTargetRefs.test.ts",
     "src/session/board/sessionBoardActionDeps.test.ts",
     "src/session/catalogControls/sessionCatalogControlRouter.test.ts",
-    "src/session/checkpoints/create.test.ts",
-    "src/session/checkpoints/restore.test.ts",
     "src/session/composer/admitPluginSessionInputAttachmentsV1.test.ts",
     "src/session/composer/notifyComposerAttachmentsAfterMessageAccepted.test.ts",
     "src/session/creation/cliActionDeps.targetPreparationFailure.test.ts",

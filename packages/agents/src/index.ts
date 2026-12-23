@@ -532,16 +532,6 @@ export type {
   AttachResultV1,
   AttachSessionMetadataV1,
   AttachSurfaceV1,
-  CheckpointAvailabilityOperationV1,
-  CheckpointAvailabilityRequestV1,
-  CheckpointDescriptorV1,
-  CheckpointProviderTargetRefV1,
-  CheckpointRestoreAnchorEvidenceV1,
-  CheckpointRestoreAnchorV1,
-  CheckpointRestoreScopeV1,
-  CheckpointSurfaceV1,
-  CheckpointTimingV1,
-  CreateCheckpointRequestV1,
   ExternalSessionCandidatePageV1,
   ExternalSessionFailureCodeV1,
   ExternalSessionListCandidatesRequestV1,
@@ -583,14 +573,7 @@ export type {
   HandoffRuntimeLocalMetadataRequestV1,
   HandoffRuntimeLocalMetadataV1,
   HandoffSurfaceV1,
-  ListCheckpointsRequestV1,
   ReplayForkChildLaunchRequestV1,
-  ResolveCheckpointRestoreTargetRequestV1,
-  RestoreCheckpointByAnchorRequestV1,
-  RestoreCheckpointByTargetRequestV1,
-  RestoreCheckpointFailureCodeV1,
-  RestoreCheckpointRequestV1,
-  RestoreCheckpointResultV1,
   SessionStateUpdateV1,
 } from './runtime/surfaces/index.js';
 export type {
@@ -649,10 +632,6 @@ export {
 } from './runtime/session/runtimeConfigUpdateOutcome.js';
 export {
   deriveExternalSessionActivity,
-  parseCheckpointAvailabilityRequestV1,
-  parseCreateCheckpointRequestV1,
-  parseResolveCheckpointRestoreTargetRequestV1,
-  parseRestoreCheckpointRequestV1,
   projectSessionMetadataForAgentHandoff,
 } from './runtime/surfaces/index.js';
 export type { RuntimeDiscovery } from './runtime/discovery/runtimeDiscovery.js';

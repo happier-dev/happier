@@ -20145,6 +20145,9 @@ from local grants. Current clients accept omission of either enriched field.
 The existing `session.rollback` Action and v1 Session RPC accept an optional
 `mode`. Omit it for the existing conversation rewind. An Agent may also
 declare `conversation_and_workspace` or `workspace_only` on its live control.
+`session.status.get` returns the published list as `rollbackModes`, so a caller
+knows before a rewind whether the files, the conversation or both go back.
+The field is absent until the Agent has published it.
 For a scoped request, use an Action host and Session runtime that both
 understand the mode. Older strict v1 RPC receivers reject that field.
 

@@ -29,7 +29,7 @@ import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { SessionAcceptedWorkspaceV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
-import { evaluateAgentSessionCompactionAvailability } from '@happier-dev/agents/session/controls/sessionCapabilities';
+import { evaluateAgentSessionCompactionAvailability, readPublishedAgentSessionRollbackModes } from '@happier-dev/agents/session/controls/sessionCapabilities';
 
 export type GetSessionStatusResult =
   | Readonly<{ ok: true; session: SessionSummary; agentState: AgentStateSummary | null; awareness: SessionAwarenessProjectionV1; readiness?: SessionReadinessV1;
@@ -39,6 +39,7 @@ export type GetSessionStatusResult =
       projectContextSource?: SessionStatusResult['projectContextSource'];
       agentTarget?: SessionStatusResult['agentTarget'];
       compaction: NonNullable<SessionStatusResult['compaction']>;
+      rollbackModes?: SessionStatusResult['rollbackModes'];
       triggeringPendingRequest?: NonNullable<SessionStatusResult['pendingRequests']>[number];
       pendingRequests: SessionStatusResult['pendingRequests'] }>
   | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported' | 'encryption_material_unavailable'; candidates?: string[] }>;
@@ -244,6 +245,7 @@ export async function getSessionStatus(params: Readonly<{
     : Promise.resolve(undefined);
   const [workspaceContext, readiness] = await Promise.all([workspaceContextPromise, readinessPromise]);
   params.signal?.throwIfAborted();
+  const rollbackModes = readPublishedAgentSessionRollbackModes(ownerMetadata);
 
   return {
     ok: true,
@@ -251,6 +253,7 @@ export async function getSessionStatus(params: Readonly<{
     compaction: evaluateAgentSessionCompactionAvailability({
       agentId: resolveAgentIdFromSessionMetadata(ownerMetadata) ?? '', metadata: ownerMetadata,
     }),
+    ...(rollbackModes ? { rollbackModes } : {}),
     ...(agentTarget ? { agentTarget } : {}),
     ...(workspaceContext ?? (params.includeAcceptedWorkspace === true ? { projectContextSource: { kind: 'unavailable' as const } } : {})),
     ...(connectedServices.success ? { connectedServices: projectConnectedServiceBindingsForChild(connectedServices.data) } : {}),

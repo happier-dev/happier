@@ -99,8 +99,6 @@ function actionResultFor(actionId: string): unknown {
       return { ok: true, result: { ok: true, changed: true } };
     case 'session.checkpoint_code_rollback':
       return { ok: true, result: { status: 'applied', changedPaths: [], skippedPaths: [], receipts: [] } };
-    case 'session.checkpoint':
-      return { ok: true, result: { ok: true, checkpointId: 'checkpoint-1' } };
     default:
       throw new Error(`unexpected action:${actionId}`);
   }
@@ -189,7 +187,6 @@ describe('happier session --json output purity', () => {
     { name: 'actions execute replay', argv: ['actions', 'execute', 'sess-1', 'session.continue_with_replay', '--input-json', '{"replay":{"seedDraft":"continue"}}', '--json'], expectedKind: 'session_actions_execute' },
     { name: 'actions execute rollback', argv: ['actions', 'execute', 'sess-1', 'session.rollback', '--input-json', '{"target":{"type":"latest_turn"}}', '--json'], expectedKind: 'session_actions_execute' },
     { name: 'actions execute checkpoint rollback', argv: ['actions', 'execute', 'sess-1', 'session.checkpoint_code_rollback', '--input-json', '{"v":1}', '--json'], expectedKind: 'session_actions_execute' },
-    { name: 'actions execute checkpoint', argv: ['actions', 'execute', 'sess-1', 'session.checkpoint', '--input-json', '{"v":1,"scopes":["workspace"],"candidate":{"source":"happier_scm"}}', '--json'], expectedKind: 'session_actions_execute' },
     { name: 'run start', argv: ['run', 'start', 'sess-1', '--intent', 'review', '--agent', 'agent:claude', '--json'], expectedKind: 'session_run_start' },
     { name: 'run list', argv: ['run', 'list', 'sess-1', '--json'], expectedKind: 'session_run_list' },
     { name: 'run get', argv: ['run', 'get', 'sess-1', 'run-1', '--json'], expectedKind: 'session_run_get' },

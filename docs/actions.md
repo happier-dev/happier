@@ -1737,16 +1737,10 @@ canonical manual-attempt waiter returns that typed outcome in the same browser
 without creating a native operation; the draft keeps its prompt and releases
 the refused launch identity so a new Send can create a fresh attempt.
 
-Creating a checkpoint or a private prompt document, editing an Account role,
+Creating a private prompt document, editing an Account role,
 creating a workspace directory, and changing future worker or service placement
 preferences also declare direct UI defaults. Destructive role resets/removals
 and worker-copy retirement retain their confirmation defaults.
-
-In 0.3 development, `session.checkpoint` is also exposed to Agent, MCP and CLI
-callers through the same source-qualified checkpoint owner. Those callers retain
-the danger approval default; creating a checkpoint from the user's own UI is
-direct. This does not change the separate checkpoint restore or code rollback
-confirmation policy.
 
 Plugin reload and opening a Browser workspace/view declare direct present-user
 UI defaults: opening a view or loading the current plugin again is reversible.

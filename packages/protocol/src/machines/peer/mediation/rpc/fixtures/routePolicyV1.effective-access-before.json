@@ -429,8 +429,6 @@
   ["session.workState.get","use"],
   ["session.cloudTranscript.observe.v1","use"],
   ["session.checkpointCodeRollback","use"],
-  ["session.checkpoint","use"],
-  ["session.restore","use"],
   ["session.model.transition","use"],
   ["session.role.set","use"],
   ["crews.update","use"],

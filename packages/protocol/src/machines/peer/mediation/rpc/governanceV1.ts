@@ -151,8 +151,6 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.SESSIONS_SUBAGENTS_COMPLETE]: 'sessions.subagents.complete',
   [SESSION_RPC_METHODS.SESSION_ROLLBACK]: 'session.rollback',
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK]: 'session.checkpoint_code_rollback',
-  [SESSION_RPC_METHODS.SESSION_CHECKPOINT]: 'session.checkpoint',
-  [SESSION_RPC_METHODS.SESSION_RESTORE]: 'session.restore',
   [SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR]: 'session.terminalComposer.clear',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_START]: 'session.handoff',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET]: 'session.handoff.prepare_target',

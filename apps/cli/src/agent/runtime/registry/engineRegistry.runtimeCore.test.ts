@@ -1094,7 +1094,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 attach: null,
                 handoff: null,
                 fork: null,
-                checkpoint: null,
             },
             diagnostics: [],
         });
@@ -1254,7 +1253,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 attach: null,
                 handoff: null,
                 fork: null,
-                checkpoint: null,
             },
             diagnostics: [],
         });
@@ -1704,7 +1702,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                     attach: null,
                     handoff: expect.any(Object),
                     fork: expect.any(Object),
-                    checkpoint: null,
                 }),
             }));
             return {
@@ -2409,7 +2406,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 attach: null,
                 handoff: null,
                 fork: null,
-                checkpoint: null,
             },
             diagnostics: [],
         });
@@ -2922,7 +2918,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 attach: null,
                 handoff: null,
                 fork: null,
-                checkpoint: null,
             },
             diagnostics: [],
         });
@@ -3165,7 +3160,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 attach: null,
                 handoff: null,
                 fork: null,
-                checkpoint: null,
             },
             diagnostics: [],
         });
@@ -3758,7 +3752,6 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 attach: null,
                 handoff: null,
                 fork: null,
-                checkpoint: null,
             },
             diagnostics: [],
         } as unknown);

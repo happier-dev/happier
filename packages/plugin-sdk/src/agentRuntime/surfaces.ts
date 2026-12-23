@@ -5,7 +5,6 @@ import type {
 import type {
   AgentTerminalSessionStateUpdate,
   AttachSurface,
-  CheckpointSurface,
   ForkSurfaceV1,
   HandoffSurfaceV1,
 } from './projections.js';
@@ -16,7 +15,6 @@ export type {
   AgentTerminalSessionIdentityFieldId,
   AgentTerminalSessionStateUpdate,
   AttachSurface,
-  CheckpointSurface,
 } from './projections.js';
 
 /**
@@ -135,5 +133,4 @@ export interface AgentRuntimeSurfaces {
   readonly fork?: AgentRuntimeForkSurface;
   readonly handoff?: AgentRuntimeHandoffSurface;
   readonly attach?: AttachSurface;
-  readonly checkpoint?: CheckpointSurface;
 }

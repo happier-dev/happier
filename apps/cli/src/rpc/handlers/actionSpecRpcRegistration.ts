@@ -103,8 +103,6 @@ export const SESSION_LIFECYCLE_RPC_SCOPES = Object.freeze([
     ...MACHINE_SESSION_STOP_RPC_SCOPES,
     { id: 'session.rollback', methods: [SESSION_RPC_METHODS.SESSION_ROLLBACK] },
     { id: 'session.checkpoint_code_rollback', methods: [SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK] },
-    { id: 'session.checkpoint', methods: [SESSION_RPC_METHODS.SESSION_CHECKPOINT] },
-    { id: 'session.restore', methods: [SESSION_RPC_METHODS.SESSION_RESTORE] },
     ...SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES,
 ] satisfies readonly ActionSpecRpcRegistrationScope[]);
 

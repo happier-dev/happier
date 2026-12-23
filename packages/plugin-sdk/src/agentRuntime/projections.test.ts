@@ -111,24 +111,9 @@ const DECLARATION_CLOSURE_GENUINE_EXPORTS = [
   'AcpLoadSessionResultV1',
   'AgentProviderBindingLaunchMaterializationV1',
   'AttachSurfaceStaticMetadataV1',
-  'CheckpointAvailabilityRequestV1',
-  'CheckpointAvailabilityOperationV1',
-  'CheckpointDescriptorV1',
-  'CheckpointProviderTargetRefV1',
-  'CheckpointRestoreAnchorEvidenceV1',
-  'CheckpointRestoreAnchorV1',
-  'CheckpointRestoreScopeV1',
-  'CheckpointTimingV1',
-  'CreateCheckpointRequestV1',
-  'ListCheckpointsRequestV1',
   'ProviderBindingCanonicalJsonValue',
   'RecoverableTurnFailurePromptMode',
   'RecoverableTurnFailureSecondFailureDecision',
-  'ResolveCheckpointRestoreTargetRequestV1',
-  'RestoreCheckpointFailureCodeV1',
-  'RestoreCheckpointByAnchorRequestV1',
-  'RestoreCheckpointByTargetRequestV1',
-  'RestoreCheckpointRequestV1',
   'ShellCommandDialect',
 ] as const;
 
@@ -144,7 +129,6 @@ const DECLARATION_REFINED_EXPORTS = new Set([
   'AcpSessionOperationsV1',
   'AgentRuntimeJsonValueSchema',
   'AgentExecutionRunEventSchema',
-  'AgentAuthorRestoreCheckpointResult',
   'AgentTerminalSessionIdentityFieldId',
   'AgentTerminalSessionStateUpdate',
   'AgentSessionProviderBindingV1Schema',
@@ -157,7 +141,6 @@ const DECLARATION_REFINED_EXPORTS = new Set([
   'AgentSessionLaunchHintsV1',
   'AgentSurfaceOperationReceiptV1',
   'AgentSurfaceResultV1',
-  'CheckpointSurface',
   'ForkAvailabilityRequestV1',
   'ForkRequestV1',
   'ForkResultV1',
@@ -610,7 +593,6 @@ describe('Agent runtime package-local publication projection', () => {
   it('owns every author-written Agent Session-state result declaration once across both SDK barrels', () => {
     const program = createSdkProgram();
     const declarationNames = [
-      'AgentAuthorRestoreCheckpointResult',
       'AgentTerminalSessionStateUpdate',
       'AttachAvailabilityRequest',
       'AttachFailureCode',
@@ -619,7 +601,6 @@ describe('Agent runtime package-local publication projection', () => {
       'AgentSurfaceOperationReceiptV1',
       'AgentSurfaceResultV1',
       'AttachSurface',
-      'CheckpointSurface',
       'ForkSurfaceV1',
       'HandoffSurfaceV1',
     ] as const;

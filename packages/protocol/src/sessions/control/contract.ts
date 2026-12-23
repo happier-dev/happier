@@ -38,6 +38,7 @@ import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTe
 import { TurnIdSchema } from '../idsV1.js';
 import { SessionPermissionRequestIdV1Schema } from '../permissions/v1.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from './sessionCompactionAvailabilityV1.js';
+import { SessionRollbackModesSchema } from '../rollback.js';
 import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '../permissions/respondRpcParamsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOrganizationPlacementV1Schema } from '../creation/sessionSpawnNewResultV1.js';
@@ -694,6 +695,8 @@ export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
   observedControls: z.optional(SessionObservedControlsV1Schema),
   compaction: z.optional(AgentSessionCompactionAvailabilityV1Schema),
+  // What session.rollback can take back, as the opened Agent published it; omitted until it has.
+  rollbackModes: z.optional(SessionRollbackModesSchema),
   acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV2Schema),
   projectContextSource: z.optional(ProjectContextSourceResolutionV1Schema),
   agentTarget: z.optional(AgentExecutionTargetV1Schema),

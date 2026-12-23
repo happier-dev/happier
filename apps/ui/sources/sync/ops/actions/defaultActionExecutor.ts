@@ -442,7 +442,6 @@ import {
   flushWorkspaceSyncRelationship,
   terminatePersistedWorkspaceSyncRelationship,
 } from '@/sync/ops/workspaceSync';
-import { createSessionCheckpointActionDeps } from '@happier-dev/session-core/state';
 import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { createApprovalArtifactAccess } from './approvalReading';
 import { importBrowserProfileLoginsInContext } from './browserProfileLoginsImport';
@@ -4073,10 +4072,6 @@ function deferActionPort<T>(create: () => T): () => T {
 
     checkpointCodeRollback: async ({ request, serverId, signal }) =>
       await withAccountLifetime(signal, ownedSignal => rollbackSessionCheckpointCodeOp({ request, serverId, signal: ownedSignal })),
-
-    ...createSessionCheckpointActionDeps(params => accountContext
-      ? actionSessionRpc(params, accountContext.accountLifetime.scope)
-      : Promise.resolve({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' })),
 
     sessionHandoffTargetReplacementApprovalPreflight: async ({
       targetMachineId,

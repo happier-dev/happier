@@ -697,12 +697,6 @@ import type {
   CheckpointCodeRollbackActionRequest,
   CheckpointCodeRollbackResult,
 } from '../sessions/control/rollback/checkpointCodeRollback.js';
-import type {
-  SessionCheckpointRequestV1,
-  SessionCheckpointResultV1,
-  SessionRestoreRequestV1,
-  SessionRestoreResultV1,
-} from '../sessions/control/checkpoints/v1.js';
 import { resolveActionBackendTargetSelection } from './resolveActionBackendTargetSelection.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from './actionExecutionResult.js';
 import { dispatchRuntimeAction } from './executor/dispatch.js';

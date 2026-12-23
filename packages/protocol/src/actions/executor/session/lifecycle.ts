@@ -8,7 +8,6 @@ import { SessionForkRpcParamsSchema } from '../../../sessions/fork.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../../../inputs/inputRecords.js';
 import type { SessionContinueWithReplayRpcParams } from '../../../sessions/continueWithReplay.js';
 import type { CheckpointCodeRollbackActionRequest } from '../../../sessions/control/rollback/checkpointCodeRollback.js';
-import type { SessionCheckpointRequestV1, SessionRestoreRequestV1 } from '../../../sessions/control/checkpoints/v1.js';
 import { normalizeId } from '../inputReading.js';
 import { SessionArchiveResultSchema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, type SessionArchiveReportOutcomeV1 } from '../../../sessions/control/contract.js';
 import { parseSessionListQueryActionResultV1 } from '../../../sessions/awareness/action.js';
@@ -164,33 +163,6 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
           return completeActionResult(res);
         }
 
-        if (actionId === 'session.checkpoint') {
-          if (!deps.sessionCheckpoint) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.checkpoint' };
-          }
-          const request = parsed.data as SessionCheckpointRequestV1;
-          const serverId = resolveServerIdForSession(deps, ctx, request.sessionId);
-          const res = await deps.sessionCheckpoint({
-            request,
-            ...(serverId ? { serverId } : {}),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
-          return completeActionResult(res);
-        }
-
-        if (actionId === 'session.restore') {
-          if (!deps.sessionRestore) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.restore' };
-          }
-          const request = parsed.data as SessionRestoreRequestV1;
-          const serverId = resolveServerIdForSession(deps, ctx, request.sessionId);
-          const res = await deps.sessionRestore({
-            request,
-            ...(serverId ? { serverId } : {}),
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
-          });
-          return completeActionResult(res);
-        }
   return null;
 }
 

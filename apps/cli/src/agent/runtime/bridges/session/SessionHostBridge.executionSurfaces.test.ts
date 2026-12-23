@@ -147,7 +147,6 @@ describe('SessionHostBridge execution surfaces', () => {
       attach: null,
       handoff: null,
       fork: null,
-      checkpoint: null,
     };
     resolveBackendExecutionSurfacesMock.mockResolvedValue(expected);
 
@@ -189,7 +188,6 @@ describe('SessionHostBridge execution surfaces', () => {
       attach: null,
       handoff,
       fork: null,
-      checkpoint: null,
     });
 
     const bridge = new SessionHostBridge();
@@ -243,7 +241,6 @@ describe('SessionHostBridge execution surfaces', () => {
       attach: null,
       handoff: null,
       fork: null,
-      checkpoint: null,
     });
 
     const bridge = new SessionHostBridge();
@@ -265,7 +262,6 @@ describe('SessionHostBridge execution surfaces', () => {
       attach,
       handoff: null,
       fork: null,
-      checkpoint: null,
     });
 
     const bridge = new SessionHostBridge();

@@ -99,7 +99,7 @@ it('counts every effect that executes, mutates or drives work on a Machine', () 
     'machines.command.run', 'machines.daemon.stop', 'machines.processes.kill',
     'session.permission.remote.respond', 'session.user_action.remote.answer', 'session.approval_reviewer.set',
     'session.connected_services_auth.set', 'session.config_option.set', 'session.control.switch',
-    'session.agent.transition', 'session.restore', 'session.continue_with_replay', 'scm.suggestion.apply',
+    'session.agent.transition', 'session.continue_with_replay', 'scm.suggestion.apply',
     'mcp.apps.tool.call', 'tools.call', 'computer.input', 'browser.navigate',
     // Stops any managed service on that Machine, not the requester's own work.
     'localServices.actions.stopManaged',

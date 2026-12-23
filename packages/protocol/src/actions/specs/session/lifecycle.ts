@@ -15,7 +15,6 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { isHeadlessSessionOpenResumeInputV1, SessionOpenDestinationSchema } from '../../sessionOpenDestination.js';
 import { type ActionInputHints } from '../../metadata.js';
 import type { ExternalActionTargetV1 } from '../../externalActionApi.js';
-import { type ActionInputOption } from '../../actionInputHints.js';
 import {
   isSessionSpawnNewHomeActionInputV2,
   SessionSpawnNewInputV2Schema,
@@ -31,7 +30,6 @@ import { AGENT_PERMISSION_INTENTS_V1 } from '../../../runtime/permissionIntentV1
 import { SessionCreationKeyV1Schema } from '../../../sessions/creation/sessionCreationIdentityV1.js';
 import { SessionRollbackModeSchema, SessionRollbackRpcResultSchema, SessionRollbackTargetSchema } from '../../../sessions/rollback.js';
 import { CheckpointCodeRollbackActionRequestSchema, CheckpointCodeRollbackResultSchema } from '../../../sessions/control/rollback/checkpointCodeRollback.js';
-import { SessionCheckpointRequestV1Schema, SessionCheckpointResultV1Schema, SessionRestoreRequestV1Schema, SessionRestoreResultV1Schema } from '../../../sessions/control/checkpoints/v1.js';
 import { SessionHandoffAbortRequestSchema, SessionHandoffCommitRequestSchema, SessionHandoffPrepareTargetResultGetRequestSchema, SessionHandoffPrepareTargetResultGetResponseSchema, SessionHandoffPrepareTargetRequestSchema, SessionHandoffPrepareTargetResumeRequestSchema, SessionHandoffPrepareTargetResumeResponseSchema, SessionHandoffStatusGetRequestSchema, SessionHandoffActionResultV1Schema, refineSessionHandoffStateTransferV3 } from '../../../sessions/control/handoff/handoffSchemas.js';
 import { SessionHandoffStateTransferSchema } from '../../../sessions/control/handoff/handoffTypes.js';
 import {
@@ -292,17 +290,6 @@ export function bindApiSessionSpawnNewInput(
   };
 }
 
-export const CHECKPOINT_SCOPE_INPUT_OPTIONS: ActionInputOption[] = [
-  { value: 'conversation', label: 'Conversation' },
-  { value: 'workspace', label: 'Workspace' },
-];
-
-export const CHECKPOINT_SOURCE_INPUT_OPTIONS: ActionInputOption[] = [
-  { value: 'provider', label: 'Provider' },
-  { value: 'happier_scm', label: 'Happier SCM' },
-  { value: 'composed', label: 'Composed' },
-];
-
 function createSessionLifecycleActionSpecs() {
   return Object.freeze([
   ...SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1,
@@ -436,7 +423,7 @@ function createSessionLifecycleActionSpecs() {
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'danger',
     title: 'Rollback conversation',
-    description: 'Roll back conversation state in the selected session when the Agent supports native rewind.',
+    description: 'Rewind the selected Session to an earlier turn. The Agent decides what goes back, so read rollbackModes from session.status.get first and pass one of them as mode: conversation_only leaves the files as they are, conversation_and_workspace also restores the files, and workspace_only restores the files and leaves the conversation. An empty list means that this Agent cannot rewind. Omitting mode asks for conversation_only. Take the turn from session.transcript.get with roles ["user"]: pass the seq of that message as target {"type":"before_user_message","userMessageSeq":seq}. The rewind goes back to just before that message. Omitting target rewinds the latest turn.',
     safety: 'danger',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_ROLLBACK },
@@ -450,7 +437,7 @@ function createSessionLifecycleActionSpecs() {
     },
     inputHints: {
       title: 'Rollback a session conversation',
-      description: 'Rewinds the selected conversation when its Agent supports native rewind.',
+      description: 'Go back to an earlier message. Depending on the Agent, this takes back the conversation, the files or both.',
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' }],
     },
     outputSchema: SessionRollbackRpcResultSchema,
@@ -484,63 +471,6 @@ function createSessionLifecycleActionSpecs() {
     },
     outputSchema: CheckpointCodeRollbackResultSchema,
     inputSchema: CheckpointCodeRollbackActionRequestSchema,
-  } satisfies PreNormalizedActionSpec,
-  {
-    id: 'session.checkpoint', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    sideEffectClass: 'write',
-    approvalPolicy: { uiConfirmation: 'direct' },
-    title: 'Create checkpoint',
-    description: 'Create a source-qualified checkpoint when the selected Session supports the requested source and scopes.',
-    safety: 'danger',
-    placements: [],
-    bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_CHECKPOINT },
-    surfaces: {
-      ui: true,
-      voice: false,
-      agent: true,
-      mcp: true,
-      cli: true,
-      rpc: true,
-    },
-    inputHints: {
-      title: 'Create a session checkpoint',
-      description: 'Creates a checkpoint for a source and scopes supported by the selected Session.',
-      fields: [
-        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
-        { path: 'scopes', title: 'Scopes', widget: 'multiselect', options: CHECKPOINT_SCOPE_INPUT_OPTIONS, required: true },
-      ],
-    },
-    outputSchema: SessionCheckpointResultV1Schema,
-    inputSchema: SessionCheckpointRequestV1Schema,
-  } satisfies PreNormalizedActionSpec,
-  {
-    id: 'session.restore', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    irreversible: true,
-    sideEffectClass: 'danger',
-    title: 'Restore checkpoint',
-    description: 'Restore a selected checkpoint when the Session supports restoring from its source.',
-    safety: 'danger',
-    placements: [],
-    bindings: { rpcMethod: SESSION_RPC_METHODS.SESSION_RESTORE },
-    surfaces: {
-      ui: true,
-      voice: false,
-      agent: false,
-      mcp: false,
-      cli: false,
-      rpc: true,
-    },
-    inputHints: {
-      title: 'Restore a session checkpoint',
-      description: 'Restores from an explicit checkpoint source supported by the selected Session.',
-      fields: [
-        { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
-        { path: 'scopes', title: 'Scopes', widget: 'multiselect', options: CHECKPOINT_SCOPE_INPUT_OPTIONS, required: true },
-        { path: 'candidate.source', title: 'Source', widget: 'select', options: CHECKPOINT_SOURCE_INPUT_OPTIONS, required: true },
-      ],
-    },
-    outputSchema: SessionRestoreResultV1Schema,
-    inputSchema: SessionRestoreRequestV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: SESSION_HANDOFF_ACTION_ID_V1, executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},

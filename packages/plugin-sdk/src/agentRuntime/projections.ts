@@ -28,27 +28,12 @@ import type {
   AgentSurfaceBaseFailureCodeV1,
   AgentSurfaceDiagnosticV1,
   AttachSessionMetadataV1,
-  CheckpointAvailabilityOperationV1,
-  CheckpointAvailabilityRequestV1,
-  CheckpointDescriptorV1,
-  CheckpointProviderTargetRefV1,
-  CheckpointRestoreAnchorEvidenceV1,
-  CheckpointRestoreAnchorV1,
-  CheckpointRestoreScopeV1,
-  CheckpointTimingV1,
-  CreateCheckpointRequestV1,
   ForkSessionMetadataV1,
   ForkPointV1,
   HandoffExportSessionMetadataV1,
   HandoffExportResultV1,
   HandoffFailureCodeV1,
   HandoffImportRequestV1,
-  ListCheckpointsRequestV1,
-  ResolveCheckpointRestoreTargetRequestV1,
-  RestoreCheckpointByAnchorRequestV1,
-  RestoreCheckpointByTargetRequestV1,
-  RestoreCheckpointFailureCodeV1,
-  RestoreCheckpointRequestV1,
 } from '@happier-dev/agents';
 import type {
   AgentProviderBindingLaunchMaterializationV1,
@@ -686,46 +671,6 @@ export type AttachSurface = Readonly<{
     | Promise<AgentSurfaceResultV1<Readonly<{ exitCode: number | null }>, AttachFailureCode>>;
 }>;
 
-export type AgentAuthorRestoreCheckpointResult =
-  | Readonly<{
-      ok: true;
-      outcome: 'completed' | 'partial';
-      restoredScopes: readonly CheckpointRestoreScopeV1[];
-      failedScopes?: readonly Readonly<{
-        scope: CheckpointRestoreScopeV1;
-        code: RestoreCheckpointFailureCodeV1;
-        message?: string;
-      }>[];
-      receipt?: AgentSurfaceOperationReceiptV1;
-      diagnostics?: readonly AgentSurfaceDiagnosticV1[];
-    }>
-  | Readonly<{
-      ok: false;
-      code: RestoreCheckpointFailureCodeV1;
-      message?: string;
-      retryable?: boolean;
-      receipt?: AgentSurfaceOperationReceiptV1;
-      diagnostics?: readonly AgentSurfaceDiagnosticV1[];
-    }>;
-
-export type CheckpointSurface = Readonly<{
-  evaluateAvailability?: (
-    request: CheckpointAvailabilityRequestV1,
-  ) => AgentSurfaceAvailabilityV1 | Promise<AgentSurfaceAvailabilityV1>;
-  list?: (
-    request: ListCheckpointsRequestV1,
-  ) => readonly CheckpointDescriptorV1[] | Promise<readonly CheckpointDescriptorV1[]>;
-  resolveRestoreTarget?: (
-    request: ResolveCheckpointRestoreTargetRequestV1,
-  ) => CheckpointProviderTargetRefV1 | null | Promise<CheckpointProviderTargetRefV1 | null>;
-  checkpoint?: (
-    request: CreateCheckpointRequestV1,
-  ) => CheckpointDescriptorV1 | Promise<CheckpointDescriptorV1>;
-  restore?: (
-    request: RestoreCheckpointRequestV1,
-  ) => AgentAuthorRestoreCheckpointResult | Promise<AgentAuthorRestoreCheckpointResult>;
-}>;
-
 export type AgentSessionLaunchHintsV1 = Readonly<{
   directory?: string;
   environmentVariables?: Readonly<Record<string, string>>;
@@ -764,28 +709,13 @@ export type {
   AcpLoadSessionRequestV1,
   AgentSurfaceBaseFailureCodeV1,
   AgentSurfaceDiagnosticV1,
-  CheckpointAvailabilityOperationV1,
-  CheckpointAvailabilityRequestV1,
-  CheckpointDescriptorV1,
-  CheckpointProviderTargetRefV1,
-  CheckpointRestoreAnchorEvidenceV1,
-  CheckpointRestoreAnchorV1,
-  CheckpointRestoreScopeV1,
-  CheckpointTimingV1,
-  CreateCheckpointRequestV1,
   ForkPointV1,
   HandoffExportResultV1,
   HandoffFailureCodeV1,
   HandoffImportRequestV1,
-  ListCheckpointsRequestV1,
   RecoverableTurnFailurePromptMode,
   RecoverableTurnFailureRetryDecision,
   RecoverableTurnFailureSecondFailureDecision,
-  ResolveCheckpointRestoreTargetRequestV1,
-  RestoreCheckpointByAnchorRequestV1,
-  RestoreCheckpointByTargetRequestV1,
-  RestoreCheckpointFailureCodeV1,
-  RestoreCheckpointRequestV1,
   RuntimeConfigUpdateOutcomeV1,
   RuntimeOutboundTranscriptUsageObservationV1,
   TerminalAttachmentId,

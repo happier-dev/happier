@@ -134,15 +134,7 @@ describe('leased Agent runtime resolution', () => {
 
     it('projects host-bound surfaces onto the leased Agent runtime without replacing native surfaces', async () => {
         const retirementSignal = new AbortController().signal;
-        const checkpoint = Object.freeze({
-            checkpoint: vi.fn(async () => ({
-                id: 'checkpoint-1',
-                target: { kind: 'provider_checkpoint' as const, checkpointId: 'provider-1' },
-                timing: 'idle' as const,
-                checkpointScopes: ['conversation' as const],
-                restoreScopes: ['conversation' as const],
-            })),
-        });
+        const terminal = Object.freeze({ resolveLaunch: vi.fn(async () => ({ argv: [] })) });
         const attach = Object.freeze({
             attach: vi.fn(async () => ({ ok: true as const, value: { exitCode: 0 } })),
         });
@@ -157,7 +149,7 @@ describe('leased Agent runtime resolution', () => {
                         throw new Error('not invoked');
                     },
                 }),
-                surfaces: Object.freeze({ checkpoint }),
+                surfaces: Object.freeze({ terminal }),
             }),
         });
 
@@ -167,7 +159,7 @@ describe('leased Agent runtime resolution', () => {
         });
 
         expect(resolved.surfaces?.attach).toBe(attach);
-        expect(resolved.surfaces?.checkpoint).toBe(checkpoint);
+        expect(resolved.surfaces?.terminal).toBe(terminal);
     });
 
     it('fails closed when host and Agent runtime surfaces compete for the same family', async () => {

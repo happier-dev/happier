@@ -9,14 +9,11 @@ import type {
   AgentSessionProviderBinding,
   AgentSessionHostServices,
   AttachSurface,
-  CheckpointSurface,
 } from './agent-runtime.js';
 
 type AgentRuntimeSurfaces = NonNullable<AgentRuntime['surfaces']>;
 type AttachResult = Awaited<ReturnType<AttachSurface['attach']>>;
 type AttachReceipt = NonNullable<Extract<AttachResult, { ok: true }>['receipt']>;
-type CheckpointRestore = NonNullable<CheckpointSurface['restore']>;
-type CheckpointReceipt = NonNullable<Awaited<ReturnType<CheckpointRestore>>['receipt']>;
 
 describe('public agent-runtime entrypoint', () => {
   it('exports the strict provider-neutral wire validators', () => {
@@ -79,10 +76,8 @@ describe('public agent-runtime entrypoint', () => {
     expectTypeOf<AgentRuntimeSurfaces>().not.toHaveProperty('externalSessions');
   });
 
-  it('exports SDK-owned attach and checkpoint surfaces with identity-only receipts', () => {
+  it('exports the SDK-owned attach surface with identity-only receipts', () => {
     expectTypeOf<NonNullable<AttachReceipt['sessionStateUpdates']>[number]['fieldId']>()
-      .toEqualTypeOf<'identity.runtimeDescriptor' | 'identity.providerSessionId'>();
-    expectTypeOf<NonNullable<CheckpointReceipt['sessionStateUpdates']>[number]['fieldId']>()
       .toEqualTypeOf<'identity.runtimeDescriptor' | 'identity.providerSessionId'>();
   });
 

@@ -107,8 +107,6 @@ it.each([
   ['session.continue_with_replay', 'write'],
   ['session.rollback', 'danger'],
   ['session.checkpoint_code_rollback', 'danger'],
-  ['session.checkpoint', 'write'],
-  ['session.restore', 'danger'],
   ['session.handoff.prepare_target', 'write'],
   ['session.handoff.prepare_target.resume', 'write'],
   ['session.handoff.commit', 'write'],
@@ -752,8 +750,6 @@ const RESULT_OPTIONAL_DEFERRED_ACTION_IDS = [
   'session.open',
   'session.fork',
   'session.continue_with_replay',
-  'session.checkpoint',
-  'session.restore',
   'session.handoff',
   'session.handoff.prepare_target',
   'session.handoff.prepare_target.resume',
@@ -4579,43 +4575,6 @@ describe('Action Spec Registry', () => {
     }).success).toBe(false);
   });
 
-  it('exposes product checkpoint and restore as source-qualified lifecycle actions', () => {
-    const checkpoint = getActionSpec('session.checkpoint' as any);
-    const restore = getActionSpec('session.restore' as any);
-
-    expect(checkpoint.bindings?.rpcMethod).toBe('session.checkpoint');
-    expect(restore.bindings?.rpcMethod).toBe('session.restore');
-    expect(checkpoint.surfaces.ui).toBe(true);
-    expect(restore.surfaces.ui).toBe(true);
-    expect(restore.surfaces.agent).toBe(false);
-    expect(restore.surfaces.mcp).toBe(false);
-    expect(restore.irreversible).toBe(true);
-    expect(checkpoint.surfaces.rpc).toBe(true);
-    expect(restore.surfaces.rpc).toBe(true);
-    expect(checkpoint.placements).toEqual([]);
-    expect(restore.placements).toEqual([]);
-    expect(checkpoint.safety).toBe('danger');
-    expect(restore.safety).toBe('danger');
-    expect(restore.inputSchema.safeParse({
-      v: 1,
-      sessionId: 'session-1',
-      scopes: ['workspace'],
-      candidate: {
-        source: 'happier_scm',
-        checkpointRef: 'refs/happier/checkpoints/scope/turn-final/turn-1',
-      },
-      confirmation: {
-        sourceChoiceConfirmed: true,
-      },
-    }).success).toBe(true);
-    expect(restore.inputSchema.safeParse({
-      v: 1,
-      sessionId: 'session-1',
-      scopes: ['workspace'],
-      checkpointId: 'checkpoint-1',
-    }).success).toBe(false);
-  });
-
   it('declares terminal composer clear as a confirmed destructive session-control action', () => {
     const spec = getActionSpec('session.terminalComposer.clear');
 
@@ -4720,8 +4679,6 @@ describe('Action Spec Registry', () => {
       ['session.continue_with_replay', 'session.continueWithReplay'],
       ['session.rollback', 'session.rollback'],
       ['session.checkpoint_code_rollback', 'session.checkpointCodeRollback'],
-      ['session.checkpoint', 'session.checkpoint'],
-      ['session.restore', 'session.restore'],
       ['session.handoff', RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3],
       ['session.handoff.prepare_target', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3],
       ['session.handoff.prepare_target.resume', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3],

@@ -26,7 +26,7 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
-type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionCheckpoint' | 'sessionRestore' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
+type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
 
 function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
   return {
@@ -247,16 +247,6 @@ export function createCliSessionLifecycleActionDeps(
       request,
       signal,
     ),
-    sessionCheckpoint: async (args) => {
-      const { createSessionCheckpointActionDeps } = await import('@happier-dev/session-core/state');
-      return createSessionCheckpointActionDeps(({ sessionId, method, payload, signal }) =>
-        callResolvedSessionRpc(sessionId, method, payload, signal)).sessionCheckpoint(args);
-    },
-    sessionRestore: async (args) => {
-      const { createSessionCheckpointActionDeps } = await import('@happier-dev/session-core/state');
-      return createSessionCheckpointActionDeps(({ sessionId, method, payload, signal }) =>
-        callResolvedSessionRpc(sessionId, method, payload, signal)).sessionRestore(args);
-    },
     sessionContinuationInspect: async ({ input }) => {
       if ('selections' in input) {
         const { selections } = input;

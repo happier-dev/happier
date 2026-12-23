@@ -39,6 +39,27 @@ it.each([
 });
 
 it.each([
+  [['workspace_only']],
+  [['conversation_only', 'conversation_and_workspace']],
+  [[]],
+  [undefined],
+] as const)('says before a rewind what the opened Agent can take back: %s', async rollbackModes => {
+  const sessionId = 'c123456789012345678901234';
+  const row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
+    metadata: JSON.stringify({ flavor: 'external/agent', agentRuntimeCapabilitiesV1: {
+      sessionCapabilities: UNSUPPORTED_AGENT_SESSION_CAPABILITIES, ...(rollbackModes ? { rollbackModes } : {}) } }) });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
+    throw new Error(`Unexpected HTTP read ${path}`);
+  });
+  const result = await getSessionStatus({ credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId, live: false });
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(SessionStatusResultSchema.parse(result).rollbackModes).toEqual(rollbackModes);
+});
+
+it.each([
   { signIn: { status: 'unknown', loginSupport: 'unsupported' }, state: 'ready', configured: true },
   { signIn: { status: 'signedOut', loginSupport: 'unsupported', required: true }, state: 'needsSignIn' },
   { signIn: { status: 'signedOut', loginSupport: 'login_terminal' }, state: 'needsSignIn' },

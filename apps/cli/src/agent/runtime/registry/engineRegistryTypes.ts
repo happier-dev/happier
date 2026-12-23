@@ -5,7 +5,7 @@ import type {
 } from '@/agent/catalog/types';
 import type { ExternalSessionExecutionSurface } from '@/session/external/providerOps';
 import type { HostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
-import type { AttachSurfaceV1, CheckpointSurfaceV1, ForkSurfaceV1, HandoffSurfaceV1 } from '@happier-dev/agents';
+import type { AttachSurfaceV1, ForkSurfaceV1, HandoffSurfaceV1 } from '@happier-dev/agents';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV2Input, CodingPromptBehaviorV1, HostSemanticEventV1, PortableRuntimeDescriptorV1, ProviderErrorV1, SessionEnvOverlayV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptReadActionIdV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import type {
@@ -224,7 +224,6 @@ export type BackendExecutionSurfaces = Readonly<{
     attach: (AttachSurfaceV1 & Partial<Pick<HostProviderCliAttachSurface, 'attachManaged' | 'prepareInvocation'>>) | null;
     handoff: HandoffSurfaceV1 | null;
     fork: ForkSurfaceV1 | null;
-    checkpoint: CheckpointSurfaceV1 | null;
 }>;
 
 /** Captured admitted requester and original operation; never authored Run input. */
@@ -411,6 +410,5 @@ export function createEmptyBackendExecutionSurfaces(): BackendExecutionSurfaces 
         attach: null,
         handoff: null,
         fork: null,
-        checkpoint: null,
     };
 }

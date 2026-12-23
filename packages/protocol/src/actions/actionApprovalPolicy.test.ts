@@ -1206,7 +1206,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'projects.worker.preferences.set',
     'projects.worker.preferences.reset',
     'machines.worker.policy.set',
-    'session.checkpoint',
     'session.connected_services_auth.set',
     'session.pending.action.set',
     'prompt_doc.create',

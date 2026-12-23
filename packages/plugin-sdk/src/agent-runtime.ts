@@ -139,7 +139,6 @@ export type {
   AgentTerminalSurface,
   AgentToolExecutionLifecycle,
   AttachSurface,
-  CheckpointSurface,
   AgentTranscriptFileFollowHandle,
   AgentTranscriptFileFollowInput,
   AgentTranscriptFileFollowService,

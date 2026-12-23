@@ -129,19 +129,10 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     };
   }
 
-  it('projects runtime-provided attach and checkpoint surfaces without requiring terminal support', async () => {
+  it('projects a runtime-provided attach surface without requiring terminal support', async () => {
     const attach = {
       attach: vi.fn(async () => ({ ok: true as const, value: { exitCode: 0 } })),
     } satisfies NonNullable<NonNullable<AgentRuntime['surfaces']>['attach']>;
-    const checkpoint = {
-      checkpoint: vi.fn(async () => ({
-        id: 'checkpoint-1',
-        target: { kind: 'provider_checkpoint' as const, checkpointId: 'provider-checkpoint-1' },
-        timing: 'idle' as const,
-        checkpointScopes: ['conversation' as const],
-        restoreScopes: ['conversation' as const],
-      })),
-    } satisfies NonNullable<NonNullable<AgentRuntime['surfaces']>['checkpoint']>;
     const runtime: AgentRuntime = {
       executionRuns: {
         open: async () => ({
@@ -151,7 +142,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
           dispose: async () => undefined,
         }),
       },
-      surfaces: { attach, checkpoint },
+      surfaces: { attach },
     };
 
     const surfaces = resolveBackendExecutionSurfacesFromNativeAgentRuntime({
@@ -166,13 +157,12 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     await expect(surfaces.attach!.attach({ sessionId: 'session-1', metadata: {} }))
       .resolves.toEqual({ ok: true, value: { exitCode: 0 } });
     expect(attach.attach).toHaveBeenCalledWith({ sessionId: 'session-1', metadata: {} });
-    expect(surfaces.checkpoint).toBe(checkpoint);
     expect(surfaces.terminalRuntime).toBeNull();
     await expect(surfaces.resolveTerminalPresentation?.({})).resolves.toEqual({ kind: 'none' });
 
     const runnerSurfaces = resolveBackendExecutionSurfacesFromNativeAgentRuntime({
       backend: createBackend(),
-      runtime: { ...runtime, surfaces: { checkpoint } },
+      runtime: { ...runtime, surfaces: {} },
       hostExecutionSurfaces: surfaces,
       agentId: 'acme.runtime.provider',
       isCurrent: () => true,
@@ -184,7 +174,7 @@ describe('resolveBackendExecutionSurfacesFromNativeAgentRuntime', () => {
     const narrowedRunnerSurfaces = resolveBackendExecutionSurfacesFromNativeAgentRuntime({
       backend: createBackend(),
       runtime: {
-        surfaces: { checkpoint },
+        surfaces: {},
         sessions: {
           resolveTerminalPresentation: async () => ({ kind: 'none' }),
           open: () => { throw new Error('not opened'); },
