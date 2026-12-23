@@ -133,6 +133,8 @@ export function createInstalledSessionExternalActionStorage() {
             return [row, recipient].filter(candidate => matchesDbMockWhere(candidate, where));
         } },
         teamGroupMembership: { findMany: async () => [] },
+        // No Session here is shared with a named person.
+        sessionGrant: { findMany: async () => [] },
         accessKey: { findUnique: async ({ where }: { where: { accountId_machineId_sessionId: { accountId: string; machineId: string; sessionId: string } } }) => {
             const key = where.accountId_machineId_sessionId;
             const session = readSession(key.sessionId);
