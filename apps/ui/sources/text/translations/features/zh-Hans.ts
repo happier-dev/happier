@@ -8476,7 +8476,7 @@ const zhHans: typeof en = {
         noRecentActivity: '暂无与此人相关的管理变更。',
         showAllActivity: '查看全部',
         disableOrDelete: '停用或删除',
-        retiredFootnote: '访问权限已永久撤销。已开始的删除会自行完成。如果账户仍留在这里，请再次删除。',
+        retiredFootnote: '访问权限已永久撤销。已开始的删除会自行完成。如果账户仍留在这里，你可以将其删除。',
         dangerFootnote: '停用会让其退出登录并停止其 API 令牌,可以撤销。删除会从此 Home 永久移除其账户和数据。',
         publicProfile: '公开资料',
         publicProfileDescription: '此人在这个 Home 公开地址上的页面。限制会让所有人无法访问该页面，并向其显示你给出的原因。恢复会让页面重新上线，除非对方已取消发布。',

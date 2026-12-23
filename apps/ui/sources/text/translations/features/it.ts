@@ -8587,7 +8587,7 @@ const it: typeof en = {
         noRecentActivity: 'Ancora nessuna modifica amministrativa che la riguardi.',
         showAllActivity: 'Mostra tutto',
         disableOrDelete: 'Disattiva o elimina',
-        retiredFootnote: 'L’accesso è revocato in modo permanente. Un’eliminazione avviata termina da sola. Se l’account resta qui, eliminalo di nuovo.',
+        retiredFootnote: 'L’accesso è revocato in modo permanente. Un’eliminazione avviata termina da sola. Se l’account resta qui, puoi eliminarlo.',
         dangerFootnote: 'Disattivare la disconnette e ferma i suoi token API; si può annullare. Eliminare rimuove per sempre il suo account e i suoi dati da questa Home.',
         publicProfile: 'Profilo pubblico',
         publicProfileDescription: 'La sua pagina all’indirizzo pubblico di questo Home. Limitarla la rimuove per tutti e mostra loro il tuo motivo. Ripristinarla la riporta online, a meno che non l’abbiano rimossa dalla pubblicazione.',

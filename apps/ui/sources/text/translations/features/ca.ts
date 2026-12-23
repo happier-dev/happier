@@ -8580,7 +8580,7 @@ const ca: typeof en = {
         noRecentActivity: 'Encara no hi ha canvis d’administració sobre aquesta persona.',
         showAllActivity: 'Mostra-ho tot',
         disableOrDelete: 'Desactiva o elimina',
-        retiredFootnote: 'L’accés s’ha revocat definitivament. Una eliminació començada acaba sola. Si el compte continua aquí, torna’l a eliminar.',
+        retiredFootnote: 'L’accés s’ha revocat definitivament. Una eliminació començada acaba sola. Si el compte continua aquí, el pots eliminar.',
         dangerFootnote: 'Desactivar-lo tanca la sessió i atura els tokens d’API; es pot desfer. Eliminar-lo esborra per sempre el compte i les dades d’aquest Home.',
         publicProfile: 'Perfil públic',
         publicProfileDescription: 'La seva pàgina a l’adreça pública d’aquest Home. Restringir-la la retira per a tothom i els mostra el teu motiu. Restaurar-la la torna a posar, tret que l’hagin despublicada.',

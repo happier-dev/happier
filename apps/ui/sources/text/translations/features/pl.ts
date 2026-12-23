@@ -8607,7 +8607,7 @@ const pl: typeof en = {
         noRecentActivity: 'Brak jeszcze zmian administracyjnych dotyczących tej osoby.',
         showAllActivity: 'Pokaż wszystko',
         disableOrDelete: 'Wyłącz lub usuń',
-        retiredFootnote: 'Dostęp został trwale odebrany. Rozpoczęte usuwanie zakończy się samo. Jeśli konto nadal tu jest, usuń je ponownie.',
+        retiredFootnote: 'Dostęp został trwale odebrany. Rozpoczęte usuwanie zakończy się samo. Jeśli konto nadal tu jest, możesz je usunąć.',
         dangerFootnote: 'Wyłączenie wylogowuje tę osobę i zatrzymuje jej tokeny API; można to cofnąć. Usunięcie trwale usuwa jej konto i dane z tego Home.',
         publicProfile: 'Profil publiczny',
         publicProfileDescription: 'Strona tej osoby pod publicznym adresem tego Home. Ograniczenie zdejmuje ją dla wszystkich i pokazuje osobie Twój powód. Przywrócenie ją odtwarza, chyba że osoba ją wcześniej wycofała.',

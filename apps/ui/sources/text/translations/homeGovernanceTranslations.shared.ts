@@ -328,7 +328,7 @@ export const en = {
         noRecentActivity: 'No administration changes about them yet.',
         showAllActivity: 'Show all',
         disableOrDelete: 'Disable or delete',
-        retiredFootnote: 'Access is permanently revoked. A deletion that has started finishes by itself. If the account stays here, delete it again.',
+        retiredFootnote: 'Access is permanently revoked. A deletion that has started finishes by itself. If the account stays here, you can delete it.',
         dangerFootnote: 'Disabling signs them out and stops their API tokens; it can be undone. Deleting removes their account and data from this Home for good.',
         publicProfile: 'Public profile',
         publicProfileDescription: 'Their page on this Home’s public address. Restricting takes it down for everyone and shows them your reason. Restoring brings it back, unless they unpublished it.',
