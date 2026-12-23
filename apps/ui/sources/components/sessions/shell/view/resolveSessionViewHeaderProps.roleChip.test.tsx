@@ -146,6 +146,7 @@ describe('session header role chip', () => {
         expect(screen.tree.root.findByType(HappierRoleMark).props.runsAs).toBe('background_run');
         const selectedRoleCommits = commits;
         expect(await execute('roles.create', { roleId: 'another-role', role }, context)).toMatchObject({ ok: true });
+        await act(async () => { invalidateRoleCatalog(); });
         const refreshed = await renderHook(() => useRoleCatalog(homeId));
         await waitForHomeGovernance(() => expect(refreshed.getCurrent().entries.some(entry => entry.roleId === 'another-role')).toBe(true));
         expect(commits).toBe(selectedRoleCommits);

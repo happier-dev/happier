@@ -88,7 +88,7 @@ async function withCapturedReviewAccount(
 describe('New Session launch Profile materialization', () => {
     it('re-reads the reviewed current row and its private bindings after Settings roots retire', async () => {
         await withCapturedReviewAccount('ready', async context => {
-            const reviewedProfile = projectAiLaunchProfileForLegacyUi({ ...profile(), enabled: true, promptStack: [],
+            const reviewedProfile = projectAiLaunchProfileForLegacyUi({ ...profile(), enabled: true,
                 secretBindings: { RUNNER_PROFILE_TOKEN: '00000000-0000-4000-8000-000000000001' }, profileRecordRevision: 3 });
             const current = await readCurrentLaunchProfileForReview({ context,
                 reviewedProfile, profileId: reviewedProfile.id });

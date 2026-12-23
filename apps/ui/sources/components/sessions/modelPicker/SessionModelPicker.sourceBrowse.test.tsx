@@ -428,7 +428,7 @@ describe('SessionModelPicker source browsing', () => {
       const selectedEntry = entries.find(entry => entry.backendTargetKey === targetKey)!;
       const authoring = useNewSessionAgentAuthoringOptionsState({ agentType: selectedEntry.agentId,
         backendTargetKey: targetKey, hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
-        implicitProfileModelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: claude!.backendTargetKey,
+        inheritedStartModel: { v: 1, updatedAt: 1, ref: { agentTargetKey: claude!.backendTargetKey,
           providerConnectionId: null, modelId: 'haiku' } } });
       current = authoring;
       currentTarget = targetKey;

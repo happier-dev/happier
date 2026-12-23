@@ -75,7 +75,7 @@ describe("W66-P5 readCurrentLaunchProfileForReview overlap cost contract", () =>
       },
     };
     try {
-      const reviewedProfile = projectAiLaunchProfileForLegacyUi({ ...baseProfile, enabled: true, promptStack: [], secretBindings: {}, profileRecordRevision: 3 });
+      const reviewedProfile = projectAiLaunchProfileForLegacyUi({ ...baseProfile, enabled: true, secretBindings: {}, profileRecordRevision: 3 });
       const result = await readCurrentLaunchProfileForReview({ context: wrappedContext as typeof context, profileId: "work", reviewedProfile });
       expect(result.profile).toEqual(reviewedProfile);
       expect(peak).toBe(2);
