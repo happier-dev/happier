@@ -313,6 +313,7 @@ export class Encryption {
     private readonly accountMaterialLifetime = new AbortController();
     private rotatedContentRoot: Uint8Array | Promise<Uint8Array | undefined> | undefined;
     private accountMaterialCurrentness: () => boolean = () => true;
+    private readingOnly = false;
     private ownSessionKeyRefresh: ((sessionId: string, dataKey: Uint8Array) => Promise<boolean>) | undefined;
     private readonly ownSessionKeyRefreshes = new WeakMap<Uint8Array, Promise<boolean>>();
     private cache: EncryptionCache;
@@ -372,6 +373,15 @@ export class Encryption {
     /** The authenticated Home owner supplies custody, not a key-presence verdict. */
     bindAccountMaterialCurrentness(isCurrent: () => boolean): void {
         this.accountMaterialCurrentness = isCurrent;
+    }
+
+    /** Kept keys of an Account that left E2EE open older Session content and never seal a new one. */
+    restrictToReading(): void {
+        this.readingOnly = true;
+    }
+
+    private isReadOnlyDataKey(dataKey: Uint8Array): boolean {
+        return this.readingOnly || this.historicalDataKeys.has(dataKey);
     }
 
     private isAccountMaterialCurrent(): boolean {
@@ -675,7 +685,11 @@ export class Encryption {
         refreshOwnKey?: () => Promise<boolean>,
     ): Promise<Encryptor & Decryptor> {
         if (!dataEncryptionKey) {
-            if (this.fallbackEncryption) return this.fallbackEncryption;
+            const fallback = this.fallbackEncryption;
+            if (fallback) return !this.readingOnly ? fallback : {
+                encrypt: async () => { throw new AccountEncryptionMaterialUnavailableError('This historical resource is read-only'); },
+                decrypt: (data, options) => fallback.decrypt(data, options),
+            };
             // Only a scoped Session reader may use the recovery-only inner key.
             if (!isReaderCurrent) throw new AccountEncryptionMaterialUnavailableError('This legacy content requires historical custody');
             return {
@@ -693,7 +707,7 @@ export class Encryption {
             batchConcurrencyLimit: this.aesBatchConcurrencyLimit,
             nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(scopeInput, isReaderCurrent),
         });
-        if (!this.historicalDataKeys.has(dataEncryptionKey)) return cipher;
+        if (!this.isReadOnlyDataKey(dataEncryptionKey)) return cipher;
         return {
             encrypt: async data => {
                 // The key stays the same, so the write goes on once the owner's own copy is current.
@@ -748,7 +762,7 @@ export class Encryption {
                     run: () => this.refreshOwnSessionKey(sessionId, dataKey),
                 } : undefined;
             const historicalReadOnly = !ownKeyRefresh
-                && (dataKey ? this.historicalDataKeys.has(dataKey) : this.fallbackEncryption === null);
+                && (dataKey ? this.isReadOnlyDataKey(dataKey) : this.readingOnly || this.fallbackEncryption === null);
             if (existing && existingFingerprint === fingerprint && !scopeChanged
                 && existing.historicalReadOnly === historicalReadOnly
                 && existing.isOwnKeyRefreshOwed === (ownKeyRefresh !== undefined)) {
@@ -812,7 +826,7 @@ export class Encryption {
                 // when an already-running platform decrypt completes.
                 () => this.sessionEncryptions.get(entry.sessionId) === sessionEnc,
                 entry.historicalReadOnly,
-                entry.dataKey === null && entry.historicalReadOnly
+                entry.dataKey === null && this.fallbackEncryption === null
                     ? read => this.withHistoricalSessionSecretboxKey(
                         () => this.sessionEncryptions.get(entry.sessionId) === sessionEnc, read)
                     : undefined,

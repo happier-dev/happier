@@ -6,7 +6,7 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { subscribeSessionSurfaceVisibilityReset } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
-import type { Encryption } from '@/sync/encryption/encryption';
+import type { SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionContent';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
@@ -147,7 +147,7 @@ function isNewerPreview(demand: Demand, message: SessionMessageV1): boolean {
 }
 
 export async function applySessionListLatestMessage(
-    demand: Demand, message: SessionMessageV1, encryption: Encryption | null, isCurrent: () => boolean,
+    demand: Demand, message: SessionMessageV1, encryption: SessionContentReader | null, isCurrent: () => boolean,
 ): Promise<void> {
     const { address } = demand;
     const canApply = () => isCurrent() && isSessionListLatestMessageDemandCurrent(demand) && isNewerPreview(demand, message);
@@ -176,7 +176,7 @@ function publishLatestMessage(demand: Demand, message: SessionMessageV1, normali
 export type SessionListLatestMessageUpdateConsumer = (normalized?: NormalizedMessage | null) => void | Promise<void>;
 
 export function prepareSessionListLatestMessageUpdate(
-    body: ApiUpdateContainer['body'], serverId: string, encryption: Encryption | null, isCurrent: () => boolean,
+    body: ApiUpdateContainer['body'], serverId: string, encryption: SessionContentReader | null, isCurrent: () => boolean,
 ): SessionListLatestMessageUpdateConsumer | undefined {
     if (demands.size === 0 || (body.t !== 'new-message' && body.t !== 'message-updated') || body.delivery === 'hint') return;
     const demand = readDemand({ serverId, sessionId: body.sid });

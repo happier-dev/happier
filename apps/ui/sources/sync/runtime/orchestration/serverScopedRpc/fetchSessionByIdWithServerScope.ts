@@ -12,6 +12,7 @@ import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
 import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
+import { resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { updateSessionMetadataWithRetry } from '@/sync/domains/session/metadata/updateSessionMetadataWithRetry';
 import { emitSessionMetadataTuplePatch } from './emitSessionMetadataUpdateWithServerScope';
@@ -695,7 +696,8 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
                 initial: params.accountCurrentness,
                 serverId: activeCurrentnessServerId,
             }));
-        const activeEncryption = getScopedSessionByIdEncryption(params.activeEncryption ?? null);
+        const activeEncryption = getScopedSessionByIdEncryption(
+            resolveSessionContentReader(params.activeEncryption ?? null, activeCurrentnessServerId));
         // The Session response enforces persisted Account mode. List-only
         // projection needs identity, never Account/Settings cursor authority.
         const fetchAccountCurrentness = params.contentDemand === 'list-projection' && params.includeMetadataTupleMutationSnapshot !== true
@@ -761,7 +763,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     }
 
     const scopedEncryption =
-        getScopedSessionByIdEncryption(context.encryption);
+        getScopedSessionByIdEncryption(resolveSessionContentReader(context.encryption, context.targetServerId));
     // A scoped read admits Sessions under the target Account's own requirement.
     const targetAccountScope = createServerAccountScope(context.targetServerId, context.targetAccountId);
     const scopedClientEncryptionRequirement = targetAccountScope

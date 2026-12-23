@@ -14,7 +14,7 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { Encryption, captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { getActionOperation } from '@/sync/ops/actionOperations';
-import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { resolveScopedAccountEncryption, resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { fetchAndApplyMachines, type MachineDataKeyCacheEntry, type MachineInventorySelectionMode } from '@/sync/engine/machines/syncMachines';
 import type { MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
@@ -875,7 +875,7 @@ async function refreshServerSnapshot(
             includeActiveSessionRows: continuation === null,
             includeSessionListAttentionRows: continuation === null || continuation.kind === 'attention',
             credentials: entry.credentials,
-            encryption,
+            encryption: resolveSessionContentReader(encryption, entry.id),
             sessionDataKeys: entry.sessionDataKeys,
             sessionDataKeyEnvelopes: entry.sessionDataKeyEnvelopes,
             // Secondary-Home refresh owns the lightweight list projection only. Opening every
@@ -1127,7 +1127,7 @@ export async function fetchConcurrentSessionListQueryPage(
         ...resolveSessionListQueryPageDemand(page.hydration),
         candidateStartedBy: page.candidateStartedBy,
         credentials: entry.credentials,
-        encryption,
+        encryption: resolveSessionContentReader(encryption, entry.id),
         sessionDataKeys: entry.sessionDataKeys,
         sessionDataKeyEnvelopes: entry.sessionDataKeyEnvelopes,
         request,
@@ -1443,7 +1443,7 @@ async function refreshConcurrentSessionListRow(
         serverId: entry.id,
         contentDemand: 'list-projection',
         credentials,
-        encryption: getScopedSessionByIdEncryption(encryption),
+        encryption: getScopedSessionByIdEncryption(resolveSessionContentReader(encryption, entry.id)),
         sessionDataKeys: entry.sessionDataKeys,
         sessionDataKeyEnvelopes: entry.sessionDataKeyEnvelopes,
         request: createServerRequest(entry, () => {}),

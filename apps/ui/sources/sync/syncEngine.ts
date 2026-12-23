@@ -85,7 +85,7 @@ import {
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
-import { readScopedAccountEncryption, readScopedAccountEncryptionIdentity, resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { readScopedAccountEncryption, readScopedAccountEncryptionIdentity, resolveScopedAccountEncryption, resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { Encryption, captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -2321,7 +2321,7 @@ class Sync {
       private getSessionMessagesPageOptions(sessionId: string, authority?: ServerAccountRequestAuthority, scopedRead?: Readonly<{
           authority: ServerAccountRequestAuthority;
           serverId: string;
-          encryption: Encryption | null;
+          encryption: SessionContentReader | null;
           isCurrent: () => boolean;
       }>, signal?: AbortSignal) {
           const embedScope = this.embedSessionScope;
@@ -2378,7 +2378,7 @@ class Sync {
                       : serverId !== resolvePreferredServerIdForSessionId(sessionId)) return;
                   const currentEncryption = authority
                       ? this.getSessionMessagesEncryptionForAuthority(authority, sessionId)
-                      : encryption?.getSessionEncryption(sessionId);
+                      : (scopedRead ? encryption : this.readSessionContentReader(this.encryption, serverId))?.getSessionEncryption(sessionId);
                   if (currentEncryption !== failedEncryption || session.encryptedContentAvailability === 'encrypted_content_unavailable'
                       || session.encryptedContentAvailability === 'update_required') return;
                   this.applySessions([{ ...session, encryptedContentAvailability: 'encrypted_content_unavailable' }], 'projection');
@@ -4730,7 +4730,7 @@ class Sync {
                     && !(prefersActiveServer && this.isServerAccountSessionAuthorityCurrent(capturedAuthority))
                     ? capturedAuthority.context.encryption
                     : prefersActiveServer ? this.encryption : readScopedAccountEncryption(preferredServerId!);
-                const readSessionEncryption = () => scopedEncryption?.getSessionEncryption(normalized) ?? null;
+                const readSessionEncryption = () => this.readSessionContentReader(scopedEncryption, preferredServerId)?.getSessionEncryption(normalized) ?? null;
                 const hasEncryption = encryptionMode === 'plain'
                     ? false
                     : Boolean(readSessionEncryption());
@@ -4811,6 +4811,7 @@ class Sync {
             const hydrationEncryption = this.encryption;
             const reader = createSessionRouteReader({ sessionId: normalized,
                 accountId: options?.authority?.scope.accountId ?? this.serverID,
+                serverId: embedScope ? null : preferredServerId,
                 encryption: options?.authority ? options.authority.context.encryption : hydrationEncryption });
             const readSessionEncryption = reader.readSessionEncryption;
             const hydrationGeneration = this.serverScopeGeneration;
@@ -8367,7 +8368,7 @@ class Sync {
             includeActiveSessionRows: !isAppend,
             includeSessionListAttentionRows: !isAppend || continuation?.kind === 'attention',
             credentials,
-            encryption: this.encryption,
+            encryption: this.readSessionContentReader(this.encryption, activeServerId),
             sessionDataKeys: this.sessionDataKeys,
             sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
             request: sessionRequest,
@@ -8798,7 +8799,7 @@ class Sync {
             ...resolveSessionListQueryPageDemand(page.hydration),
             candidateStartedBy: page.candidateStartedBy,
             credentials,
-            encryption: this.encryption,
+            encryption: this.readSessionContentReader(this.encryption, serverId),
             sessionDataKeys: this.sessionDataKeys,
             sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
             request: sessionRequest,
@@ -9046,7 +9047,7 @@ class Sync {
     private async withSessionTranscriptRead<TResult>(sessionId: string, operation: (read: Readonly<{
         serverId: string | undefined;
         isSessionKnown: (id: string) => boolean;
-        encryption: Encryption | null;
+        encryption: SessionContentReader | null;
         request: (path: string) => Promise<Response>;
         pageOptions: ReturnType<Sync['getSessionMessagesPageOptions']>;
         signal: AbortSignal;
@@ -9091,7 +9092,7 @@ class Sync {
         const activeServerId = this.getAppliedTransportTarget()?.serverId ?? getActiveServerSnapshot().serverId;
         if (this.embedSessionScope || !serverId || areServerProfileIdentifiersEquivalent(serverId, activeServerId)) {
             return await operation({ serverId, isSessionKnown: id => this.isSessionKnownOnResolvedOwnerServer(id),
-                encryption: this.encryption, request: this.createSessionMessagesRequest(sessionId, signal),
+                encryption: this.readSessionContentReader(this.encryption, serverId), request: this.createSessionMessagesRequest(sessionId, signal),
                 pageOptions: this.getSessionMessagesPageOptions(sessionId, undefined, undefined, signal), signal });
         }
         let credentialsCurrent = true;
@@ -9101,7 +9102,7 @@ class Sync {
         let authority: ServerAccountRequestAuthority | null = null;
         try {
             authority = await captureServerRequestAuthorityForServerAccountScope({ serverId, activeRequest: this.requestViaConfiguredSocket });
-            const encryption = authority.context.encryption;
+            const encryption = this.readSessionContentReader(authority.context.encryption, serverId);
             const cipherLifetime = captureEncryptionGenerationCurrentness(encryption, authority.scope);
             const isCurrent = () => credentialsCurrent && cipherLifetime.isCurrent();
             const pageOptions = this.getSessionMessagesPageOptions(sessionId, undefined, { authority, serverId, encryption, isCurrent }, signal);
@@ -9140,12 +9141,17 @@ class Sync {
             && Boolean(storage.getState().sessions[sessionId]);
     }
 
+    /** An embedded frame reads only through its own grant, never through this device's Account keys. */
+    private readSessionContentReader(encryption: Encryption | null, serverId: string | null | undefined): SessionContentReader | null {
+        return this.embedSessionScope ? encryption : resolveSessionContentReader(encryption, serverId);
+    }
+
     private getSessionMessagesEncryptionForAuthority(
         authority: ServerAccountRequestAuthority,
         sessionId: string,
     ): SessionMessagesEncryption | null {
-        if (!authority.context.encryption) return null;
-        const candidate = authority.context.encryption.getSessionEncryption(sessionId);
+        const candidate = this.readSessionContentReader(authority.context.encryption, authority.scope.serverId)
+            ?.getSessionEncryption(sessionId);
         if (
             !candidate
             || typeof (candidate as { decryptMessages?: unknown }).decryptMessages !== 'function'
@@ -15095,7 +15101,8 @@ class Sync {
                   : this.invalidateDeletedSessionHydration,
               resetSessionTranscriptState: (targetSessionId) => this.releaseSessionTranscriptState(targetSessionId, true),
               deleteSession: (targetSessionId, targetServerId) => storage.getState().deleteSession(targetSessionId, targetServerId),
-              removeSessionEncryption: (targetSessionId) => this.encryption?.removeSessionEncryption(targetSessionId),
+              removeSessionEncryption: (targetSessionId) => this.readSessionContentReader(this.encryption,
+                  normalizedServerId ?? getActiveServerSnapshot().serverId)?.removeSessionEncryption(targetSessionId),
               removeProjectManagerSession: (targetSessionId) => projectManager.removeSession(targetSessionId),
               clearScmStatusForSession: (targetSessionId, carrierServerId) => scmStatusSync.clearForSession(targetSessionId, carrierServerId),
               log,
@@ -16083,6 +16090,7 @@ class Sync {
         };
           const callbacks: Omit<Parameters<typeof handleSocketUpdate>[0], 'update'> = {
               encryption: context.encryption,
+              sessionContentReader: this.readSessionContentReader(context.encryption, sourceServerId),
               credentials: context.credentials,
               readAccountMode: context.readAccountMode,
               settingsSecretsKey: this.settingsSecretsKey,
@@ -16263,7 +16271,8 @@ class Sync {
             ...callbacks,
             updateData: parsedUpdate,
             onSessionListMessage: this.embedSessionScope ? undefined
-                : prepareSessionListLatestMessageUpdate(parsedUpdate.body, sourceServerId, context.encryption, shouldContinue),
+                : prepareSessionListLatestMessageUpdate(parsedUpdate.body, sourceServerId,
+                    this.readSessionContentReader(context.encryption, sourceServerId), shouldContinue),
         });
     }
 
@@ -16290,7 +16299,8 @@ class Sync {
         // carrier can still update a visible list row through its preview owner.
         if (!hasExactCarrier() && (live || body.t === 'update-session' || body.delivery === 'hint'
             || !resolveSessionScmMutationSignal(sessionId, input.serverId))) {
-            const preview = prepareSessionListLatestMessageUpdate(body, input.serverId, input.encryption, input.isCurrent)?.();
+            const preview = prepareSessionListLatestMessageUpdate(body, input.serverId,
+                this.readSessionContentReader(input.encryption, input.serverId), input.isCurrent)?.();
             if (preview) await preview;
             return;
         }
@@ -16530,7 +16540,8 @@ class Sync {
         };
         return {
             getSession,
-            getSessionEncryption: (sessionId: string) => context.encryption?.getSessionEncryption(sessionId) ?? null,
+            getSessionEncryption: (sessionId: string) =>
+                this.readSessionContentReader(context.encryption, context.serverId)?.getSessionEncryption(sessionId) ?? null,
             applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
                 if (context.shouldContinue() && getSession(sessionId)) {
                     this.applyMessages(sessionId, messages, { notifyVoice: false });

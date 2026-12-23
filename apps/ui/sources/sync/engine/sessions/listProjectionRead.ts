@@ -10,6 +10,7 @@ import { readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from 
 import { isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Encryption } from '@/sync/encryption/encryption';
+import type { SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
 import { createSessionReadObservation } from './snapshotMembership';
@@ -20,7 +21,7 @@ export type SessionReadInFlightEntry = Readonly<{
     sessionId: string;
     serverId: string | undefined;
     accountId: string;
-    encryption: Encryption | null;
+    encryption: SessionContentReader | null;
     isCurrent(): boolean;
     invalidate(): void;
 } & (

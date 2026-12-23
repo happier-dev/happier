@@ -30,6 +30,13 @@ import { sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@
 import type { Encryption } from './encryption';
 import { createScopedRecoveryHistoryReader } from './readScopedRecoveryHistory';
 
+/** Opens Session content. It carries no Account sealing or Account-scoped operation. */
+export type SessionContentReader = Pick<Encryption,
+    | 'decryptEncryptionKey' | 'decryptEncryptionKeys'
+    | 'initializeSessions' | 'getSessionEncryption' | 'removeSessionEncryption'
+    | 'getCurrentEncryptionGenerationScope' | 'isCurrentEncryptionGenerationScope'
+    | 'borrowAdmittedRotatedContentRoot' | 'beginSessionRecoveryHistoryRead' | 'readAdmittedAccountResealHistory'>;
+
 type AccountEncryptionOwner = {
     serverId: string;
     serverUrl: string;
@@ -39,6 +46,8 @@ type AccountEncryptionOwner = {
     credentialScopeKey: string;
     identity: AccountEncryptionIdentity | null;
     encryption: Encryption | null;
+    /** A plain Account's kept keys, restricted to reading the encrypted Sessions they still open. */
+    historicalReader: Encryption | null;
     pending: Promise<Encryption | null>;
     identityInvalidated: boolean;
     checkingIdentity: Promise<Encryption | null> | null;
@@ -59,6 +68,7 @@ function retireOwner(owner: AccountEncryptionOwner): void {
     if (owners.get(owner.serverId) === owner) owners.delete(owner.serverId);
     owner.unsubscribeMode();
     owner.encryption?.retireAccountMaterial();
+    owner.historicalReader?.retireAccountMaterial();
 }
 
 subscribeHomeCredentialChange((event, { accountLeft }) => {
@@ -83,6 +93,16 @@ subscribeHomeCredentialChange((event, { accountLeft }) => {
 export function readScopedAccountEncryption(serverId: string): Encryption | null {
     const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
     return owner && isOwnerCurrent(owner) ? owner.encryption : null;
+}
+
+/**
+ * The reader for one Home's Session content: the Account's own material or, once the Account is
+ * plain, the keys this device kept as history. Never an Account cipher and never a mode verdict.
+ */
+export function resolveSessionContentReader(encryption: Encryption | null, serverId: string | null | undefined): SessionContentReader | null {
+    if (encryption || !serverId) return encryption;
+    const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    return owner && isOwnerCurrent(owner) ? owner.historicalReader : null;
 }
 
 /** Enrollment borrows the admitted identity for this sign-in and key material. */
@@ -254,8 +274,22 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
             }
             owner.identity = identity;
-            if (identity.mode === 'plain') return null;
             const accountId = parseToken(material.token);
+            if (identity.mode === 'plain') {
+                if (readAccountE2eeCustody(material) !== 'historical') return null;
+                // Unusable kept keys leave older content locked; they never fail a plain sign-in.
+                const reader = await createEncryptionFromAuthCredentials(material).catch(() => null);
+                if (!reader) return null;
+                if (!isOwnerCurrent(owner)) {
+                    reader.retireAccountMaterial();
+                    throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
+                }
+                reader.restrictToReading();
+                reader.configureNativeCryptoWorker({ scope: { accountId, serverId, generation: 0 } });
+                reader.bindAccountMaterialCurrentness(() => isOwnerCurrent(owner));
+                owner.historicalReader = reader;
+                return null;
+            }
             const rotatedContentKeyFingerprint = identity.rotatedContentKeyFingerprint;
             let encryption: Encryption;
             if (rotatedContentKeyFingerprint) {
@@ -304,7 +338,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
         }
     });
     owner = { serverId, serverUrl, credentials, material, requestCredentials: material, credentialScopeKey,
-        identity: null, encryption: null, pending,
+        identity: null, encryption: null, historicalReader: null, pending,
         identityInvalidated: false, checkingIdentity: null, readIdentity: null, unsubscribeMode: () => {} };
     owners.set(serverId, owner);
     return await pending;

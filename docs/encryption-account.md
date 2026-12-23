@@ -64,7 +64,11 @@ retryable error; it does not retire an already current material owner. A later
 demand can retry without discarding successful key openings. Retirement cancels pending
 key openings and withdraws retained results. Plain Accounts have no `Encryption`
 instance, even if historical credentials remain unchanged during conversion;
-returning to E2EE obtains a fresh owner from genuine available material. Keyless
+returning to E2EE obtains a fresh owner from genuine available material. When this
+device kept its keys (`custody: 'historical'`), the same owner also holds a
+read-only Session reader. `resolveSessionContentReader` lends it to Session readers
+only, so encrypted Sessions the Home still delivers a key envelope for stay
+readable as history. It cannot seal, and it never decides Account mode. Keyless
 credentials remain keyless. Authentication/provisioning and transient domain-local
 inventory/settings/action or sealing operations can still construct standalone
 encryption instances. Those instances do not supply the installed Home or scoped

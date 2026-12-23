@@ -16,6 +16,7 @@ import {
 } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { ApiEphemeralActivityUpdate, ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import type { Encryption } from '@/sync/encryption/encryption';
+import type { SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { AccessibleMachineAccessStoredReadV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -1141,6 +1142,8 @@ function shouldHydrateAgentStateForHiddenSession(params: Readonly<{
 export async function handleSocketUpdate(params: {
     update: unknown;
     encryption: Encryption | null;
+    /** Opens Session content when it differs from the Account cipher; defaults to that cipher. */
+    sessionContentReader?: SessionContentReader | null;
     /**
      * Needed to classify a Machine independently of the Home that sent this
      * update: the `new-machine` hint seeds Machine encryption, and its own
@@ -1238,6 +1241,7 @@ export async function handleSocketUpdate(params: {
     await handleUpdateContainer({
         updateData,
         encryption,
+        sessionContentReader: params.sessionContentReader,
         credentials: params.credentials ?? null,
         readAccountMode: params.readAccountMode,
         settingsSecretsKey: params.settingsSecretsKey,
@@ -1285,6 +1289,8 @@ export async function handleUpdateContainer(params: {
     updateData: ApiUpdateContainer;
     onSessionListMessage?: SessionListLatestMessageUpdateConsumer;
     encryption: Encryption | null;
+    /** Opens Session content when it differs from the Account cipher; defaults to that cipher. */
+    sessionContentReader?: SessionContentReader | null;
     credentials?: AuthCredentials | null;
     readAccountMode?: () => Promise<'plain' | 'e2ee'>;
     settingsSecretsKey?: Uint8Array | null;
@@ -1327,6 +1333,7 @@ export async function handleUpdateContainer(params: {
     refreshPendingForRecipient?: (sessionId: string, recipient: NonNullable<PendingMessage['recipient']>) => Promise<void>;
     log: { log: (message: string) => void };
 }): Promise<void> {
+    const sessionContentReader = params.sessionContentReader ?? params.encryption;
     const {
         updateData,
         onSessionListMessage,
@@ -1433,7 +1440,7 @@ export async function handleUpdateContainer(params: {
             updateData,
             serverId: sourceServerId,
             shouldContinue: shouldContinueMessage,
-            getSessionEncryption: (sessionId) => encryption?.getSessionEncryption(sessionId) ?? null,
+            getSessionEncryption: (sessionId) => sessionContentReader?.getSessionEncryption(sessionId) ?? null,
             getSession: getSessionApplyBaseForSource,
             getSessionProjection,
             applySessions: (sessions) => {
@@ -1490,7 +1497,7 @@ export async function handleUpdateContainer(params: {
                     serverId: sourceServerId,
                     rawMessage,
                     shouldContinue,
-                    getSessionEncryption: (targetSessionId) => encryption?.getSessionEncryption(targetSessionId) ?? null,
+                    getSessionEncryption: (targetSessionId) => sessionContentReader?.getSessionEncryption(targetSessionId) ?? null,
                 });
             },
             onMessageGapDetected,
@@ -1515,7 +1522,7 @@ export async function handleUpdateContainer(params: {
             updateData,
             serverId: sourceServerId,
             shouldContinue: shouldContinueMessage,
-            getSessionEncryption: (sessionId) => encryption?.getSessionEncryption(sessionId) ?? null,
+            getSessionEncryption: (sessionId) => sessionContentReader?.getSessionEncryption(sessionId) ?? null,
             getSession: getSessionApplyBaseForSource,
             getSessionProjection,
             applySessions: (sessions) => {
@@ -1570,7 +1577,7 @@ export async function handleUpdateContainer(params: {
                     serverId: sourceServerId,
                     rawMessage,
                     shouldContinue,
-                    getSessionEncryption: (targetSessionId) => encryption?.getSessionEncryption(targetSessionId) ?? null,
+                    getSessionEncryption: (targetSessionId) => sessionContentReader?.getSessionEncryption(targetSessionId) ?? null,
                 });
             },
             onMessageGapDetected,
@@ -1635,7 +1642,7 @@ export async function handleUpdateContainer(params: {
             invalidateSessionHydration,
             resetSessionTranscriptState,
             deleteSession: (sessionId, serverId) => storage.getState().deleteSession(sessionId, serverId),
-            removeSessionEncryption: (sessionId) => encryption?.removeSessionEncryption(sessionId),
+            removeSessionEncryption: (sessionId) => sessionContentReader?.removeSessionEncryption(sessionId),
             removeProjectManagerSession: (sessionId) => projectManager.removeSession(sessionId),
             clearScmStatusForSession: (sessionId, carrierServerId) => scmStatusSync.clearForSession(sessionId, carrierServerId),
             log,
@@ -1788,7 +1795,7 @@ export async function handleUpdateContainer(params: {
 
             const hasStatePayload = Boolean(updateData.body.metadata || updateData.body.agentState);
             const contentDemanded = isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId);
-            const sessionEncryption = encryption?.getSessionEncryption(updateData.body.id) ?? null;
+            const sessionEncryption = sessionContentReader?.getSessionEncryption(updateData.body.id) ?? null;
             if (!metadataOmitted && contentDemanded && hasStatePayload && sessionEncryption && updateData.body.metadata == null) {
                 if (!shouldContinue()) return;
                 requestTargetedSessionHydration({
@@ -1866,7 +1873,7 @@ export async function handleUpdateContainer(params: {
         });
         const sessionEncryption = sessionEncryptionMode === 'plain'
             ? null
-            : encryption?.getSessionEncryption(updateData.body.id) ?? null;
+            : sessionContentReader?.getSessionEncryption(updateData.body.id) ?? null;
         const shouldHydrateMetadata =
             clientAllowsSessionContent
             && isCacheOnlySessionHydrationAnchorActive(updateData.body.id, sourceServerId)
@@ -2526,7 +2533,7 @@ export async function handleUpdateContainer(params: {
             invalidateSessionHydration,
             resetSessionTranscriptState,
             deleteSession: (targetSessionId, targetServerId) => storage.getState().deleteSession(targetSessionId, targetServerId),
-            removeSessionEncryption: (targetSessionId) => encryption?.removeSessionEncryption(targetSessionId),
+            removeSessionEncryption: (targetSessionId) => sessionContentReader?.removeSessionEncryption(targetSessionId),
             removeProjectManagerSession: (targetSessionId) => projectManager.removeSession(targetSessionId),
             clearScmStatusForSession: (targetSessionId, carrierServerId) => scmStatusSync.clearForSession(targetSessionId, carrierServerId),
             log,
