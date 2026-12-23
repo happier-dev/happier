@@ -2978,6 +2978,8 @@ export const ru: TranslationStructure = {
     includedStepMachineFromRequest: "Машина, которую выберет этот запрос",
     includedStepKeepAlwaysOn: "Держать машину всегда включённой",
     includedStepRetentionNow: ({ policy }: { policy: string }) => `Сейчас: ${policy}`,
+    /** A plugin Action's own description, where nothing else says what the press does. */
+    fromPluginText: ({ text }: { text: string }) => `От плагина: ${text}`,
     includedStepsDescriptionRequestMachine: "После одобрения эти шаги тоже выполнятся там, где выполняется этот запрос, без повторного вопроса.",
     includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `После одобрения эти шаги тоже выполнятся на ${machine}, без повторного вопроса.`,
     machineNotKnown: "Машина, которую этот Home ещё не знает",

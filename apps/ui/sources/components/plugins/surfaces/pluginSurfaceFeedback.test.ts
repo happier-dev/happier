@@ -445,6 +445,20 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         expect(confirmation?.destructive).toBe(false);
     });
 
+    it.each(['Uploads the preview to the review server.', { key: 'preview.publish.description', fallback: 'Uploads the preview to the review server.' }])(
+        'says what an Action asked about only by the person’s own setting does, as the plugin’s words (%s)', async (description) => {
+        const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'publish', occurrenceId: 'occurrence-1', title: 'Publish preview', description,
+            dangerLevel: 'safe', scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, available: true, ...extra,
+        });
+        const message = async (extra: Record<string, unknown>) =>
+            (await preparePluginActionConfirmation({ isCurrent: () => true }, { action: parse(extra), input: {} }))?.message;
+        expect(await message({})).toBe(t('approvals.fromPluginText', { text: 'Uploads the preview to the review server.' }));
+        expect(await message({ description: 'Uploads it.\n\nCost: free\n' })).toBe(t('approvals.fromPluginText', { text: 'Uploads it. Cost: free' }));
+        // A declared confirmation still speaks for itself.
+        expect(await message({ dangerLevel: 'writesLocal', confirmation: { title: 'Publish?', body: 'Your team can see it.' } })).toBe('Your team can see it.');
+    });
+
     it('does not repeat a title-only confirmation in its body above the reviewed fields', async () => {
         const action = PluginProjectedActionV2Schema.parse({
             pluginId: 'acme.preview', id: 'connect', occurrenceId: 'occurrence-1',

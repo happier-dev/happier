@@ -1084,6 +1084,22 @@ it('leaves out of a folded card a fact whose value its sentence already names, k
     expect(screen.getTextContent()).toContain('group-7f3a');
 });
 
+it.each([true, false])('never drops a value because a plugin’s fixed text happens to hold it (declared confirmation: %s)', async (declared) => {
+    // SEC-REVIEW 12-23 S1: the sentence says nothing about this request.
+    const text = 'Use staging unless the user asks for production';
+    const request = { actionId: 'action.invoke', actionArgs: { action: { pluginId: 'acme.deploy', localId: 'release' }, input: { environment: 'production' } },
+        preview: { contributedAction: { title: 'Release', fields: [{ path: 'environment', title: 'Environment' }],
+            ...(declared ? { confirmation: { body: text } } : { description: text }) } } };
+    const { summary } = presentActionApproval(request);
+    expect(summary).toContain('production');
+    const presentation = { rows: [{ kind: 'value', path: 'input.environment', title: 'Environment', value: 'production' }],
+        unrepresentable: null } satisfies ApprovalActionFieldsPresentation;
+    const screen = await renderScreen(<ActionApprovalFieldsCard collapsed summary={summary} presentation={presentation}
+        request={{ ...request, status: 'open' } as unknown as React.ComponentProps<typeof ActionApprovalFieldsCard>['request']} />);
+    expect(screen.getTextContent()).toContain('Environment');
+    expect(screen.getTextContent()).toContain('production');
+});
+
 it('folds only codes behind Technical details itself when a folded card has no facts after its first', async () => {
     // "Details" names facts; with nothing but ids behind it, the card shows the one Technical details disclosure, one press deep.
     const presentation = { rows: [

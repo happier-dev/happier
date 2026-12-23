@@ -7,7 +7,7 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
-import { isRefusingPermissionChoice, presentNativePermissionChoiceLabel } from '@/sync/ops/sessionPermissionChoices';
+import { isRefusingPermissionChoice, presentNativePermissionChoiceLabels } from '@/sync/ops/sessionPermissionChoices';
 import { readConfidentialFillSettlement } from './confidentialSecretApprovalModel';
 
 /** The request lifecycle uses the same words in its detail and retained tab. */
@@ -47,9 +47,11 @@ export function formatToolPermissionDecisionLabel(permission: ToolCall['permissi
 export function resolveNativePermissionAnswer(permission: ToolCall['permission']): Readonly<{ label: string; refused: boolean }> | null {
     const chosen = permission?.nativeChoice;
     if (!chosen || permission.status === 'pending' || permission.status === 'canceled') return null;
-    const choice = permission.nativeChoices?.choices.find(candidate => candidate.id === chosen.choiceId);
+    const choices = permission.nativeChoices?.choices ?? [];
+    const index = choices.findIndex(candidate => candidate.id === chosen.choiceId);
+    const choice = choices[index];
     if (!choice) return null;
-    return { label: presentNativePermissionChoiceLabel(choice), refused: isRefusingPermissionChoice(choice) };
+    return { label: presentNativePermissionChoiceLabels(choices)[index]!, refused: isRefusingPermissionChoice(choice) };
 }
 
 /**

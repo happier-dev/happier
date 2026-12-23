@@ -2363,6 +2363,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     includedStepMachineFromRequest: "此請求選定的機器",
     includedStepKeepAlwaysOn: "讓機器保持常開",
     includedStepRetentionNow: ({ policy }: { policy: string }) => `目前：${policy}`,
+    /** A plugin Action's own description, where nothing else says what the press does. */
+    fromPluginText: ({ text }: { text: string }) => `來自外掛：${text}`,
     includedStepsDescriptionRequestMachine: "核准後，這些步驟也會在此請求執行的地方完成，不再詢問你。",
     includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `核准後，這些步驟也會在 ${machine} 上完成，不再詢問你。`,
     machineNotKnown: "此 Home 尚不認識的機器",

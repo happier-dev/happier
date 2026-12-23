@@ -370,7 +370,8 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     // A phone reads each label over its value; anything wider sets the labels in one column beside the values.
     const columns = useViewportClass() !== 'compact';
     // The thing the sentence is about reads by the same name it has there; only the folded card compares the two.
-    const summary = props.collapsed ? props.summary?.trim() || null : null;
+    // A plugin's sentence is fixed text about its Action, never about this request, so it names none of its values.
+    const summary = props.collapsed && actionId !== 'action.invoke' ? props.summary?.trim() || null : null;
     const subject = summary && props.request ? readActionApprovalSubject(props.request) : undefined;
     const subjectReading = useApprovalReferenceReading(subject, '', serverId, exactRead ? EXACT_READ : undefined);
     // The permission always stands on its own line: a sentence that happens to hold its word does not say its limit.

@@ -118,6 +118,31 @@ describe('createAcpClientHandlers permission pre-prompt decisions', () => {
     expect(order).toEqual(['cancel', 'denied']);
   });
 
+  it('refuses an offer whose answers share an option id, as it refuses an empty one, and takes a distinct one', async () => {
+    const handlerContext = createLegacyHandlerContextFixture();
+    const asked: string[] = [];
+    const client = createAcpClientHandlers({
+      onSessionUpdate: () => undefined, transport: new DefaultTransport('test'), emit: () => undefined,
+      permissionHandler: { handleToolCall: async (id, _name, _input, context) => {
+        asked.push(id);
+        return { decision: 'denied', nativeChoice: { requirementId: context!.nativeChoices!.requirementId, choiceId: 'y' } };
+      } },
+      createHandlerContext: () => handlerContext,
+      getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
+      getActiveSessionId: () => 'session-1',
+      capturePermissionRequest: () => ({ scope: 'turn', isCurrent: () => true, cancel: async () => undefined }),
+      emitPermissionResponse: async () => undefined, clearTrackedToolCall: () => undefined,
+      incrementToolCallCountSincePrompt: () => undefined, toolCalls: handlerContext.toolCalls,
+      lastSelectedPermissionOptionIdByToolCallId: new Map(),
+    });
+    const ask = (toolCallId: string, denyId: string) => client.requestPermission({ sessionId: 'session-1',
+      toolCall: { toolCallId, kind: 'other', title: 'Read', rawInput: {} },
+      options: [{ optionId: 'x', kind: 'allow_always', name: 'Always allow' }, { optionId: denyId, kind: 'reject_once', name: 'Deny' }] });
+    await expect(ask('shared', 'x')).resolves.toEqual({ outcome: { outcome: 'cancelled' } });
+    await expect(ask('distinct', 'y')).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'y' } });
+    expect(asked).toEqual(['distinct']);
+  });
+
   it('provides standard ACP permission title metadata to the leaf resolver without changing operands', async () => {
     let observed: Readonly<Record<string, unknown>> | undefined;
     const transport = createAcpTransportHandlerFromDefinition({

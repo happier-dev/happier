@@ -145,6 +145,11 @@ export function createAcpClientHandlers(params: Readonly<{
       const toolCall = extendedParams.toolCall;
       const options = extendedParams.options || [];
       if (options.length === 0) return { outcome: { outcome: 'cancelled' } };
+      if (new Set(options.map(option => option.optionId)).size !== options.length) {
+        // Two answers with one id cannot be told apart when the person picks one, so this offer is no offer either.
+        logger.warn('[AcpBackend] Refused a permission offer whose answers share an option id');
+        return { outcome: { outcome: 'cancelled' } };
+      }
       const toolCallId = readNonBlankOpaqueIdentifier(toolCall?.toolCallId)
         ?? readNonBlankOpaqueIdentifier(toolCall?.id)
         ?? randomUUID();

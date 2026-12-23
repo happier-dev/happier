@@ -2957,6 +2957,8 @@ export const zhHans: TranslationStructure = {
     includedStepMachineFromRequest: "此请求选定的机器",
     includedStepKeepAlwaysOn: "让机器保持常开",
     includedStepRetentionNow: ({ policy }: { policy: string }) => `目前：${policy}`,
+    /** A plugin Action's own description, where nothing else says what the press does. */
+    fromPluginText: ({ text }: { text: string }) => `来自插件：${text}`,
     includedStepsDescriptionRequestMachine: "批准后，这些步骤也会在此请求运行的地方完成，不再询问你。",
     includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `批准后，这些步骤也会在 ${machine} 上完成，不再询问你。`,
     machineNotKnown: "此 Home 尚不认识的机器",

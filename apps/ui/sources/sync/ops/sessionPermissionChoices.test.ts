@@ -6,6 +6,7 @@ import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 vi.mock('@/text', () => createTextModuleMock());
 
 import { resolveSessionPermissionChoices, selectSessionPermissionChoiceForDecision } from './sessionPermissionChoices';
+import { resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
 import { answerSessionPermission, resolveSessionPermissionBehavior } from './sessionPermissionAnswers';
 import { createClaudePermissionEngine, type ClaudePermissionContext } from '../../../../../packages/plugins/claude/src/agent/permissions/createClaudePermissionEngine';
 import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
@@ -75,6 +76,41 @@ describe('Session permission offered choices', () => {
         expect(resolveSessionPermissionChoices({ toolName: 'Bash', nativeChoices: { requirementId: 'acp-2', source: 'acp',
             choices: [choice('a', 'allow'), choice('b', 'allow once')] } }).map(({ label }) => label)).toEqual(['Allow', 'Allow once']);
     });
+    // SEC-REVIEW 12-23, L1 to L3 and the two mismatched labels: each row is the button and the line after it was pressed.
+    const ONCE = 'settingsDesktop.overlay.notchAllowOnce', SESSION = 'capabilities.session.ask.allowSession';
+    const answer = (id: string, label: string, decision: NativeChoice['decision'], scope: NativeChoice['scope'],
+        response: Partial<NativeChoice['response']> = {}): NativeChoice =>
+        ({ id, label, decision, scope, response: { approved: decision !== 'denied' && decision !== 'abort', decision, ...response } });
+    it.each<[string, NativeChoice[], string[]]>([
+        ['an "always" offered as once', [answer('a', 'Always allow', 'approved', 'once')], ['Always allow']],
+        ['a Session grant offered as once', [answer('a', 'allow for this session', 'approved', 'once')], ['Allow for this session']],
+        ['an "always" the host limits to the Session', [answer('a', 'Always allow', 'approved_for_session', 'session')], [SESSION]],
+        ['an "always" nobody limits', [answer('a', 'Always allow', 'approved', 'session')], ['Always allow']],
+        ['a mode change for once', [answer('a', 'Allow', 'approved', 'once', { mode: 'bypassPermissions' })], ['Allow']],
+        ['a mode change for the Session', [answer('a', 'Allow', 'approved', 'session', { mode: 'bypassPermissions' })], ['Allow']],
+        ['a lasting mode change', [answer('a', 'Always allow', 'approved', 'localPersistent', { mode: 'bypassPermissions' })], ['Always allow']],
+        ['a once that saves a rule', [answer('a', 'Allow', 'approved', 'once', { allowedTools: ['Bash'] })], ['Allow']],
+        ['two answers with one App name', [answer('a', 'always allow', 'approved', 'once'), answer('b', 'allow once', 'approved', 'once'),
+            answer('c', 'allow', 'approved', 'once')], ['Always allow', 'Allow once', 'Allow']],
+        ['a refusal called "Always allow"', [answer('a', 'Allow once', 'approved', 'once'), answer('b', 'Always allow', 'denied', 'once')],
+            [ONCE, 'notifications.actions.deny']],
+        ['a grant called "Reject"', [answer('a', 'Reject', 'approved', 'once'), answer('b', 'Allow once', 'approved', 'once')], [ONCE, 'Allow once']],
+    ])('says the same true words on the button and afterwards: %s', (_case, choices, labels) => {
+        const native = { requirementId: 'sec', source: 'acp', choices };
+        const buttons = resolveSessionPermissionChoices({ toolName: 'Bash', nativeChoices: native });
+        expect(buttons.map(({ label }) => label)).toEqual(labels);
+        for (const button of buttons) {
+            expect(resolveNativePermissionAnswer({ id: 'p', status: 'approved', nativeChoices: native,
+                nativeChoice: button.response.nativeChoice! })?.label).toBe(button.label);
+        }
+    });
+    it('offers no grant when two answers share an id, and keeps a refusal that has its own', () => {
+        const shared = [answer('x', 'Always allow', 'approved', 'localPersistent'), answer('x', 'Deny', 'denied', 'once')];
+        const offer = (choices: NativeChoice[]) => resolveSessionPermissionChoices({ toolName: 'Bash',
+            nativeChoices: { requirementId: 'sec', source: 'acp', choices } }).map(({ id }) => id);
+        expect(offer(shared)).toEqual([]);
+        expect(offer([...shared, answer('once', 'Allow once', 'approved', 'once'), answer('stop', 'Stop', 'abort', 'once')])).toEqual(['stop']);
+    });
     it('shows every answer Happier writes for an Agent in the App’s words and sends the offered choice unchanged', () => {
         const claude = (tool: string, toolInput: unknown = {}) => buildClaudePermissionChoices({ requestId: 'claude-1', toolName: tool, toolInput, mcpTool });
         const offers = {
@@ -83,7 +119,7 @@ describe('Session permission offered choices', () => {
             openCode: buildOpenCodePermissionApprovalRequest({ requestId: 'open-1', providerSessionId: null, permission: 'bash', patterns: ['*'] }).nativeChoices!,
             pi: piChoices,
             muse: { ...museChoices, choices: [
-                { ...museChoices.choices[0]!, label: 'Run git once (1/3)' }, { ...museChoices.choices[1]!, id: 'network', label: 'Allow network once', scope: 'once' as const },
+                { ...museChoices.choices[0]!, label: 'Run git once (1/3)' }, { ...museChoices.choices[0]!, id: 'network', label: 'Allow network once' },
                 { ...museChoices.choices[2]!, label: 'Always allow in Muse' }, museChoices.choices[3]!] },
             claudeBash: claude('Bash', { command: 'git push origin' }),
             claudeEdit: claude('Edit'), claudePlan: claude('ExitPlanMode'), claudeMcp: claude(toolName),
@@ -95,6 +131,8 @@ describe('Session permission offered choices', () => {
             for (const choice of choices) {
                 expect(choice.label, `${agent} ${choice.id}`).toMatch(/^(settingsDesktop|capabilities|notifications|common|tools)\.[\w.]+/);
                 expect(choice.response).toEqual({ nativeChoice: { requirementId: native.requirementId, choiceId: choice.id } });
+                expect(resolveNativePermissionAnswer({ id: 'p', status: 'approved', nativeChoices: native,
+                    nativeChoice: choice.response.nativeChoice! })?.label, `${agent} ${choice.id}`).toBe(choice.label);
             }
         }
     });

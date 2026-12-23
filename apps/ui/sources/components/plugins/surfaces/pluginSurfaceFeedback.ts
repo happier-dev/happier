@@ -17,7 +17,7 @@ import type {
 import { PluginUiMountedActionReferenceV1Schema, type PluginUiMountedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { createAppShellTransientInteractions } from '@/components/appShell/plugins/appShellQuestionInteractions';
-import { readPluginActionPersonDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
+import { presentPluginActionApprovalDescription, resolvePluginActionConfirmationDecision } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
@@ -170,13 +170,12 @@ export async function preparePluginActionConfirmation(input: Readonly<{
             request.action.inputHints?.fields.filter(field => field.widget === 'secret').map(field => field.path) ?? [])
         : null;
     const declaredPresentation = resolveTargetActionConfirmationPresentation(declaredConfirmation, reviewedInput);
-    const personDescription = readPluginActionPersonDescription(request.action.description);
-    const confirmation = declaredPresentation ?? {
-        title: request.action.title,
-        ...(personDescription ? { body: personDescription } : {}),
-    };
+    const confirmation = declaredPresentation ?? { title: request.action.title };
     const title = readConfirmationText(confirmation.title);
-    const body = confirmation.body ? readConfirmationText(confirmation.body) : null;
+    // The description is all that says what an undeclared confirmation does: shown as the plugin's own words, whoever
+    // they were written for.
+    const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
+        : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
     const operands = reviewedInput
         ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)

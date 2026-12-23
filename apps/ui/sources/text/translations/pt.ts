@@ -3181,6 +3181,8 @@ export const pt: TranslationStructure = {
     includedStepMachineFromRequest: "A máquina que este pedido escolher",
     includedStepKeepAlwaysOn: "Manter a máquina sempre ligada",
     includedStepRetentionNow: ({ policy }: { policy: string }) => `Agora: ${policy}`,
+    /** A plugin Action's own description, where nothing else says what the press does. */
+    fromPluginText: ({ text }: { text: string }) => `Do plugin: ${text}`,
     includedStepsDescriptionRequestMachine: "Ao aprovar, estes passos também são feitos onde este pedido é executado, sem voltar a perguntar.",
     includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `Ao aprovar, estes passos também são feitos em ${machine}, sem voltar a perguntar.`,
     machineNotKnown: "Uma máquina que este Home ainda não conhece",

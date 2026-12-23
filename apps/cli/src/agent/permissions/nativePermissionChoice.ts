@@ -50,8 +50,9 @@ export function resolveNativePermissionChoice(offeredValue: unknown, answerValue
     const offered = NativePermissionChoicesV1Schema.safeParse(offeredValue);
     const answer = NativePermissionChoiceAnswerV1Schema.safeParse(answerValue);
     if (!offered.success || !answer.success || offered.data.requirementId !== answer.data.requirementId) return null;
-    const choice = offered.data.choices.find(candidate => candidate.id === answer.data.choiceId);
-    if (!choice || (answer.data.feedback !== undefined && choice.allowsFeedback !== true)) return null;
+    // An id two answers share names neither: a "Deny" must never apply the grant beside it.
+    const [choice, ambiguous] = offered.data.choices.filter(candidate => candidate.id === answer.data.choiceId);
+    if (!choice || ambiguous || (answer.data.feedback !== undefined && choice.allowsFeedback !== true)) return null;
     const result = nativePermissionResult({ ...choice.response, decision: choice.decision, nativeChoice: answer.data });
     return { choice, answer: answer.data, result, response: {
         ...choice.response,

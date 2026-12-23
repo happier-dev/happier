@@ -3,6 +3,7 @@ import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/cont
 import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
+import { t } from '@/text';
 import { resolvePluginLocalizedText, type PluginLocalizedTextResolver } from './i18n';
 import { createPluginUiProjectedActionResolver, type PluginUiProjectionModel } from './projection';
 import type { PluginProjectedActionReviewPresentation } from './actionPresentationContract';
@@ -59,6 +60,15 @@ export function resolvePluginActionConfirmationDecision(
  */
 export function readPluginActionPersonDescription(description: PluginLocalizedStringV2 | null | undefined): PluginLocalizedStringV2 | null {
     return typeof description === 'object' ? description : null;
+}
+
+/**
+ * A plugin's own description on an approval that has no declared confirmation, marked as the plugin's. On one line, so
+ * its line breaks cannot read as lines of the App's.
+ */
+export function presentPluginActionApprovalDescription(description: string | null | undefined): string | null {
+    const text = description?.replace(/\s+/g, ' ').trim();
+    return text ? t('approvals.fromPluginText', { text }) : null;
 }
 
 function resolveActionText(params: Readonly<{

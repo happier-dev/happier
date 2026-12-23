@@ -71,8 +71,8 @@ describe('the shared Action approval presentation owner', () => {
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
             title: 'Change task status',
-            // The carried description was written for agents.
-            summary: null,
+            // No declared confirmation: the plugin's own description is all that says what this does.
+            summary: t('approvals.fromPluginText', { text: 'Applies the selected status transition in its source.' }),
             confirmLabel: 'Change status',
         });
     });
@@ -80,7 +80,7 @@ describe('the shared Action approval presentation owner', () => {
     it('asks a destructive contribution\'s declared question, says what it deletes in its declared words and draws its verb destructive', () => {
         const actionArgs = { action: { pluginId: 'happier.telemetry', localId: 'capture/clear' }, input: {} };
         const preview = { actionId: 'action.invoke', actionArgs, summary: 'Invoke contributed action.',
-            contributedAction: { title: 'Clear capture', confirmVerb: 'Clear capture', fields: [], destructive: true,
+            contributedAction: { title: 'Clear capture', confirmVerb: 'Clear capture', description: 'Clears it.', fields: [], destructive: true,
                 confirmation: { title: 'Clear capture?', body: 'Removes recorded requests, traces and logs for this checkout.' } } };
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({

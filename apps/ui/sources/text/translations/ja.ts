@@ -3126,6 +3126,8 @@ export const ja: TranslationStructure = {
     includedStepMachineFromRequest: "このリクエストが選ぶマシン",
     includedStepKeepAlwaysOn: "マシンを常にオンにする",
     includedStepRetentionNow: ({ policy }: { policy: string }) => `現在: ${policy}`,
+    /** A plugin Action's own description, where nothing else says what the press does. */
+    fromPluginText: ({ text }: { text: string }) => `プラグインの説明: ${text}`,
     includedStepsDescriptionRequestMachine: "承認すると、これらの手順もこのリクエストが実行される場所で再確認なしに行われます。",
     includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `承認すると、これらの手順も ${machine} で再確認なしに行われます。`,
     machineNotKnown: "この Home がまだ知らないマシン",

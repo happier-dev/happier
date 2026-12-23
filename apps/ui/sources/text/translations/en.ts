@@ -1961,6 +1961,8 @@ const enApprovals = {
   includedStepMachineFromRequest: "The Machine this request picks",
   includedStepKeepAlwaysOn: "Keep the machine always on",
   includedStepRetentionNow: ({ policy }: { policy: string }) => `Now: ${policy}`,
+  /** A plugin Action's own description, where nothing else says what the press does. */
+  fromPluginText: ({ text }: { text: string }) => `From the plugin: ${text}`,
   includedStepsDescriptionRequestMachine: "Approving also does these where this request runs, without asking you again.",
   includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `Approving also does these on ${machine}, without asking you again.`,
   machineNotKnown: "A Machine this Home doesn't know yet",

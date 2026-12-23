@@ -39,9 +39,11 @@ throw new PluginError({
 ```
 
 In 0.3 development source, a plain-text `description` is written for agents: it tells
-them when and how to call the Action, and Happier does not show it to people. To show a line
-under the Action's title in Search, menus and Settings, declare the description with
-a translation key, `{ key, fallback }`, and add the text to your translations.
+them when and how to call the Action. Search, menus and Settings don't show it. To show
+a line under the Action's title there, declare the description with a translation key,
+`{ key, fallback }`, and add the text to your translations. When a person is asked to
+approve the Action and it declares no confirmation text, Happier shows the description
+marked as coming from the plugin, so declare a `confirmation` that says what happens.
 
 In 0.3 development source, set `returnsContent` to describe what the Action hands
 back from a computer. Use `files`, `clipboard`, `download`, or `screen` when the

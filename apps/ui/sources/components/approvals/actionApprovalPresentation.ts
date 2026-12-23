@@ -5,6 +5,7 @@ import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/ui/actionPresentation';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -235,8 +236,10 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const contributed = spec.id === 'action.invoke' ? readContributedActionReviewV1(input.preview) : null;
     if (contributed) {
         const verb = contributed.confirmVerb === undefined ? '' : resolvePluginLocalizedStringV2Text(contributed.confirmVerb).trim();
-        // The carried description is the declaration's text for agents; the declared confirmation is what a person reads.
-        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body ?? null,
+        // Without a declared confirmation the description is all that says what the press does, so it stands here as the
+        // plugin's own words, whoever they were written for.
+        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body
+            ?? presentPluginActionApprovalDescription(contributed.description),
             confirmLabel: verb || (input.kind === 'confirmation' ? contributed.title : resolveActionConfirmVerb(undefined)),
             ...(contributed.destructive ? { destructive: true } : {}) };
     }

@@ -2755,6 +2755,8 @@ export const de: TranslationStructure = {
         includedStepMachineFromRequest: "Der Rechner, der diese Anfrage wählt",
         includedStepKeepAlwaysOn: "Rechner immer eingeschaltet lassen",
         includedStepRetentionNow: ({ policy }: { policy: string }) => `Jetzt: ${policy}`,
+        /** A plugin Action's own description, where nothing else says what the press does. */
+        fromPluginText: ({ text }: { text: string }) => `Vom Plugin: ${text}`,
         includedStepsDescriptionRequestMachine: "Mit der Freigabe laufen auch diese Schritte dort, wo diese Anfrage läuft, ohne dass du erneut gefragt wirst.",
         includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `Mit der Freigabe laufen auch diese Schritte auf ${machine}, ohne dass du erneut gefragt wirst.`,
         machineNotKnown: "Ein Rechner, der dieses Home noch nicht kennt",

@@ -168,8 +168,8 @@ const offeredWords = {
     pl: offered(["Zezwól na tę regułę polecenia", "Zezwól na wszystkie edycje w tej sesji", "Zezwól na {name} w tej sesji", "Zawsze zezwalaj dla tego konta", "Zezwól na sieć jednorazowo", "Zawsze zezwalaj w {agent}", "Uruchom {command} jednorazowo ({step})"]),
     pt: offered(["Permitir esta regra de comando", "Permitir todas as edições nesta sessão", "Permitir {name} nesta sessão", "Permitir sempre para esta conta", "Permitir a rede uma vez", "Permitir sempre em {agent}", "Executar {command} uma vez ({step})"]),
     ru: offered(["Разрешить это правило команды", "Разрешить все правки в этой сессии", "Разрешить {name} в этой сессии", "Всегда разрешать для этого аккаунта", "Разрешить сеть один раз", "Всегда разрешать в {agent}", "Выполнить {command} один раз ({step})"]),
-    zhHans: offered(["允许此命令规则", "在此会话中允许所有编辑", "在此会话中允许 {name}", "始终允许此账户使用", "允许一次网络访问", "在 {agent} 中始终允许", "运行一次 {command}（{step}）"]),
-    zhHant: offered(["允許此指令規則", "在此工作階段中允許所有編輯", "在此工作階段中允許 {name}", "一律允許此帳戶使用", "允許一次網路存取", "在 {agent} 中一律允許", "執行一次 {command}（{step}）"]),
+    zhHans: offered(["允许此命令规则", "在此会话中允许所有编辑", "在此会话中允许 {name}", "对此账户始终允许", "允许一次网络访问", "在 {agent} 中始终允许", "运行一次 {command}（{step}）"]),
+    zhHant: offered(["允許此指令規則", "在此工作階段中允許所有編輯", "在此工作階段中允許 {name}", "對此帳戶一律允許", "允許一次網路存取", "在 {agent} 中一律允許", "執行一次 {command}（{step}）"]),
 } as const;
 /** The composer `$` picker's group titles (P6 U6.8): the Session's own skills, the library, a Machine's Found skills. */
 function picker(w: readonly [string, string, string]) {

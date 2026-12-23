@@ -1321,8 +1321,10 @@ authored hints; derivation never infers secret handling or execution authority.
 
 An Action's literal `description` is agent text, like a host Action spec's.
 `readPluginActionPersonDescription` in the App's `sync/domains/plugins/ui/actionPresentation.ts`
-decides this once: Search, menus, forms, Settings, the Action picker and confirmations
+decides this once: Search, menus, forms, Settings and the Action picker
 show a contributed description only when it is declared with a translation key.
+An approval card and an "Ask first" confirmation without a declared body show any
+description, marked as the plugin's own text, because nothing else says what the press does.
 `contributedActionDefinition.ts` keeps the declared text for Voice and Workflow discovery.
 
 A contributed Action that opens its own editor can declare exactly

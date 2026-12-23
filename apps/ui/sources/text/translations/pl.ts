@@ -2977,6 +2977,8 @@ export const pl: TranslationStructure = {
     includedStepMachineFromRequest: "Maszyna, którą wybierze ta prośba",
     includedStepKeepAlwaysOn: "Utrzymuj maszynę zawsze włączoną",
     includedStepRetentionNow: ({ policy }: { policy: string }) => `Teraz: ${policy}`,
+    /** A plugin Action's own description, where nothing else says what the press does. */
+    fromPluginText: ({ text }: { text: string }) => `Od wtyczki: ${text}`,
     includedStepsDescriptionRequestMachine: "Zatwierdzenie wykona też te kroki tam, gdzie działa ta prośba, bez ponownego pytania.",
     includedStepsDescriptionOnMachine: ({ machine }: { machine: string }) => `Zatwierdzenie wykona też te kroki na ${machine}, bez ponownego pytania.`,
     machineNotKnown: "Maszyna, której ten Home jeszcze nie zna",
