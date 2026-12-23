@@ -45,6 +45,19 @@ function nativeModelRequests() {
         .filter(payload => payload.method === 'probeModels');
 }
 
+it('reads the chosen Machine\'s Agents only once the open picker renders its demand', async () => {
+    const machineId = 'machine-readiness';
+    const serverId = await restoreModelProbeMachine(machineId);
+    const hook = await renderHook(() => useSessionAuthoringEnginePicker({ values: {}, onChangeFields: () => {},
+        facts: { agentPickerContext: { machineId, serverId, directory: '/repo' } } }));
+    // The Agent inventory starts with what this Machine's plugins contribute.
+    const inventoryReads = () => rpc.state.requests
+        .filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE).length;
+    expect(inventoryReads()).toBe(0);
+    await renderScreen(<>{hook.getCurrent().readinessDemand}</>);
+    await vi.waitFor(() => expect(inventoryReads()).toBeGreaterThan(0));
+});
+
 it('keeps the last engine choices on HTTP 503 and offers Retry through the picker', async () => {
     const answer = { body: { status: 'present', revision: 1, content: { t: 'plain', v: {
         v: 1, definitions: [{ id: 'qa-review', name: 'qa-review', title: 'QA Review',

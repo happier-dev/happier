@@ -1,6 +1,3 @@
-import { SessionAuthoringEngineDetail } from './SessionAuthoringEngineDetail';
-import { readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import * as React from 'react';
 import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
@@ -15,8 +12,16 @@ import { resolveSessionAgentPickerSelectionFields } from '@/components/sessions/
 import type { SessionAuthoringControlFacts, SessionAuthoringFieldOption } from './sessionAuthoringFieldControls';
 import { buildRolesRailPickerOption, type RolesRailPickerOptionParams } from '@/components/roles/rail/buildRolesRailPickerOption';
 import { buildSessionAgentPickerOptions } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
+import { presentMachineAgentSetupRow, resolveMachineAgentSetupRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
+import { MachineAgentSetupPane } from '@/components/machines/agents/MachineAgentSetupPane';
+import { MachineAgentInventoryDemand } from '@/components/sessions/agentPicker/MachineAgentInventoryDemand';
+import { SessionAuthoringEngineDetail } from './SessionAuthoringEngineDetail';
+import { isAgentExecutableSelectable } from '@/components/sessions/new/modules/newSessionAgentSelection';
+import { readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 const EMPTY_TARGETS: NonNullable<SessionAuthoringControlFacts['agentTargets']> = [];
+export const SESSION_AUTHORING_INHERIT_OPTION_ID = 'inherit';
 const ENGINE_CATALOG_UNAVAILABLE = 'session-authoring-engine-catalog-unavailable';
 
 /** The Session engine picker, adapted only at its controlled authoring writer. */
@@ -30,7 +35,14 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     disabled?: boolean;
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     roleSelection?: RolesRailPickerOptionParams;
+    /** A host-owned choice ahead of the Agents (a background task's Auto). */
     leadingOptions?: readonly AgentInputChipPickerOption[];
+    /**
+     * Declares "Same as session" / "Same as parent": no Agent of its own, so the
+     * work follows the Session (or parent) it runs in. Selected while no Agent
+     * is authored; choosing it clears the Agent, model, mode and effort.
+     */
+    inherit?: Readonly<{ kind: 'session' | 'parent'; subtitle?: string }>;
     /**
      * The host writes to several Sessions that run different models (bulk Compose): until an Agent is staged, no
      * model reads as chosen and the running line names the mix. A staged Agent shows its own choice as usual.
@@ -69,91 +81,135 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
         };
     }, [catalogRetries, retryAgentCatalog]);
     const context = params.facts?.agentPickerContext;
-    const options = React.useMemo<readonly AgentInputChipPickerOption[]>(() => buildSessionAgentPickerOptions({
-        entries: targets.flatMap(option => option.pickerEntry ? [option.pickerEntry] : []),
-        leadingOptions: [...(params.roleSelection ? [buildRolesRailPickerOption(params.roleSelection)] : []),
-            ...(params.leadingOptions ?? []), ...(catalogFailure ? [catalogFailure] : [])],
-        identityScope: { machineId: context?.machineId ?? null, serverId: context?.serverId ?? null, current: true },
-        resolvePresentation: entry => {
-            const option = engineOptions?.get(entry.backendTargetKey);
-            if (option?.disabled) return { subtitle: option.subtitle, disabled: true, muted: false };
-            if (retainedTargets.some(target => target.id === entry.backendTargetKey)) {
-                return { subtitle: t('common.unavailable'), disabled: true, muted: false };
-            }
-            return { subtitle: entry.subtitle ?? undefined, disabled: params.disabled === true, muted: false };
+    const inheritKind = params.inherit?.kind;
+    const inheritSubtitle = params.inherit?.subtitle;
+    const inheritOption = React.useMemo<AgentInputChipPickerOption | null>(() => inheritKind ? {
+        id: SESSION_AUTHORING_INHERIT_OPTION_ID,
+        label: inheritKind === 'session' ? t('agentInput.agent.sameAsSession') : t('agentInput.agent.sameAsParent'),
+        ...(inheritSubtitle ? { subtitle: inheritSubtitle } : {}),
+        closeOnSelectImmediate: true,
+        onSelectImmediate: () => {
+            if (latest.current.disabled || !latest.current.onChangeFields) return;
+            latest.current.onChangeFields({ agentTarget: undefined, modelSelection: null, acpSessionModeId: null,
+                sessionConfigOptionOverrides: null,
+                ...(latest.current.values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
+                    ? { teamCredentialBindings: replaceProviderModelCredentialBinding(latest.current.values.teamCredentialBindings,
+                        { v: 1, slot: { kind: 'provider_model' }, resourceId: null }) } : {}),
+            });
         },
-        resolveBehavior: ({ entry }) => {
-            const fieldOption = engineOptions?.get(entry.backendTargetKey);
-            if (fieldOption?.disabled) return {};
-            const option = targets.find(target => target.id === entry.backendTargetKey)!;
-            if (retainedTargets.some(target => target.id === entry.backendTargetKey)) return {};
-            const readSelection = (): SessionAgentPickerSelection => {
-                const values = latest.current.values;
-                const matches = values.agentTarget !== undefined && values.agentTarget !== null
-                    && buildBackendTargetKeyV2(values.agentTarget) === buildBackendTargetKeyV2(option.target);
-                const teamModel = matches ? readTeamCredentialProviderModelSelection(values) : null;
-                return {
-                    modelId: matches ? teamModel?.modelId ?? values.modelSelection?.ref.modelId ?? 'default' : 'default',
-                    modelSelection: matches ? values.modelSelection : null,
-                    sessionModeId: matches ? values.acpSessionModeId ?? null : null,
-                    configOverrides: matches ? Object.fromEntries(Object.entries(values.sessionConfigOptionOverrides?.overrides ?? {})
-                        .flatMap(([id, override]) => typeof override.value === 'string' ? [[id, override.value] as const] : [])) : {},
+    } : null, [inheritKind, inheritSubtitle]);
+    const options = React.useMemo<readonly AgentInputChipPickerOption[]>(() => {
+        // Setup needs the exact Machine the inventory row describes; the chosen Agent is never re-presented as setup.
+        const machineId = context?.machineId;
+        const serverId = context?.serverId;
+        const readSetupRow = (backendTargetKey: string) => {
+            if (backendTargetKey === selectedKey || !machineId || !serverId) return null;
+            const agent = targets.find(target => target.id === backendTargetKey)?.machineAgent;
+            if (isAgentExecutableSelectable(agent)) return null;
+            const setup = resolveMachineAgentSetupRow(agent);
+            return setup ? { ...setup, machineId, serverId } : null;
+        };
+        return buildSessionAgentPickerOptions({
+            entries: targets.flatMap(option => option.pickerEntry ? [option.pickerEntry] : []),
+            leadingOptions: [...(params.roleSelection ? [buildRolesRailPickerOption(params.roleSelection)] : []),
+                ...(inheritOption ? [inheritOption] : []), ...(params.leadingOptions ?? []), ...(catalogFailure ? [catalogFailure] : [])],
+            identityScope: { machineId: context?.machineId ?? null, serverId: context?.serverId ?? null, current: true },
+            resolvePresentation: entry => {
+                const option = engineOptions?.get(entry.backendTargetKey);
+                if (option?.disabled) return { subtitle: option.subtitle, disabled: true, muted: false };
+                if (retainedTargets.some(target => target.id === entry.backendTargetKey)) {
+                    return { subtitle: t('common.unavailable'), disabled: true, muted: false };
+                }
+                // New Session's executable selection rule precedes the selected credentials' admission.
+                const setup = readSetupRow(entry.backendTargetKey);
+                if (setup) {
+                    const presentation = presentMachineAgentSetupRow(setup, { backendTargetKey: entry.backendTargetKey });
+                    return params.disabled === true ? { ...presentation, disabled: true } : presentation;
+                }
+                return { subtitle: entry.subtitle ?? undefined, disabled: params.disabled === true, muted: false };
+            },
+            resolveBehavior: ({ entry }) => {
+                const fieldOption = engineOptions?.get(entry.backendTargetKey);
+                if (fieldOption?.disabled) return {};
+                const option = targets.find(target => target.id === entry.backendTargetKey)!;
+                if (retainedTargets.some(target => target.id === entry.backendTargetKey)) return {};
+                const setup = readSetupRow(entry.backendTargetKey);
+                if (setup) {
+                    const { machineId, serverId } = setup;
+                    return {
+                        closeOnSelectImmediate: false,
+                        renderDetailContent: () => <MachineAgentSetupPane agent={setup.agent} serverId={serverId}
+                            machineId={machineId} machineName={latest.current.facts?.machineName ?? ''} />,
+                    };
+                }
+                const readSelection = (): SessionAgentPickerSelection => {
+                    const values = latest.current.values;
+                    const matches = values.agentTarget !== undefined && values.agentTarget !== null
+                        && buildBackendTargetKeyV2(values.agentTarget) === buildBackendTargetKeyV2(option.target);
+                    const teamModel = matches ? readTeamCredentialProviderModelSelection(values) : null;
+                    return {
+                        modelId: matches ? teamModel?.modelId ?? values.modelSelection?.ref.modelId ?? 'default' : 'default',
+                        modelSelection: matches ? values.modelSelection : null,
+                        sessionModeId: matches ? values.acpSessionModeId ?? null : null,
+                        configOverrides: matches ? Object.fromEntries(Object.entries(values.sessionConfigOptionOverrides?.overrides ?? {})
+                            .flatMap(([id, override]) => typeof override.value === 'string' ? [[id, override.value] as const] : [])) : {},
+                    };
                 };
-            };
-            const apply = (selection: SessionAgentPickerSelection | undefined, sourceFields?: Partial<WorkflowStepExecutionSelection>) => {
-                if (latest.current.disabled || !latest.current.onChangeFields) return;
-                const values = latest.current.values;
-                const matches = values.agentTarget !== undefined && values.agentTarget !== null
-                    && buildBackendTargetKeyV2(values.agentTarget) === buildBackendTargetKeyV2(option.target);
-                // Typed overrides of the same Agent stay authored; changing Agent clears them.
-                const fields = selection && resolveSessionAgentPickerSelectionFields({
-                    agentTarget: option.target, selection, updatedAt: Date.now(),
-                    retainedOverrides: matches ? values.sessionConfigOptionOverrides : null,
-                });
-                // An empty detail snapshot represents absent settings in an existing-Session change set.
-                const authoredFields = fieldOption ? {
-                    modelSelection: fields?.modelSelection,
-                    acpSessionModeId: fields?.acpSessionModeId ?? undefined,
-                    sessionConfigOptionOverrides: fields?.sessionConfigOptionOverrides ?? undefined,
-                } : fields;
-                latest.current.onChangeFields({
-                    agentTarget: option.target,
-                    ...authoredFields,
-                    ...(matches && sourceFields?.teamCredentialBindings === undefined
-                        && readTeamCredentialProviderModelSelection(values) ? { modelSelection: null } : {}),
-                    ...(!matches && values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
-                        ? { teamCredentialBindings: replaceProviderModelCredentialBinding(values.teamCredentialBindings,
-                            { v: 1, slot: { kind: 'provider_model' }, resourceId: null }) } : {}),
-                    ...sourceFields,
-                });
-            };
-            const backendTarget: PersistedBackendTargetRefV2 = option.backendTarget ?? option.target;
-            return {
-                closeOnSelectImmediate: false,
-                onSelectImmediate: () => {
-                    if (!fieldOption) return apply(readSelection());
-                    const target = latest.current.values.agentTarget;
-                    if (target && buildBackendTargetKeyV2(target) === option.id) return;
-                    apply(undefined);
-                },
-                renderDetailContent: () => <SessionAuthoringEngineDetail values={latest.current.values}
-                    teamCredentialUsePrimaryTeamId={latest.current.facts?.teamCredentialUsePrimaryTeamId}
-                    onSelectionChange={apply} detail={{
-                    ...(latest.current.mixedSelection && !latest.current.values.agentTarget
-                        ? { mixedSelection: latest.current.mixedSelection } : {}),
-                    agentCatalogEntry: entry.agentCatalogEntry,
-                    backendTarget, runtimeCarrierAgentId: option.agentId,
-                    selectedMachineId: context?.machineId ?? null,
-                    capabilityServerId: context?.serverId ?? '', cwd: context?.directory ?? null,
-                    ...('connectedServices' in latest.current.values ? { connectedServices: latest.current.values.connectedServices } : {}),
-                    selectedProfileId: latest.current.values.profileId,
-                    runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
-                    settings, selection: readSelection(),
-                }} />,
-            };
-        },
-    }), [targets, retainedTargets, engineOptions, context, params.disabled, params.roleSelection, params.leadingOptions, catalogFailure, settings, params.values.teamCredentialBindings, params.values.modelSelection,
-        params.values.acpSessionModeId, params.values.sessionConfigOptionOverrides]);
+                const apply = (selection: SessionAgentPickerSelection | undefined, sourceFields?: Partial<WorkflowStepExecutionSelection>) => {
+                    if (latest.current.disabled || !latest.current.onChangeFields) return;
+                    const values = latest.current.values;
+                    const matches = values.agentTarget !== undefined && values.agentTarget !== null
+                        && buildBackendTargetKeyV2(values.agentTarget) === buildBackendTargetKeyV2(option.target);
+                    // Typed overrides of the same Agent stay authored; changing Agent clears them.
+                    const fields = selection && resolveSessionAgentPickerSelectionFields({
+                        agentTarget: option.target, selection, updatedAt: Date.now(),
+                        retainedOverrides: matches ? values.sessionConfigOptionOverrides : null,
+                    });
+                    // An empty detail snapshot represents absent settings in an existing-Session change set.
+                    const authoredFields = fieldOption ? {
+                        modelSelection: fields?.modelSelection,
+                        acpSessionModeId: fields?.acpSessionModeId ?? undefined,
+                        sessionConfigOptionOverrides: fields?.sessionConfigOptionOverrides ?? undefined,
+                    } : fields;
+                    latest.current.onChangeFields({
+                        agentTarget: option.target,
+                        ...authoredFields,
+                        ...(matches && sourceFields?.teamCredentialBindings === undefined
+                            && readTeamCredentialProviderModelSelection(values) ? { modelSelection: null } : {}),
+                        ...(!matches && values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
+                            ? { teamCredentialBindings: replaceProviderModelCredentialBinding(values.teamCredentialBindings,
+                                { v: 1, slot: { kind: 'provider_model' }, resourceId: null }) } : {}),
+                        ...sourceFields,
+                    });
+                };
+                const backendTarget: PersistedBackendTargetRefV2 = option.backendTarget ?? option.target;
+                return {
+                    closeOnSelectImmediate: false,
+                    onSelectImmediate: () => {
+                        if (!fieldOption) return apply(readSelection());
+                        const target = latest.current.values.agentTarget;
+                        if (target && buildBackendTargetKeyV2(target) === option.id) return;
+                        apply(undefined);
+                    },
+                    renderDetailContent: () => <SessionAuthoringEngineDetail values={latest.current.values}
+                        teamCredentialUsePrimaryTeamId={latest.current.facts?.teamCredentialUsePrimaryTeamId}
+                        onSelectionChange={apply} detail={{
+                        ...(latest.current.mixedSelection && !latest.current.values.agentTarget
+                            ? { mixedSelection: latest.current.mixedSelection } : {}),
+                        agentCatalogEntry: entry.agentCatalogEntry,
+                        backendTarget, runtimeCarrierAgentId: option.agentId,
+                        selectedMachineId: context?.machineId ?? null,
+                        capabilityServerId: context?.serverId ?? '', cwd: context?.directory ?? null,
+                        ...('connectedServices' in latest.current.values ? { connectedServices: latest.current.values.connectedServices } : {}),
+                        selectedProfileId: latest.current.values.profileId,
+                        runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
+                        settings, selection: readSelection(),
+                    }} />,
+                };
+            },
+        });
+    }, [targets, retainedTargets, engineOptions, context, params.disabled, params.roleSelection, params.leadingOptions, inheritOption, catalogFailure, selectedKey, settings,
+        params.values.teamCredentialBindings, params.values.modelSelection, params.values.acpSessionModeId, params.values.sessionConfigOptionOverrides]);
     const onSelect = React.useCallback((id: string) => {
         options.find(option => option.id === id)?.onSelectImmediate?.();
     }, [options]);
@@ -162,11 +218,21 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
         ? resolveMachineAgentExecutionStateV1({ inventoryState: selectedAgent.state })
         : selected?.readiness;
     const selectedBlocked = selectedReadiness !== undefined && isMachineAgentExecutionStateBlockingV1(selectedReadiness);
+    const inheritSelected = inheritOption !== null && !params.values.agentTarget;
+    const demandMachineId = context?.machineId ?? null;
+    const demandServerId = context?.serverId ?? null;
+    const readinessDemand = React.useMemo(() => demandMachineId
+        ? <MachineAgentInventoryDemand serverId={demandServerId} machineId={demandMachineId} /> : null, [demandMachineId, demandServerId]);
     return {
-        options, selectedOptionId: selected?.id ?? null, onSelect,
+        /** Render while the picker is open: its Machine's readiness is read then, never while closed. */
+        readinessDemand,
+        options, selectedOptionId: inheritSelected ? SESSION_AUTHORING_INHERIT_OPTION_ID : selected?.id ?? null, onSelect,
         agentId: selected?.agentId,
         onAgentClick: React.useCallback(() => {}, []),
-        label: selected ? (selectedBlocked ? `${selected.label} · ${formatMachineAgentExecutionState(selectedReadiness)}` : selected.label)
-            : (params.values.agentTarget ? t('workflows.input.unavailable') : t('common.default')),
+        /** The chosen Agent is known not to be ready here: shown as such, and its run fails with that reason. */
+        selectedNotReadyReason: selectedBlocked ? formatMachineAgentExecutionState(selectedReadiness) : null,
+        label: inheritSelected ? inheritOption.label
+            : selected ? (selectedBlocked ? `${selected.label} · ${formatMachineAgentExecutionState(selectedReadiness)}` : selected.label)
+                : (params.values.agentTarget ? t('workflows.input.unavailable') : t('common.default')),
     };
 }
