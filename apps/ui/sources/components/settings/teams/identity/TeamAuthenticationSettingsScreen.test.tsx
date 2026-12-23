@@ -238,7 +238,8 @@ describe('TeamAuthenticationSettingsScreen', () => {
         await expectHomePageReadCosts({
             home: harness, mount: renderAuthentication, leave: <></>, returnTo: page,
             settled: screen => expect(menuChoice(screen, 'team-eligible-provider:provider-1')).toBeDefined(),
-            cold: reads, returning: reads,
+            // Return shows the Team this Account already holds; the section's own facts are read again.
+            cold: reads, returning: { ...reads, '/v1/teams/get': 0 },
         });
     });
 
@@ -450,10 +451,13 @@ describe('TeamAuthenticationSettingsScreen', () => {
         createResponseId = 'connection-approved';
         await harness.requireUiApproval(serverId, 'teams.identity.connections.create');
         const screen = await renderAuthentication();
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const ask = holdNativeConfirmation();
         await choose(screen, 'team-eligible-provider:provider-1');
-        const { Modal } = await import('@/modal');
-        expect(Modal.confirm).toHaveBeenCalled();
-        expect(harness.requestsFor(createPath)).toHaveLength(1);
+        await waitForHomeGovernance(() => expect(ask.presented).toHaveLength(1));
+        expect(harness.requestsFor(createPath)).toHaveLength(0);
+        ask.settle(true);
+        await waitForHomeGovernance(() => expect(harness.requestsFor(createPath)).toHaveLength(1));
         await waitForHomeGovernance(() => expect(routerPushMock).toHaveBeenCalledWith(
             `/settings/teams/${serverId}/team-1/authentication/connection-approved`,
         ));

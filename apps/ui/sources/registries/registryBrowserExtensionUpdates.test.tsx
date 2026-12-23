@@ -1,18 +1,23 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createMachineFixture, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 
+installDisconnectedServerSocketBoundary();
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
+await loadSyncSingletonForTests();
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
-const { storage } = await import('@/sync/domains/state/storageStore');
 const { createUiRegistryHostV1 } = await import('./registryHostDeps');
 beforeEach(async () => { await homes.reset(); });
-afterEach(async () => { await standardCleanup(); await homes.reset(); });
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; await homes.reset(); });
 
 it.each([
   { filter: { kind: 'browserExtension' as const }, target: undefined },
@@ -22,15 +27,19 @@ it.each([
 ])('qualifies browser profile update keys by the actual Machine with $filter and target $target', async ({ filter, target }) => {
   const serverId = await homes.addHome({ name: 'Extension updates', serverUrl: 'https://browser-extension-updates.test',
     serverIdentityId: 'srv_extension_updates', accountId: 'alice', currentAccount: true });
+  // An all-kinds check also asks for the signed-in Account's saved themes.
+  connection = await restoreServerAccountForTest({ serverUrl: 'https://browser-extension-updates.test', serverIdentityId: 'srv_extension_updates',
+    accountId: 'alice', credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, request: homes.request });
+  installHomeGovernanceBoundaries(homes);
   const account = await captureLazyActionAccountContext(serverId);
   const machines = ['machine-a', 'machine-b'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
-  storage.setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
-    machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+  await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, machines);
   const plain = machines.map(machine => ({ ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice' }), installationId: `installation-${machine.id}` }));
   for (const machine of plain) homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine } });
   homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
     body: await createMachineReadBatchResponseFixture(input, id => plain.find(machine => machine.id === id) ?? null).json(),
   }) });
+  homes.answer(serverId, '/v1/account/entity-rows/prompt-library/registry-sources', { body: { status: 'absent' } });
   const key = JSON.stringify(['work', 'a'.repeat(32)]);
   const targets: string[] = [];
   homes.answer(serverId, '/v1/actions/registries.updates.check', { select: async body => {

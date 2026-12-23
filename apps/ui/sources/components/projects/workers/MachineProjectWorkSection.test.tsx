@@ -567,11 +567,11 @@ describe('Machine › Work from your projects through the Machine policy Actions
     const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } =
       await import('@/sync/domains/machines/reachability/machineReachability');
     try {
-      expect(screen.getTextContent()).not.toContain('settingsOverview.machineUnreachableFromHome');
+      expect(screen.findHostByTestId('work.reachability')).toBeNull();
       const scope = storage.getState().profileScope;
       if (!scope || scope.serverId !== fixture!.home.id) throw new Error('expected_current_machine_account_scope');
       await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'm1' }));
-      expect(screen.getTextContent()).toContain('settingsOverview.machineUnreachableFromHome');
+      expect(screen.findAllHostsByTestId('work.reachability')).toHaveLength(1);
       // Whether it takes new work cannot be true or false while it is offline: no Accept new work switch.
       expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
       expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
@@ -591,7 +591,7 @@ describe('Machine › Work from your projects through the Machine policy Actions
       if (!scope || scope.serverId !== fixture!.home.id) throw new Error('expected_current_machine_account_scope');
       await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'm1' }));
       expect(screen.findAllByTestId('work.accepting.switch')).toHaveLength(0);
-      expect(screen.getTextContent()).not.toContain('settingsOverview.machineUnreachableFromHome');
+      expect(screen.findHostByTestId('work.reachability')).toBeNull();
       expect(sent).toHaveLength(0);
     } finally {
       clearMachineRequestReachabilityForTest();
