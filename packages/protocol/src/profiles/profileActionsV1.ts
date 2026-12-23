@@ -12,7 +12,7 @@ import { TeamPrincipalRefV1Schema } from '../teams/principal.js';
 import type { createTeamLaunchProfileV1 } from '../launchProfiles/publishLaunchProfile.js';
 import { readBuiltInSessionPresetOperationV1, type ProfileOperations } from './profileOperations.js';
 import { LaunchProfileListItemV1Schema } from './listProjection.js';
-import { AiLaunchProfileSaveV1Schema, AiLaunchProfileV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1 } from './read.js';
+import { AiLaunchProfileSaveV1Schema, AiLaunchProfileV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, type AiLaunchProfile } from './read.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
@@ -232,11 +232,13 @@ export type ProfileActionHostPortsV1 = Readonly<{
 /** Whether a save gives a Preset another approval profile than the stored one. One that can't be read can't show that it stays the same. */
 export async function savesOtherLaunchProfileApprovalV1(input: z.output<(typeof PROFILE_ACTION_INPUT_SCHEMAS_V1)['launch_profiles.save']>,
   execute: ActionExecutorDeps['profileActionExecute'], context: ActionExecutorContext): Promise<boolean> {
-  const chosen = input.profile.approvalProfileId;
+  // Only the current Preset form can hold an approval profile.
+  const approvalOf = (profile: AiLaunchProfile) => isLaunchProfileV2(profile) ? profile.approvalProfileId : undefined;
+  const chosen = approvalOf(input.profile);
   if (chosen === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) return false;
   const current = await execute?.({ actionId: 'launch_profiles.read', input: { id: input.id } }, { ...context, onTransportIssued: undefined });
   const opened = current?.ok ? ReadResult.safeParse(current.result) : undefined;
-  return !opened?.success || opened.data.status !== 'present' || opened.data.profile.approvalProfileId !== chosen;
+  return !opened?.success || opened.data.status !== 'present' || approvalOf(opened.data.profile) !== chosen;
 }
 
 /** Host ports perform transport/navigation; the existing domain service owns CRUD decisions. */

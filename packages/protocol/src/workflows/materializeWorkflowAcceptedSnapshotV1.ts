@@ -945,7 +945,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         && readOutsideStartWorkflowApprovalProfileV1(choice.approvalProfileId, savedBy) === undefined) delete choice.approvalProfileId;
     };
     dropUnaskedProfile(definition.defaults);
-    for (const leaf of leaves) if (leaf.execution) dropUnaskedProfile(leaf.execution);
+    for (const leaf of leaves) if (leaf.kind === 'step' && leaf.execution) dropUnaskedProfile(leaf.execution);
     if (replay && sourceKey === '$root' && replay.snapshot.definition.defaults.approvalProfileId === undefined) delete definition.defaults.approvalProfileId;
     const authorityBindings: Array<{ inputName: string; targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] }> = [];
     if (purpose === 'run' || input.effects.admitSessionAuthority) {
