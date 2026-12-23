@@ -152,7 +152,7 @@ async function directFixture(t) {
   await cp(join(repoRoot, 'apps/stack'), join(checkout, 'apps/stack'), { recursive: true,
     filter: source => !/\/(node_modules|dist)$/.test(source) });
   await cp(join(repoRoot, 'scripts'), join(checkout, 'scripts'), { recursive: true });
-  await cp(join(repoRoot, 'package.json'), join(checkout, 'package.json'));
+  for (const name of ['package.json', 'pnpm-workspace.yaml']) await cp(join(repoRoot, name), join(checkout, name));
   for (const name of ['apps/cli', 'packages', 'node_modules']) await symlink(join(repoRoot, name), join(checkout, name));
   for (const args of [['init', '-q'], ['config', 'happier.directTests', 'true']])
     assert.equal(spawnSync('git', args, { cwd: checkout }).status, 0);
@@ -184,6 +184,21 @@ test('a direct-test checkout refuses whole suites and type checks', { skip: proc
   await assert.rejects(access(join(root, 'ran')));
 });
 
+test('a direct-test checkout refuses a test configuration that first builds every package', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  const started = join(root, 'prepared');
+  await symlink(join(repoRoot, 'apps/ui'), join(checkout, 'apps/ui'));
+  // The preparation process is the boundary: a build would start in it.
+  await writeFile(join(checkout, 'apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs'),
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(started)}, '');\n`);
+  for (const config of ['vitest.slow.config.ts', 'vitest.missing.config.ts']) {
+    const refused = direct(['--', 'pnpm', '--dir', 'apps/cli', 'exec', 'vitest', 'run', '--config', config, 'src/a.slow.test.ts']);
+    assert.equal(refused.status, 1, config + refused.stderr);
+    assert.match(refused.stderr, /HSTACK_DIRECT_TESTS_ONLY/, config);
+  }
+  await assert.rejects(access(started));
+});
+
 test('a direct test repeats the source preparation only after one of its recorded files changed', { skip: process.platform !== 'linux' }, async t => {
   const { checkout, direct, root } = await directFixture(t);
   const input = join(root, 'input.ts');
@@ -199,8 +214,7 @@ if (record) writeFileSync(record.slice('--record='.length), ${JSON.stringify(inp
   await mkdir(join(checkout, 'apps/ui/bin'), { recursive: true });
   // The fixture borrows this checkout's installation.
   await mkdir(join(checkout, '.git/direct-tests'), { recursive: true });
-  await cp(join(repoRoot, 'pnpm-workspace.yaml'), join(checkout, 'pnpm-workspace.yaml'));
-  await symlink(join(repoRoot, 'apps/ui/scripts'), join(checkout, 'apps/ui/scripts'));
+  for (const name of ['scripts', 'vitest.config.ts']) await symlink(join(repoRoot, 'apps/ui', name), join(checkout, 'apps/ui', name));
   await writeFile(join(checkout, 'apps/ui/package.json'), '{"name":"@happier-dev/app","type":"module"}');
   await writeFile(join(checkout, 'apps/ui/bin/vitest'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(join(checkout, 'apps/ui/a.test.ts'), '');

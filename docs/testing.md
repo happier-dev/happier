@@ -2685,7 +2685,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 
 `0.3-main` is an ordinary clone of `v0.3` that several people edit at once. Run every command from its root.
 
-**Test.** `./apps/stack/bin/hstack-exec -- pnpm --dir packages/protocol exec vitest run src/a.test.ts`. Named tests run there directly, from the files in the folder, without a queue or synchronization. They start in order of arrival as soon as the host has memory for one more. A run that waits says how many are before it. Keep that run: starting it again puts it at the end of the line. Each run has a memory cap. Whole suites, browser runs, builds and type checks are refused there.
+**Test.** `./apps/stack/bin/hstack-exec -- pnpm --dir packages/protocol exec vitest run src/a.test.ts`. Named tests run there directly, from the files in the folder, without a queue or synchronization. They start in order of arrival as soon as the host has memory for one more. A run that waits says how many are before it. Keep that run: starting it again puts it at the end of the line. Each run has a memory cap. Whole suites, browser runs, builds and type checks are refused there. So is a test whose Vitest config needs built packages, such as `vitest.integration.config.ts` and `vitest.slow.config.ts` in `apps/cli`: send it to a worker.
 
 A run prepares generated files only when one of the files it read or produced last time has changed. The recorded lists are in `.git/direct-tests/prepared-*`.
 
@@ -2700,6 +2700,12 @@ All runs share the modules that Vitest transformed, in `.git/direct-tests/module
 ```
 
 Name `docker` when a test starts containers. The command ends with the result, so run it in the background and keep working. To test landed code without open edits, use the exact-tree runner with `--base HEAD`.
+
+**Find edits that are not landed after an hour.** Name the folders you work in, and land or finish the files that are yours:
+
+```bash
+git ls-files -zmo --exclude-standard apps/cli packages/protocol | xargs -0 sh -c 'find "$@" -maxdepth 0 -mmin +60 -printf "%TH:%TM %p\n"' - | sort
+```
 
 **Land files that hold only your edits.** Check with `git diff -- <file>`, then name each file, new files included. Every named file lands completely.
 

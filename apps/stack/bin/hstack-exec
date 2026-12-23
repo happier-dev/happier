@@ -716,6 +716,13 @@ run_direct_test() {
       "$direct_test_command" >&2
     exit 1
   fi
+  # These tests read built packages. Somebody always has Protocol open here, so each run would build all of them.
+  case "$policy_kind:$policy_component" in
+    runtime:apps/cli|runtime:apps/ui|runtime:packages/tests)
+      printf '[preferred-execution] HSTACK_DIRECT_TESTS_ONLY: this Vitest config needs every package built, or it is missing: %s\nUse a config that reads package sources (vitest.config.ts; for CLI integration tests vitest.source.integration.config.ts), or put --worker before --. A config of your own belongs beside vitest.config.ts: import base from "./vitest.config"; export default { ...base, plugins: [yours, ...(base.plugins ?? [])] }.\n' \
+        "$direct_test_command" >&2
+      exit 1 ;;
+  esac
   queue_first_option=
   if command -v flock >/dev/null 2>&1; then wait_for_direct_test_turn || exit 1; fi
   # A configuration inherited from the caller's Stack describes another checkout.
