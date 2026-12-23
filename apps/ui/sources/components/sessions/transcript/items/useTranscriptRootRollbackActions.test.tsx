@@ -60,6 +60,7 @@ describe('useTranscriptRootRollbackActions', () => {
     it('recomputes point rollback actions when the server publishes eligible turn starts', async () => {
         const initialProps = {
             messageIdsOldestFirst: ['user'],
+            forkMessageMetadataById: null,
             messagesById,
             session: createSession(),
             sessionMetadataSignature: 'metadata-v1',
@@ -108,6 +109,7 @@ describe('useTranscriptRootRollbackActions', () => {
         });
         const initialProps = {
             messageIdsOldestFirst: ['user'],
+            forkMessageMetadataById: null,
             messagesById,
             session,
             sessionMetadataSignature: 'metadata-v1',
@@ -146,6 +148,7 @@ describe('useTranscriptRootRollbackActions', () => {
             const committedMessages = useSessionMessagesById(session.id, true, { textUpdates: false });
             return useTranscriptRootRollbackActions({
                 messageIdsOldestFirst: ids,
+                forkMessageMetadataById: null,
                 messagesById: committedMessages,
                 session,
                 sessionMetadataSignature: 'metadata-v1',

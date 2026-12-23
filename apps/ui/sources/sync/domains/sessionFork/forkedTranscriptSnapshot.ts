@@ -6,6 +6,7 @@ import { LruMap } from '@/utils/cache/lruMap';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { SessionForkVisualOriginV1Schema, SessionForkVisualsV1Schema, type SessionForkVisualCopyV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { readSessionRollbackRangesV1FromMetadata, selectRollbackRangesInheritedByFork, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionInheritedTranscriptEdge, SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 const StoredSessionForkVisualsV1Schema = createStoredReadSchema(SessionForkVisualsV1Schema);
@@ -17,6 +18,8 @@ const EMPTY_VISUAL_COPIES: readonly SessionForkVisualCopyV1[] = Object.freeze([]
 const parsedForkVisualOriginByRaw = new WeakMap<object, ParsedForkVisualOriginV1 | null>();
 const parsedForkVisualsByRaw = new WeakMap<object, readonly SessionForkVisualCopyV1[] | null>();
 const parsedOwnerVisualCopiesByRaw = new WeakMap<object, readonly SessionForkVisualCopyV1[] | null>();
+const EMPTY_ROLLBACK_RANGES: readonly SessionRollbackRangeV1[] = Object.freeze([]);
+const parsedRollbackRangesByRaw = new WeakMap<object, readonly SessionRollbackRangeV1[]>();
 
 function parseForkVisualOrigin(message: Message | undefined): ParsedForkVisualOriginV1 | null {
   const raw = message?.meta?.forkVisualOriginV1;
@@ -49,6 +52,18 @@ function parseOwnerVisualCopies(rawCopies: unknown): readonly SessionForkVisualC
   return value;
 }
 
+function readRollbackRanges(state: Pick<MinimalState, 'sessions'>, sessionId: string): readonly SessionRollbackRangeV1[] {
+  const session = state.sessions[sessionId];
+  const metadata = session ? readSessionOwnerMetadataView(session) : null;
+  const raw = metadata?.sessionRollbackRangesV1;
+  if (!raw || typeof raw !== 'object') return EMPTY_ROLLBACK_RANGES;
+  const cached = parsedRollbackRangesByRaw.get(raw);
+  if (cached !== undefined) return cached;
+  const value = readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? EMPTY_ROLLBACK_RANGES;
+  parsedRollbackRangesByRaw.set(raw, value);
+  return value;
+}
+
 function buildForkOriginKey(serverId: string | null, sessionId: string, sourceKey: string): string {
   const serverPart = serverId === null ? '0:' : `1:${serverId.length}:${serverId}`;
   return `${serverPart}|${sessionId.length}:${sessionId}|${sourceKey}`;
@@ -65,6 +80,8 @@ export type ForkedTranscriptSegment = Readonly<{
   /** Sync has reached this segment's history start, even if initial records render no rows. */
   isHistoryStartLoaded?: boolean;
   messageIdsOldestFirst: readonly string[];
+  /** An ancestor's rewinds the fork inherited; its Agent never received these messages. */
+  rollbackRanges?: readonly SessionRollbackRangeV1[];
 }>;
 
 export type ForkedTranscriptSnapshot = Readonly<{
@@ -180,7 +197,10 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
 
   const keyParts: string[] = [];
   const reducers: Array<MinimalState['sessionMessages'][string]['reducerState'] | undefined> = [];
-  for (const seg of segmentsRaw) {
+  const rollbackRangesBySegment = segmentsRaw.map((seg, index) => seg.isReadOnlyContext
+    ? selectRollbackRangesInheritedByFork(readRollbackRanges(state, seg.sessionId), state.sessions[segmentsRaw[index + 1]!.sessionId]?.createdAt)
+    : EMPTY_ROLLBACK_RANGES);
+  for (const [index, seg] of segmentsRaw.entries()) {
     const sessionMessages = state.sessionMessages[seg.sessionId];
     reducers.push(sessionMessages?.reducerState);
     // Ancestor text still invalidates the context snapshot. Only the child's
@@ -190,7 +210,7 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
       : sessionMessages?.messagesVersion ?? 0;
     const idsLen = sessionMessages?.messageIdsOldestFirst?.length ?? 0;
     const historyStartLoaded = state.sessionMessagesHistoryStartLoaded?.[seg.sessionId] === true;
-    keyParts.push(`${state.sessions[seg.sessionId]?.serverId ?? state.sessionLocalStateScope?.serverId ?? ''}:${seg.sessionId}:${seg.cutoffSeqInclusive ?? 'full'}:${version}:${idsLen}:${historyStartLoaded}:${sessionMessages?.isLoaded === true}`);
+    keyParts.push(`${state.sessions[seg.sessionId]?.serverId ?? state.sessionLocalStateScope?.serverId ?? ''}:${seg.sessionId}:${seg.cutoffSeqInclusive ?? 'full'}:${version}:${idsLen}:${historyStartLoaded}:${sessionMessages?.isLoaded === true}:${rollbackRangesBySegment[index]!.map(range => `${range.startSeqInclusive}-${range.endSeqInclusive}`).join()}`);
   }
   const visualCopiesKey = visualCopies.length === 0 ? '[]' : JSON.stringify(visualCopies);
   const key = `${keyParts.join('|')}|${visualCopiesKey}`;
@@ -398,13 +418,15 @@ export function getForkedTranscriptSnapshotCached(state: MinimalState, childSess
   const messageOriginById: Record<string, { sessionId: string; isReadOnlyContext: boolean }> = {};
   const hasImportedOrigins = importedOrigins.size > 0;
 
-  for (const seg of segmentDrafts) {
+  for (const [index, seg] of segmentDrafts.entries()) {
+    const rollbackRanges = rollbackRangesBySegment[index]!;
     segments.push({
       sessionId: seg.sessionId,
       isReadOnlyContext: seg.isReadOnlyContext,
       cutoffSeqInclusive: seg.cutoffSeqInclusive,
       isHistoryStartLoaded: seg.cutoffSeqInclusive === 0 || state.sessionMessagesHistoryStartLoaded?.[seg.sessionId] === true,
       messageIdsOldestFirst: seg.messageIdsOldestFirst,
+      ...(rollbackRanges.length > 0 ? { rollbackRanges } : {}),
     });
 
     for (const id of seg.messageIdsOldestFirst) {

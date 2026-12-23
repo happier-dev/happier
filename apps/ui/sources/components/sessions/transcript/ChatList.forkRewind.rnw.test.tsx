@@ -7,6 +7,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { Message } from '@happier-dev/session-core/messages';
+import type { Session } from '@/sync/domains/state/storageTypes';
 
 // Real web hosts: the claim is what a person sees, so the drawn opacity is read from the page.
 vi.mock('react-native', () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
@@ -25,6 +26,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { createSessionFixture, createSessionMessagesFixture, standardCleanup } = await import('@/dev/testkit');
+const { readRuntimeCapabilitiesForSession } = await import('@happier-dev/agents');
 const { storage } = await import('@/sync/domains/state/storage');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
@@ -62,60 +64,77 @@ function loadedTranscript(messages: readonly Message[]) {
 /** How strongly the message's own words are drawn inside its row; the list around it reveals itself separately. */
 function drawnOpacity(row: Element | null, text: string): number | null {
     let element: Element | null | undefined = row && [...row.querySelectorAll('*')]
-        .findLast(candidate => candidate.textContent === text);
+        .filter(candidate => candidate.textContent === text).at(-1);
     if (!element) return null;
     let opacity = 1;
     for (; element && element !== row; element = element.parentElement) opacity *= Number.parseFloat(getComputedStyle(element).opacity || '1');
     return opacity;
 }
 
-describe('a forked Session that was itself rewound', () => {
-    it.each(['linear', 'turns'] as const)('shows its parent’s messages normally although they carry the rewound numbers (%s)', async (transcriptGroupingMode) => {
-        // jsdom supplies no layout; only browser measurement boundaries are substituted.
-        vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-            const height = this.style.overflowY === 'auto' || this.style.overflow === 'auto' ? 600 : 60;
-            return { x: 0, y: 0, width: 800, height, top: 0, left: 0, right: 800, bottom: height, toJSON: () => ({}) };
+const FORKED_AT = 100;
+
+function rewind(startSeqInclusive: number, endSeqInclusive: number, rolledBackAt: number) {
+    return { startSeqInclusive, endSeqInclusive, rolledBackAt,
+        target: { type: 'before_user_message' as const, userMessageSeq: startSeqInclusive } };
+}
+
+/** Opens a fork of `parent` as a person sees it: both Sessions number their own messages from 1. */
+async function openFork(input: Readonly<{
+    parentMessages: readonly Message[];
+    parentRewinds?: readonly ReturnType<typeof rewind>[];
+    childMessages: readonly Message[];
+    child?: Partial<Session>;
+    childMetadata?: Partial<NonNullable<Session['metadata']>>;
+    transcriptGroupingMode?: 'linear' | 'turns';
+}>) {
+    // jsdom supplies no layout; only browser measurement boundaries are substituted.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const height = this.style.overflowY === 'auto' || this.style.overflow === 'auto' ? 600 : 60;
+        return { x: 0, y: 0, width: 800, height, top: 0, left: 0, right: 800, bottom: height, toJSON: () => ({}) };
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+
+    const base = createSessionFixture().metadata!;
+    const parent = createSessionFixture({ id: 'parent', metadata: { ...base,
+        sessionRollbackRangesV1: { v: 1, updatedAt: 1, ranges: [...input.parentRewinds ?? []] } } });
+    const child = createSessionFixture({ ...input.child, id: 'child', createdAt: FORKED_AT, metadata: {
+        ...base, ...input.childMetadata,
+        forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: input.parentMessages.length, createdAtMs: FORKED_AT, strategy: 'replay' },
+    } });
+    storage.setState({
+        isDataReady: true,
+        sessions: { parent, child },
+        sessionMessages: { parent: loadedTranscript(input.parentMessages), child: loadedTranscript(input.childMessages) },
+        sessionMessagesHistoryStartLoaded: { parent: true, child: true },
+        settings: { ...initialState.settings, transcriptGroupingMode: input.transcriptGroupingMode ?? 'linear' },
+    });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await React.act(async () => root!.render(<AppPaneProvider>
+        <AppSessionTranscriptSourceProvider sessionId="child" serverId={child.serverId ?? null}>
+            <ChatList session={child} sessionSurfaceKey="fork-rewind" />
+        </AppSessionTranscriptSourceProvider>
+    </AppPaneProvider>));
+    const element = (testID: string) => container!.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+    await vi.waitFor(() => expect(element(`transcript-message-${input.childMessages.at(-1)!.id}`)).not.toBeNull());
+    return { element, row: (id: string) => element(`transcript-message-${id}`) };
+}
+
+describe('a forked Session', () => {
+    it.each(['linear', 'turns'] as const)('shows its parent’s messages normally although they carry its own rewound numbers (%s)', async (transcriptGroupingMode) => {
+        const { row } = await openFork({
+            transcriptGroupingMode,
+            parentMessages: [user('parent-ask', 1, 'Parent ask'), agent('parent-answer', 2, 'Parent answer')],
+            childMessages: [
+                user('child-rewound-ask', 1, 'Rewound ask'), agent('child-rewound-answer', 2, 'Rewound answer'),
+                user('child-ask', 3, 'Child ask'), agent('child-answer', 4, 'Child answer'),
+            ],
+            childMetadata: { sessionRollbackRangesV1: { v: 1, updatedAt: 200, ranges: [rewind(1, 2, 200)] } },
         });
-        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
-        vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
 
-        const base = createSessionFixture().metadata!;
-        const parent = createSessionFixture({ id: 'parent' });
-        // Each Session numbers its own messages from 1, so the child's rewound 1-2 also exist in the parent.
-        const child = createSessionFixture({ id: 'child', metadata: {
-            ...base,
-            forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 2, createdAtMs: 1, strategy: 'replay' },
-            sessionRollbackRangesV1: { v: 1, updatedAt: 8, ranges: [{
-                startSeqInclusive: 1, endSeqInclusive: 2, rolledBackAt: 8,
-                target: { type: 'before_user_message', userMessageSeq: 1 },
-            }] },
-        } });
-        storage.setState({
-            isDataReady: true,
-            sessions: { parent, child },
-            sessionMessages: {
-                parent: loadedTranscript([user('parent-ask', 1, 'Parent ask'), agent('parent-answer', 2, 'Parent answer')]),
-                child: loadedTranscript([
-                    user('child-rewound-ask', 1, 'Rewound ask'), agent('child-rewound-answer', 2, 'Rewound answer'),
-                    user('child-ask', 3, 'Child ask'), agent('child-answer', 4, 'Child answer'),
-                ]),
-            },
-            sessionMessagesHistoryStartLoaded: { parent: true, child: true },
-            settings: { ...initialState.settings, transcriptGroupingMode },
-        });
-
-        container = document.createElement('div');
-        document.body.appendChild(container);
-        root = createRoot(container);
-        await React.act(async () => root!.render(<AppPaneProvider>
-            <AppSessionTranscriptSourceProvider sessionId="child" serverId={child.serverId ?? null}>
-                <ChatList session={child} sessionSurfaceKey="fork-rewind" />
-            </AppSessionTranscriptSourceProvider>
-        </AppPaneProvider>));
-
-        const row = (id: string) => container!.querySelector(`[data-testid="transcript-message-${id}"]`);
-        await vi.waitFor(() => expect(row('child-answer')).not.toBeNull());
         expect(row('child-rewound-ask')).toBeNull();
         expect(row('child-rewound-answer')).toBeNull();
         expect({
@@ -124,5 +143,40 @@ describe('a forked Session that was itself rewound', () => {
             'Child ask': drawnOpacity(row('child-ask'), 'Child ask'),
             'Child answer': drawnOpacity(row('child-answer'), 'Child answer'),
         }).toEqual({ 'Parent ask': 1, 'Parent answer': 1, 'Child ask': 1, 'Child answer': 1 });
+    });
+
+    it('shows of its parent what its Agent received: not what was rewound before the fork, but what was rewound after it', async () => {
+        const { row } = await openFork({
+            parentMessages: [
+                user('kept-ask', 1, 'Kept ask'), agent('kept-answer', 2, 'Kept answer'),
+                user('before-ask', 3, 'Before ask'), agent('before-answer', 4, 'Before answer'),
+                user('after-ask', 5, 'After ask'), agent('after-answer', 6, 'After answer'),
+            ],
+            parentRewinds: [rewind(3, 4, FORKED_AT - 1), rewind(5, 6, FORKED_AT + 1)],
+            childMessages: [user('child-ask', 1, 'Child ask'), agent('child-answer', 2, 'Child answer')],
+        });
+
+        expect(['kept-ask', 'kept-answer', 'before-ask', 'before-answer', 'after-ask', 'after-answer', 'child-ask', 'child-answer']
+            .filter(id => row(id) !== null))
+            .toEqual(['kept-ask', 'kept-answer', 'after-ask', 'after-answer', 'child-ask', 'child-answer']);
+    });
+
+    it('offers Rewind on its own messages only, never on its parent’s message with the same number', async () => {
+        const selection = { path: '/workspace', host: 'localhost', flavor: 'codex', codexBackendMode: 'appServer' } as const;
+        const { element } = await openFork({
+            parentMessages: [user('parent-ask', 1, 'Parent ask'), agent('parent-answer', 2, 'Parent answer')],
+            childMessages: [user('child-ask', 1, 'Child ask'), agent('child-answer', 2, 'Child answer')],
+            child: { active: true, rollbackEligibleTurnStarts: [1] },
+            childMetadata: { ...selection,
+                agentRuntimeCapabilitiesV1: readRuntimeCapabilitiesForSession({ agentId: 'codex', metadata: selection })! },
+        });
+        for (const id of ['parent-ask', 'child-ask']) {
+            await React.act(async () => element(`transcript-message-actions-opener:${id}`)!.focus());
+            // The opened row is proven by its Copy, so a missing Rewind is a decision and not a closed row.
+            await vi.waitFor(() => expect(element(`transcript-message-copy:${id}`)).not.toBeNull());
+        }
+
+        expect(element('transcript-message-rollback:child-ask')).not.toBeNull();
+        expect(element('transcript-message-rollback:parent-ask')).toBeNull();
     });
 });

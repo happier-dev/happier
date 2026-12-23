@@ -56,6 +56,19 @@ export function findSessionRollbackRange<Range extends Pick<SessionRollbackRange
   return ranges.find(range => seq >= range.startSeqInclusive && seq <= range.endSeqInclusive) ?? null;
 }
 
+/**
+ * The rewinds a fork inherited from its parent. A fork starts from the parent's conversation as it was
+ * when the fork was created, so messages rewound later are still part of the fork's history.
+ */
+export function selectRollbackRangesInheritedByFork<Range extends Pick<SessionRollbackRangeV1, 'rolledBackAt'>>(
+  ranges: readonly Range[],
+  forkCreatedAt: unknown,
+): readonly Range[] {
+  return typeof forkCreatedAt === 'number' && Number.isFinite(forkCreatedAt)
+    ? ranges.filter(range => range.rolledBackAt <= forkCreatedAt)
+    : ranges;
+}
+
 export function readSessionRollbackRangesV1FromMetadata(metadata: unknown): SessionRollbackRangesV1 | null {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   const raw = (metadata as Record<string, unknown>).sessionRollbackRangesV1;

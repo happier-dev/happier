@@ -6,7 +6,9 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 import type { Message } from "@happier-dev/session-core/messages";
 import { resolveTranscriptRollbackActions } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { deriveTurnChangeSetsFromMessages } from '@/sync/domains/session/changes/derivation/deriveTurnChangeSetsFromMessages';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
+import type { ForkAwareMessageMetadata } from '@/components/sessions/transcript/forkContext/buildForkAwareMessageDescriptors';
 import { buildRollbackActionsInputSignature } from '@/components/sessions/transcript/items/rollbackActionsSignature';
 
 type TurnChangeToolMessage = Extract<Message, { kind: 'tool-call' }>;
@@ -37,16 +39,22 @@ function areSameMessages(
 
 export function useTranscriptRootRollbackActions(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
+    forkMessageMetadataById: Readonly<Record<string, ForkAwareMessageMetadata>> | null;
     messagesById: Readonly<Record<string, Message>>;
     session: ChatListProps['session'];
     sessionMetadataSignature: string;
 }>) {
     const {
-        messageIdsOldestFirst,
+        forkMessageMetadataById,
         messagesById,
         session,
         sessionMetadataSignature,
     } = params;
+    // A fork also lists its ancestors' messages. A rewind acts on this Session, so only its own messages offer one.
+    const ownIdsRef = React.useRef<readonly string[] | undefined>(undefined);
+    const messageIdsOldestFirst = React.useMemo(() => ownIdsRef.current = forkMessageMetadataById
+        ? retainShallow(ownIdsRef.current, params.messageIdsOldestFirst.filter(id => !forkMessageMetadataById[id]?.isReadOnlyContext))
+        : params.messageIdsOldestFirst, [params.messageIdsOldestFirst, forkMessageMetadataById]);
     const ownerMetadata = React.useMemo(
         () => readSessionOwnerMetadataView(session),
         [session],

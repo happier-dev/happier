@@ -69,15 +69,18 @@ export function useTranscriptRootMessages(sessionId: string, options?: Readonly<
     // A run of Voice continuation notes is one event line; a text update that collapses nothing new keeps the list's identity.
     const collapsedIdsRef = React.useRef<readonly string[] | undefined>(undefined);
     const messageIdsOldestFirst = React.useMemo(() => {
-        const activeIds = rollbackRanges.length === 0
+        const activeIds = rollbackRanges.length === 0 && !fork?.segments.some(segment => segment.rollbackRanges)
             ? sourceMessageIdsOldestFirst
-            : sourceMessageIdsOldestFirst.filter(id =>
-                forkAwareMessageDescriptors?.metadataByMessageId[id]?.isReadOnlyContext
-                || !isMessageRolledBack({ message: messagesById[id], rollbackRanges }));
+            : sourceMessageIdsOldestFirst.filter(id => {
+                // Each Session numbers its own messages, so a row is measured only against its own Session's rewinds.
+                const origin = forkAwareMessageDescriptors?.metadataByMessageId[id];
+                const ranges = origin?.isReadOnlyContext ? fork?.segments[origin.segmentIndex]?.rollbackRanges : rollbackRanges;
+                return !ranges || !isMessageRolledBack({ message: messagesById[id], rollbackRanges: ranges });
+            });
         const collapsed = retainShallow(collapsedIdsRef.current, collapseVoiceContinuationRuns(activeIds, messagesById));
         collapsedIdsRef.current = collapsed;
         return collapsed as string[];
-    }, [sourceMessageIdsOldestFirst, messagesById, forkAwareMessageDescriptors, rollbackRanges]);
+    }, [sourceMessageIdsOldestFirst, messagesById, fork, forkAwareMessageDescriptors, rollbackRanges]);
 
     React.useEffect(() => {
         if (source.kind !== 'app') return;

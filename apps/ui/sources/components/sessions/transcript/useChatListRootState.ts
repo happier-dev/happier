@@ -313,6 +313,7 @@ export function useChatListRootState(props: ChatListProps) {
     );
     const { rollbackActionsByMessageId } = useTranscriptRootRollbackActions({
         messageIdsOldestFirst,
+        forkMessageMetadataById: forkAwareMessageDescriptors?.metadataByMessageId ?? null,
         messagesById,
         session: props.session,
         sessionMetadataSignature,

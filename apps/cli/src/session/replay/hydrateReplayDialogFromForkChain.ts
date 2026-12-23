@@ -3,7 +3,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 import { measureHappierReplayDialogLineChars } from '@happier-dev/agents';
-import { findSessionRollbackRange, readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { findSessionRollbackRange, readSessionRollbackRangesV1FromMetadata, selectRollbackRangesInheritedByFork } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
@@ -34,16 +34,13 @@ type SeqRange = Readonly<{ startSeqInclusive: number; endSeqInclusive: number }>
  * A rollback removed those turns from the Agent's own context, and replay is how
  * the next reader (an Agent switch, a replay fork, continue-with-replay) receives
  * that context, so carrying them would hand back exactly what the user removed.
- * For a parent segment the reader is a fork: a rollback applied after the fork
- * was created is not part of the fork's history, so only earlier ones apply.
+ * For a parent segment the reader is a fork, which has only the rollbacks it inherited.
  */
 function readSegmentRollbackRanges(
   metadata: Readonly<Record<string, unknown>> | null,
-  appliedNoLaterThan: number | null,
+  forkCreatedAt: unknown,
 ): readonly SeqRange[] {
-  const ranges = readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [];
-  return ranges
-    .filter((range) => appliedNoLaterThan === null || range.rolledBackAt <= appliedNoLaterThan)
+  return selectRollbackRangesInheritedByFork(readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [], forkCreatedAt)
     .map((range) => ({ startSeqInclusive: range.startSeqInclusive, endSeqInclusive: range.endSeqInclusive }));
 }
 
@@ -343,11 +340,8 @@ export async function hydrateReplayDialogFromForkChain(params: Readonly<{
 
   if (segments.length === 0) return null;
   const rollbackRangesBySegment = new Map(segments.map((segment, index) => {
-    const forkChildCreatedAt = index > 0 ? segments[index - 1]!.rawSession.createdAt : undefined;
-    return [segment, readSegmentRollbackRanges(
-      segment.metadata,
-      typeof forkChildCreatedAt === 'number' && Number.isFinite(forkChildCreatedAt) ? forkChildCreatedAt : null,
-    )] as const;
+    const forkCreatedAt = index > 0 ? segments[index - 1]!.rawSession.createdAt : undefined;
+    return [segment, readSegmentRollbackRanges(segment.metadata, forkCreatedAt)] as const;
   }));
 
   /**
