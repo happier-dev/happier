@@ -245,6 +245,17 @@ describe('WidgetFrame', () => {
         expect(mounts).toBe(1);
         expect(screen.getTextContent()).toContain('all retained rows');
     });
+    // Home's Daily card holds its one-row footprint through its empty state, so the state must fit it: at the pane's
+    // scene and padding its title and line were cut off below the scene.
+    it.each([['wide', 'compact', 1, 'thumb'], ['full', 'regular', 2, 'details']] as const)(
+        'fits an empty scene to the room of a card that holds its footprint (%s)', async (size, height, rowSpan, art) => {
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const { SceneArt } = await import('@/components/ui/surfaces/SceneArt');
+            const screen = await renderScreen(<WidgetFrame testID="held" frameStyle="card" placement="home" title="Daily" bodyHeight="footprint"
+                widgetPresentation={{ size, footprint: { columns: 2, columnSpan: 2, rowSpan, height, width: 'full' } }}
+                body={{ kind: 'content', children: <SurfaceStateCard testID="empty" kind="empty" replacesContent scene="noNotes" title="No usage" reason="Later" /> }} />);
+            expect(screen.findByType(SceneArt).props.size).toBe(art);
+        });
     it('lets a grouped widget grow with its rows while preserving its declared room', async () => {
         const { HappierScrollArea } = await import('@happier-dev/plugin-ui/presentation');
         let observed: ReturnType<typeof useWidgetPresentation>;

@@ -24,6 +24,11 @@ describe('HappierSurfaceStateFrame placement', () => {
             <Text>No machines yet</Text>
           </HappierSurfaceStateFrame>
         </HappierSurfaceStateFit.Provider>
+        <HappierSurfaceStateFit.Provider value="compact">
+          <HappierSurfaceStateFrame testID="compact" size="details">
+            <Text>No usage in this period</Text>
+          </HappierSurfaceStateFrame>
+        </HappierSurfaceStateFit.Provider>
         <HappierSectionContentContext.Provider value>
           <HappierSurfaceStateFrame testID="section" size="details">
             <Text>Nothing needs a look</Text>
@@ -40,6 +45,8 @@ describe('HappierSurfaceStateFrame placement', () => {
     );
     // The popover's room is the state's own: its space below matches the space above.
     expect(padding('hug')).toBe('24px');
+    // A card's one-row room is all content: the card's own inset is its padding.
+    expect(padding('compact')).toBe('0px');
     // A page section's sheet is as tall as the state in it, so it has no spare room to lift into either.
     expect(padding('section')).toBe('24px');
   });

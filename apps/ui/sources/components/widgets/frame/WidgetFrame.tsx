@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     HappierPressable,
     HappierScrollArea,
+    HappierSurfaceStateFit,
     HappierWidgetFrame,
     HAPPIER_WIDGET_FRAME_METRICS,
     happierPageTextMetrics,
@@ -640,7 +641,10 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
                             ...(!contentSized && bodyFadeMask ? { maskImage: bodyFadeMask.maskImage, WebkitMaskImage: bodyFadeMask.WebkitMaskImage } : {}) }}
                         contentContainerStyle={{ minHeight: contentSized ? undefined : '100%' }}>
                         <View ref={viewportContentRef} testID={`${props.testID}.viewportContent`} onLayout={onFixedContentLayout} style={styles.fixedBodyContent}>
-                            <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
+                            {/* A held one-row room is shorter than a sized state, so the state keeps to its content. */}
+                            <HappierSurfaceStateFit.Provider value={holdsFootprint && props.widgetPresentation.footprint.height === 'compact' ? 'compact' : 'fill'}>
+                                <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
+                            </HappierSurfaceStateFit.Provider>
                         </View>
                     </HappierScrollArea>
                 ) : reservedRows > 0 ? (
