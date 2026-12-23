@@ -139,7 +139,7 @@ export function readDocumentFocusReturnRef(doc: Document): NonNullable<FocusRetu
     const current = readDocumentFocusReturnTarget(doc);
     // A confirmed change can remove the opener with its row. The existing
     // enclosing keyboard stop preserves a valid place to continue in that surface.
-    const fallback = current instanceof HTMLElement
+    const fallback = typeof HTMLElement !== 'undefined' && current instanceof HTMLElement
         ? current.parentElement?.closest<HTMLElement>('[tabindex]')
         : null;
     return { current, fallback };

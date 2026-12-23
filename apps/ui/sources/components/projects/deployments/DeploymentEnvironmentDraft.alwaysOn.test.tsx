@@ -36,6 +36,8 @@ const { useDeploymentProjectChoice } = await import('./DeploymentProjectChoice')
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { HappierFieldRow } = await import('@happier-dev/plugin-ui/presentation');
@@ -64,6 +66,9 @@ async function openSetup(state: 'free' | 'proAtLimit', events: string[]) {
     serverIdentityId: `srv_${'e'.repeat(32)}`, currentAccount: true,
   });
   const account = await captureLazyActionAccountContext(serverId);
+  // Checkout opens only for the signed-in Account of the connected Home.
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  storage.setState({ profileScope: account.accountLifetime.scope });
   homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
   homes.answer(serverId, '/v1/account/plan', { body: plan(state) });
   homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: CHECKOUT_URL } });
