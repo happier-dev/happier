@@ -3487,10 +3487,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const admitted = admitSessionSpawnNewActionInputV2(input);
           const selection = projectDiscussionProfileSelectionV1(admitted);
           if (profileId !== undefined) nestedStart = { kind: 'discussion', selection };
-          if (authoredDiscussionChoice) preparedInput = startOperand.withInput(projectDiscussionModelParticipantLaunchV1({
+          // The slot stores the launch its Session is born with, a Preset's choices included: the Home compares the two.
+          if (authoredDiscussionChoice || profileId !== undefined) preparedInput = startOperand.withInput(projectDiscussionModelParticipantLaunchV1({
             // People see who they chose, not only the model it runs on.
-            ...admitted, title: startDocuments?.preset?.name ?? startDocuments?.role?.name }));
-          else if (profileId === undefined) preparedInput = startOperand.withInput(applyDiscussionProfileSelectionV1(
+            ...admitted, ...(authoredDiscussionChoice ? { title: startDocuments?.preset?.name ?? startDocuments?.role?.name } : {}) }));
+          else preparedInput = startOperand.withInput(applyDiscussionProfileSelectionV1(
             SessionSpawnNewInputV2Schema.parse(parsedStart), selection));
         } else {
           if (!directSessionStart) nestedStart = { kind: 'copy' };

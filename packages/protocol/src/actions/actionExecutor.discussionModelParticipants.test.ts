@@ -9,6 +9,8 @@ import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
+import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 
 const launch = {
   executionTarget: { serverId: 'home', machineId: 'selected-machine' },
@@ -100,7 +102,7 @@ describe('Discussion model participant Action composition', () => {
   });
 
   it('starts the saved Preset reviewer read-only through another alias of the same Home', async () => {
-    const selectedLaunch = { ...launch, profileId: 'review-profile' };
+    const selectedLaunch = { ...launch, profileId: 'review-profile', approvalProfileId: 'custom:mine', modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget), modelId: 'chosen' } } } as const;
     const targetKey = buildBackendTargetKeyV2(selectedLaunch.agentTarget);
     const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'review-profile', enabled: true,
@@ -119,9 +121,14 @@ describe('Discussion model participant Action composition', () => {
       writeRecord: async () => { throw new Error('Selection must not write Profiles'); },
       deleteRecord: async () => { throw new Error('Selection must not delete Profiles'); },
     }) });
-    const executor = createActionExecutor({ discussionAction: async () => ({ ...grantResult,
-      modelParticipant: { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, launch: selectedLaunch, sessionId: null,
-        answerPolicy: 'when_addressed', createdAt: 1 } }),
+    let slot: unknown;
+    const executor = createActionExecutor({ discussionAction: async args => {
+      const invite = DiscussionInviteInputV1Schema.parse(args.input);
+      if (invite.participant.kind !== 'model') throw new Error('Home stores only a concrete launch');
+      slot = JSON.parse(JSON.stringify(invite.participant.launch));
+      return { ...grantResult, modelParticipant: { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, launch: slot, sessionId: null,
+        answerPolicy: 'when_addressed', createdAt: 1 } };
+    },
       profileActionExecute,
       readSessionStartAgentRouting: key => key === targetKey ? { target: selectedLaunch.agentTarget, key: targetKey } : undefined,
       sessionSpawnNew: async args => { births.push(args);
@@ -134,7 +141,11 @@ describe('Discussion model participant Action composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(births[0]).toMatchObject({ executionTarget, permissionMode: 'read-only' });
     expect(births[0]?.admittedInput).toMatchObject({ sessionPlacement: { kind: 'machine', target: executionTarget } });
-    expect(births[0]?.discussionParticipantLaunch).toEqual(selectedLaunch);
+    // Another Machine has only the child's own input to claim its slot with; the Home compares that claim with the slot.
+    const child = SessionSpawnNewInputV2Schema.parse(JSON.parse(JSON.stringify(births[0]?.admittedInput)));
+    expect(modelParticipantLaunchesEqual(slot, projectDiscussionModelParticipantLaunchV1(child)), JSON.stringify({ slot, child })).toBe(true);
+    expect(slot).toMatchObject({ modelSelection: selectedLaunch.modelSelection, approvalProfileId: 'custom:mine', permissionMode: 'read-only' });
+    expect(slot).not.toHaveProperty('title');
     expect(births[0]?.capabilitySelection?.skills?.forceIncludeSkillIds).toContain('review-seed');
   });
 

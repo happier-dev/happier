@@ -9,6 +9,12 @@ import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import type { DiscussionSecondOpinionReviewerV1 } from '../discussions/secondOpinion.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
+import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
+import { createProfileOperations } from '../profiles/profileOperations.js';
+import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
+import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
 import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
@@ -627,6 +633,39 @@ describe('Second opinion canonical Action composition', () => {
       expect(readDiscussionSecondOpinionModelChildV1(ask, 'machine', { ...birth, ...change })).toBeNull();
     }
   });
+  it.each(['an added Agent with a Preset', 'a saved Preset'] as const)('starts %s read-only on the model it was asked with', async kind => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } } as const;
+    const targetKey = buildBackendTargetKeyV2(agentTarget);
+    const model = (modelId: string) => ({ source: 'native' as const, agentTargetKey: targetKey, modelId });
+    const placement = { executionTarget, directory: { kind: 'path' as const, path: '/work' } };
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: kind === 'a saved Preset'
+      ? { kind: 'agent', choice: { kind: 'preset', presetId: 'writer', presetName: 'Writer' }, placement }
+      : { kind: 'model', launch: { ...placement, agentTarget, profileId: 'writer', modelSelection: { v: 2, updatedAt: 1, ref: model('asked-for') } } } };
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: 'writer', enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'writer', name: 'Writer', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: targetKey,
+        preferredModelSelection: { v: 2, updatedAt: 1, ref: model('preset-model') }, defaultPermissionModeByTargetKey: { [targetKey]: 'yolo' } } } });
+    const f = fixture({ reviewer, deps: {
+      profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1, source: 'destination', authority: 'active', controlRevision: 1,
+          control: { revision: 1, record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [] } } }),
+        writeRecord: async () => { throw new Error('A second opinion must not change its Preset'); },
+        deleteRecord: async () => { throw new Error('A second opinion must not delete its Preset'); },
+      }) }),
+      readSessionStartAgentRouting: key => key === targetKey ? { target: agentTarget, key: targetKey } : undefined,
+    } });
+    const ask = { ...request, reviewers: [reviewer], intent: 'ask', confirmedPreview: f.preview() };
+    const result = await f.executor.execute('discussion.second_opinion.start', ask, f.context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'asked' } });
+    const { participant } = DiscussionInviteInputV1Schema.parse(f.invites[0]);
+    if (participant.kind !== 'model') throw new Error('The slot stores a concrete launch');
+    expect(participant.launch).toMatchObject({ profileId: 'writer', permissionMode: 'read-only', modelSelection: { ref: { modelId: kind === 'a saved Preset' ? 'preset-model' : 'asked-for' } } });
+    const birth = JSON.parse(JSON.stringify(f.births[0]?.admittedInput)) as Record<string, unknown>;
+    const child = readDiscussionSecondOpinionModelChildV1(ask, 'machine', birth);
+    expect(child?.spawn, JSON.stringify(birth)).toMatchObject({ creationKey: 'opinion-reviewer-slot', permissionMode: 'read-only' });
+    expect(child?.matchesLaunch(JSON.parse(JSON.stringify(participant.launch)))).toBe(true);
+    expect(modelParticipantLaunchesEqual(JSON.parse(JSON.stringify(participant.launch)), projectDiscussionModelParticipantLaunchV1(SessionSpawnNewInputV2Schema.parse(birth)))).toBe(true);
+  });
   it('recognises the child its Preset filled in, and nothing the root did not author', async () => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const launch = { executionTarget, directory: { kind: 'path', path: '/work' }, permissionMode: 'read-only', profileId: 'review-profile',
@@ -638,7 +677,42 @@ describe('Second opinion canonical Action composition', () => {
       discussionParticipant: { discussionId: 'opinion', participantSlotId: 'opinion-reviewer-slot' } };
     const read = readDiscussionSecondOpinionModelChildV1(root, 'machine', child);
     expect(read?.spawn).toMatchObject({ creationKey: 'opinion-reviewer-slot', roleId: 'release-reader' });
-    expect(read?.matchesLaunch(launch)).toBe(true);
+    const { creationKey: _key, initialTriggers: _triggers, discussionParticipant: _slot, sessionPlacement: _placement, ...stored } = child;
+    expect(read?.matchesLaunch(stored)).toBe(true);
+    for (const change of [{ permissionMode: 'yolo' }, { profileId: 'other' }, { directory: { kind: 'path', path: '/elsewhere' } }, { title: 'Not asked for' }]) {
+      expect(read?.matchesLaunch({ ...stored, ...change })).toBe(false);
+    }
+    // A choice the root made beside its Preset, or a permission it never gave, can't arrive in the slot as the Preset's.
+    const own = { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: 'agent:acme.agents/reviewer', modelId: 'chosen' } },
+      connectedServices: { v: 2, bindingsByServiceId: { 'acme.agents/account': { source: 'connected', selection: 'profile', profileId: 'mine' } } },
+      approvalProfileId: 'custom:mine' } as const;
+    const other = { modelSelection: { ...own.modelSelection, ref: { ...own.modelSelection.ref, modelId: 'other' } }, approvalProfileId: 'custom:other',
+      connectedServices: { v: 2, bindingsByServiceId: { 'acme.agents/account': { source: 'connected', selection: 'profile', profileId: 'theirs' } } } };
+    const readWith = (selected: Record<string, unknown>, start: Record<string, unknown>) => readDiscussionSecondOpinionModelChildV1(
+      { ...root, reviewers: [{ ...reviewer, selection: { kind: 'model', launch: selected } }] }, 'machine', { ...child, ...start });
+    expect(readWith({ ...launch, ...own }, own)?.matchesLaunch({ ...stored, ...own })).toBe(true);
+    for (const key of Object.keys(own) as (keyof typeof own)[]) {
+      expect(readWith({ ...launch, ...own }, { ...own, [key]: other[key] }), key).toBeNull();
+      expect(readWith({ ...launch, ...own }, own)?.matchesLaunch({ ...stored, ...own, [key]: other[key] }), key).toBe(false);
+    }
+    // A Preset adds accounts for other services beside the asker's; the asker's own stay as named, and `null` stays none.
+    const both = (mine: string) => ({ ...own, connectedServices: { v: 2 as const, bindingsByServiceId: {
+      'acme.agents/account': { source: 'connected' as const, selection: 'profile' as const, profileId: mine },
+      'acme.agents/other': { source: 'connected' as const, selection: 'profile' as const, profileId: 'preset-account' } } } });
+    expect(readWith({ ...launch, ...own }, both('mine'))?.matchesLaunch({ ...stored, ...both('mine') })).toBe(true);
+    expect(readWith({ ...launch, ...own }, both('theirs'))).toBeNull();
+    expect(readWith({ ...launch, connectedServices: null }, both('mine'))).toBeNull();
+    const team = (purpose: string, resourceId: string) => ({ v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer: { pluginId: 'acme.agents', localId: 'reviewer' }, purpose } },
+      resourceId, expectedResourceRevision: 1, deliveryMode: 'brokered' });
+    const teamBoth = (mine: string) => ({ teamCredentialBindings: [team('model', mine), team('search', 'preset-team-account')] });
+    const teamOwn = { ...launch, teamCredentialBindings: [team('model', 'mine')] };
+    expect(readWith(teamOwn, teamBoth('mine'))?.matchesLaunch({ ...stored, ...teamBoth('mine') })).toBe(true);
+    expect(readWith(teamOwn, teamBoth('theirs'))).toBeNull();
+    const { permissionMode: _permission, ...unnamed } = launch;
+    expect(readWith(unnamed, {})?.matchesLaunch(stored)).toBe(true);
+    expect(readWith(unnamed, { permissionMode: 'yolo' })).toBeNull();
+    expect(readWith(launch, { profileRevision: { record: 1 } })?.spawn).toMatchObject({ profileId: 'review-profile' });
+    expect(readWith(unnamed, {})?.matchesLaunch({ ...stored, permissionMode: 'yolo' })).toBe(false);
     for (const change of [{ permissionMode: 'yolo' }, { profileId: 'other' }, { directory: { kind: 'path', path: '/elsewhere' } },
       { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'other' } } }, { initialInput: { text: 'unreviewed work' } }]) {
       expect(readDiscussionSecondOpinionModelChildV1(root, 'machine', { ...child, ...change })).toBeNull();

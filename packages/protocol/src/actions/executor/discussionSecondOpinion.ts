@@ -1,6 +1,6 @@
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
-import { DiscussionSecondOpinionStartInputV1Schema, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartInputV1Schema, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
 import { DiscussionSecondOpinionPreviewResponseV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -216,7 +216,8 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     const invited = await child('discussion.invite', { discussionId: discussion.discussionId,
       participant: selected.selection.kind === 'session'
         ? { kind: 'session', sessionId: selected.selection.session.sessionId }
-        : { ...selected.selection, participantSlotId: selected.participantSlotId },
+        : { ...selected.selection, ...(selected.selection.kind === 'model' ? { launch: readDiscussionSecondOpinionReviewerLaunchV1(selected.selection.launch) } : {}),
+          participantSlotId: selected.participantSlotId },
       answerPolicy: 'when_addressed' }, context);
     if (!invited.ok) return pending(invited.errorCode);
     let sessionId: string;
