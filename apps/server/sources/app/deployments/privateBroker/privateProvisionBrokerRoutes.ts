@@ -419,7 +419,8 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                         signal: abort.signal,
                         fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                     });
-                } catch {
+                } catch (error) {
+                    if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
                     return reply.code(503).send(brokerUncertain());
                 }
                 if (lifecycle?.state === 'cleaned' && erasureAccountId !== undefined) {

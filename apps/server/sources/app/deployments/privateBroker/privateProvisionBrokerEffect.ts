@@ -1,3 +1,4 @@
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { randomBytes } from 'node:crypto';
 
 import { serializeArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -398,7 +399,8 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         if (result.kind === 'confirmed') {
             return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: stopping ? 'stopped' : 'started' });
         }
-        if (result.kind === 'refused') return null;
+        // The Home needs the difference: a refusal ends its hold, a missing answer keeps it.
+        if (result.kind === 'refused') throw new ManagedMachineNativeRefusal(result.code);
         throw new Error('Private broker wake is not confirmed');
     }
     let native = verified?.receipt.nativeResult ?? interim?.data;

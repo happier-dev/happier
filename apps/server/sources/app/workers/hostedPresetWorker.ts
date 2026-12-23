@@ -667,12 +667,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const observedStopped = (row.observation as { power?: unknown } | null)?.power === 'stopped';
                     if (leaseNow >= deadline) {
                         decision = { kind: 'delete' };
-                    } else if ((!observedStopped || lease?.status === 'running')
+                    } else if ((!observedStopped || lease?.status === 'running' || lease?.status === 'reserved')
                         && ((row.desired === 'stop' && row.desiredWhen === 'now') || lapseState?.lapsed)) {
                         decision = { kind: 'stop', deleteAt: deadline,
                             ...(lapseState?.lapsed ? { reason: 'plan_lapsed', lapsedAt: lapseState.lapsedAt.getTime() } : {}) };
-                    } else if (row.desired === 'start' && row.desiredWhen === 'now' && observedStopped && lease?.status === 'hibernated') {
+                    } else if (row.desired === 'start' && row.desiredWhen === 'now' && observedStopped
+                        && (lease?.status === 'hibernated' || lease?.status === 'reserved')) {
                         // The owner's Start of a stopped funded Machine: Home reopens its hold and the Broker resumes the allocation.
+                        // A hold that is still reserved belongs to a Start whose answer never came; that Start goes on.
                         decision = { kind: 'start', deadline };
                     } else {
                         decision = { kind: 'retain', nextAt: now + deadline - leaseNow };
@@ -936,10 +938,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
             const held = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: row.id } });
             const pool = resolveHostedSandboxPoolPolicy(input.sandboxPool, process.env);
             const reserveAt = clock();
-            let lease: Awaited<ReturnType<typeof reserveHostedSandboxLease>>;
+            let lease: Readonly<{ id: string; fenceToken: string }>;
             try {
                 // The same funded hold as creation, bounded by the Broker allocation's own expiry.
-                lease = await reserveHostedSandboxLease({ ...pool, funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                lease = held.status === 'reserved' ? held : await reserveHostedSandboxLease({ ...pool, funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
                     accountId: row.custodianAccountId, managedMachineId: row.id, provider: held.provider,
                     resourceTier: resolveSandboxResourceTier(held.resourceTier),
                     maxLeaseSeconds: Math.min(pool.maxLeaseSeconds, Math.floor((deadline - reserveAt.getTime()) / 1000)),
@@ -952,10 +954,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
             try {
                 await runHostedLifecycleNativeEffect({ row, effect: 'start', signal: input.signal, fetch: input.fetch });
             } catch (error) {
-                // A failed wake releases the hold and keeps the lease hibernated.
-                await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
-                    leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clock(), status: 'failed',
-                })).catch(input.onError);
+                // A refused wake releases the hold and stays stopped. Without an answer the computer may be on:
+                // the hold stays, and the next look finishes this Start or the person's Stop with it.
+                if (error instanceof ManagedMachineNativeRefusal) {
+                    await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
+                        leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clock(), status: 'failed',
+                    })).catch(input.onError);
+                    await withdrawHostedStart(row);
+                }
                 throw error;
             }
             const startedAt = clock();
@@ -1667,10 +1673,8 @@ export function startHostedPresetWorker(options: Readonly<{
                     await sweepMachines([row.enrolledMachineId!]);
                     const swept = await db.managedMachine.findUnique({ where: { id: row.id }, select: { observation: true } });
                     if ((swept?.observation as { power?: unknown } | null)?.power === 'running' || controller.signal.aborted) return;
-                    // The message says it failed, so the start ends here too; it may have reached the provider.
-                    if (await withdrawHostedStart({ id: row.id, intentRevision: row.intentRevision + 1 })) {
-                        await runHostedLifecycleNativeEffect({ row, effect: 'stop', signal: controller.signal, fetch: options.fetch ?? fetch }).catch(onError);
-                    }
+                    // The message says it failed, so the start ends here too; the next look stops what may have started.
+                    await withdrawHostedStart({ id: row.id, intentRevision: row.intentRevision + 1 });
                     throw new ManagedMachineError('provider_unavailable');
                 }
                 await startHostedMachineAndCommit(row, { signal: controller.signal, fetch: options.fetch ?? fetch, now: clockNow, onError,

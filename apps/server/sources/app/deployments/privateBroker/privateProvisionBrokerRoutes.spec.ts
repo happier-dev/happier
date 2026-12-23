@@ -445,6 +445,7 @@ describe('private provision broker arm route', () => {
             metadata: { 'happier-managed-id': 'placeholder' }, lifecycle: { onTimeout: 'kill', autoResume: false },
         };
         let sandboxState: 'running' | 'paused' = 'running';
+        let loseStartAnswer = false;
         let holdAtCreate: { status: string; resourceTier: string; expiresAt: Date } | null = null;
         let sandboxAbsent = false;
         let createdManagedId: string | undefined;
@@ -491,6 +492,7 @@ describe('private provision broker arm route', () => {
             }
             if (url.pathname === `/v2/sandboxes/${native.sandboxID}/connect` && request.method === 'POST') {
                 sandboxState = 'running';
+                if (loseStartAnswer) return new Response(null, { status: 502 });
                 return Response.json({ sandboxID: native.sandboxID, envdAccessToken: native.envdAccessToken });
             }
             if (url.pathname === `/sandboxes/${native.sandboxID}/pause` && request.method === 'POST') {
@@ -847,8 +849,42 @@ describe('private provision broker arm route', () => {
                             const started = await power('start', stoppedRow.intentRevision);
                             expect(started.statusCode, started.body).toBe(200);
                             expect(started.json()).toMatchObject({ machine: { id: machine.id, desired: 'start', homeStop: true } });
+                            // A computer that is gone at the provider: the Start ends, and its hours are free again.
+                            sandboxAbsent = true;
+                            const goneAt = startWorker();
+                            try { await goneAt.settled(); } finally { await goneAt.stop(); }
+                            expect(errors.splice(0)).not.toEqual([]);
+                            expect(await lease()).toMatchObject({ status: 'hibernated' });
+                            const refused = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+                            expect(refused).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                            sandboxAbsent = false;
+                            expect((await power('start', refused.intentRevision)).statusCode).toBe(200);
+                            // The Home restarts before the provider's answer arrives: the same hold and the same computer go on.
+                            loseStartAnswer = true;
+                            const interrupted = startWorker();
+                            try { await interrupted.settled(); } finally { await interrupted.stop(); }
+                            expect(errors.splice(0)).not.toEqual([]);
+                            expect(sandboxState).toBe('running');
+                            const waiting = await lease();
+                            expect(waiting).toMatchObject({ status: 'reserved' });
+                            // The person changes their mind meanwhile: the computer that may be running really stops.
+                            const pending = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+                            expect((await power('stop', pending.intentRevision)).statusCode).toBe(200);
+                            const stopping = startWorker();
+                            try { await stopping.settled(); } finally { await stopping.stop(); }
+                            expect(errors).toEqual([]);
+                            expect(sandboxState).toBe('paused');
+                            expect(await lease()).toMatchObject({ status: 'hibernated' });
+                            const again = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+                            expect((await power('start', again.intentRevision)).statusCode).toBe(200);
+                            const lost = startWorker();
+                            try { await lost.settled(); } finally { await lost.stop(); }
+                            expect(errors.splice(0)).not.toEqual([]);
+                            const hold = await lease();
+                            loseStartAnswer = false;
                             const restart = startWorker();
                             try { await restart.settled(); } finally { await restart.stop(); }
+                            expect(await lease()).toMatchObject({ status: 'running', fenceToken: hold!.fenceToken });
                         } finally {
                             await homeApp.close();
                         }
