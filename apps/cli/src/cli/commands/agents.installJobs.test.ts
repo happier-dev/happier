@@ -51,7 +51,7 @@ describe('Agent CLI compiled install jobs', () => {
     envScope.restore(); reloadConfiguration(); await removeTempDir(home);
   });
 
-  function fixture(requireApproval = false, fail = false, interrupted = false, installOwner?: AgentInstallJobOwner) {
+  function fixture(requireApproval = false, fail = false, interrupted = false, installOwner?: Pick<AgentInstallJobOwner, 'start' | 'read' | 'cancel'>) {
     const controller = new AbortController(); controllers.add(controller);
     const requests: unknown[] = [];
     let readCount = 0;
@@ -175,6 +175,24 @@ describe('Agent CLI compiled install jobs', () => {
       await owner.run(['install', 'claude', '--json']);
       expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: false, error: { code: 'consent_required' } });
       expect(process.exitCode).toBe(1);
+    } finally { output.restore(); }
+  });
+
+  it('shows where a download is instead of a line for every received piece', async () => {
+    const total = 34_979_808;
+    const pieces = Array.from({ length: 50 }, (_, index) => ({ t: 'progress' as const, stepId: 'cli.gemini', bytesDone: Math.round(total * (index + 1) / 100), bytesTotal: total }));
+    const owner = fixture(false, false, false, {
+      start: async () => ({ ok: true, jobId: 'job-gemini' }),
+      cancel: async () => ({ ok: true }),
+      read: async () => ({ ok: true, events: [...pieces, { t: 'log', line: 'Unpacking' }], steps: [], progress: [], nextCursor: 1,
+        done: true, outcome: { kind: 'succeeded', version: '1.2.3' } }),
+    });
+    const output = captureConsoleLogAndMuteStdout();
+    const written: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { written.push(String(chunk)); return true; });
+    try {
+      await owner.run(['install', 'gemini']);
+      expect(written.join('')).toBe('50% of 33 MB\nUnpacking\n');
     } finally { output.restore(); }
   });
 

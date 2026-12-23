@@ -33,6 +33,11 @@ type AgentCliOptions = Readonly<{ argv: readonly string[]; signal?: AbortSignal;
 type InstallStartPayload = Omit<Extract<DaemonAgentInstallStartResponse, { ok: true }>, 'ok'>;
 type InstallReadPayload = Omit<Extract<DaemonAgentInstallReadResponse, { ok: true }>, 'ok'>;
 
+function formatDownloadProgress(bytesDone: number, bytesTotal: number | null): string {
+  const megabytes = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_048_576))} MB`;
+  return bytesTotal ? `${Math.floor(bytesDone / bytesTotal * 100)}% of ${megabytes(bytesTotal)}` : `${megabytes(bytesDone)} downloaded`;
+}
+
 // The compiled CLI success adapter removes the transport's ok:true envelope.
 // Restore it before parsing so the protocol schema remains the single owner of
 // the response contract; lazy Mini schemas do not expose union internals.
@@ -279,6 +284,15 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       const onInterrupt = () => controller.abort();
       process.once('SIGINT', onInterrupt); process.once('SIGTERM', onInterrupt);
       params.signal?.addEventListener('abort', onInterrupt, { once: true });
+      // A download reports every received piece: only the newest of a run is shown, on one line that a terminal rewrites.
+      let rewritable = false;
+      const writeInstallEvents = (events: InstallReadPayload['events']) => events.forEach((event, index) => {
+        if (event.t === 'progress' && events[index + 1]?.t === 'progress') return;
+        const rewrite = rewritable && event.t === 'progress' ? '\u001b[1A\u001b[2K' : '';
+        rewritable = event.t === 'progress' && process.stderr.isTTY === true;
+        process.stderr.write(rewrite + (event.t === 'step' ? `${event.label}: ${event.state}\n`
+          : event.t === 'log' ? `${event.line}\n` : `${formatDownloadProgress(event.bytesDone, event.bytesTotal)}\n`));
+      });
       let cancelSent = false, cursor = 0;
       try {
         if (params.signal?.aborted) onInterrupt();
@@ -295,8 +309,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
             deps: scopedDeps, consumeSuccess: value => { read = parseInstallReadPayload(value); return true; } });
           if (!read) return true;
           cursor = read.nextCursor;
-          if (!json) for (const event of read.events) process.stderr.write(event.t === 'step' ? `${event.label}: ${event.state}\n`
-            : event.t === 'log' ? `${event.line}\n` : `${event.stepId}: ${event.bytesDone}${event.bytesTotal === null ? '' : `/${event.bytesTotal}`} bytes\n`);
+          if (!json) writeInstallEvents(read.events);
           if (read.done) {
             if (!read.outcome) throw new Error('Agent install completed without an outcome.');
             if (await params.consumeInstallOutcome?.({ agentId: String(input.agentId), jobId: started.jobId, outcome: read.outcome })) return true;
