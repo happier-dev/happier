@@ -1,4 +1,4 @@
-import { readFile, symlink } from 'node:fs/promises';
+import { readFile, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
@@ -8,7 +8,7 @@ import { resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { isPidAlive, spawnInlineNodeTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { createLocalServicesDaemonRuntime } from '../runtime';
-import { readSessionHostedProcessPids } from '../sessionHostedProcessPids';
+import { readSessionHeldAgents } from '../sessionHeldAgents';
 import type { TrackedSession } from '@/daemon/types';
 import { createTerminalProcessRegistry } from './terminalRegistry';
 
@@ -24,16 +24,20 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists 
         }
         const sessionId = 'session-with-host';
         const machineId = 'machine-with-host';
-        const title = "process.title = 'MainThread';";
-        const program = `${title} require('node:fs').writeFileSync('ids.json', JSON.stringify({ host: Number(process.env.HOST_PID), agent: Number(process.env.AGENT_PID), program: process.pid })); setInterval(() => {}, 1000);`;
-        const agent = `${title} process.env.AGENT_PID = String(process.pid);
-            require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(program)}], { stdio: 'ignore', env: process.env });
-            setInterval(() => {}, 1000);`;
-        const host = `process.env.HOST_PID = String(process.pid);
-            require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(agent)}], { stdio: 'ignore', env: process.env });
-            setInterval(() => {}, 1000);`;
+        // The Session holder is a native binary, so its process name differs from `node`. The holder
+        // binary also runs as the Agent's MCP relay; a person's own MCP server is an ordinary program.
+        const holderBinary = join(cwd, 'session-holder-bin');
+        await symlink('/bin/bash', holderBinary);
+        await writeFile(join(cwd, 'program.js'), `process.title = 'MainThread'; require('node:fs').writeFileSync('ids.json', JSON.stringify({ host: Number(process.env.HOST_PID), agent: Number(process.env.AGENT_PID), program: process.pid })); setInterval(() => {}, 1000);`);
+        await writeFile(join(cwd, 'person-mcp-server.js'), `require('node:fs').writeFileSync('person.pid', String(process.pid)); setInterval(() => {}, 1000);`);
+        await writeFile(join(cwd, 'agent.js'), `process.title = 'MainThread'; process.env.AGENT_PID = String(process.pid);
+            const { spawn } = require('node:child_process');
+            spawn(${JSON.stringify(holderBinary)}, ['-c', 'read -t 1000 _'], { stdio: ['pipe', 'ignore', 'ignore'] });
+            spawn(process.execPath, ['person-mcp-server.js'], { stdio: 'ignore' });
+            spawn(process.execPath, ['program.js'], { stdio: 'ignore', env: process.env });
+            setInterval(() => {}, 1000);`);
         const runner = spawnInlineNodeTestProcess(`
-            require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(host)}], { stdio: 'ignore', cwd: ${JSON.stringify(cwd)} });
+            require('node:child_process').spawn(${JSON.stringify(holderBinary)}, ['-c', 'export HOST_PID=$$; ${process.execPath} agent.js & wait'], { stdio: 'ignore', cwd: ${JSON.stringify(cwd)} });
             setInterval(() => {}, 1000);
         `, { cwd });
         const terminalRegistry = createTerminalProcessRegistry();
@@ -46,15 +50,16 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists 
         const tracked = new Map<string, Pick<TrackedSession, 'heldAgentsV1'>>();
         const runtime = createLocalServicesDaemonRuntime({
             machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false, processOwnershipRuntime,
-            sessionHostedProcessPids: () => readSessionHostedProcessPids(tracked.values()),
+            sessionHeldAgents: () => readSessionHeldAgents(tracked.values()),
         });
         try {
             const ids: { host: number; agent: number; program: number } = await vi.waitFor(async () =>
                 JSON.parse(await readFile(join(cwd, 'ids.json'), 'utf8')));
             tracked.set(sessionId, { heldAgentsV1: [{ role: 'primary', socketPath: join(cwd, 'holder.sock'), holderPid: ids.host, agentPid: ids.agent }] });
             const { backgroundPrograms } = await runtime.refreshInventoryNow();
-            expect(backgroundPrograms?.map(entry => entry.pid)).toEqual([ids.program]);
-            const [listed] = backgroundPrograms!;
+            const person = await vi.waitFor(async () => Number(await readFile(join(cwd, 'person.pid'), 'utf8')));
+            expect(backgroundPrograms?.map(entry => entry.pid).sort()).toEqual([ids.program, person].sort());
+            const listed = backgroundPrograms!.find(entry => entry.pid === ids.program);
             await expect(runtime.actionRoutes.execute({
                 action: 'terminate_detected', force: false, requestId: 'stop-agent-program',
                 target: { kind: 'inventory_entry', inventoryEntryId: listed!.id, machineId, sessionId },
@@ -62,6 +67,7 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists 
             expect(await waitForProcessExit(ids.program)).toBe(true);
             expect(isPidAlive(ids.host)).toBe(true);
             expect(isPidAlive(ids.agent)).toBe(true);
+            expect(isPidAlive(person)).toBe(true);
         } finally {
             await runtime.stop();
             runner.kill('SIGKILL');

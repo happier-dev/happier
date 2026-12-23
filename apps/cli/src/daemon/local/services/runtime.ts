@@ -2,6 +2,7 @@ import { resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/fea
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import { logger } from '@/ui/logger';
+import type { SessionHeldAgentProcesses } from './sessionHeldAgents';
 import { projectLocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import type { LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory';
 import { DEFAULT_LOCAL_SERVICE_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
@@ -246,7 +247,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     readRecordedProgramFailures?: TerminalPtySessionManager['readRecordedProgramFailures'];
     processOwnershipRuntime?: ReturnType<typeof createProcessOwnershipRuntime>;
     /** Each tracked Session's holder and held Agent; they are never listed as that Session's programs. */
-    sessionHostedProcessPids?: () => readonly number[];
+    sessionHeldAgents?: () => readonly SessionHeldAgentProcesses[];
     readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
     /** The daemon's tracked Session map also identifies its lifecycle notifications. */
     sessionProcessSource?: object;
@@ -485,7 +486,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
             processRoots: ownership?.roots, processBirthClock: ownership?.processBirthClock,
             processRoleCatalog, now: generatedAt,
-            sessionHostedProcessPids: params.sessionHostedProcessPids?.(),
+            sessionHeldAgents: params.sessionHeldAgents?.(),
         });
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,

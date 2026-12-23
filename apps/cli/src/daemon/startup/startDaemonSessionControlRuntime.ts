@@ -203,7 +203,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceResponseV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { logger } from '@/ui/logger';
-import { readSessionHostedProcessPids } from '@/daemon/local/services/sessionHostedProcessPids';
+import { readSessionHeldAgents } from '@/daemon/local/services/sessionHeldAgents';
 import { createDaemonQualifiedRequestAuthCallbacks } from '../connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/createRequesterSessionRuntimeContext';
 import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCredentialBinding, listRequesterSessionCredentialBindings } from "../sessionEncryption/requesterSessionCredentials";
@@ -9730,7 +9730,7 @@ export async function startDaemonSessionControlRuntime(
     sessionProcessSource: params.trackedSessionsByKey,
     activeSessionProcessPids: () => [...params.trackedSessionsByKey.values()]
       .flatMap(session => [session.pid, readTrackedSessionProcessIdentity(session).pid]),
-    sessionHostedProcessPids: () => readSessionHostedProcessPids(params.trackedSessionsByKey.values()),
+    sessionHeldAgents: () => readSessionHeldAgents(params.trackedSessionsByKey.values()),
     // These are the selected Happier Home/UI endpoint authorities. The scanner admits
     // only literal-loopback HTTP(S) URLs and their exact matching bindings.
     internalEndpointUrls: () => [
