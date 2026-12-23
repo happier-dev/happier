@@ -102,6 +102,7 @@ import type {
 } from '@happier-dev/plugin-ui/presentation';
 import { reanimatedAgentCursorMotion } from '@/components/ui/motion/reanimatedAgentCursorMotion';
 import { CORE_CAPSULE_HOST } from '@/components/ui/status/capsuleHost';
+import { useSidePaneTextEdgePx } from '@/components/ui/lists/listPresentation';
 import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem';
 import { reanimatedCollectionMotion } from '@/components/ui/motion/reanimatedCollectionMotion';
 import { Popover } from '@/components/ui/popover/Popover';
@@ -830,6 +831,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         /** The Collection transition and peek motion, from the app's motion tokens. */
         collectionMotion: typeof reanimatedCollectionMotion;
         disclosureMotion: HappierDisclosureMotionDriver;
+        usePlainListTextEdgePx: () => number | undefined;
         /** The floating capsules' leaves and the agent cursor's motion: a plugin's capsule is the app's. */
         capsuleHost: HappierCapsuleHost;
         agentCursorMotion: HappierAgentCursorMotionDriver;
@@ -1141,6 +1143,7 @@ export function createPluginUiPrivatePresentationHost(
         // Widened to the contract's driver type: the Disclosure hands `Body` only the motion its own
         // `useMotion` created, so the Reanimated pair stays consistent.
         disclosureMotion: reanimatedDisclosureMotion as unknown as HappierDisclosureMotionDriver,
+        usePlainListTextEdgePx: useSidePaneTextEdgePx,
         capsuleHost: CORE_CAPSULE_HOST,
         // A public FloatingFrame drags through the same web pointer boundary as Happier's companions.
         ...(Platform.OS === 'web' ? { companionPointer: COMPANION_WEB_POINTER_BINDING } : {}),

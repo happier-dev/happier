@@ -506,6 +506,11 @@ export type PluginUiPresentationHost = Readonly<{
   renderPageScroller?(children: ReactNode): ReactNode;
   disclosureMotion?: HappierDisclosureMotionDriver;
   /**
+   * A hook: the text edge a plain `List` keeps where it stands (a side pane's, the inset of its title), or nothing where
+   * its rows keep their own inset. The host answers per place, so a list in a popover opened from the pane keeps its own.
+   */
+  usePlainListTextEdgePx?(): number | undefined;
+  /**
    * The host's leaves for the floating capsules a plugin draws (`StatusCapsule`, `PresenceCapsule`): its
    * floating material, row type roles, small button, spinner, icon pack, step morph and dock motion, so
    * a plugin's capsule is the host's capsule. Absent (a hosted-web realm), they draw a plain solid

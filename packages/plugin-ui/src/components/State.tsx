@@ -7,6 +7,7 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 import { PluginUiSurfaceNoticeContext, useClaimedPluginUiSurfaceNotice, useReportSurfaceStateContent } from '../presentationHost/surfaceNotice.js';
 import { resolveHappierFreshnessText } from '../presentation/state/asOfTime.js';
 import { usePluginSurfaceActivity } from '../hostApi/context.js';
+import { PlainListEdgeBox, usePlainListEdgeRemainderPx } from '../presentationHost/plainListEdge.js';
 import { HappierSkeletonRows, type HappierSkeletonRowGeometry } from '../presentation/feedback/Skeleton.js';
 import { HAPPIER_ITEM_DENSITY_ROW_HEIGHT, resolveHappierPlainListTextInset } from '../presentation/collection/List.js';
 
@@ -42,7 +43,8 @@ import {
   type HappierSurfaceStateAction,
   type HappierSurfaceStateBindings,
 } from '../presentation/state/SurfaceState.js';
-import { useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { HappierBodyEdgeContext, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { useHappierPageSection } from '../presentation/layout/PageSection.js';
 import { useHappierUiAnimationActivityInternal, useOptionalHappierUiPalette } from '../environment/context.js';
 import {
   HAPPIER_SCENE_ART_METRICS,
@@ -218,7 +220,13 @@ function SkeletonRowsLoadingState(props: LoadingStateProps & Readonly<{ rows: nu
   const { translate, title } = useResolvedCopy(props);
   const theme = usePluginTheme();
   const surfaceActivity = usePluginSurfaceActivity();
+  const bodyEdge = useContext(HappierBodyEdgeContext);
+  // The rows arrive in a plain List, so their stand-ins keep its text edge.
+  const ownInsetPx = props.rowShape === 'compact' ? resolveHappierPlainListTextInset(theme.spacing.medium) : theme.spacing.medium;
+  const inSection = useHappierPageSection() !== null;
+  const placeEdgePx = usePlainListEdgeRemainderPx(bodyEdge || inSection ? null : ownInsetPx);
   return (
+    <PlainListEdgeBox edgePx={placeEdgePx}>
     <HappierSkeletonRows
       testID={props.testID}
       rows={props.rows}
@@ -231,6 +239,7 @@ function SkeletonRowsLoadingState(props: LoadingStateProps & Readonly<{ rows: nu
       animationEnabled={surfaceActivity.active}
       accessibilityLabel={title ?? translate(STATE_LOADING_TRANSLATION_KEY, 'Loading')}
     />
+    </PlainListEdgeBox>
   );
 }
 

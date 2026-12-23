@@ -119,6 +119,7 @@ import {
 } from '../presentation/collection/Disclosure.js';
 import { HAPPIER_INSTANT_DISCLOSURE_MOTION } from '../presentation/collection/collectionMotion.js';
 import { useOptionalPluginUiPresentationHost, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { PlainListEdgeDrawn, usePlainListEdgeRemainderPx } from '../presentationHost/plainListEdge.js';
 import { useHappierUiAccessibility } from '../environment/context.js';
 import {
   CollectionVirtualizerContext,
@@ -1071,6 +1072,7 @@ function VirtualizedList<Item>(
     () => plainTextInsetPx === null ? null : { paddingHorizontal: plainTextInsetPx },
     [plainTextInsetPx],
   );
+  const placeEdgePx = usePlainListEdgeRemainderPx(bodyEdge ? null : plainTextInsetPx);
   const { query, control: searchControl } = useListCollectionSearch(
     props.search,
     listRootRef,
@@ -2431,10 +2433,12 @@ function VirtualizedList<Item>(
         {...{ dataSet: { happierSelectionMode: multiSnapshot.isSelectionMode ? 'true' : undefined } }}
         testID={props.pageLayout !== undefined && props.testID !== undefined ? `${props.testID}:stage` : undefined}
         onLayout={props.pageLayout === undefined ? undefined : onPageLayout}
-        style={[pageScroll ? pageScrollListBoxStyle : virtualizedListBoxStyle, tableSheetStyle, tableSheetStyle && { overflow: 'hidden' }]}
+        style={[pageScroll ? pageScrollListBoxStyle : virtualizedListBoxStyle, tableSheetStyle, tableSheetStyle && { overflow: 'hidden' },
+          placeEdgePx > 0 ? { paddingHorizontal: placeEdgePx } : null]}
       >
         {/* A list that scrolls its own rows keeps its footer outside the scroller, so a bar seated there already stands at
             the list's bottom; in a page's scroll content the bar floats over the enclosing page frame instead. */}
+        <PlainListEdgeDrawn edgePx={placeEdgePx}>
         <HappierPageBarFrameProvider scope={pageScroll ? 'inherit' : 'none'}>
         {headerContent}
         {collection}
@@ -2448,6 +2452,7 @@ function VirtualizedList<Item>(
         {/* A live selection's count and way out, when the author mounted no bar of their own. */}
         <ListDefaultSelectionBar store={multiStore} />
         </HappierPageBarFrameProvider>
+        </PlainListEdgeDrawn>
       </View>
       </PreserveListPrepend>
     </ListMultiSelectionProvider>
@@ -2508,7 +2513,12 @@ function ListRoot<Item>(props: ListProps<Item>): ReactElement {
     accessibilityLabel,
     accessibilityLabelKey,
   );
-  const onSheet = listRowsAreSectionRows(useHappierPageSection());
+  const pageSection = useHappierPageSection();
+  const onSheet = listRowsAreSectionRows(pageSection);
+  const bodyEdge = useContext(HappierBodyEdgeContext);
+  const { medium } = usePluginTheme().spacing;
+  const placeEdgePx = usePlainListEdgeRemainderPx(
+    pageSection !== null || bodyEdge || isVirtualizedList(props) ? null : resolveHappierPlainListTextInset(medium));
   if (isVirtualizedList(props)) {
     if (
       props.selection !== undefined &&
@@ -2530,9 +2540,11 @@ function ListRoot<Item>(props: ListProps<Item>): ReactElement {
     <HappierList
       accessibilityLabel={resolvedAccessibilityLabel}
       testID={props.testID}
-      style={[densityStyle, props.style]}
+      style={[densityStyle, placeEdgePx > 0 ? { paddingHorizontal: placeEdgePx } : null, props.style]}
     >
-      {onSheet ? withHappierPageSectionDividers(props.children) : props.children}
+      <PlainListEdgeDrawn edgePx={placeEdgePx}>
+        {onSheet ? withHappierPageSectionDividers(props.children) : props.children}
+      </PlainListEdgeDrawn>
     </HappierList>
   );
 }

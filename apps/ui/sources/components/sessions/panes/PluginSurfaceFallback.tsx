@@ -11,6 +11,7 @@ import { PluginAppPageEntryLoading } from '@/components/plugins/shared/PluginApp
 import { usePublishPluginSurfaceStateTitle } from '@/components/plugins/shared/pluginSurfaceStateTitle';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { usePageSurfaceStateSize, useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { useSidePaneTextEdgePx } from '@/components/ui/lists/listPresentation';
 import { Typography } from '@/constants/Typography';
 import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
@@ -227,9 +228,13 @@ function PluginSurfaceLoadingSkeleton(props: Readonly<{
     const pluginTheme = usePluginUiTheme(theme);
     const reducedMotion = useReducedMotionPreference();
     const readingLine = Typography.variant('reading').lineHeight;
+    const paneEdgePx = useSidePaneTextEdgePx();
     return (
         <View testID={props.testID} style={props.shape === 'line' ? undefined
-            : { flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0 }}>
+            : { flex: 1, paddingTop: props.shape === 'column' ? pluginTheme.spacing.small : 0,
+                // In a side pane the loaded list stands on the pane's text edge, so its stand-ins do too.
+                paddingHorizontal: props.shape === 'column' && paneEdgePx !== undefined
+                    ? Math.max(0, paneEdgePx - pluginTheme.spacing.medium) : 0 }}>
             {props.shape === 'line' ? (
                 <HappierSkeletonRows
                     testID={`${props.testID}-loading-skeleton`}

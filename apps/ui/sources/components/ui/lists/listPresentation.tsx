@@ -62,6 +62,11 @@ export function useSidePaneTextEdge(): boolean {
     return sidePane && !floating;
 }
 
+/** The side pane's text edge where content here starts on it, for a plugin's plain list; nothing elsewhere. */
+export function useSidePaneTextEdgePx(): number | undefined {
+    return useSidePaneTextEdge() ? PANE_TEXT_INSET_PX : undefined;
+}
+
 /**
  * Whether a list row here stands on a widget body's edge (`HappierBodyEdgeContext`, set by the widget frame): its
  * glyph lines up with the frame's mark and its meta with the frame's edge, so the row draws no inset of its own.
