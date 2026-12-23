@@ -215,13 +215,9 @@ pub(crate) fn resolve_pet_overlay_monitor_rect<R: Runtime>(
 pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     app: &AppHandle<R>,
     always_on_top: bool,
-) -> Result<WebviewWindow<R>, String> {
+) -> Result<(WebviewWindow<R>, bool), String> {
     if let Some(window) = app.get_webview_window(PET_OVERLAY_WINDOW_LABEL) {
-        let _ = window.set_always_on_top(always_on_top);
-        let _ = window.set_visible_on_all_workspaces(true);
-        apply_pet_overlay_macos_mouse_settings(&window)?;
-        navigate_pet_overlay_window_to_route(&window)?;
-        return Ok(window);
+        return Ok((window, false));
     }
 
     let spec = build_pet_overlay_window_spec(always_on_top);
@@ -243,13 +239,28 @@ pub(crate) fn ensure_pet_overlay_window<R: Runtime>(
     };
 
     let window = builder.build().map_err(|error| error.to_string())?;
+    if let Err(error) = window.set_background_color(spec.background_color) {
+        discard_unapplied_pet_overlay_window(&window);
+        return Err(error.to_string());
+    }
+    Ok((window, true))
+}
 
-    window
-        .set_background_color(spec.background_color)
-        .map_err(|error| error.to_string())?;
-    apply_pet_overlay_macos_mouse_settings(&window)?;
-    navigate_pet_overlay_window_to_route(&window)?;
-    Ok(window)
+pub(crate) fn configure_visible_pet_overlay_window_on_main_thread<R: Runtime>(
+    window: &WebviewWindow<R>,
+    created: bool,
+) -> Result<(), String> {
+    if !created {
+        let _ = window.set_visible_on_all_workspaces(true);
+    }
+    apply_pet_overlay_macos_mouse_settings(window)?;
+    navigate_pet_overlay_window_to_route(window)
+}
+
+pub(crate) fn discard_unapplied_pet_overlay_window<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Err(error) = window.destroy() {
+        log::warn!("failed to release an unapplied pet overlay window: {error}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -259,21 +270,10 @@ fn apply_pet_overlay_macos_mouse_settings<R: Runtime>(
     let Some(settings) = resolve_pet_overlay_macos_mouse_settings(true) else {
         return Ok(());
     };
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    let retained = window.clone();
-    window
-        .run_on_main_thread(move || {
-            let result = retained
-                .ns_window()
-                .map_err(|error| error.to_string())
-                .map(|ns_window_ptr| {
-                    let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ns_window_ptr.cast() };
-                    ns_window.setAcceptsMouseMovedEvents(settings.accepts_mouse_moved_events);
-                });
-            let _ = send.send(result);
-        })
-        .map_err(|error| error.to_string())?;
-    receive.recv().map_err(|error| error.to_string())?
+    let ns_window_ptr = window.ns_window().map_err(|error| error.to_string())?;
+    let ns_window: &objc2_app_kit::NSWindow = unsafe { &*ns_window_ptr.cast() };
+    ns_window.setAcceptsMouseMovedEvents(settings.accepts_mouse_moved_events);
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -297,8 +297,7 @@ pub(crate) fn park_pet_overlay_window_offscreen<R: Runtime>(
         },
         1.0,
         1.0,
-    )?;
-    show_pet_overlay_window_if_hidden(window)
+    )
 }
 
 pub(crate) fn show_pet_overlay_window_if_hidden<R: Runtime>(
@@ -443,6 +442,7 @@ mod tests {
             )
         });
 
+        let source = source.replace("\r\n", "\n");
         let overlay_current = source
             .find("overlay_window\n        .current_monitor()")
             .expect("overlay current monitor lookup should exist");

@@ -377,12 +377,14 @@ fn emit_desktop_window_state<R: Runtime>(window: &WebviewWindow<R>) {
 pub(crate) fn show_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = match app.get_webview_window(MAIN_WINDOW_LABEL) {
         Some(window) => window,
-        None => {
-            let window = create_main_window(app)?;
-            crate::menu_bar::leave(app);
-            window
-        }
+        None => create_main_window(app)?,
     };
+    reveal_main_window(app, &window)
+}
+
+#[cfg(desktop)]
+fn reveal_main_window(app: &tauri::AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    crate::menu_bar::leave(app);
     window.unminimize()?;
     window.show()?;
     window.set_focus()?;
@@ -404,9 +406,7 @@ pub(crate) fn request_show_main_window(app: &tauri::AppHandle) {
 #[cfg(desktop)]
 fn show_existing_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        window.unminimize()?;
-        window.show()?;
-        window.set_focus()?;
+        reveal_main_window(app, &window)?;
     }
     Ok(())
 }

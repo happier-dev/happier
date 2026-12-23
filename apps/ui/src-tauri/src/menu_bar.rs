@@ -124,7 +124,7 @@ pub fn enter(app: &AppHandle) {
         // Active first: destroying the last window raises an implicit exit request, which
         // `crate::shutdown` holds only while this is set.
         activate(&handle);
-        crate::pet_overlay::stop_native_mouse_polling(&handle);
+        crate::pet_overlay::release_for_menu_bar(&handle);
         for (_, window) in handle.webview_windows() {
             if let Err(error) = window.destroy() {
                 log::warn!("failed to release a window for menu-bar mode: {error}");
@@ -153,6 +153,13 @@ fn activate(app: &AppHandle) {
 
 /// The main window is coming back (tray Open, macOS reopen): a regular app again.
 pub fn leave(app: &AppHandle) {
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || leave_on_main_thread(&handle)) {
+        log::warn!("failed to leave menu-bar mode: {error}");
+    }
+}
+
+fn leave_on_main_thread(app: &AppHandle) {
     let Some(state) = app.try_state::<MenuBarState>() else {
         return;
     };
@@ -165,17 +172,10 @@ pub fn leave(app: &AppHandle) {
     };
     #[cfg(target_os = "macos")]
     {
-        // Window creation runs off the event handler, but NSApplication icon updates must still
-        // run on the main thread. Schedule only chrome restoration here, never the window build.
-        let handle = app.clone();
-        if let Err(error) = app.run_on_main_thread(move || {
-            if let Err(error) = handle.set_activation_policy(tauri::ActivationPolicy::Regular) {
-                log::warn!("failed to restore the Dock icon: {error}");
-            }
-            crate::app_icon::reapply(&handle);
-        }) {
-            log::warn!("failed to schedule Dock restoration: {error}");
+        if let Err(error) = app.set_activation_policy(tauri::ActivationPolicy::Regular) {
+            log::warn!("failed to restore the Dock icon: {error}");
         }
+        crate::app_icon::reapply(app);
     }
 }
 
