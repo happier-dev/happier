@@ -197,6 +197,8 @@ function createWorkspaceSyncActionSpecs() {
   {
     id: 'workspace.sync.relationship.terminate', ...relationshipControlExecution, sideEffectClass: 'danger', approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'policy' },
+    // The person decides on what happens to the folders, not on the Action's name.
+    approvalPresentation: { summary: () => 'Sync will stop and the link between these folders will be removed. Files in both workspaces stay in place.' },
     workspaceWrite: true,
     title: 'Stop workspace sync',
     description: 'Permanently stop syncing two linked folders without deleting either one.',
