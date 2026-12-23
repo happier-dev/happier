@@ -5440,6 +5440,36 @@ test('a restarted rolling follower posts only the causes added since its last co
   assert.equal(list.match(/^- /gmu).length, 60);
 });
 
+test('the first finished rolling check of a package is a starting point, not a list of new errors', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('update-ref', 'refs/happier/verified/v0.3', 'HEAD');
+  const file = 'apps/cli/src/index.ts';
+  const row = text => ({ file, line: 1, column: 1, code: 2322, text });
+  const posts = [];
+  const pass = rows => runRollingHeadBatches({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.git/rolling-state') },
+    log: () => {}, post: entry => posts.push(entry),
+    remoteForScope: () => async (_tree, dirs, side) => new Map(dirs.map(dir => [dir, dir === 'apps/cli' && side !== 'base' ? rows : []])) });
+  const dated = async (source, subject, date) => {
+    process.env.GIT_COMMITTER_DATE = date;
+    try { return await commit(file, source, subject); } finally { delete process.env.GIT_COMMITTER_DATE; }
+  };
+  const later = Math.floor(Date.now() / 1000) + 86400;
+  await dated('export const value = 2;', 'fix: first\n\nLane: LANE-A', `${later} +0000`);
+  await pass([row('old one'), row('old two')]);
+  const cli = () => posts.filter(entry => entry.includes('apps/cli') && / — CLAIM — /u.test(entry));
+  assert.equal(cli().length, 1, posts.join('\n'));
+  assert.match(cli()[0], / → P03 ORCH \(info\) — CLAIM — First finished apps\/cli check at .*2 error\(s\) as the starting point/u);
+  assert.doesNotMatch(cli()[0], /LANE-A/u);
+
+  const head = await dated('export const value = 3;', 'fix: second\n\nLane: LANE-B', `${later + 60} +0000`);
+  await pass([row('old one'), row('old two'), row('added')]);
+  assert.equal(cli().length, 2);
+  assert.match(cli()[1], / → LANE-B \(act\) — CLAIM — Rolling new diagnostics for apps\/cli/u);
+  assert.ok(cli()[1].includes(head) && cli()[1].includes('1 new error(s)'), cli()[1]);
+});
+
 test('rolling HEAD counts installed diagnostics only for the selected lockfile', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);

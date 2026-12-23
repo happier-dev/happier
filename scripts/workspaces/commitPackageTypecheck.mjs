@@ -5224,7 +5224,7 @@ function rollingCauseReport({ repo, git, scope, base, revision, items }) {
       : `last change ${inlineCode(commit.slice(0, 11))}${lane ? ` (${lane})` : ''}`;
     return `- **${cause.rows.length}** in ${files.length} file(s): ${cause.label.replace(/\s+/gu, ' ')} First at ${inlineCode(formatRollingDiagnostic({ ...cause.rows[0], text: '' }).trim())}; ${source}.`;
   });
-  return { lanes: [...lanes], body: [
+  return { file, lanes: [...lanes], body: [
     `Exact revision: ${revision}. Compared with ${base}. ${rows.length} new error(s) from ${causes.length} cause(s).${cascades ? ` ${cascades} declaration cascade row(s) not counted.` : ''}`,
     ...lines,
     `- ${causes.length > lines.length ? `${causes.length - lines.length} smaller cause(s) and the full list` : 'Full list'}: ${inlineCode(file)}`,
@@ -5306,6 +5306,19 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
                 const [cached] = await rowsAtMany([{ treeId: git(['rev-parse', `${prior}^{tree}`]).trim(), packages: [dir], side: 'previous' }], { cachedOnly: true });
                 if (cached.get(dir)) reported.set(dir, { revision: prior, rows: cached.get(dir) });
               }
+            }
+            // Without a finished check, everything since an old green revision would look new. The first
+            // result is then the starting point: counted and listed, and nobody is asked to act on it.
+            const age = revision => Number(git(['log', '-1', '--format=%ct', revision])) * 1000;
+            const starting = baseline !== EMPTY_TREE && age(revision) - age(baseline) > ROLLING_PACKAGE_STALE_MS
+              ? verdict.red.filter(dir => !reported.has(dir)) : [];
+            if (starting.length) {
+              const items = starting.flatMap(dir => verdict.compared.get(dir).map(row => ({ dir, row })));
+              const { file } = rollingCauseReport({ repo, git, scope, revision, base: baseline, items });
+              announce('CLAIM', `First finished ${scope} check at ${revision.slice(0, 11)}: ${items.length} error(s) as the starting point`,
+                `Exact revision: ${revision}. There is no earlier finished check, so none of these count as new. Later posts name only what is added from here.\n- Errors since ${baseline}: ${inlineCode(file)}`,
+                `${ROLLING_NOTICE_OWNER} (info)`, revision);
+              for (const dir of starting) reported.set(dir, { revision, rows: verdict.compared.get(dir) });
             }
             const newRows = [];
             for (const [prior, packages] of Map.groupBy(verdict.red, dir => reported.get(dir)?.revision)) {
