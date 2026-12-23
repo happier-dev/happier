@@ -500,7 +500,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     queueFinal();
     const rejected = await run('ask it to create another file', options);
     expect(rejected.toolResultBatches[0]?.[0]?.result).toMatchObject({
-      ok: false, errorCode: bound ? 'approval_context_unavailable' : 'voice_conversation_target_forbidden',
+      ok: false, errorCode: 'voice_conversation_target_forbidden',
     });
     expect(targetPendingRequests(binding.conversationSessionId)).toHaveLength(0);
 
