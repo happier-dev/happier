@@ -14,6 +14,7 @@ import { MachineProvisionerPreparationBuildResultV1Schema, MachineProvisionerPre
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { PluginActionDeclaredExecutionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createManagedOpaquePresetReviewedChildPortV1, bindManagedMachineRoleCredentials,
@@ -195,8 +196,9 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
             preparationDefaults: qualified.provisioner.preparation,
             readDestroyExecution: async launch => {
                 const destroyId = qualify(launch).provisioner.preparation?.actions.destroy;
-                return { execution: host.registry.contributes.actions.find(candidate => candidate.pluginId === launch.provider.pluginId
-                    && candidate.definition.id === destroyId)?.definition.execution };
+                const destroy = host.registry.contributes.actions.find(candidate => candidate.pluginId === launch.provider.pluginId
+                    && candidate.definition.id === destroyId);
+                return { execution: PluginActionDeclaredExecutionV2Schema.safeParse(destroy?.definition.execution).data };
             },
             onProgress: progress => context.operationOwnerUpdate?.update({ progress }),
             ...(cliIdentity === undefined ? {} : { cliIdentity }), ...(signal ? { signal } : {}),
