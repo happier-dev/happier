@@ -28,7 +28,7 @@ import {
   type ExecutionRunTimeoutError,
 } from '../errors';
 import { logger } from '@/ui/logger';
-import { projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { createExecutionRunTranscriptCustodyError, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -51,6 +51,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
   boundedTimeoutMs: number | null;
   finishRun: FinishExecutionRun;
   onPublicStateUpdated?: (runId: string) => void;
+  /** Settles the recovery input's existing reply after the host decodes the final output. */
+  publishRecoveredReply?: (reply: Readonly<{
+    turnId: string;
+    finishedAtMs: number;
+    result: { kind: 'failed' } | { kind: 'terminal_no_result' } | { kind: 'streamed'; localId: string }
+      | { kind: 'message'; text: string; meta?: Readonly<Record<string, unknown>> };
+  }>) => Promise<void>;
   /** Admission result for a caller that recovered this bounded Run together with its next input. */
   initialInputAdmission?: Readonly<{
     resolve: () => void;
@@ -130,6 +137,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1,
       exactInput?: Readonly<{
         localInputId: string;
+        turnId?: string;
         resultContract?: import('@happier-dev/protocol').ExecutionRunResultContractV1;
       }>,
       effectiveCallerPermissionMode?: string,
@@ -150,6 +158,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           ? {
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(exactInput ? { localId: exactInput.localInputId } : {}),
+              ...(exactInput?.turnId ? { turnId: exactInput.turnId } : {}),
               ...(exactInput?.resultContract ? { resultContract: exactInput.resultContract } : {}),
               ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}),
               ...(managedChildJobWake ? { managedChildJobWake } : {}),
@@ -206,6 +215,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     let allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
 
     let continuing = false;
+    let lastDeliveredStreamedAnswerLocalId: string | undefined;
 
     async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
       backendCtrl.turnCancelReason = null;
@@ -217,6 +227,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         localInputId
           ? {
               localInputId,
+              ...(!continuing && exactTurnId ? { turnId: exactTurnId } : {}),
               ...(params.resultContract ? { resultContract: params.resultContract } : {}),
             }
           : undefined,
@@ -375,14 +386,21 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
 
       backendCtrl.turnInFlight = false;
-      await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
+      const flushed = await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end',
+        ...(args.publishRecoveredReply ? { admission: { signal: backendCtrl.backend.getRuntimeLifetimeSignal(), requireDelivery: true } } : {}),
+      });
+      if (args.publishRecoveredReply) {
+        const answer = flushed?.segments.findLast(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId
+          && segment.sawText && segment.meta?.runtimeTurnId === exactTurnId);
+        lastDeliveredStreamedAnswerLocalId = answer?.didDeliver ? answer.localId : undefined;
+      }
     }
 
-    const exactTurnId = params.localInputId
-      ? `${runId}-turn-${backendCtrl.turnEpoch + 1}`
+    if (params.localInputId) backendCtrl.inputTurnOccurrenceId ??= randomUUID();
+    const exactTurnId = backendCtrl.inputTurnOccurrenceId && params.localInputId
+      ? `${backendCtrl.inputTurnOccurrenceId}-turn-${backendCtrl.turnEpoch + 1}`
       : null;
     if (params.localInputId && exactTurnId) {
-      backendCtrl.inputTurnOccurrenceId ??= randomUUID();
       backendCtrl.currentInputTurn = {
         turnId: exactTurnId,
         inputIds: [params.localInputId],
@@ -562,12 +580,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
       && Boolean(backendCtrl.streamWriter)
       && backendCtrl.sidechainStreamBuffer.trim().length > 0;
     const shouldEmitFinalSidechainMessageWhenStreamed = profile.emitFinalSidechainMessageWhenStreamed === true;
-    if (shouldMaterializeInTranscript && (shouldEmitFinalSidechainMessageWhenStreamed || !streamed)) {
-      // Even when streaming progress, emit a final terminal summary line so users get a clear completion status.
-      if (sidechainMessage && sidechainMessage.trim().length > 0) {
-        const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
-        await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage.trim(), sidechainId }, meta ? { meta } : undefined);
-      }
+    const recoveredReply = exactTurnId ? args.publishRecoveredReply : undefined;
+    const publishFinalLine = !streamed || shouldEmitFinalSidechainMessageWhenStreamed;
+    if (shouldMaterializeInTranscript && (!recoveredReply || completion.status === 'failed') && publishFinalLine) {
+      const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
+      await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage, sidechainId }, meta ? { meta } : undefined);
     }
 
     await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
@@ -618,6 +635,22 @@ export async function executeBoundedBackendRun(args: Readonly<{
         });
       }
       args.onPublicStateUpdated?.(runId);
+    }
+
+    if (exactTurnId && recoveredReply) {
+      let result: Parameters<typeof recoveredReply>[0]['result'];
+      if (completion.status === 'failed') {
+        result = { kind: 'failed' };
+      } else if (!shouldMaterializeInTranscript) {
+        result = { kind: 'terminal_no_result' };
+      } else if (streamed && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
+        if (!lastDeliveredStreamedAnswerLocalId) throw createExecutionRunTranscriptCustodyError();
+        result = { kind: 'streamed', localId: lastDeliveredStreamedAnswerLocalId };
+      } else {
+        const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
+        result = { kind: 'message', text: sidechainMessage, ...(meta ? { meta } : {}) };
+      }
+      await recoveredReply({ turnId: exactTurnId, finishedAtMs, result });
     }
 
     await args.finishRun(

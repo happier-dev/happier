@@ -47,6 +47,7 @@ export function createRetainedPendingHome(options: Readonly<{
   onEnqueued(runId: string, pendingVersion: number): void;
   commit(input: PendingInput & { sidechainId: string; deliveryResolution?: SessionMessageDeliveryResolutionV1 }): CommittedInput;
   onAccepted?(): void;
+  onReplySettled?(requestLocalId: string): void;
   onMaterialize?(request: SessionPendingExecutionRunMaterializeNextRequestV2): void;
   onRejected?(code: string): void;
 }>) {
@@ -159,7 +160,7 @@ export function createRetainedPendingHome(options: Readonly<{
         }
         const progress = { ...reply, outcome: request.operation.outcome };
         replies.set(request.requestLocalId, progress);
-        options.onAccepted?.();
+        options.onReplySettled?.(request.requestLocalId);
         return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: true, progress });
       }
       if (event === SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1) return { v: 1, ok: true };

@@ -886,7 +886,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) };
             // The accepted input and its committed answer are the Home's fulfillment
             // witnesses. The terminal row carries a refusal if Home cannot settle it.
-            const refusals = body.type === 'task_complete' ? await observeExecutionRunCommittedReply(replyObservation) : undefined;
+            const replyOwnedByBoundedCompletion = currentRun.runClass === 'bounded'
+              && controller.pendingInputAcceptance !== undefined && completingController !== controller;
+            const refusals = body.type === 'task_complete' && !replyOwnedByBoundedCompletion
+              ? await observeExecutionRunCommittedReply(replyObservation) : undefined;
             const result = await projected(provider, body, refusals ? {
               ...publicationOptions, meta: { ...publicationOptions.meta, [EXECUTION_RUN_REPLY_REFUSALS_META_KEY]: refusals },
             } : publicationOptions);
@@ -989,6 +992,40 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       supportedReadActions: controller.supportedSessionReadActions ?? [] });
   }
 
+  private async commitRunCompletionMessage(params: Readonly<{
+    runId: string;
+    controller: ExecutionRunBackendController;
+    provider: ACPProvider;
+    body: ACPMessageData;
+    meta: NonNullable<Parameters<ExecutionRunTranscriptPublisher>[2]>['meta'];
+    finishedAtMs: number;
+  }>): Promise<void> {
+    const { runId, controller, provider, body, meta, finishedAtMs } = params;
+    const session = this.sessionInteractionHost?.session;
+    const transcript = this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession();
+    if (!session || !transcript?.enqueueAgentMessageCommitted || !body.sidechainId) {
+      throw createExecutionRunTranscriptCustodyError();
+    }
+    const options = { localId: randomUUID(), ...(meta ? { meta } : {}), createdAt: finishedAtMs,
+      provenance: { kind: 'non_dependent' as const, source: 'external' as const },
+      admission: { signal: controller.backend.getRuntimeLifetimeSignal(), requireDelivery: true } };
+    const committed = await transcript.enqueueAgentMessageCommitted(provider, body, options);
+    if (!committed.persisted || !committed.delivered) throw createExecutionRunTranscriptCustodyError();
+    await observeExecutionRunCommittedReply({ controller, runId, session, sidechainId: body.sidechainId,
+      body, options, source: 'host_structured_completion',
+      isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) });
+  }
+
+  private async commitRunCompletionMarker(runId: string, controller: ExecutionRunBackendController, turnId: string, finishedAtMs: number): Promise<void> {
+    const transcript = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
+    const terminal = await transcript?.enqueueAgentMessageCommitted(this.parentProvider, { type: 'task_complete', id: turnId }, {
+      localId: `${turnId}:task_complete`, createdAt: finishedAtMs,
+      meta: { source: 'runtime', runtimeEventKind: 'turn-complete', runtimeTurnId: turnId },
+      provenance: { kind: 'non_dependent', source: 'external' },
+    });
+    if (!terminal?.persisted || !terminal.delivered) throw createExecutionRunTranscriptCustodyError();
+  }
+
   /**
    * Compose one exact-target pending consumer for a retained Session-owned Run.
    * The parent Session client owns custody, claim ordering and settlement.
@@ -1023,15 +1060,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             await this.sendAcp(provider, body, options);
             return;
           }
-          const transcript = this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession();
-          if (!transcript?.enqueueAgentMessageCommitted) throw createExecutionRunTranscriptCustodyError();
-          const committedOptions = { localId: randomUUID(), meta: options.meta, createdAt: turn.finishedAtMs,
-            provenance: { kind: 'non_dependent' as const, source: 'external' as const },
-            admission: { signal: controller.backend.getRuntimeLifetimeSignal(), requireDelivery: true } };
-          const committed = await transcript.enqueueAgentMessageCommitted(provider, body, committedOptions);
-          if (!committed.persisted || !committed.delivered) throw createExecutionRunTranscriptCustodyError();
-          await observeExecutionRunCommittedReply({ controller, runId, session: host.session, sidechainId,
-            body, options: committedOptions, source: 'host_structured_completion', isCurrent });
+          await this.commitRunCompletionMessage({ runId, controller, provider, body, meta: options.meta,
+            finishedAtMs: turn.finishedAtMs });
         },
         reviewComments: this.reviewComments,
         onPublicStateUpdated: (id) => this.emitPublicStateUpdated(id),
@@ -1061,13 +1091,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (!answer.didDeliver) throw createExecutionRunTranscriptCustodyError();
         controller.lastInputTurn = { ...currentInput, committedResultLocalId: answer.localId };
       }
-      const transcript = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
-      const terminal = await transcript?.enqueueAgentMessageCommitted(this.parentProvider, { type: 'task_complete', id: turn.turnId }, {
-        localId: `${turn.turnId}:task_complete`, createdAt: turn.finishedAtMs,
-        meta: { source: 'runtime', runtimeEventKind: 'turn-complete', runtimeTurnId: turn.turnId },
-        provenance: { kind: 'non_dependent', source: 'external' },
-      });
-      if (!terminal?.persisted || !terminal.delivered) throw createExecutionRunTranscriptCustodyError();
+      await this.commitRunCompletionMarker(runId, controller, turn.turnId, turn.finishedAtMs);
     };
     const referencingRun = this.runs.get(runId);
     const referenceReads = referencingRun && host.bindRunReferenceReads?.({
@@ -3487,7 +3511,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       reject: (error: Error) => void;
     }>;
   }, profileCatalog = this.executionRunProfileCatalog): Promise<void> {
+    const { runId, sidechainId } = args;
+    const controller = this.controllers.get(runId);
+    const session = this.sessionInteractionHost?.session;
+    const publishRecoveredReply: Parameters<typeof executeBoundedBackendRun>[0]['publishRecoveredReply'] =
+      controller?.kind === 'backend' && controller.pendingInputAcceptance && session
+      ? async ({ turnId, finishedAtMs, result }) => {
+          const inputTurn = controller.lastInputTurn;
+          if (inputTurn?.turnId !== turnId) return;
+          if (result.kind === 'failed' || result.kind === 'terminal_no_result') {
+            await fulfillExecutionRunInputReply({ session, turnId, inputIds: inputTurn.inputIds, outcome: result,
+              isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) });
+            return;
+          }
+          if (result.kind === 'streamed') {
+            controller.lastInputTurn = { ...inputTurn, committedResultLocalId: result.localId };
+          } else {
+            await this.commitRunCompletionMessage({ runId, controller, provider: this.parentProvider,
+              body: { type: 'message', message: result.text, sidechainId }, meta: { ...result.meta, runtimeTurnId: turnId }, finishedAtMs });
+          }
+          await this.commitRunCompletionMarker(runId, controller, turnId, finishedAtMs);
+        }
+      : undefined;
     return executeBoundedBackendRun({
+      ...(publishRecoveredReply ? { publishRecoveredReply } : {}),
       ...args,
       profileCatalog,
       controllers: this.controllers,

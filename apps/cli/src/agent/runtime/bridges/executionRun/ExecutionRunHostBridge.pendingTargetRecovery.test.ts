@@ -65,6 +65,7 @@ import { createCommittedExecutionRunTranscriptPublisher, type ExecutionRunTransc
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRetainedPendingHome } from './testkit/retainedPendingHome';
+import { SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -410,10 +411,17 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.manager.getPublic('run-1')).toMatchObject({ status: 'failed', error: { code: 'agent_isolation_unavailable' } });
   });
 
-  it.each(['service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry', 'attached_bounded_recovery', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure'] as const)('settles a fresh input after Ensure through real materialization via %s', async entryPoint => {
+  it.each([
+    'service', 'bound_action', 'external_cli', 'external_cli_revoked', 'cli_entry',
+    'attached_bounded_recovery', 'attached_bounded_launch_failure', 'attached_bounded_turn_failure',
+    'attached_bounded_undecodable', 'attached_bounded_no_transcript', 'attached_bounded_streamed',
+  ] as const)('settles a fresh input after Ensure through real materialization via %s', async entryPoint => {
     const launchFailure = entryPoint === 'attached_bounded_launch_failure';
     const turnFailure = entryPoint === 'attached_bounded_turn_failure';
-    const boundedRecovery = entryPoint === 'attached_bounded_recovery' || launchFailure || turnFailure;
+    const undecodable = entryPoint === 'attached_bounded_undecodable';
+    const noTranscript = entryPoint === 'attached_bounded_no_transcript';
+    const streamed = entryPoint === 'attached_bounded_streamed';
+    const boundedRecovery = entryPoint.startsWith('attached_bounded_');
     const completionIds: string[] = [];
     let replayInitialFailure: (() => void) | undefined;
     const parentNotificationAbort = new AbortController();
@@ -453,6 +461,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const rows: Row[] = [];
     let nativeSequence = 0;
     const nativeInputs: string[][] = [];
+    const nativeTurnIds: string[] = [];
+    const publishedAnswers = new Map<string, { sidechainId?: string; text: string }>();
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     const observedPaths: string[] = [];
     const observedRuns: string[] = [];
@@ -488,6 +498,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         return message;
       },
       onAccepted: notify,
+      onReplySettled: requestLocalId => {
+        const hint = SessionMessageReplyPendingHintV1Schema.parse({
+          type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId,
+        });
+        observers.forEach(socket => socket.trigger('ephemeral', hint));
+      },
     });
     const socket = createApiSessionSocketStub({ emit: (event, args) => {
       if (!boundedRecovery || event !== 'execution-run-updated') return;
@@ -603,11 +619,15 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         sessionId: request.sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence }); return { dispose() { emit = undefined; } }; },
       async send(input) {
         nativeInputs.push([...input.inputIds]);
+        nativeTurnIds.push(input.delivery.turnId);
         const base = () => ({ sessionId: request.sessionId, sequence: ++nativeSequence, emittedAtMs: nativeSequence });
         emit?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
         emit?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-        emit?.({ ...base(), kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant',
-          text: boundedRecovery ? JSON.stringify({ summary: 'Recovered reply', deliverables: [] }) : 'Recovered reply' });
+        const structuredAnswer = JSON.stringify({ summary: 'Recovered reply', deliverables: [] });
+        const answer = undecodable ? 'Provider returned non-structured text'
+          : streamed ? `Recovered reply\n\n${structuredAnswer}`
+          : noTranscript ? 'Private memory hint' : boundedRecovery ? structuredAnswer : 'Recovered reply';
+        emit?.({ ...base(), kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: answer });
         finishNativeTurn = () => emit?.({ ...base(), kind: 'turn-complete', turnId: input.delivery.turnId });
         failNativeTurn = () => emit?.({ ...base(), kind: 'turn-failed', turnId: input.delivery.turnId,
           diagnostic: { code: 'native_process_exited', severity: 'error' } });
@@ -619,7 +639,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             failNativeTurn?.();
           });
         }
-        if (entryPoint !== 'service' && !boundedRecovery || boundedRecovery && !turnFailure && input.inputIds.includes(localId)) queueMicrotask(() => finishNativeTurn?.());
+        if (entryPoint !== 'service' && !boundedRecovery || boundedRecovery && !turnFailure && request.kind === 'resume') {
+          queueMicrotask(() => finishNativeTurn?.());
+        }
         return { status: 'admitted' };
       },
       async dispose() {},
@@ -644,6 +666,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       // Home publication is a network boundary. Keep the host transcript producer,
       // envelopes, exact-turn metadata and real Pending materializer beneath it.
       vi.spyOn(session, 'enqueueAgentMessageCommitted').mockImplementation(async (provider, body, options) => {
+        if (body.type === 'message' && options?.localId) {
+          publishedAnswers.set(options.localId, { sidechainId: body.sidechainId, text: body.message });
+        }
         rows.push({ id: `reply-${rows.length}`, seq: rows.length + 1, localId: options?.localId ?? null,
           sidechainId: body.sidechainId, createdAt: 2, updatedAt: 2,
           content: cliEntry ? { t: 'encrypted', c: encryptSessionPayload({ payload: buildAcpAgentMessageEnvelope({ provider, body, meta: options?.meta }), ctx }) }
@@ -692,9 +717,10 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       recoveryPhase = 'session_contract_ready';
       if (boundedRecovery) {
         recoveryPhase = 'initial_start';
-        const started = await manager.start({ sessionId, cwd: directory, intent: 'delegate',
+        const started = await manager.start({ sessionId, cwd: directory, intent: noTranscript ? 'memory_hints' : 'delegate',
           backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Initial input',
-          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', localInputId: 'initial-input' });
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+          ioMode: streamed ? 'streaming' : 'request_response', localInputId: 'initial-input' });
         recipient.runId = started.runId;
         sidechainId = started.sidechainId;
         recoveryPhase = 'initial_input';
@@ -897,6 +923,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         });
       });
       const diagnostic = JSON.stringify({ result,
+        ...(boundedRecovery ? { reply: pendingHome.readReply(localId), nativeTurnIds,
+          replyEvents: socket.emitWithAck.mock.calls.filter(([event]) => event.includes('delivery-accepted') || event.includes('reply-mutate')) } : {}),
         claimCount: pendingHome.readClaimCount(recipient.runId), pending: Boolean(pendingHome.readPending(recipient.runId)), claimed: Boolean(pendingHome.readClaimed(recipient.runId)), boundaryFailures, observedRuns, observedPaths, homePaths, homeStatuses,
         socketEvents: socket.emitWithAck.mock.calls.map(([event]) => event), rows: rows.map(row => ({ seq: row.seq, localId: row.localId })) });
       if (turnFailure) {
@@ -952,8 +980,36 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       }
       expect(boundaryFailures, diagnostic).toEqual([]);
       if (boundedRecovery) expect(recoveryBindings).toHaveBeenCalledOnce();
+      if (undecodable || noTranscript) {
+        expect(result, diagnostic).toMatchObject({ ok: true, result: undecodable
+          ? { status: 'failed', localId, code: 'session_input_turn_failed' }
+          : { status: 'replied', localId, outcome: { kind: 'terminal_no_result' } } });
+        expect(pendingHome.readReply(localId)).toMatchObject({ status: 'available',
+          progress: { disposition: 'inline', acceptedTurnId: nativeTurnIds[1],
+            outcome: { kind: undecodable ? 'failed' : 'terminal_no_result' } } });
+        expect(manager.getPublic(recipient.runId), diagnostic).toMatchObject(undecodable
+          ? { status: 'failed', error: { code: 'invalid_output' }, inputTurns: { last: { state: 'failed', inputIds: [localId] } } }
+          : { status: 'succeeded', inputTurns: { last: { state: 'completed', inputIds: [localId] } } });
+        expect(pendingHome.readClaimCount(recipient.runId)).toBe(1);
+        if (undecodable) {
+          expect(nativeInputs).toHaveLength(3);
+          expect(nativeTurnIds[2]).not.toBe(nativeTurnIds[1]);
+          expect(rows.filter(row => row.localId === localId)).toHaveLength(1);
+        }
+        if (noTranscript) expect([...publishedAnswers.values()].filter(answer => answer.sidechainId === sidechainId)).toHaveLength(0);
+        return;
+      }
+      if (streamed) {
+        const recoveredRows = [...publishedAnswers.values()]
+          .filter(answer => answer.sidechainId === sidechainId && answer.text.trim() === 'Recovered reply');
+        expect(recoveredRows, diagnostic).toHaveLength(1);
+      }
       expect(manager.getPublic(recipient.runId), diagnostic).toMatchObject({ inputTurns: { last: { state: 'completed', inputIds: [localId] } } });
       expect(manager.getPublic(recipient.runId)?.inputTurns?.occurrenceId).not.toBe(initialOccurrence);
+      if (boundedRecovery) {
+        expect(manager.getPublic(recipient.runId)?.inputTurns?.last?.turnId).toBe(nativeTurnIds[1]);
+        expect(nativeTurnIds[1]).not.toBe(nativeTurnIds[0]);
+      }
       const replied = { status: 'replied', localId, outcome: { kind: 'answer', text: 'Recovered reply' } };
       expect(result, diagnostic).toMatchObject(boundedRecovery ? { ok: true, result: replied }
         : cliEntry ? { ok: true, data: replied }
