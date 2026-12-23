@@ -334,7 +334,7 @@ function machineSubtitle(machine: MachineDisplayRenderable): string | undefined 
  */
 function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined,
     managedMachine: ManagedMachineV1 | undefined, ownerNamedByGroup: boolean, outcome: string | null | undefined,
-    stateBesideName: boolean): Readonly<{ state: string | null; line: string; parts: readonly string[]; online: boolean }> {
+    stateBesideName: boolean, selectable: boolean): Readonly<{ state: string | null; line: string; parts: readonly string[]; online: boolean; refused?: true }> {
     const presence = describeMachineRuntimePresence(machine, undefined, projectMachineManagedPresence(machine, managedMachine), scope);
     const shortState = presence.nativeState === 'stopped' ? presence.nativeWord ?? null
         : !presence.nativeWord && presence.lastSeenAt !== null ? t('machineDetailPage.offline') : null;
@@ -352,12 +352,13 @@ function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineRea
     // Under a group that already names the owner, the row reads like one of your own (FIN-DESIGN-REVIEW L5).
     const ownership = ownerNamedByGroup ? null : describeMachineSharedOwnership(machine);
     // What Send does there ends a reachable row in the OS fact's place, so the line stays short (lab scene 2); an
-    // away one keeps its last-seen time alone.
-    const clause = presence.online ? outcome : null;
+    // away one keeps its last-seen time alone, and one that can't be chosen starts nothing.
+    const clause = presence.online && selectable ? outcome : null;
     const platform = presence.online && !ownership && !clause ? formatOSPlatform(machine.metadata?.platform ?? undefined) : '';
     // Highest priority first: a narrow row drops whole facts from the end (MachinePickerStatusLine), never clamps one.
     const parts = [presence.label, ownership, platform, detail, clause].filter((part): part is string => Boolean(part));
-    return { state: null, line: parts.join(' · '), parts, online: presence.online };
+    // Why it can't be chosen is read whole, on as many lines as it takes: beside the columns it would be dropped first.
+    return { state: null, line: parts.join(' · '), parts, online: presence.online, ...(!selectable && detail ? { refused: true as const } : {}) };
 }
 
 const NO_STATUS_PARTS: readonly string[] = Object.freeze([]);
@@ -1292,7 +1293,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     const copySetupKey = availability.copySetupAction ? JSON.stringify(availability.copySetupAction) : null;
                     const status = machineStatusParts(machine, scopeForServer(group.serverId), availability.reason ?? presentation?.subtitle,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared',
-                        outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined, availability.selectable);
                     return retainMachineRowOption(previousRowOptions, nextRowOptions, `${group.serverId}|${bucket.id}|${machine.id}`, [
                         machine, group.serverId, params.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
                         availability.selectable, availability.reason, copySetupKey, params.workerPlacement?.workspace,
@@ -1308,7 +1309,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         ...(!presentation?.title && isMachineDisplayNamePending(machine) ? { labelContent: MACHINE_NAME_PENDING_TITLE } : {}),
                         labelEllipsizeMode: 'middle',
                         subtitle: status.line,
-                        ...(pickerColumns && status.online ? { subtitleContent: (
+                        ...(status.refused ? { subtitleLines: 0 } : pickerColumns && status.online ? { subtitleContent: (
                             <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} parts={status.parts} />
                         ) } : {}),
                         ...(status.state !== null ? { titleAccessory: (
@@ -1469,7 +1470,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     const status = machineStatusParts(machine, scopeForServer(group.serverId),
                         availability.reason ?? presentation?.subtitle ?? (presentation?.title === undefined ? machineSubtitle(machine) : undefined),
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], machine.isShared === true,
-                        outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined);
+                        outcomeClauseFor(group.serverId, machine.id), pickerColumns !== undefined, availability.selectable);
                     return retainMachineRowOption(previousRowOptions, nextRowOptions, `${group.serverId}::${machine.id}`, [
                         machine, group.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
                         availability.selectable, availability.reason, JSON.stringify(availability.copySetupAction ?? null), params.workerPlacement?.workspace,
@@ -1484,7 +1485,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         ...(!presentation?.title && isMachineDisplayNamePending(machine) ? { labelContent: MACHINE_NAME_PENDING_TITLE } : {}),
                         labelEllipsizeMode: 'middle',
                         subtitle: status.line,
-                        ...(pickerColumns && status.online ? { subtitleContent: (
+                        ...(status.refused ? { subtitleLines: 0 } : pickerColumns && status.online ? { subtitleContent: (
                             <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} parts={status.parts} />
                         ) } : {}),
                         // The composer picker reads the same on every Home (machine-pick-1204 p-cols): the state beside the

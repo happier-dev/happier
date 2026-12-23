@@ -28,7 +28,7 @@ it('leads a stopped Setup with the one step that can help', () => {
   expect(resolveManagedSetupMainStep(setup, { canRetry: true, guestOnline: false })).toBe('installation');
   expect(resolveManagedSetupMainStep(setup, { canRetry: true, guestOnline: undefined })).toBe('installation');
   expect(resolveManagedSetupMainStep(setup, { canRetry: false, guestOnline: false })).toBe('setup');
-  expect(resolveManagedSetupMainStep(undefined, { canRetry: true, guestOnline: false })).toBeNull();
+  expect(resolveManagedSetupMainStep(null, { canRetry: true, guestOnline: false })).toBeNull();
 });
 
 it('presents the typed acquire cause instead of its generic Action wrapper', () => {
