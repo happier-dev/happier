@@ -34,6 +34,8 @@ vi.mock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (i
 }));
 
 const endpoint = 'https://server.example.test';
+// A connected Account socket reads its Account from the token.
+const accountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'socket-account' })).toString('base64')}.signature`;
 function state(phase: ManagedConnectionState['phase']): ManagedConnectionState {
     return { phase, reason: phase === 'offline' ? 'transport_disconnect' : null, attempt: 1,
         nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null };
@@ -59,7 +61,7 @@ async function boot(options: Readonly<{ autoConnect?: boolean; token?: string; c
     ioSpy.mockReturnValue(boundary.socket);
     const { apiSocket } = await import('./apiSocket');
     activeSocket = apiSocket;
-    const config = { endpoint, token: options.token ?? options.credentials?.token ?? 'token-1',
+    const config = { endpoint, token: options.token ?? options.credentials?.token ?? accountToken,
         ...(options.serverId ? { serverId: options.serverId } : {}),
         ...(options.credentials ? { credentials: options.credentials } : {}) };
     apiSocket.initialize(config, null);
@@ -470,17 +472,20 @@ describe('apiSocket reconnect semantics', () => {
         } finally { dispose(); inventory.resetLocalServiceInventoryStoreForTests(); }
     });
 
-    it('invalidates reachability when the network transport drops', async () => {
+    it('dials again by itself when the network transport drops, and leaves the Home\'s HTTP readiness alone', async () => {
         const { socket, trigger } = await boot(); await connect(socket);
+        const dials = socket.connect.mock.calls.length;
         trigger('disconnect', 'transport close');
-        expect(reachability.invalidate).toHaveBeenCalledWith({ serverUrl: endpoint, token: 'token-1' });
+        await vi.waitFor(() => expect(socket.connected).toBe(true));
+        expect(socket.connect).toHaveBeenCalledTimes(dials + 1);
+        expect(reachability.invalidate).not.toHaveBeenCalled();
         expect(reachability.report).not.toHaveBeenCalled();
     });
 
     it('reports planned server restart events to the reachability owner', async () => {
         const { socket, trigger } = await boot(); await connect(socket);
         trigger('server:restarting', { retryAfterMs: 7_000 });
-        expect(reachability.restart).toHaveBeenCalledWith(endpoint, 7_000, 'token-1');
+        expect(reachability.restart).toHaveBeenCalledWith(endpoint, 7_000, accountToken);
     });
 
     it('feeds ephemerals to handlers with the immutable Home captured by the concrete socket', async () => {
@@ -491,7 +496,7 @@ describe('apiSocket reconnect semantics', () => {
             await import('@/sync/runtime/orchestration/externalSessions/externalSessionStatusDemandCoordinator');
         replaceExternalSessionStatusDemandViewport('active-server-test', [{ serverId, sessionId: 'session-1',
             machineId: 'machine-1', linkGeneration: 'generation-1', demand: 'open' }]);
-        const config = { endpoint, token: 'token-1', serverId };
+        const config = { endpoint, token: accountToken, serverId };
         apiSocket.initialize(config, null);
         const handler = vi.fn(); ownedSubscriptions.push(apiSocket.onMessage('ephemeral', handler));
         await connect(socket); config.serverId = 'later-home'; socket.emit.mockClear();

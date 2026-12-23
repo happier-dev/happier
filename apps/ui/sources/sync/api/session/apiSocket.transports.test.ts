@@ -323,6 +323,7 @@ describe('apiSocket transports and roles', () => {
 
     it('rejects unwrapped live-stream pixels at socket ingress', async () => {
         const { MACHINE_LIVE_STREAM_SOCKET_EVENT} = await import('@happier-dev/protocol/machines/peer/mediation/stream/v1');
+        storage.setState({ machines: { 'machine-source': createMachineFixture({ id: 'machine-source', storageMode: 'plain' }) } });
         const { apiSocket, trigger } = await boot();
         const received = vi.fn();
         const error = vi.fn();
@@ -336,8 +337,9 @@ describe('apiSocket transports and roles', () => {
                 payloadBase64: 'AQID', payloadSizeBytes: 3,
             } },
         });
+        // A frame is checked once, after the socket knows how this Machine's frames are sealed.
+        await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.objectContaining({ code: 'stream_payload_invalid' })));
         expect(received).not.toHaveBeenCalled();
-        expect(error).toHaveBeenCalledWith(expect.objectContaining({ code: 'stream_payload_invalid' }));
         detachError();
         detach();
     });
@@ -345,7 +347,8 @@ describe('apiSocket transports and roles', () => {
     it('keeps the default account handshake and Engine.IO upgrade lifecycle through apiSocket', async () => {
         const { socket } = await boot();
         expect(socket.io.timeout()).toBe(15_000 + 45_000);
-        expect(ioSpy).toHaveBeenCalledWith('https://server.example.test', expect.objectContaining({
+        // Socket.IO reads the address's path as a namespace: `/` is the one the Home serves.
+        expect(ioSpy).toHaveBeenCalledWith('https://server.example.test/', expect.objectContaining({
             path: '/v1/updates/', auth: expect.objectContaining({ clientType: 'user-scoped', clientPurpose: 'sync', deviceLabel: null }),
             forceNew: true, multiplex: false, reconnection: false, autoConnect: false, withCredentials: false,
         }));
