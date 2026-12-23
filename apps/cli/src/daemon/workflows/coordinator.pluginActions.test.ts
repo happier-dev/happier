@@ -294,7 +294,7 @@ describe('workflow contributed Action leaves', () => {
         safety: 'danger', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
         inputSchema: httpAction.inputSchema, outputSchema: httpAction.resultSchema })];
       const acquireRuntimeRegistryLease = async () => ({ registry: runtimeRegistry, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} });
-      let stored: TargetActionApprovalRequestV1 | null = null;
+      let stored = null as TargetActionApprovalRequestV1 | null;
       const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
         requestCurrentIntent: createTargetActionCurrentIntentAdapter({
           create: async request => { stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'ask' }; },

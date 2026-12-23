@@ -181,7 +181,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       if (!admission || admission.run.ownerAccountId !== input.accountId) return null;
       const invocation = await admission.readActionInvocation('approval_replay');
       const execution = invocation?.progress.execution;
-      if (execution?.kind !== 'action' || execution.actionRequestId !== origin.requestId) return null;
+      if (!invocation || execution?.kind !== 'action' || execution.actionRequestId !== origin.requestId) return null;
       const effect = readWorkflowActionInvocationEffect(execution);
       const approved = readWorkflowActionInvocationEffect({ kind: 'action', actionId,
         input: request?.v === 2 ? request.actionArgs : actionInput });
