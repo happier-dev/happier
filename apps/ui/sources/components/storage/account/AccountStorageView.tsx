@@ -27,6 +27,7 @@ import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { ArtifactQuotaNotice } from '@/components/artifacts/ArtifactQuotaNotice';
+import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createArtifactActionsClient, createMountedArtifactActionExecute, useStorageInventoryRead, readArtifactActionFailure, type ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
 import { presentArtifactActionFailure } from '@/components/artifacts/artifactActionFailure';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -1278,6 +1279,9 @@ function itemRoute(item: AccountStorageItem, serverId: string | null): string | 
   const artifact = item.row?.artifact;
   if (artifact) return opensInArtifactView(artifact) ? artifactViewRoute(artifact.id) : resolveArtifactOpenRoute(artifact);
   const location = item.location;
+  if (location.kind === 'artifact' && item.artifactFallback?.notice) {
+    return resolveInboxNoticePageRoute(location.artifactId, item.artifactFallback.notice, serverId ?? undefined);
+  }
   if (location.kind === 'discussion' && serverId !== null) {
     return buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId },
       discussionId: location.discussionId, messageId: location.messageId } });

@@ -7,10 +7,13 @@ import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifac
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
 
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit');
-  return createExpoRouterMock({ pathname: () => '/settings/storage', params: () => ({}) }).module;
+  return createExpoRouterMock({ pathname: () => '/settings/storage', params: () => ({}), router: { push } }).module;
 });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit');
@@ -103,6 +106,18 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
       const row = textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|');
       expect(row).toContain('Welcome to Happier');
       expect(row.filter((text) => text === ARTIFACT_KIND)).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('opens a stored Account notice on its Inbox page', async () => {
+    const notice = createAccountNoticeArtifactFixture({ id: UNNAMED, header: { page: undefined } });
+    const screen = await renderTable('all', notice);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`storage:item:${UNNAMED}`);
+      expect(push).toHaveBeenLastCalledWith(expect.stringMatching(new RegExp(`^/inbox\\?item=.*${UNNAMED}$`)));
     } finally {
       await screen.unmount();
     }
