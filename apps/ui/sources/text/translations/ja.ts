@@ -10962,6 +10962,12 @@ localTailscale: {
       },
     },
 
+      abortFailed: {
+        title: 'このターンを停止できませんでした',
+        unreachable: 'エージェントに今は接続できません。',
+        stopInstead: ({ reason }: { reason: string }) => `${reason} 代わりにセッション全体を停止できます。`,
+      },
+
       pendingMessages: {
         title: "保留中メッセージ",
         indicator: ({ count }: { count: number }) => `${count}件待機中`,

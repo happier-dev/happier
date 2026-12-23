@@ -10336,6 +10336,12 @@ export const zhHans: TranslationStructure = {
       },
     },
 
+      abortFailed: {
+        title: '无法停止此轮',
+        unreachable: '当前无法联系到该智能体。',
+        stopInstead: ({ reason }: { reason: string }) => `${reason} 你可以改为停止整个会话。`,
+      },
+
       pendingMessages: {
         title: "待发送消息",
         indicator: ({ count }: { count: number }) => `${count} 条待发送`,

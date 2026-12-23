@@ -10694,6 +10694,12 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
         },
 
+	        abortFailed: {
+	            title: 'Dieser Durchlauf ließ sich nicht stoppen',
+	            unreachable: 'Der Agent ist gerade nicht erreichbar.',
+	            stopInstead: ({ reason }: { reason: string }) => `${reason} Du kannst stattdessen die ganze Session stoppen.`,
+	        },
+
 	        pendingMessages: {
 	            title: 'Offene Nachrichten',
 	            indicator: ({ count }: { count: number }) => `${count} in Warteschlange`,

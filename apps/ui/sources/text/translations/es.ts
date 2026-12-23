@@ -10652,6 +10652,12 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       },
     },
 
+        abortFailed: {
+          title: 'No se pudo detener este turno',
+          unreachable: 'No se puede contactar con el agente ahora mismo.',
+          stopInstead: ({ reason }: { reason: string }) => `${reason} En su lugar, puedes detener toda la sesión.`,
+        },
+
         pendingMessages: {
           title: "Mensajes pendientes",
           indicator: ({ count }: { count: number }) => `${count} en cola`,

@@ -10881,6 +10881,12 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
     },
 
+        abortFailed: {
+          title: 'Impossibile interrompere questo turno',
+          unreachable: 'L’agente non è raggiungibile in questo momento.',
+          stopInstead: ({ reason }: { reason: string }) => `${reason} In alternativa puoi fermare l’intera sessione.`,
+        },
+
         pendingMessages: {
           title: "Messaggi in sospeso",
           indicator: ({ count }: { count: number }) => `${count} in coda`,

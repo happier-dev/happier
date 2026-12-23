@@ -135,6 +135,8 @@ let composerInventoryEnabled = false;
 const composerProjectionRequests: string[] = [];
 const guardKeepRequests: Array<{ targetId: string; input: unknown }> = [];
 const stoppedSessions: string[] = [];
+let abortRefusal: RpcError | null = null;
+const sessionStopRequests: string[] = [];
 const pendingComposerProjections = new Map<string, ReturnType<typeof createDeferred<typeof composerProjection>>>();
 // The Home HTTP boundary acknowledges real draft writes; controller/repository logic stays real.
 const draftRecords = new Map<string, SessionDraftRecordV2>();
@@ -188,8 +190,13 @@ const runtime = installSessionPaneRuntimeTestHarness({
   },
   rpc: async (method, _input, targetId) => {
     if (method === 'abort') {
+      if (abortRefusal) throw abortRefusal;
       stoppedSessions.push(targetId);
       return;
+    }
+    if (method === RPC_METHODS.STOP_SESSION) {
+      sessionStopRequests.push(targetId);
+      return { type: 'success', message: 'Session stopped' };
     }
     if (method === RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING) {
       guardKeepRequests.push({ targetId, input: _input });
@@ -350,6 +357,8 @@ describe('SessionView composer typing', () => {
     composerProjectionRequests.length = 0;
     guardKeepRequests.length = 0;
     stoppedSessions.length = 0;
+    abortRefusal = null;
+    sessionStopRequests.length = 0;
     pendingComposerProjections.clear();
     resolveSessionComposerSendSpy.mockClear();
     submitComposerSnapshotSpy.mockClear();
@@ -411,6 +420,79 @@ describe('SessionView composer typing', () => {
     } else {
       expect(stoppedSessions).toEqual([]);
     }
+  });
+
+  describe('when Stop cannot reach the agent', () => {
+    async function pressStopOnThinkingSession(access: ReturnType<typeof createSessionAccessFixture>) {
+      const current = storage.getState().sessions.s1;
+      const activeAt = Date.now();
+      storage.getState().applySessions([{
+        ...current, access, activeAt, presence: 'online', thinking: true, thinkingAt: activeAt,
+        agentStateVersion: current.agentStateVersion + 1, agentState: AgentStateSchema.parse({ controlledByUser: false }),
+      }]);
+      const { Modal } = await import('@/modal');
+      vi.mocked(Modal.alert).mockClear();
+      const screen = await renderScreen();
+      await renderer.act(async () => { await findAgentInput(screen).props.onAbort(); });
+      return { screen, alert: vi.mocked(Modal.alert) };
+    }
+
+    it('says why and offers to stop the whole Session to a person who may stop it', async () => {
+      abortRefusal = new RpcError('Agent unreachable', 'target_unavailable');
+      const { screen, alert } = await pressStopOnThinkingSession(createSessionAccessFixture('owner'));
+      try {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        const [title, message, buttons] = alert.mock.calls[0]!;
+        expect(title).toBe('session.abortFailed.title');
+        expect(message).toBe('session.abortFailed.stopInstead');
+        expect(buttons?.map(button => button.text)).toEqual(['sessionInfo.stopSession', 'approvals.technicalDetails', 'common.ok']);
+        // The offered button runs the Session's own Stop.
+        await renderer.act(async () => { buttons![0]!.onPress!(); });
+        await vi.waitFor(() => expect(sessionStopRequests).toHaveLength(1));
+      } finally { await screen.unmount(); }
+    });
+
+    it('offers nothing to a person who may not stop the Session and keeps the plain reason', async () => {
+      abortRefusal = new RpcError('Agent unreachable', 'target_unavailable');
+      const { screen, alert } = await pressStopOnThinkingSession(createSessionAccessFixture('edit'));
+      try {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        const [title, message, buttons] = alert.mock.calls[0]!;
+        expect(title).toBe('session.abortFailed.title');
+        expect(message).toBe('session.abortFailed.unreachable');
+        expect(buttons?.map(button => button.text)).toEqual(['approvals.technicalDetails', 'common.ok']);
+      } finally { await screen.unmount(); }
+    });
+
+    it('offers Session Stop after a permission refusal when the Session allows it', async () => {
+      abortRefusal = new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN);
+      const { screen, alert } = await pressStopOnThinkingSession(createSessionAccessFixture('owner'));
+      try {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        const [title, message, buttons] = alert.mock.calls[0]!;
+        expect(title).toBe('session.abortFailed.title');
+        expect(message).toBe('session.abortFailed.stopInstead');
+        expect(buttons?.map(button => button.text)).toEqual(['sessionInfo.stopSession', 'approvals.technicalDetails', 'common.ok']);
+      } finally { await screen.unmount(); }
+    });
+
+    it('keeps the plain permission refusal for a person who may not stop the Session', async () => {
+      abortRefusal = new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN);
+      const { screen, alert } = await pressStopOnThinkingSession(createSessionAccessFixture('edit'));
+      try {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        expect(alert.mock.calls[0]![0]).not.toBe('session.abortFailed.title');
+      } finally { await screen.unmount(); }
+    });
+
+    it('keeps another Stop failure under its own alert', async () => {
+      abortRefusal = new RpcError('Nope', RPC_ERROR_CODES.INTERNAL_ERROR);
+      const { screen, alert } = await pressStopOnThinkingSession(createSessionAccessFixture('owner'));
+      try {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+        expect(alert.mock.calls[0]![0]).not.toBe('session.abortFailed.title');
+      } finally { await screen.unmount(); }
+    });
   });
 
   it.each(['succeeded', 'failed'] as const)('keeps the admitted creation run and composer line on the destination Session as progress is pushed: %s', async (state) => {

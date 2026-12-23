@@ -74,3 +74,22 @@ export function alertComposerRunnerRestartFailure(result: RestartSessionRunnerRe
 export function alertComposerRuntimeStatusUnavailable(): void {
     alertActionFailure({ reason: t('session.staleRunner.banner.unavailableBody'), code: 'runner_status_unavailable' });
 }
+
+export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null): void {
+    const unreachable = t('session.abortFailed.unreachable');
+    const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
+    const withdrawal = cause.success ? resolveMachineAccessWithdrawalCopy(cause.data.errorCode) : null;
+    const reason = withdrawal ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
+        closedCodesOnly: true,
+        targetUnavailableMessage: unreachable,
+    });
+    alertActionFailure({
+        title: t('session.abortFailed.title'),
+        reason: stopSession ? t('session.abortFailed.stopInstead', { reason }) : reason,
+        code: error.code ?? null,
+        requestId: error.requestId,
+        failureCause: cause.success ? cause.data : undefined,
+        context: readSafeFailureDetails(error.details),
+        recovery: stopSession ? { label: t('sessionInfo.stopSession'), onPress: stopSession } : undefined,
+    });
+}

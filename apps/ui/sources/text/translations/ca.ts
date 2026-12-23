@@ -10022,6 +10022,12 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             },
         },
 
+            abortFailed: {
+                title: 'No s’ha pogut aturar aquest torn',
+                unreachable: 'Ara mateix no es pot contactar amb l’agent.',
+                stopInstead: ({ reason }: { reason: string }) => `${reason} En lloc d’això, pots aturar tota la sessió.`,
+            },
+
             pendingMessages: {
                 title: 'Missatges pendents',
                 indicator: ({ count }: { count: number }) => `${count} en cua`,

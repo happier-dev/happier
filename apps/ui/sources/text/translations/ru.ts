@@ -11203,6 +11203,12 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
     },
 
+        abortFailed: {
+          title: 'Не удалось остановить этот ход',
+          unreachable: 'Агент сейчас недоступен.',
+          stopInstead: ({ reason }: { reason: string }) => `${reason} Вместо этого можно остановить всю сессию.`,
+        },
+
         pendingMessages: {
           title: "Отложенные сообщения",
           indicator: ({ count }: { count: number }) => `${count} в очереди`,

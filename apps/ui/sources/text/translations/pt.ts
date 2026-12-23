@@ -10758,6 +10758,12 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
     },
 
+      abortFailed: {
+        title: 'Não foi possível parar este turno',
+        unreachable: 'Não é possível contactar o agente neste momento.',
+        stopInstead: ({ reason }: { reason: string }) => `${reason} Pode parar a sessão inteira em alternativa.`,
+      },
+
       pendingMessages: {
         title: "Mensagens pendentes",
         indicator: ({ count }: { count: number }) => `${count} na fila`,

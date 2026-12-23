@@ -10492,6 +10492,12 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
     },
 
+      abortFailed: {
+        title: 'Nie udało się zatrzymać tej tury',
+        unreachable: 'Agent jest teraz nieosiągalny.',
+        stopInstead: ({ reason }: { reason: string }) => `${reason} Możesz zamiast tego zatrzymać całą sesję.`,
+      },
+
       pendingMessages: {
         title: "Wiadomości oczekujące",
         indicator: ({ count }: { count: number }) => `${count} w kolejce`,

@@ -66,10 +66,12 @@ import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/age
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
 import { executeSessionLifecycleAction } from "@/components/sessions/actions/sessionActionExecution";
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
+import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
+import { SESSION_ACTION_STOP_ID } from '@/components/sessions/actions/sessionActionIds';
 import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
 import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type PublicActionInputById, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
@@ -87,6 +89,7 @@ import {
     alertComposerError,
     alertComposerRunnerRestartFailure,
     alertComposerRuntimeStatusUnavailable,
+    alertComposerTurnStopFailure,
 } from "./alertComposerFailure";
 import { readRpcErrorCode, RPC_ERROR_CODES } from "@happier-dev/protocol/rpcErrors";
 import { deriveSessionIntentionalRestartSignals, resolveSessionIntentionalRestartRecoveryEvidenceAtMs, type SessionIntentionalRestartSignal } from "@/components/sessions/agentInput/hooks/sessionIntentionalRestartSignal";
@@ -6857,10 +6860,21 @@ export function useSessionComposerController({
     const handleAgentInputAbort = useEventCallback(async () => {
         const lifetime = sessionAccountLifetime;
         try {
-            requireActionSuccess(await actionExecutor.execute('session.turn.cancel', { sessionId }, {
+            requireActionSuccess(await actionExecutor.execute(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId }, {
                 surface: 'ui', defaultSessionId: sessionId, serverId: sessionRouteServerId,
             }));
         } catch (error) {
+            if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
+            if (error instanceof HappyError && (error.code === 'target_unavailable' || error.code === RPC_ERROR_CODES.FORBIDDEN)) {
+                const target = createSessionActionTarget({ session, serverId: lifetime.scope.serverId, isConnected: sessionStatus.isConnected });
+                const mayStop = listVisibleSessionActionIds({ target, surface: 'sessionInfo' }).includes(SESSION_ACTION_STOP_ID);
+                if (mayStop || error.code === 'target_unavailable') {
+                    alertComposerTurnStopFailure(error, mayStop ? () => {
+                        if (lifetime.isCurrent() && composerPresentationMountedRef.current) void keepSessionStopped();
+                    } : null);
+                    return;
+                }
+            }
             presentSessionActionOutcome(error, lifetime);
         }
     });

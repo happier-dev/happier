@@ -10492,6 +10492,12 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
     },
 
+        abortFailed: {
+          title: 'Impossible d’arrêter ce tour',
+          unreachable: 'L’agent n’est pas joignable pour le moment.',
+          stopInstead: ({ reason }: { reason: string }) => `${reason} Tu peux arrêter toute la session à la place.`,
+        },
+
         pendingMessages: {
           title: "Messages en attente",
           indicator: ({ count }: { count: number }) => `${count} en file d’attente`,

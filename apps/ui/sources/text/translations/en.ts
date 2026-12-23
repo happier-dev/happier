@@ -11582,6 +11582,12 @@ const enSession = {
     },
   },
 
+  abortFailed: {
+    title: 'Couldn’t stop this turn',
+    unreachable: 'The agent can’t be reached right now.',
+    stopInstead: ({ reason }: { reason: string }) => `${reason} You can stop the whole session instead.`,
+  },
+
   pendingMessages: {
     title: 'Pending messages',
     indicator: ({ count }: { count: number }) => `${count} queued`,

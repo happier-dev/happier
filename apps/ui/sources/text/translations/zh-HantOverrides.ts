@@ -8932,6 +8932,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                   requiredField: ({ field }: { field: string }) => `必須填寫${field}。`,
               },
           },
+            abortFailed: {
+                title: '無法停止此輪',
+                unreachable: '目前無法聯絡到該代理。',
+                stopInstead: ({ reason }: { reason: string }) => `${reason} 你可以改為停止整個工作階段。`,
+            },
+
             pendingMessages: {
                 title: '待傳送訊息',
                 indicator: ({ count }: { count: number }) => `${count} 則待傳送`,
