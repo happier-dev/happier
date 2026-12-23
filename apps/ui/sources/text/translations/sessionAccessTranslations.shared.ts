@@ -106,7 +106,6 @@ export const sessionAccessTranslationsEnglish = { "en": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} removed from session access`,
         browseMore: "Browse all",
         allLoaded: "All results loaded",
-        levelHelp: { view: "read the session", edit: "prompt the Agent within its configured tool permissions", admin: "also manage Session access" },
+        levelHelp: { view: "read the session", edit: "direct the Agent, which then works for them on this Session’s machine, with the files and keys there", admin: "also manage Session access" },
         steeringScopeNotice: "Steering is not an isolated chat: the working folder and byline do not restrict shell, filesystem, or network access.",
-        help: "Can view allows reading. Can steer allows steering the Agent within its configured tool permissions. Admin also manages Session access. Steering is not an isolated chat: the working folder and byline do not restrict shell, filesystem, or network access."
     } } as const;

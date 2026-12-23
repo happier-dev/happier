@@ -10776,40 +10776,17 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       ...sessionResponsibilityTranslations.pl,
         collaboration: sessionCollaborationTranslations.pl,
       sharing: {
-        title: "Udostępnianie",
-        directSharing: "Udostępnianie bezpośrednie",
-        addShare: "Udostępnij znajomemu",
-      accessLevel: "Poziom dostępu",
-      shareWith: "Udostępnij",
-      sharedWith: "Udostępniono",
-      noShares: "Nieudostępnione",
       viewOnly: "Tylko podgląd",
-      viewOnlyDescription:
-        "Może przeglądać sesję, ale nie może wysyłać wiadomości.",
       viewOnlyMode: "Tylko podgląd (sesja udostępniona)",
       noEditPermission: "Masz dostęp tylko do odczytu do tej sesji.",
       canEdit: "Może edytować",
-      canEditDescription: "Może wysyłać wiadomości.",
       canManage: "Może zarządzać",
-      canManageDescription: "Może zarządzać udostępnianiem.",
-      manageSharingDenied:
-        "Nie masz uprawnień do zarządzania ustawieniami udostępniania dla tej sesji.",
-      stopSharing: "Zatrzymaj udostępnianie",
-      stopSharingDescription: "Cofa bezpośredni dostęp tej osoby.",
-      recipientMissingKeys:
-        "Ten użytkownik nie zarejestrował jeszcze kluczy szyfrowania.",
-      permissionApprovals: "Może zatwierdzać uprawnienia",
-      allowPermissionApprovals: "Zezwól na zatwierdzanie uprawnień",
-      allowPermissionApprovalsDescription:
-        "Pozwala temu użytkownikowi zatwierdzać prośby o uprawnienia i uruchamiać narzędzia na Twojej maszynie.",
       permissionApprovalsDisabledTitle:
         "Czeka na zatwierdzenie",
       permissionApprovalsDisabledPublic:
         "Linki publiczne są tylko do odczytu. Nie można zatwierdzać uprawnień.",
       permissionApprovalsDisabledReadOnly:
         "Odpowiedzieć mogą tylko osoby, które mogą edytować tę sesję.",
-      permissionApprovalsDisabledInactive:
-        "Ta sesja jest nieaktywna. Nie można zatwierdzać uprawnień.",
       permissionApprovalsDisabledNotGranted:
         "Właściciel nie pozwolił Ci zatwierdzać uprawnień dla tej sesji.",
       publicReadOnlyTitle: "Link publiczny (tylko do odczytu)",
@@ -10817,15 +10794,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         "Ta sesja jest udostępniona przez link publiczny. Możesz przeglądać wiadomości i wyniki narzędzi, ale nie możesz wchodzić w interakcję ani zatwierdzać uprawnień.",
 
       publicLink: "Link publiczny",
-      publicLinkActive: "Link publiczny jest aktywny",
       publicLinkDescription: "Każdy, kto ma link, może wyświetlać tę sesję bez konta.",
       createPublicLink: "Utwórz link publiczny",
       regeneratePublicLink: "Wygeneruj nowy link publiczny",
-      deletePublicLink: "Usuń link publiczny",
-      linkToken: "Token linku",
-      tokenNotRecoverable: "Token niedostępny",
-      tokenNotRecoverableDescription:
-        "Ze względów bezpieczeństwa tokeny linków publicznych są przechowywane jako hash i nie można ich odzyskać. Wygeneruj nowy link, aby utworzyć nowy token.",
 
       expiresIn: "Wygasa za",
       expiresOn: "Wygasa",
@@ -10837,14 +10808,12 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       unlimited: "Bez limitu",
       uses10: "10 użyć",
       uses50: "50 użyć",
-      usageCount: "Liczba użyć",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} użyć`,
       usageCountUnlimited: ({ used }: { used: number }) => `${used} użyć`,
 
       requireConsent: "Wymagaj zgody",
       requireConsentDescription: "Poproś o zgodę przed rejestrowaniem dostępu.",
-      consentRequired: "Wymagana zgoda",
       consentDescription:
         "Ten link wymaga Twojej zgody na zapisanie adresu IP i user agenta.",
       acceptAndView: "Akceptuj i wyświetl",
@@ -10854,7 +10823,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       shareNotFoundBody: "Wygasł albo właściciel przestał go udostępniać. Poproś właściciela o ponowne udostępnienie.",
       shareNotCheckedBody: ({ home }: { home: string }) => `Ten link nie został jeszcze sprawdzony. Spróbuj ponownie, gdy ${home} będzie dostępny.`,
       failedToDecrypt: "Nie udało się odszyfrować sesji",
-      noMessages: "Brak wiadomości",
       session: "Sesja",
     },
   },

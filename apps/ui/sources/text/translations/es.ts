@@ -10938,40 +10938,17 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       ...sessionResponsibilityTranslations.es,
         collaboration: sessionCollaborationTranslations.es,
       sharing: {
-        title: "Compartir",
-        directSharing: "Compartir directamente",
-        addShare: "Compartir con un amigo",
-      accessLevel: "Nivel de acceso",
-      shareWith: "Compartir con",
-      sharedWith: "Compartido con",
-      noShares: "No compartido",
       viewOnly: "Solo ver",
-      viewOnlyDescription: "Puede ver la sesión, pero no enviar mensajes.",
       viewOnlyMode: "Solo ver (sesión compartida)",
       noEditPermission: "Tienes acceso de solo lectura a esta sesión.",
       canEdit: "Puede editar",
-      canEditDescription: "Puede enviar mensajes.",
       canManage: "Puede administrar",
-      canManageDescription:
-        "Puede administrar la configuración de uso compartido.",
-      manageSharingDenied:
-        "No tienes permiso para administrar la configuración de uso compartido de esta sesión.",
-      stopSharing: "Dejar de compartir",
-      stopSharingDescription: "Revoca el acceso directo de esta persona.",
-      recipientMissingKeys:
-        "Este usuario aún no ha registrado claves de cifrado.",
-      permissionApprovals: "Puede aprobar permisos",
-      allowPermissionApprovals: "Permitir aprobar permisos",
-      allowPermissionApprovalsDescription:
-        "Permite que este usuario apruebe solicitudes de permiso y ejecute herramientas en tu máquina.",
       permissionApprovalsDisabledTitle:
         "Esperando aprobación",
       permissionApprovalsDisabledPublic:
         "Los enlaces públicos son de solo lectura. No se pueden aprobar permisos.",
       permissionApprovalsDisabledReadOnly:
         "Solo quienes pueden editar esta sesión pueden responder.",
-      permissionApprovalsDisabledInactive:
-        "Esta sesión está inactiva. No se pueden aprobar permisos.",
       permissionApprovalsDisabledNotGranted:
         "El propietario no te permitió aprobar permisos para esta sesión.",
       publicReadOnlyTitle: "Enlace público (solo lectura)",
@@ -10979,15 +10956,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         "Esta sesión se comparte mediante un enlace público. Puedes ver mensajes y resultados de herramientas, pero no puedes interactuar ni aprobar permisos.",
 
       publicLink: "Enlace público",
-      publicLinkActive: "El enlace público está activo",
       publicLinkDescription: "Cualquiera que tenga el enlace puede ver esta sesión sin una cuenta.",
       createPublicLink: "Crear enlace público",
       regeneratePublicLink: "Regenerar enlace público",
-      deletePublicLink: "Eliminar enlace público",
-      linkToken: "Token del enlace",
-      tokenNotRecoverable: "Token no disponible",
-      tokenNotRecoverableDescription:
-        "Por seguridad, los tokens de enlace público se almacenan con hash y no se pueden recuperar. Regenera el enlace para crear un nuevo token.",
 
       expiresIn: "Expira en",
       expiresOn: "Expira el",
@@ -10999,7 +10970,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       unlimited: "Ilimitado",
       uses10: "10 usos",
       uses50: "50 usos",
-      usageCount: "Número de usos",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} usos`,
       usageCountUnlimited: ({ used }: { used: number }) => `${used} usos`,
@@ -11007,7 +10977,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       requireConsent: "Requerir consentimiento",
       requireConsentDescription:
         "Pide consentimiento antes de registrar el acceso.",
-      consentRequired: "Se requiere consentimiento",
       consentDescription:
         "Este enlace requiere tu consentimiento para registrar tu IP y agente de usuario.",
       acceptAndView: "Aceptar y ver",
@@ -11017,7 +10986,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       shareNotFoundBody: "Ha caducado o el propietario ha dejado de compartirlo. Pide al propietario que lo comparta de nuevo.",
       shareNotCheckedBody: ({ home }: { home: string }) => `Este enlace aún no se ha comprobado. Vuelve a intentarlo cuando ${home} vuelva a estar disponible.`,
       failedToDecrypt: "No se pudo descifrar la sesión",
-      noMessages: "Aún no hay mensajes",
       session: "Sesión",
     },
   },

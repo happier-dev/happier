@@ -11245,36 +11245,15 @@ localTailscale: {
       ...sessionResponsibilityTranslations.ja,
         collaboration: sessionCollaborationTranslations.ja,
       sharing: {
-        title: "共有",
-        directSharing: "直接共有",
-        addShare: "友達と共有",
-      accessLevel: "アクセスレベル",
-      shareWith: "共有先",
-      sharedWith: "共有中",
-      noShares: "未共有",
       viewOnly: "閲覧のみ",
-      viewOnlyDescription: "閲覧できますが、メッセージは送信できません。",
       viewOnlyMode: "閲覧のみ（共有セッション）",
       noEditPermission: "このセッションは閲覧専用です。",
       canEdit: "編集可能",
-      canEditDescription: "メッセージを送信できます。",
       canManage: "管理可能",
-      canManageDescription: "共有設定を管理できます。",
-      manageSharingDenied:
-        "このセッションの共有設定を管理する権限がありません。",
-      stopSharing: "共有を停止",
-      stopSharingDescription: "このユーザーの直接アクセスを取り消します。",
-      recipientMissingKeys: "このユーザーはまだ暗号化キーを登録していません。",
-      permissionApprovals: "権限を承認できる",
-      allowPermissionApprovals: "権限承認を許可",
-      allowPermissionApprovalsDescription:
-        "このユーザーが権限リクエストを承認し、あなたのマシンでツールを実行できるようにします。",
       permissionApprovalsDisabledTitle: "承認待ち",
       permissionApprovalsDisabledPublic:
         "公開リンクは閲覧専用です。権限承認は利用できません。",
       permissionApprovalsDisabledReadOnly: "このセッションを編集できる人だけが回答できます。",
-      permissionApprovalsDisabledInactive:
-        "このセッションは非アクティブです。権限承認は利用できません。",
       permissionApprovalsDisabledNotGranted:
         "オーナーはこのセッションでの権限承認を許可していません。",
       publicReadOnlyTitle: "公開リンク（閲覧専用）",
@@ -11282,15 +11261,9 @@ localTailscale: {
         "このセッションは公開リンクで共有されています。メッセージとツール出力は閲覧できますが、操作や権限承認はできません。",
 
       publicLink: "公開リンク",
-      publicLinkActive: "公開リンクが有効です",
       publicLinkDescription: "リンクを持つ人は、アカウントなしでこのセッションを閲覧できます。",
       createPublicLink: "公開リンクを作成",
       regeneratePublicLink: "公開リンクを再生成",
-      deletePublicLink: "公開リンクを削除",
-      linkToken: "リンクトークン",
-      tokenNotRecoverable: "トークンは利用できません",
-      tokenNotRecoverableDescription:
-        "セキュリティ上の理由により、公開リンクのトークンはハッシュ化して保存され復元できません。新しいトークンが必要な場合はリンクを再生成してください。",
 
       expiresIn: "有効期限",
       expiresOn: "有効期限",
@@ -11302,14 +11275,12 @@ localTailscale: {
       unlimited: "無制限",
       uses10: "10回使用",
       uses50: "50回使用",
-      usageCount: "使用回数",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} 回使用`,
       usageCountUnlimited: ({ used }: { used: number }) => `${used} 回使用`,
 
       requireConsent: "同意を要求",
       requireConsentDescription: "アクセスを記録する前に同意を求めます。",
-      consentRequired: "同意が必要です",
       consentDescription:
         "このリンクでは、IP アドレスとユーザーエージェントを記録するために同意が必要です。",
       acceptAndView: "同意して表示",
@@ -11319,7 +11290,6 @@ localTailscale: {
       shareNotFoundBody: "期限が切れたか、所有者が共有を停止しました。所有者にもう一度共有を依頼してください。",
       shareNotCheckedBody: ({ home }: { home: string }) => `このリンクはまだ確認されていません。${home} が復旧したらもう一度お試しください。`,
       failedToDecrypt: "セッションの復号に失敗しました",
-      noMessages: "まだメッセージがありません",
       session: "セッション",
     },
   },

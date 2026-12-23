@@ -11772,37 +11772,16 @@ const enSession = {
   ...sessionResponsibilityTranslations.en,
   collaboration: sessionCollaborationTranslations.en,
   sharing: {
-    title: 'Sharing',
-    directSharing: 'Direct sharing',
-    addShare: 'Share with a friend',
-    accessLevel: 'Access level',
-    shareWith: 'Share with',
-    sharedWith: 'Shared with',
-    noShares: 'Not shared',
     viewOnly: 'View only',
-    viewOnlyDescription: 'Can view the session but can’t send messages.',
     viewOnlyMode: 'View-only (shared session)',
     noEditPermission: 'You have read-only access to this session.',
     canEdit: 'Can edit',
-    canEditDescription: 'Can send messages.',
     canManage: 'Can manage',
-    canManageDescription: 'Can manage sharing settings.',
-    manageSharingDenied:
-      'You don’t have permission to manage sharing settings for this session.',
-    stopSharing: 'Stop sharing',
-    stopSharingDescription: 'Revokes this person’s direct access.',
-    recipientMissingKeys: 'This user hasn’t registered encryption keys yet.',
-    permissionApprovals: 'Can approve permissions',
-    allowPermissionApprovals: 'Allow permission approvals',
-    allowPermissionApprovalsDescription:
-      'Allows this user to approve permission prompts and run tools on your machine.',
     permissionApprovalsDisabledTitle: 'Waiting for approval',
     permissionApprovalsDisabledPublic:
       'Public links are read-only. Permission approvals are not available.',
     permissionApprovalsDisabledReadOnly:
       'Only people who can edit this session can answer.',
-    permissionApprovalsDisabledInactive:
-      'This session is inactive. Permission approvals are not available.',
     permissionApprovalsDisabledNotGranted:
       'The owner did not allow you to approve permissions for this session.',
     publicReadOnlyTitle: 'Public link (read-only)',
@@ -11810,15 +11789,9 @@ const enSession = {
       'This session is shared via a public link. You can view messages and tool outputs, but you can’t interact or approve permissions.',
 
     publicLink: 'Public link',
-    publicLinkActive: 'Public link is active',
     publicLinkDescription: "Anyone with the link can view this Session, without an account.",
     createPublicLink: 'Create public link',
     regeneratePublicLink: 'Regenerate public link',
-    deletePublicLink: 'Delete public link',
-    linkToken: 'Link token',
-    tokenNotRecoverable: 'Token not available',
-    tokenNotRecoverableDescription:
-      'For security reasons, public-link tokens are stored hashed and can’t be recovered. Regenerate the link to create a new token.',
 
     expiresIn: 'Expires in',
     expiresOn: 'Expires on',
@@ -11830,7 +11803,6 @@ const enSession = {
     unlimited: 'Unlimited',
     uses10: '10 uses',
     uses50: '50 uses',
-    usageCount: 'Usage count',
     usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
       `${used}/${max} uses`,
     usageCountUnlimited: ({ used }: { used: number }) => `${used} uses`,
@@ -11838,7 +11810,6 @@ const enSession = {
     requireConsent: 'Require consent',
     requireConsentDescription:
       'Ask viewers to consent before their access is logged.',
-    consentRequired: 'Consent required',
     consentDescription:
       'This link requires your consent to log your IP address and user agent.',
     acceptAndView: 'Accept and view',
@@ -11848,7 +11819,6 @@ const enSession = {
     shareNotFoundBody: "It expired, or its owner stopped sharing it. Ask the owner to share it again.",
     shareNotCheckedBody: ({ home }: { home: string }) => `This link wasn’t checked yet. Try again once ${home} is back.`,
     failedToDecrypt: 'Failed to decrypt the session',
-    noMessages: 'No messages yet',
     session: 'Session',
   },
 };

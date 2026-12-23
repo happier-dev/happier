@@ -16820,9 +16820,8 @@ const sessionAccessTranslations = { "de": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} aus dem Session-Zugriff entfernt`,
         browseMore: "Alle durchsuchen",
         allLoaded: "Alle Ergebnisse geladen",
-        levelHelp: { view: "die Session lesen", edit: "dem Agenten innerhalb seiner konfigurierten Werkzeugberechtigungen Anweisungen geben", admin: "auch den Session-Zugriff verwalten" },
+        levelHelp: { view: "die Session lesen", edit: "den Agenten steuern, der dann für diese Person auf dem Rechner der Session arbeitet, mit den Dateien und Schlüsseln dort", admin: "auch den Session-Zugriff verwalten" },
         steeringScopeNotice: "Die Steuerung ist kein isolierter Chat: Arbeitsordner und Namensanzeige begrenzen keinen Shell-, Dateisystem- oder Netzwerkzugriff.",
-        help: "Kann ansehen erlaubt das Lesen. Kann steuern erlaubt die Steuerung des Agenten innerhalb seiner Werkzeugberechtigungen. Verwalten erlaubt auch die Zugriffsverwaltung. Dies ist kein isolierter Chat: Arbeitsordner und Namensanzeige begrenzen keinen Shell-, Datei- oder Netzwerkzugriff."
     } } as const;
 
 return { sessionAccessTranslations };

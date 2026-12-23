@@ -16819,9 +16819,8 @@ const sessionAccessTranslations = { "ca": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} retirat de l’accés a la sessió`,
         browseMore: "Explora-ho tot",
         allLoaded: "Tots els resultats carregats",
-        levelHelp: { view: "llegir la sessió", edit: "donar instruccions a l’Agent dins dels permisos configurats per a les seves eines", admin: "també gestionar l’accés a la sessió" },
+        levelHelp: { view: "llegir la sessió", edit: "dirigir l’Agent, que llavors treballa per a aquesta persona a la màquina de la sessió, amb els fitxers i les claus que hi ha", admin: "també gestionar l’accés a la sessió" },
         steeringScopeNotice: "Dirigir no és un xat aïllat: la carpeta de treball i el nom de l’autor no limiten l’accés a l’intèrpret d’ordres, al sistema de fitxers o a la xarxa.",
-        help: "Pot veure permet llegir. Pot dirigir permet dirigir l’Agent segons els permisos de les eines. Administrar també gestiona l’accés. No és un xat aïllat: la carpeta de treball i el nom de l’autor no limiten l’accés a l’intèrpret d’ordres, als fitxers o a la xarxa."
     } } as const;
 
 return { sessionAccessTranslations };

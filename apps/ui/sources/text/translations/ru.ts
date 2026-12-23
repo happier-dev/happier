@@ -11479,39 +11479,16 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       ...sessionResponsibilityTranslations.ru,
         collaboration: sessionCollaborationTranslations.ru,
       sharing: {
-        title: "Общий доступ",
-        directSharing: "Прямой доступ",
-        addShare: "Поделиться с другом",
-      accessLevel: "Уровень доступа",
-      shareWith: "Поделиться с",
-      sharedWith: "Доступ предоставлен",
-      noShares: "Не поделено",
       viewOnly: "Только просмотр",
-      viewOnlyDescription:
-        "Можно просматривать, но нельзя отправлять сообщения.",
       viewOnlyMode: "Только просмотр (общая сессия)",
       noEditPermission: "У вас доступ только для чтения к этой сессии.",
       canEdit: "Можно редактировать",
-      canEditDescription: "Можно отправлять сообщения.",
       canManage: "Можно управлять",
-      canManageDescription: "Можно управлять настройками общего доступа.",
-      manageSharingDenied:
-        "У вас нет прав на управление настройками общего доступа для этой сессии.",
-      stopSharing: "Прекратить доступ",
-      stopSharingDescription: "Отзывает прямой доступ этого пользователя.",
-      recipientMissingKeys:
-        "Этот пользователь ещё не зарегистрировал ключи шифрования.",
-      permissionApprovals: "Может подтверждать разрешения",
-      allowPermissionApprovals: "Разрешить подтверждение разрешений",
-      allowPermissionApprovalsDescription:
-        "Позволяет этому пользователю подтверждать запросы разрешений и запускать инструменты на вашем компьютере.",
       permissionApprovalsDisabledTitle: "Ожидает подтверждения",
       permissionApprovalsDisabledPublic:
         "Публичные ссылки доступны только для просмотра. Подтверждение разрешений недоступно.",
       permissionApprovalsDisabledReadOnly:
         "Ответить могут только те, кто может редактировать эту сессию.",
-      permissionApprovalsDisabledInactive:
-        "Эта сессия неактивна. Подтверждение разрешений недоступно.",
       permissionApprovalsDisabledNotGranted:
         "Владелец не разрешил вам подтверждать разрешения для этой сессии.",
       publicReadOnlyTitle: "Публичная ссылка (только просмотр)",
@@ -11519,15 +11496,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         "Эта сессия опубликована по публичной ссылке. Вы можете просматривать сообщения и вывод инструментов, но не можете взаимодействовать или подтверждать разрешения.",
 
       publicLink: "Публичная ссылка",
-      publicLinkActive: "Публичная ссылка активна",
       publicLinkDescription: "Любой, у кого есть ссылка, может просматривать эту сессию без аккаунта.",
       createPublicLink: "Создать публичную ссылку",
       regeneratePublicLink: "Пересоздать публичную ссылку",
-      deletePublicLink: "Удалить публичную ссылку",
-      linkToken: "Токен ссылки",
-      tokenNotRecoverable: "Токен недоступен",
-      tokenNotRecoverableDescription:
-        "По соображениям безопасности токены публичных ссылок хранятся в виде хеша и не могут быть восстановлены. Пересоздайте ссылку, чтобы создать новый токен.",
 
       expiresIn: "Истекает через",
       expiresOn: "Истекает",
@@ -11539,7 +11510,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       unlimited: "Без ограничений",
       uses10: "10 использований",
       uses50: "50 использований",
-      usageCount: "Количество использований",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} использований`,
       usageCountUnlimited: ({ used }: { used: number }) =>
@@ -11548,7 +11518,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       requireConsent: "Требовать согласие",
       requireConsentDescription:
         "Запрашивать согласие перед тем, как логировать доступ.",
-      consentRequired: "Требуется согласие",
       consentDescription:
         "Эта ссылка требует вашего согласия на запись IP-адреса и user agent.",
       acceptAndView: "Принять и просмотреть",
@@ -11558,7 +11527,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       shareNotFoundBody: "Срок её действия истёк, или владелец закрыл доступ. Попросите владельца поделиться ею снова.",
       shareNotCheckedBody: ({ home }: { home: string }) => `Эта ссылка ещё не проверена. Повторите попытку, когда ${home} снова будет доступен.`,
       failedToDecrypt: "Не удалось расшифровать сессию",
-      noMessages: "Сообщений пока нет",
       session: "Сессия",
     },
   },

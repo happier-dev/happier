@@ -10782,40 +10782,17 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       ...sessionResponsibilityTranslations.fr,
         collaboration: sessionCollaborationTranslations.fr,
       sharing: {
-        title: "Partage",
-        directSharing: "Partage direct",
-        addShare: "Partager avec un ami",
-      accessLevel: "Niveau d’accès",
-      shareWith: "Partager avec",
-      sharedWith: "Partagé avec",
-      noShares: "Non partagé",
       viewOnly: "Lecture seule",
-      viewOnlyDescription: "Peut voir la session mais ne peut pas envoyer de messages.",
       viewOnlyMode: "Lecture seule (session partagée)",
       noEditPermission: "Tu as un accès en lecture seule à cette session.",
       canEdit: "Peut modifier",
-      canEditDescription: "Peut envoyer des messages.",
       canManage: "Peut gérer",
-      canManageDescription:
-        "Peut gérer les réglages de partage.",
-      manageSharingDenied:
-        "Tu n’as pas la permission de gérer les réglages de partage de cette session.",
-      stopSharing: "Arrêter le partage",
-      stopSharingDescription: "Révoque l’accès direct de cette personne.",
-      recipientMissingKeys:
-        "Cet utilisateur n’a pas encore enregistré de clés de chiffrement.",
-      permissionApprovals: "Peut approuver les permissions",
-      allowPermissionApprovals: "Autoriser l’approbation des permissions",
-      allowPermissionApprovalsDescription:
-        "Permet à cet utilisateur d’approuver les demandes de permission et d’exécuter des outils sur ta machine.",
       permissionApprovalsDisabledTitle:
         "En attente d’approbation",
       permissionApprovalsDisabledPublic:
         "Les liens publics sont en lecture seule. Les approbations de permission ne sont pas disponibles.",
       permissionApprovalsDisabledReadOnly:
         "Seules les personnes qui peuvent modifier cette session peuvent répondre.",
-      permissionApprovalsDisabledInactive:
-        "Cette session est inactive. Les approbations de permission ne sont pas disponibles.",
       permissionApprovalsDisabledNotGranted:
         "Le propriétaire ne t’a pas autorisé à approuver les permissions de cette session.",
       publicReadOnlyTitle: "Lien public (lecture seule)",
@@ -10823,15 +10800,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         "Cette session est partagée via un lien public. Tu peux voir les messages et les sorties d’outils, mais tu ne peux pas interagir ni approuver de permissions.",
 
       publicLink: "Lien public",
-      publicLinkActive: "Le lien public est actif",
       publicLinkDescription: "Toute personne disposant du lien peut voir cette session sans compte.",
       createPublicLink: "Créer un lien public",
       regeneratePublicLink: "Régénérer le lien public",
-      deletePublicLink: "Supprimer le lien public",
-      linkToken: "Token du lien",
-      tokenNotRecoverable: "Token indisponible",
-      tokenNotRecoverableDescription:
-        "Pour des raisons de sécurité, les tokens de lien public sont stockés hachés et ne peuvent pas être récupérés. Régénère le lien pour créer un nouveau token.",
 
       expiresIn: "Expire dans",
       expiresOn: "Expire le",
@@ -10843,7 +10814,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       unlimited: "Illimité",
       uses10: "10 utilisations",
       uses50: "50 utilisations",
-      usageCount: "Nombre d’utilisations",
       usageCountWithMax: ({ used, max }: { used: number; max: number }) =>
         `${used}/${max} utilisations`,
       usageCountUnlimited: ({ used }: { used: number }) => `${used} utilisations`,
@@ -10851,7 +10821,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       requireConsent: "Demander le consentement",
       requireConsentDescription:
         "Demander leur consentement aux personnes qui consultent avant d’enregistrer leur accès.",
-      consentRequired: "Consentement requis",
       consentDescription:
         "Ce lien demande ton consentement pour enregistrer ton adresse IP et ton user agent.",
       acceptAndView: "Accepter et consulter",
@@ -10861,7 +10830,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       shareNotFoundBody: "Il a expiré ou le propriétaire a arrêté de le partager. Demande au propriétaire de le partager à nouveau.",
       shareNotCheckedBody: ({ home }: { home: string }) => `Ce lien n’a pas encore été vérifié. Réessaie quand ${home} sera de retour.`,
       failedToDecrypt: "Échec du déchiffrement de la session",
-      noMessages: "Aucun message pour l’instant",
       session: "Séance",
     },
   },

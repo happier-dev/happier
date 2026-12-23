@@ -16813,9 +16813,8 @@ const sessionAccessTranslations = { "pt": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} removido do acesso à sessão`,
         browseMore: "Explorar tudo",
         allLoaded: "Todos os resultados carregados",
-        levelHelp: { view: "ler a sessão", edit: "dar instruções ao Agente dentro das permissões configuradas das suas ferramentas", admin: "também gerenciar o acesso à sessão" },
+        levelHelp: { view: "ler a sessão", edit: "orientar o Agente, que então trabalha para essa pessoa na máquina da sessão, com os arquivos e as chaves que estão nela", admin: "também gerenciar o acesso à sessão" },
         steeringScopeNotice: "Orientar não é uma conversa isolada: a pasta de trabalho e o nome do autor não restringem o acesso ao shell, ao sistema de arquivos ou à rede.",
-        help: "Pode ver permite ler. Pode orientar permite orientar o Agente dentro das permissões das ferramentas. Administrar também gerencia o acesso. Não é uma conversa isolada: a pasta de trabalho e o nome do autor não restringem o acesso ao shell, arquivos ou rede."
     } } as const;
 
 return { sessionAccessTranslations };

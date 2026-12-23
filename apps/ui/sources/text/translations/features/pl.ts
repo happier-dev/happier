@@ -16850,9 +16850,8 @@ const sessionAccessTranslations = { "pl": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} usunięty z dostępu do sesji`,
         browseMore: "Przeglądaj wszystko",
         allLoaded: "Wszystkie wyniki wczytane",
-        levelHelp: { view: "czytać sesję", edit: "wydawać Agentowi polecenia w ramach skonfigurowanych uprawnień jego narzędzi", admin: "także zarządzać dostępem do sesji" },
+        levelHelp: { view: "czytać sesję", edit: "kierować Agentem, który pracuje wtedy dla tej osoby na maszynie tej sesji, z plikami i kluczami, które się tam znajdują", admin: "także zarządzać dostępem do sesji" },
         steeringScopeNotice: "Kierowanie nie jest izolowanym czatem: folder roboczy i nazwa autora nie ograniczają dostępu do powłoki, systemu plików ani sieci.",
-        help: "„Może wyświetlać” pozwala czytać. „Może kierować” pozwala kierować Agentem w ramach uprawnień jego narzędzi. Zarządzanie obejmuje też dostęp. To nie jest izolowany czat: folder roboczy i nazwa autora nie ograniczają dostępu do powłoki, plików ani sieci."
     } } as const;
 
 return { sessionAccessTranslations };

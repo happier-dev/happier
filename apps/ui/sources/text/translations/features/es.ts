@@ -16718,9 +16718,8 @@ const sessionAccessTranslations = { "es": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} retirado del acceso a la sesión`,
         browseMore: "Explorar todo",
         allLoaded: "Todos los resultados cargados",
-        levelHelp: { view: "leer la sesión", edit: "dar instrucciones al Agente dentro de los permisos configurados de sus herramientas", admin: "también gestionar el acceso a la sesión" },
+        levelHelp: { view: "leer la sesión", edit: "dirigir al Agente, que entonces trabaja para esa persona en la máquina de la sesión, con los archivos y las claves que hay en ella", admin: "también gestionar el acceso a la sesión" },
         steeringScopeNotice: "Dirigir no es un chat aislado: la carpeta de trabajo y el nombre del autor no restringen el acceso al shell, al sistema de archivos ni a la red.",
-        help: "Puede ver permite leer. Puede dirigir permite dirigir al Agente según sus permisos de herramientas. Administrar también permite gestionar el acceso. No es un chat aislado: la carpeta de trabajo y el nombre del autor no limitan el acceso al shell, archivos o red."
     } } as const;
 
 return { sessionAccessTranslations };
