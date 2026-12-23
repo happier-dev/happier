@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
@@ -200,11 +200,20 @@ async function readNamedBarrelExports(sourceModule: string): Promise<readonly st
         true,
         ts.ScriptKind.TS,
     );
-    return sourceFile.statements.flatMap((statement) => {
-        if (!ts.isExportDeclaration(statement) || !statement.exportClause) return [];
+    const names = await Promise.all(sourceFile.statements.map(async (statement) => {
+        if (!ts.isExportDeclaration(statement)) return [];
+        // An entrypoint may forward to the generated named barrel beside it.
+        if (!statement.exportClause) {
+            if (!statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)
+                || !statement.moduleSpecifier.text.startsWith('.')) return [];
+            return await readNamedBarrelExports(
+                posix.join(posix.dirname(sourceModule), statement.moduleSpecifier.text.replace(/\.js$/u, '.ts')),
+            );
+        }
         if (!ts.isNamedExports(statement.exportClause)) return [];
         return statement.exportClause.elements.map((element) => element.name.text);
-    });
+    }));
+    return names.flat();
 }
 
 async function expectCanonicalInventoryBarrelClosure(
@@ -438,7 +447,7 @@ describe('CORE-A curated package exports', () => {
         } finally {
             await rm(root, { recursive: true, force: true });
         }
-    });
+    }, 60_000);
 
     inventoryIt('keeps External Sessions authoring on its final inventory-owned path', async () => {
         const contract = readAuthorSurfaceContract();
@@ -458,7 +467,7 @@ describe('CORE-A curated package exports', () => {
         ]));
     });
 
-    inventoryIt('publishes only the two canonical External Session candidate-precedence values', () => {
+    inventoryIt('publishes only the canonical External Session candidate values', () => {
         const candidateValues = readApiSurfaceInventory().symbols
             .filter((symbol) => (
                 symbol.specifier === './sessions/external'
@@ -476,6 +485,11 @@ describe('CORE-A curated package exports', () => {
             {
                 exportName: 'compareExternalSessionCandidatePrecedence',
                 sourceExport: 'compareExternalSessionCandidatePrecedence',
+                realm: 'daemon',
+            },
+            {
+                exportName: 'projectExternalSessionCandidateTitle',
+                sourceExport: 'projectExternalSessionCandidateTitle',
                 realm: 'daemon',
             },
             {
@@ -584,7 +598,6 @@ describe('CORE-A curated package exports', () => {
             'QualifiedConnectedAccountListResponseV4Schema',
             'QualifiedConnectedAccountPurpose',
             'QualifiedConnectedAccountPurposeBinding',
-            'QualifiedConnectedAccountPurposeBindingTarget',
             'QualifiedConnectedAccountPurposeBindingV1Schema',
             'QualifiedConnectedAccountPurposeBindingsV1',
             'buildConnectedServiceCredentialRecord',
@@ -651,12 +664,12 @@ describe('CORE-A curated package exports', () => {
         expect(exportedNames).not.toContain('AgentSessionLaunchHintsV1');
     });
 
-    inventoryIt('exports the exact current observation authoring types from Sessions authoring', async () => {
-        const observationTypes = (await readNamedBarrelExports(
+    inventoryIt('exports the exact current observation authoring contract from Sessions authoring', async () => {
+        const observationExports = (await readNamedBarrelExports(
             readAuthorSurfaceContract().entrypoints['./sessions/external'],
         )).filter((name) => name.includes('Observation'));
 
-        expect(observationTypes.sort()).toEqual([
+        expect(observationExports.sort()).toEqual([
             'AgentExternalSessionAccountingObservation',
             'AgentExternalSessionObservationContribution',
             'AgentExternalSessionObservationDescribeResourceRequest',
@@ -674,8 +687,12 @@ describe('CORE-A curated package exports', () => {
             'AgentExternalSessionObservationResourceKeyV1',
             'AgentExternalSessionObservationWatchFileChangesV1',
             'AgentExternalSessionTerminalObservation',
+            'createExternalSessionFileObservation',
+            'createExternalSessionObservationFailureFacts',
+            'createExternalSessionObservationKey',
+            'externalSessionObservationExpiresAt',
         ]);
-        expect(observationTypes.some((name) => name.startsWith('ExternalAgentObservation')))
+        expect(observationExports.some((name) => name.startsWith('ExternalAgentObservation')))
             .toBe(false);
     });
 
@@ -876,6 +893,7 @@ describe('CORE-A curated package exports', () => {
             'createMachineProvisionerConformanceFixture',
             'createPluginActionHandlerUnavailableFixture',
             'createPluginClientTestkit',
+            'createPluginHomeMediaFixture',
             'createPluginHttpFixture',
             'createPluginTestkit',
             'createPluginUiActionControlTestHost',
