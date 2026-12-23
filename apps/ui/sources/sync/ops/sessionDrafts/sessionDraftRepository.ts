@@ -2556,7 +2556,7 @@ export class SessionDraftRepository {
             if ((remoteField?.mutationId ?? null) === mutation.baseMutationId
                 || replica.unansweredFieldIds?.includes(remoteField?.mutationId ?? null)) {
                 localDocument = setField(localDocument, mutation.path, mutation.field);
-                remaining.push(mutation);
+                remaining.push({ ...mutation, baseMutationId: remoteField?.mutationId ?? null });
                 continue;
             }
             if (mutation.intent === 'clearCaptured') {

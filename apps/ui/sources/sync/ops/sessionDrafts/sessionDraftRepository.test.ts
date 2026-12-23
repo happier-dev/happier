@@ -1801,8 +1801,9 @@ describe('sessionDraftRepository', () => {
             const storage = createMemoryStorage();
             const remote = createRemote();
             let next = 5000;
-            const network = { loseAnswers: false, hold: null as ReturnType<typeof createDeferred<void>> | null };
+            const network = { refuseSaves: false, loseAnswers: false, hold: null as ReturnType<typeof createDeferred<void>> | null };
             const transport: SessionDraftRepositoryTransport = { ...remote.transport, mutate: async (input) => {
+                if (network.refuseSaves) throw new HappyError('connection lost', true, { status: 503 });
                 const answer = await remote.transport.mutate(input);
                 await network.hold?.promise;
                 if (network.loseAnswers) throw new HappyError('connection lost', true, { status: 503 });
@@ -1852,6 +1853,25 @@ describe('sessionDraftRepository', () => {
             }
             expect(await page.flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
             expect(page.getSessionDraftSnapshot(scope, address)?.conflict).toBeNull();
+            expect(device.savedComposer()).toMatchObject({ text: { value: 'Read this' }, mentions: { value: [mention] } });
+        });
+
+        it('stays without a conflict when the page reloads twice before the next save gets through', async () => {
+            const device = createDevice();
+            let page = device.open();
+            device.network.loseAnswers = true;
+            write(page, { text: 'Read' });
+            await page.flushSessionDraft({ scope, address });
+            write(page, { text: 'Read this', mentions: [mention] });
+            device.network.loseAnswers = false;
+            device.network.refuseSaves = true;
+            for (let reload = 1; reload <= 2; reload++) {
+                page = device.open();
+                await page.materializeExact(scope, address);
+                expect(page.getSessionDraftSnapshot(scope, address)?.conflict).toBeNull();
+            }
+            device.network.refuseSaves = false;
+            expect(await page.flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
             expect(device.savedComposer()).toMatchObject({ text: { value: 'Read this' }, mentions: { value: [mention] } });
         });
 
