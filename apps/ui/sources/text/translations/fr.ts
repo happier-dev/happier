@@ -12002,6 +12002,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     output: "Sortie",
     showFullContent: "Afficher tout le contenu",
     showLessContent: "Afficher moins",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `${shown} premiers caractères sur ${total}`,
+    showNextPart: "Afficher plus",
     outcome: {
       completed: "Terminé",
       running: "En cours",

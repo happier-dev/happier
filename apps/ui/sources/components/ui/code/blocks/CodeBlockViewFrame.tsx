@@ -10,6 +10,10 @@ import { HorizontalOverflowScrollView } from '@/components/ui/scroll/HorizontalO
 import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { CopyIconButton, COPY_ICON_BUTTON_SIZE } from '@/components/ui/copy/CopyIconButton';
 import { resolveHappierCodeBlockLayout } from '@happier-dev/plugin-ui/presentation';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
+import type { DrawnCode } from './useDrawnCode';
 
 export type CodeBlockViewFrameProps = Readonly<{
     code: string;
@@ -24,6 +28,8 @@ export type CodeBlockViewFrameProps = Readonly<{
     containerStyle?: StyleProp<ViewStyle>;
     /** 1-based lines drawn on a failure band behind the code; an unwrapped block keeps one line per row, so it can place them. */
     markedLines?: readonly number[];
+    /** The code is drawn in part: how much of it, and the way to the next part. `code` stays whole for Copy. */
+    rest?: DrawnCode['rest'];
     children: React.ReactNode;
 }>;
 
@@ -54,6 +60,7 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
     scrollTestID,
     containerStyle,
     markedLines,
+    rest,
     children,
 }) => {
     const { theme } = useUnistyles();
@@ -145,6 +152,14 @@ export const CodeBlockViewFrame = React.memo<CodeBlockViewFrameProps>(({
                     {marked ? <View style={styles.markedBody}>{marked}{children}</View> : children}
                 </HorizontalOverflowScrollView>
             )}
+            {rest ? (
+                <View style={styles.rest}>
+                    <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+                        {t('toolView.partShown', { shown: formatWithCachedNumberFormatter(rest.shown), total: formatWithCachedNumberFormatter(rest.total) })}
+                    </Text>
+                    <TextLinkButton size="meta" label={t('toolView.showNextPart')} onPress={rest.showMore} />
+                </View>
+            ) : null}
         </View>
     );
 });
@@ -211,6 +226,15 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
+    },
+    // Beneath the code and outside its sideways scroll, on the code's own text edge.
+    rest: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        columnGap: 8,
+        paddingHorizontal: CODE_PADDING_HORIZONTAL,
+        paddingBottom: 12,
     },
     copyButtonOverlay: {
         position: 'absolute',

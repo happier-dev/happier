@@ -12281,6 +12281,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     output: "Saída",
     showFullContent: "Mostrar conteúdo completo",
     showLessContent: "Mostrar menos",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `Primeiros ${shown} de ${total} caracteres`,
+    showNextPart: "Mostrar mais",
     outcome: {
       completed: "Concluída",
       running: "Em execução",

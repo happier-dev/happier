@@ -12473,6 +12473,8 @@ localTailscale: {
     output: "出力",
     showFullContent: "全文を表示",
     showLessContent: "表示を減らす",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `${total} 文字中、先頭の ${shown} 文字`,
+    showNextPart: "さらに表示",
     outcome: {
       completed: "完了",
       running: "実行中",

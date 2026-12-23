@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createThemeFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createThemeFixture, flushHookEffects, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { installCodeBlockCommonModuleMocks } from './codeBlockTestHelpers';
 
 
@@ -355,6 +355,30 @@ describe('CodeBlockView (web)', () => {
 
         expect(mockWorkerHandles).toHaveLength(0);
         expect(screen.getTextContent()).toContain('const x = 1;');
+    });
+    it.each([1, 5])('draws a %i MB value a part at a time, and always the match Find is on', async (megabytes) => {
+        const { CodeBlockView } = await import('./CodeBlockView.web');
+        const code = 'x'.repeat(megabytes * 1024 * 1024 - 5) + 'tail!';
+        // What the browser lays out, in characters: the cost of drawing, on any machine.
+        const drawn = () => screen.findAllByType('Text').flatMap(node => node.children)
+            .reduce((sum, child) => sum + (typeof child === 'string' && /^x/.test(child) ? child.length : 0), 0);
+        const screen = await renderScreen(<CodeBlockView code={code} showHeaderRow={false} />);
+        expect(drawn()).toBe(200_000);
+        expect(screen.getTextContent()).toContain('toolView.partShown');
+
+        await pressTestInstanceAsync(screen.findByProps({ accessibilityLabel: 'toolView.showNextPart' }), 'show the next part');
+        expect(drawn()).toBe(400_000);
+
+        // Another value starts from its beginning.
+        await screen.update(<CodeBlockView code={code.slice(1)} showHeaderRow={false} />);
+        expect(drawn()).toBe(200_000);
+
+        const start = 700_000;
+        await screen.update(<CodeBlockView code={code} showHeaderRow={false} findRanges={[{ start, end: start + 3, current: true }]} />);
+        expect(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join('')).join('')).toBe('xxx');
+
+        await screen.update(<CodeBlockView code={'x'.repeat(200_000)} showHeaderRow={false} />);
+        expect(screen.getTextContent()).not.toContain('toolView.partShown');
     });
     it('wraps a plain command only between its words, so a flag never splits across lines', async () => {
         storage.setState({ settings: { ...storage.getState().settings, filesDiffSyntaxHighlightingMode: 'off' } });

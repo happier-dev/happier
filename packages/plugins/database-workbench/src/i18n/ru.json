@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "Новая строка могла уже сохраниться. Проверьте таблицу, затем отмените добавление здесь. Добавьте строку снова, только если её нет в таблице.",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "Символов: {count}",
+  "plugins.database.row.tooLongToEdit": "Слишком длинное для правки здесь, используйте Консоль",
   "plugins.database.row.close": "Закрыть строку",
   "plugins.database.row.copyValue": "Скопировать значение",
   "plugins.database.row.default": "По умолчанию",

@@ -12146,6 +12146,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         output: 'Ausgabe',
         showFullContent: 'Vollständigen Inhalt zeigen',
         showLessContent: 'Weniger zeigen',
+        partShown: ({ shown, total }: { shown: string; total: string }) => `Erste ${shown} von ${total} Zeichen`,
+        showNextPart: "Mehr anzeigen",
         outcome: {
           completed: "Abgeschlossen",
           running: "Läuft",

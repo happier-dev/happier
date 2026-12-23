@@ -5965,17 +5965,19 @@ describe('Database workbench surfaces', () => {
     }
   });
   it.each([
-    { editable: false, switchRows: false, scenario: 'read-only' },
-    { editable: true, switchRows: false, scenario: 'editable' },
-    { editable: true, switchRows: true, scenario: 'switch rows while editing' },
-  ])('keeps large assembled text out of Row Detail before opening it ($scenario)', async ({ editable, switchRows }) => {
-    const makeValue = (label: string) => label + ' start ' + 'x'.repeat(1024 * 1024) + ' ' + label + ' end';
+    { editable: false, switchRows: false, size: 1024 * 1024, scenario: 'read-only' },
+    { editable: true, switchRows: false, size: 150_000, scenario: 'editable' },
+    { editable: true, switchRows: true, size: 150_000, scenario: 'switch rows while editing' },
+    { editable: true, switchRows: false, size: 1024 * 1024, scenario: 'too long for a field' },
+  ])('keeps large assembled text out of Row Detail before opening it ($scenario)', async ({ editable, switchRows, size, scenario }) => {
+    const makeValue = (label: string) => label + ' start ' + 'x'.repeat(size) + ' ' + label + ' end';
     const complete = makeValue('Description');
     const partial = makeValue('Comments');
     const fullComments = partial + ' complete';
     const next = switchRows ? makeValue('Next description') : '';
     const nextKey = [{ column: 'id', value: { type: 'integer', value: '48213' } }];
     const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
+    const copied = vi.fn((_value: string) => {});
     const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
       ok: true, operation: 'cell.read', value: { type: 'text', value: fullComments },
       completeness: { complete: true },
@@ -5994,6 +5996,7 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(switchRows ? { detailsPane: { available: true } } : undefined),
       handlers: {
         ...connectionResourceHandlers(target),
+        writeClipboard: ({ value }) => { copied(value); },
         async executeAction(request) {
           if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) return readCell(request.input);
           if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
@@ -6041,7 +6044,14 @@ describe('Database workbench surfaces', () => {
       expect(readCell).not.toHaveBeenCalled();
 
       await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
-      if (editable) expect(editor()?.value === complete).toBe(true);
+      if (scenario === 'too long for a field') {
+        // The page would freeze on every keystroke: the value is read and copied here, and the row says why.
+        expect(document.querySelectorAll('textarea')).toHaveLength(0);
+        expect(document.body.textContent).toContain('Too long to edit here, use the Console');
+        await fixture.press(await fixture.getByRole('button', { name: 'Copy value' }));
+        expect(copied).toHaveBeenCalledOnce();
+        expect(copied.mock.calls[0]?.[0] === complete).toBe(true);
+      } else if (editable) expect(editor()?.value === complete).toBe(true);
       else expect(hasDetailsText('Description end')).toBe(true);
       expect(readCell).not.toHaveBeenCalled();
       expect(hasDetailsText('Comments end')).toBe(false);

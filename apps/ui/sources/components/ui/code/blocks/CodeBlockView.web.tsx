@@ -22,6 +22,7 @@ import { resolveCodeMonoFontFamily } from '../codeTypography';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 
 import type { CodeBlockViewProps } from './codeBlockViewTypes';
+import { useDrawnCode } from './useDrawnCode';
 import { CODE_BLOCK_LINE_HEIGHT, CodeBlockViewFrame } from './CodeBlockViewFrame';
 
 // A browser also breaks a line after a hyphen, which splits `--bind` into `-` and `-bind`. Each word is
@@ -40,7 +41,7 @@ function WholeWords(props: Readonly<{ text: string }>) {
 }
 
 export const CodeBlockView = React.memo<CodeBlockViewProps>(({
-    code,
+    code: wholeCode,
     language = null,
     showHeaderRow = true,
     selectable = true,
@@ -54,6 +55,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     markedLines,
     growing = false,
 }) => {
+    const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges, growing);
     const { theme } = useUnistyles();
     const isDark = theme.dark === true;
     // Tokens are spans of the block's one app Text: resolve their ink here, once, as that Text resolves its own.
@@ -242,7 +244,8 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
 
     return (
         <CodeBlockViewFrame
-            code={code}
+            code={wholeCode}
+            rest={rest}
             language={language}
             showHeaderRow={showHeaderRow}
             selectable={selectable}

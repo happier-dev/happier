@@ -13237,6 +13237,8 @@ const enToolView = {
   output: 'Output',
   showFullContent: 'Show full content',
   showLessContent: 'Show less',
+  partShown: ({ shown, total }: { shown: string; total: string }) => `First ${shown} of ${total} characters`,
+  showNextPart: "Show more",
   outcome: {
     completed: "Completed",
     running: "Running",

@@ -590,6 +590,7 @@
   "plugins.database.review.unsureInsert": "A new row may already have been saved. Check the table, then take it back here. Add it again only if it’s missing.",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} characters",
+  "plugins.database.row.tooLongToEdit": "Too long to edit here, use the Console",
   "plugins.database.row.close": "Close row",
   "plugins.database.row.copyPreview": "Copy preview",
   "plugins.database.row.copyValue": "Copy value",

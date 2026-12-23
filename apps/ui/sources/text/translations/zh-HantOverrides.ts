@@ -9931,6 +9931,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         output: '輸出',
         showFullContent: '顯示完整內容',
         showLessContent: '收合',
+        partShown: ({ shown, total }: { shown: string; total: string }) => `共 ${total} 個字元，顯示前 ${shown} 個`,
+        showNextPart: "顯示更多",
     },
 
     tools: {

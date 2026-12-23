@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "新行可能已经保存。请检查表，然后在此处撤回该行。仅当表中没有该行时才重新添加。",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} 个字符",
+  "plugins.database.row.tooLongToEdit": "内容过长，无法在此编辑，请使用控制台",
   "plugins.database.row.close": "关闭行详情",
   "plugins.database.row.copyValue": "复制值",
   "plugins.database.row.default": "默认值",

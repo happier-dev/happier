@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "Una nuova riga potrebbe essere già stata salvata. Controlla la tabella, poi annulla l’inserimento qui. Aggiungila di nuovo solo se manca.",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} caratteri",
+  "plugins.database.row.tooLongToEdit": "Troppo lungo da modificare qui, usa la Console",
   "plugins.database.row.close": "Chiudi riga",
   "plugins.database.row.copyValue": "Copia valore",
   "plugins.database.row.default": "Predefinito",

@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "新增的資料列可能已經儲存。請檢查資料表，然後在此撤回該資料列。只有在資料表中沒有該資料列時才重新新增。",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} 個字元",
+  "plugins.database.row.tooLongToEdit": "內容過長，無法在此編輯，請使用主控台",
   "plugins.database.row.close": "關閉資料列",
   "plugins.database.row.copyValue": "複製值",
   "plugins.database.row.default": "預設",

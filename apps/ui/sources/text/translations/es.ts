@@ -12164,6 +12164,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     output: "Salida",
     showFullContent: "Mostrar contenido completo",
     showLessContent: "Mostrar menos",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `Primeros ${shown} de ${total} caracteres`,
+    showNextPart: "Mostrar más",
     outcome: {
       completed: "Completada",
       running: "En curso",

@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "Uma nova linha talvez já tenha sido salva. Confira a tabela e depois desfaça a inclusão aqui. Adicione-a de novo somente se ela não estiver lá.",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} caracteres",
+  "plugins.database.row.tooLongToEdit": "Longo demais para editar aqui, use o Console",
   "plugins.database.row.close": "Fechar linha",
   "plugins.database.row.copyValue": "Copiar valor",
   "plugins.database.row.default": "Padrão",

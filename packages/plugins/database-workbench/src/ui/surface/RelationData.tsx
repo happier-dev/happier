@@ -35,6 +35,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   Collection,
+  HAPPIER_DRAWN_TEXT_CHARACTERS,
   useHappierCollection,
   useListMultiSelectionController,
   useHappierPageChrome,
@@ -411,10 +412,17 @@ function sameValue(next: DatabaseValueV1, loaded: DatabaseCellV1 | undefined): b
   return loaded !== undefined && loaded.type === next.type && 'value' in loaded && loaded.value === next.value;
 }
 
+/** Every keystroke lays the whole field out again, so a text past what a page draws at once is only read here.
+ * The Console writes under the same permission as this row, so it is the way forward. */
+function isTooLongToEdit(cell: DatabaseCellV1 | undefined): boolean {
+  return cell?.type === 'text' && cell.value.length > HAPPIER_DRAWN_TEXT_CHARACTERS;
+}
+
 /** A whole text, number, true/false or time value edits in its row; JSON, binary and cut values are only read here. */
 function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
   return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes'
-    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json';
+    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json'
+    && !isTooLongToEdit(cell);
 }
 
 const RowField = React.memo(function RowField(
@@ -462,7 +470,9 @@ const RowField = React.memo(function RowField(
     props.column.typeLabel,
     props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
     // In a row that can be edited, a value that can't says so.
-    props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
+    props.editable && !editable && !props.column.primaryKey ? isTooLongToEdit(props.cell)
+      ? props.translate('plugins.database.row.tooLongToEdit', 'Too long to edit here, use the Console')
+      : props.translate('plugins.database.access.readOnly', 'Read only') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
   const text = shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).

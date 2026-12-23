@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "新しい行はすでに保存されている可能性があります。テーブルを確認してから、ここで追加を取り消してください。テーブルにない場合のみ、もう一度追加してください。",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} 文字",
+  "plugins.database.row.tooLongToEdit": "長すぎるため、ここでは編集できません。コンソールを使ってください",
   "plugins.database.row.close": "行を閉じる",
   "plugins.database.row.copyValue": "値をコピー",
   "plugins.database.row.default": "デフォルト",

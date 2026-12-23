@@ -358,6 +358,8 @@ export {
   type HappierModalHeaderTextRender,
 } from '../presentation/layout/ModalHeader.js';
 export { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../presentation/interaction/focusVisible.js';
+/** The most text one surface draws, or a field edits, at once: longer text freezes the page while the browser lays it out. */
+export { HAPPIER_DRAWN_TEXT_CHARACTERS } from '../presentation/text/longText.js';
 export {
   HappierApprovalPendingNotice, HappierNoticeLine,
   type HappierApprovalPendingNoticeProps, type HappierApprovalPendingNoticeTextRender,

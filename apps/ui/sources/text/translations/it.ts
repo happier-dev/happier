@@ -12390,6 +12390,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     output: "Uscita",
     showFullContent: "Mostra contenuto completo",
     showLessContent: "Mostra meno",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `Primi ${shown} caratteri su ${total}`,
+    showNextPart: "Mostra altro",
     outcome: {
       completed: "Completata",
       running: "In corso",

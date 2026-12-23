@@ -49,6 +49,7 @@ import type {
 import { HappierText, useHappierTextPresentation } from '../text/Text.js';
 import { scaleTextStyleMetrics } from '../text/textStyleScale.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
+import { resolveHappierLongTextDirection } from '../text/longText.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from '../interaction/pressFeedback.js';
 import { HappierSwitch, HappierSwitchNative, type HappierSwitchProps } from './Switch.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
@@ -815,6 +816,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       {...({
         onCompositionStart: handleCompositionStart,
         onCompositionEnd: handleCompositionEnd,
+        ...(Platform.OS === 'web' && props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : {}),
         ...HAPPIER_TEXT_INPUT_WEB_MARKER,
         dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...textSurface.dataSet },
       } as Record<string, unknown>)}

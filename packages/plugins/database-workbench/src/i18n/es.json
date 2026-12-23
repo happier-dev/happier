@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "Es posible que una fila nueva ya se haya guardado. Revisa la tabla y luego retírala aquí. Añádela de nuevo solo si falta.",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} caracteres",
+  "plugins.database.row.tooLongToEdit": "Demasiado largo para editarlo aquí, usa la Consola",
   "plugins.database.row.close": "Cerrar fila",
   "plugins.database.row.copyValue": "Copiar valor",
   "plugins.database.row.default": "Predeterminado",

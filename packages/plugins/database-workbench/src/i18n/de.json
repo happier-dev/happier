@@ -584,6 +584,7 @@
   "plugins.database.review.unsureInsert": "Eine neue Zeile wurde möglicherweise bereits gespeichert. Prüfe die Tabelle und nimm die Zeile dann hier zurück. Füge sie nur erneut hinzu, wenn sie fehlt.",
   "plugins.database.row.base64": "Base64",
   "plugins.database.row.characters": "{count} Zeichen",
+  "plugins.database.row.tooLongToEdit": "Zu lang, um hier bearbeitet zu werden, nutze die Konsole",
   "plugins.database.row.close": "Zeile schließen",
   "plugins.database.row.copyValue": "Wert kopieren",
   "plugins.database.row.default": "Standardwert",

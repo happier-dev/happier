@@ -11824,6 +11824,8 @@ export const zhHans: TranslationStructure = {
     output: "输出",
     showFullContent: "显示完整内容",
     showLessContent: "收起",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `共 ${total} 个字符，显示前 ${shown} 个`,
+    showNextPart: "显示更多",
     outcome: {
       completed: "已完成",
       running: "运行中",

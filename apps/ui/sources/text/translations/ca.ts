@@ -11456,6 +11456,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         output: 'Sortida',
         showFullContent: 'Mostra el contingut complet',
         showLessContent: 'Mostra menys',
+        partShown: ({ shown, total }: { shown: string; total: string }) => `Primers ${shown} de ${total} caràcters`,
+        showNextPart: "Mostra'n més",
         outcome: {
           completed: "Completada",
           running: "En curs",

@@ -12004,6 +12004,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     output: "Wyjście",
     showFullContent: "Pokaż całą treść",
     showLessContent: "Pokaż mniej",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `Pierwsze znaki: ${shown} z ${total}`,
+    showNextPart: "Pokaż więcej",
     outcome: {
       completed: "Zakończone",
       running: "W toku",

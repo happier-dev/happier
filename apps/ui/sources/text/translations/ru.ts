@@ -12025,6 +12025,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     output: "Результат",
     showFullContent: "Показать полностью",
     showLessContent: "Показать меньше",
+    partShown: ({ shown, total }: { shown: string; total: string }) => `Первые символы: ${shown} из ${total}`,
+    showNextPart: "Показать ещё",
     outcome: {
       completed: "Выполнено",
       running: "Выполняется",

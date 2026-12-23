@@ -1053,6 +1053,11 @@ export type {
 } from './find/findTypes.js';
 export type { FindSurfaceRegistration } from './find/useFindSurfaceRegistration.js';
 export {
+  HAPPIER_DRAWN_TEXT_CHARACTERS,
+  readHappierTextHead,
+  resolveHappierLongTextDirection,
+} from './text/longText.js';
+export {
   HappierFindHighlightedText,
   sliceFindRanges,
   type FindMarkStyle,

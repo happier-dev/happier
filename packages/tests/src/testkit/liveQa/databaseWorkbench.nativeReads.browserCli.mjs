@@ -21,8 +21,9 @@ import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts'
 const config = databaseWorkbenchConfiguration({
     'history-only': { type: 'boolean' },
     'binary-row-demand': { type: 'boolean' },
+    'wide-text-row': { type: 'boolean' },
 });
-const report = step => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'] }));
+const report = (step, fields = {}) => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'], ...fields }));
 
 async function replay(resources) {
     const checkout = join(resources.testDir, 'native-reads');
@@ -32,16 +33,33 @@ async function replay(resources) {
     const sqlite = openSqliteDatabaseSync(databasePath);
     const selected = 'DBW native selected invoice';
     const neighbor = 'DBW native neighboring invoice';
+    const wideText = config.values['wide-text-row'];
+    const wideRow = wideText || config.values['binary-row-demand'];
+    const valueEnd = 'DBW wide-text end ';
+    const ordinaryName = 'Invoice reconciliation';
+    const ordinarySummary = 'The billing team matched this invoice to the customer’s existing payment. ';
+    const ordinaryNotes = ordinarySummary
+        + 'The remittance covered the annual renewal and no adjustment is required. Finance will retain the receipt with the source record. '
+            .repeat(80) + 'End of reconciliation notes.';
     try {
         sqlite.exec('CREATE TABLE invoices (id integer PRIMARY KEY, label text NOT NULL)');
         const insert = sqlite.prepare('INSERT INTO invoices VALUES (?, ?)');
         insert.run(1, selected);
         insert.run(2, neighbor);
-        if (config.values['binary-row-demand']) {
+        if (wideRow) {
             const columns = ['a', 'b', 'c', 'd', 'e', 'f'];
-            sqlite.exec(`CREATE TABLE wide_values (id INTEGER PRIMARY KEY, label TEXT, ${columns.map(name => `${name} BLOB`).join(', ')})`);
-            sqlite.prepare(`INSERT INTO wide_values VALUES (1, ?, ${columns.map(() => 'zeroblob(5242880)').join(', ')})`)
-                .run(selected);
+            sqlite.exec(`CREATE TABLE wide_values (id INTEGER PRIMARY KEY, label TEXT, ${columns.map(name => `${name} ${wideText ? 'TEXT' : 'BLOB'}`).join(', ')})`);
+            if (wideText) {
+                sqlite.prepare(`INSERT INTO wide_values VALUES (1, ?, ${columns.map(() => '?').join(', ')})`)
+                    .run(selected, ...columns.map(name => `${name.repeat(5 * 1024 * 1024)} ${valueEnd}${name}`));
+                sqlite.exec('CREATE TABLE invoice_reconciliation (id INTEGER PRIMARY KEY, title TEXT NOT NULL,'
+                    + ' notes TEXT NOT NULL, status TEXT, customer TEXT, amount TEXT, due_date TEXT, assigned_to TEXT)');
+                sqlite.prepare('INSERT INTO invoice_reconciliation VALUES (1, ?, ?, ?, ?, ?, ?, ?)')
+                    .run(ordinaryName, ordinaryNotes, 'Open', 'Northwind Retail', 'USD 894.00', '2026-12-29', 'Finance');
+            } else {
+                sqlite.prepare(`INSERT INTO wide_values VALUES (1, ?, ${columns.map(() => 'zeroblob(5242880)').join(', ')})`)
+                    .run(selected);
+            }
         }
     } finally { sqlite.close(); }
 
@@ -71,14 +89,179 @@ async function replay(resources) {
     const sql = 'SELECT label FROM invoices WHERE id = 1';
 
     await resources.browserStep(async (page, open) => {
-        const methods = config.values['binary-row-demand'] ? observeBrowserMachineRpcCalls(page) : null;
-        await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        if (wideText) {
+            const entry = new URL(config.values['app-asset'], config.app).href;
+            let document;
+            const observeEntry = response => {
+                const resource = response.request().resourceType();
+                if (resource === 'document' && new URL(response.url()).origin === config.app) {
+                    document = { status: response.status(), path: new URL(response.url()).pathname };
+                }
+                if (resource !== 'script' || response.url() !== entry) return;
+                page.off('response', observeEntry);
+                const headers = response.headers();
+                console.log(JSON.stringify({ operation: 'dbw-pages-browser-app-entry',
+                    at: new Date().toISOString(), document, asset: entry, status: response.status(),
+                    lastModified: headers['last-modified'], contentLength: headers['content-length'],
+                    contentEncoding: headers['content-encoding'] ?? 'identity' }));
+            };
+            page.on('response', observeEntry);
+        }
+        const methods = wideRow ? observeBrowserMachineRpcCalls(page) : null;
+        if (wideText) {
+            let firstPageError;
+            const observeError = error => {
+                firstPageError ??= /^[A-Za-z]+Error$/u.test(error.name) ? error.name : 'Error';
+            };
+            page.on('pageerror', observeError);
+            try {
+                await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+            } catch (error) {
+                const landing = await page.evaluate(() => {
+                    const frame = document.querySelector('[data-testid="restore-manual-wizard"]');
+                    const field = document.querySelector('[data-testid="restore-manual-secret-input"]');
+                    return { pathname: location.pathname, hasFrame: frame !== null, hasField: field !== null,
+                        hasNestedField: frame?.contains(field) ?? false,
+                        targetUnavailable: document.querySelector('[data-testid="restore-manual-target-unavailable"]') !== null };
+                }).catch(() => undefined);
+                report('wide-restore-before-workbench', { landing, firstPageError });
+                throw error;
+            } finally {
+                page.off('pageerror', observeError);
+            }
+        } else {
+            await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        }
+        const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+        const body = page.locator('body');
+        const renderedSql = body.locator('.monaco-editor .view-lines');
+        const replaceSql = async text => {
+            await focusMonacoEditor(body, expect);
+            await page.keyboard.press('ControlOrMeta+a');
+            await page.keyboard.insertText(text);
+            await expect(renderedSql).toHaveText(text);
+        };
         if (methods) {
+            if (wideText) await page.setViewportSize({ width: 1440, height: 900 });
             await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'wide_values' } }));
             const data = page.getByTestId('database-data');
             await data.getByText(selected, { exact: true }).waitFor();
             const actionReads = () => methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE).length;
             const visited = actionReads();
+            if (wideText) {
+                const row = data.getByTestId(/^database-data-row:/)
+                    .and(data.getByRole('button', { name: '1', exact: true }))
+                    .filter({ visible: true, hasText: selected });
+                const value = await row.evaluate((element, end) => ({
+                    preview: /a{12}/u.test(element.textContent ?? ''),
+                    full: element.textContent?.includes(end) === true,
+                }), valueEnd);
+                assert(value.preview && !value.full, 'Browse must give a text preview before the person opens the row');
+                await row.press('Enter');
+                const first = page.getByRole('button', { name: 'Show full value for a', exact: true });
+                const loaded = page.getByRole('button', { name: 'Show full value for f', exact: true });
+                await expect(first).toBeVisible();
+                await expect(loaded).toBeVisible();
+                const partial = page.getByText(/^Partial ·/u);
+                const count = await partial.count();
+                assert(count >= 1, 'The fixture must exercise a partial value');
+                const hasEnd = name => body.evaluate((element, end) => element.textContent?.includes(end) === true
+                    || Array.from(element.querySelectorAll('textarea')).some(field => field.value.endsWith(end)), `${valueEnd}${name}`);
+                assert.equal(await hasEnd('f'), false, 'Opening Row Detail must keep loaded text in its preview');
+                assert.equal(actionReads() - visited, 0, 'Opening Row Detail must not fetch full values');
+                // The value is 5 MB. The page draws a part of it and stays usable; Copy takes the whole value.
+                const openedAt = Date.now();
+                await loaded.click();
+                const part = page.getByText(/^First 200,000 of 5,\d{3},\d{3} characters$/u).filter({ visible: true });
+                await expect(part).toHaveCount(1);
+                report('workbench-wide-text-shown', { elapsedMs: Date.now() - openedAt });
+                await expect(page.getByText(/Too long to edit here/u).filter({ visible: true }).first()).toBeVisible();
+                assert.equal(await hasEnd('f'), false, 'The page must draw a part of a very long value');
+                await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: config.app });
+                await button('Copy value').click();
+                await expect.poll(() => page.evaluate(end => navigator.clipboard.readText()
+                    .then(text => [text.length, text.endsWith(end)]), `${valueEnd}f`)).toEqual([5 * 1024 * 1024 + 1 + valueEnd.length + 1, true]);
+                await button('Show more').click();
+                await expect(page.getByText(/^First 400,000 of/u).filter({ visible: true })).toHaveCount(1);
+                assert.equal(actionReads() - visited, 0, 'Revealing an already loaded field must use its local value');
+                await page.getByRole('button', { name: 'Hide full value for f', exact: true }).click();
+                await expect(part).toHaveCount(0);
+                const readAt = Date.now();
+                await first.click();
+                await expect(partial).toHaveCount(count - 1);
+                assert.equal(actionReads() - visited, 1, 'Revealing one partial field must make one Action RPC');
+                report('workbench-wide-text-keyboard-and-selective-disclosure', { fullReadMs: Date.now() - readAt });
+
+                const consoleSql = 'SELECT id, substr(a, 1, 8192) || substr(a, -64) AS payload FROM wide_values WHERE id = 1';
+                for (const [width, height] of [[1440, 900], [390, 844]]) {
+                    await page.setViewportSize({ width, height });
+                    await open(workbench({ mode: 'console' }));
+                    await replaceSql(consoleSql);
+                    await button('Run').click();
+                    const result = page.getByTestId('database-result');
+                    await expect(result.getByText(/^a{12}/u).filter({ visible: true })).toBeVisible();
+                    assert.equal(await hasEnd('a'), false, 'The Console result must keep the original tail out of its resting grid');
+                    const reads = actionReads();
+                    const resultRow = result.getByRole('button', { name: '1', exact: true }).filter({ visible: true });
+                    if (width === 1440) await resultRow.press('Enter');
+                    else await resultRow.click();
+                    const disclose = button('Show full value for payload');
+                    await expect(disclose).toBeVisible();
+                    assert.equal(await hasEnd('a'), false, 'Selecting a result must keep the original tail behind disclosure');
+                    await disclose.click();
+                    await expect.poll(() => hasEnd('a')).toBe(true);
+                    await expect(button('Copy value')).toBeVisible();
+                    assert.equal(actionReads() - reads, 0, 'Revealing returned SQL text must not issue another Action RPC');
+                    await button('Hide full value for payload').click();
+                    await expect.poll(() => hasEnd('a')).toBe(false);
+                    report(`workbench-console-returned-text-disclosure-${width}px`);
+                }
+
+                const captureFrame = async (scene, { size, theme, width, height, observed }) => {
+                    const variant = `${scene}-${size}-${theme}.png`;
+                    assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight, matchMedia('(prefers-color-scheme: dark)').matches]),
+                        [width, height, theme === 'dark']);
+                    const image = await page.screenshot({ scale: 'css', animations: 'disabled' });
+                    assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [width, height]);
+                    console.log(JSON.stringify({ operation: 'dbw-row-detail-frame', scene, filename: variant,
+                        source: config.values['loaded-sha'], origin: config.app, home: config.home,
+                        publishedEntry: config.values['app-asset'], publishedEntrySri: config.values['app-asset-sri'],
+                        comparison: { homeRevision: config.values['home-loaded-sha'],
+                            daemonRevision: config.values['daemon-loaded-sha'] },
+                        size, theme, shape: [width, height], observed }));
+                    const encoded = image.toString('base64');
+                    for (let offset = 0; offset < encoded.length; offset += 4096) {
+                        console.log('DBW_ROW_DETAIL_PNG ' + encoded.slice(offset, offset + 4096));
+                    }
+                    console.log('DBW_ROW_DETAIL_PNG_END');
+                };
+                for (const [size, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]]) {
+                    await page.setViewportSize({ width, height });
+                    for (const theme of ['light', 'dark']) {
+                        await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+                        await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'invoice_reconciliation' } }));
+                        const ordinary = data.getByTestId(/^database-data-row:/)
+                            .filter({ visible: true, hasText: ordinaryName });
+                        await expect(ordinary).toBeVisible();
+                        await ordinary.click();
+                        await expect(button('Show full value for notes')).toBeVisible();
+                        const preview = page.getByText(/^The billing team matched this invoice/u).filter({ visible: true }).last();
+                        await expect(preview).toBeVisible();
+                        assert.ok((await preview.textContent())?.includes(ordinarySummary.trim()));
+                        await expect(page.getByText(/End of reconciliation notes/u).filter({ visible: true })).toHaveCount(0);
+                        await expect(page.getByText('Finance', { exact: true }).filter({ visible: true }).last()).toBeVisible();
+                        await captureFrame('row-detail', { size, theme, width, height, observed: { readablePreview: true, fixtureColumns: 8 } });
+
+                        await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'wide_values' } }));
+                        await data.getByTestId(/^database-data-row:/).filter({ visible: true, hasText: selected }).click();
+                        await button('Show full value for f').click();
+                        await expect(part).toHaveCount(1);
+                        await part.scrollIntoViewIfNeeded();
+                        await captureFrame('long-value', { size, theme, width, height, observed: { part: await part.textContent() } });
+                    }
+                }
+                return;
+            }
             await data.getByRole('button', { name: '1', exact: true }).first().click();
             const partial = page.getByText(/^Partial ·/u);
             const firstReveal = page.getByRole('button', { name: /^Show full value for /u }).first();
@@ -92,7 +275,6 @@ async function replay(resources) {
             report('workbench-row-detail-demands-only-the-revealed-value');
             return;
         }
-        const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
         if (!config.values['history-only']) {
             assert((await open(workbench()))?.ok());
             await button('Console').waitFor();
@@ -105,14 +287,6 @@ async function replay(resources) {
         }
 
         await open(workbench({ mode: 'console' }));
-        const editor = page.locator('body');
-        const renderedSql = editor.locator('.monaco-editor .view-lines');
-        const replaceSql = async text => {
-            await focusMonacoEditor(editor, expect);
-            await page.keyboard.press('ControlOrMeta+a');
-            await page.keyboard.insertText(text);
-            await expect(renderedSql).toHaveText(text);
-        };
         await replaceSql(sql);
         await button('Run').click();
         const result = page.getByTestId('database-result');

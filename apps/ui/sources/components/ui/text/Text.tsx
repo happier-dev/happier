@@ -4,6 +4,7 @@ import {
     useHappierMaterialColorResolver,
     HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE,
     HAPPIER_TEXT_INPUT_WEB_MARKER,
+    resolveHappierLongTextDirection,
     type HappierTypeRole,
     type HappierTypeEmphasis,
 } from '@happier-dev/plugin-ui/presentation';
@@ -208,7 +209,7 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         }, [defaultStyle, scaledStyle, uiFontScale, paintColor, metricScale, placeholderInk, themeFontFamily]);
 
         const webAccessibilityProps = Platform.OS === 'web'
-            ? { ...HAPPIER_TEXT_INPUT_WEB_MARKER, dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...props.dataSet }, ...(disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null) }
+            ? { ...HAPPIER_TEXT_INPUT_WEB_MARKER, ...(props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : null), dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...props.dataSet }, ...(disableUiFontScaling ? WEB_FONT_SCALING_DISABLED_PROPS : null) }
             : {};
         const changeText = React.useCallback((text: string) => {
             settleStepMotionOnNativeInput();
