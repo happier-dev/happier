@@ -265,8 +265,33 @@ describe('SessionGettingStartedGuidanceView', () => {
     }
   });
 
-  it('offers the desktop setup CTA when machines exist but the daemon still needs attention', async () => {
+  it('gives a browser the one command that brings a stopped machine back, not desktop setup of this one', async () => {
     const { SessionGettingStartedGuidanceView } = await import('./SessionGettingStartedGuidance');
+    const screen = await renderScreen(
+      <SessionGettingStartedGuidanceView
+        variant="primaryPane"
+        accessory={React.createElement('Accessory', { testID: 'accessory' })}
+        model={{
+          kind: 'start_daemon',
+          targetLabel: 'Company',
+          serverUrl: 'https://api.company.example',
+          serverName: 'company',
+          showServerSetup: true,
+        }}
+      />,
+    );
+
+    const text = screen.getTextContent();
+    expect(text).toContain('sessionGettingStarted.title.machinesStopped');
+    expect(text).toContain('happier service install');
+    expect(screen.findByTestId('session-getting-started-copy-daemon_install')).not.toBeNull();
+    expect(screen.findByTestId('session-getting-started-open-setup')).toBeNull();
+    expect(screen.findByTestId('accessory')).not.toBeNull();
+  });
+
+  it('offers Desktop its setup when machines exist but the daemon still needs attention', async () => {
+    const { SessionGettingStartedGuidanceView } = await import('./SessionGettingStartedGuidance');
+    vi.stubGlobal('isTauri', true);
     const onOpenSetup = vi.fn();
     const screen = await renderScreen(
       <SessionGettingStartedGuidanceView
@@ -286,6 +311,7 @@ describe('SessionGettingStartedGuidanceView', () => {
     expect(screen.findByTestId('session-getting-started-open-setup')).not.toBeNull();
     await screen.pressByTestIdAsync('session-getting-started-open-setup');
     expect(onOpenSetup).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 
   it('renders dev lane CLI commands using the hdev shim', async () => {

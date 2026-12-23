@@ -18401,6 +18401,8 @@ settingsSession: {
 
               startDaemon: 'このマシンを再接続',
 
+              machinesStopped: "稼働中のマシンがありません",
+
               createSession: 'セッションを作成',
 
               selectSession: 'セッションを選択',
@@ -18415,6 +18417,8 @@ settingsSession: {
               connectMachine: ({ targetLabel }: { targetLabel: string }) =>
 
                   `デスクトップのセットアップフローを使って、このマシンを ${targetLabel} に接続します。`,
+
+              machinesStopped: "マシンの電源を入れるか、そのターミナルでこれを実行してください。以後、Happier はそこで動き続けます。",
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

@@ -20444,6 +20444,7 @@ const enSessionGettingStarted = {
   title: {
     connectMachine: 'Set up this machine',
     startDaemon: 'Reconnect this machine',
+    machinesStopped: "None of your machines is running",
     createSession: 'Create a session',
     selectSession: 'Select a session',
     loading: 'Loading…',
@@ -20452,6 +20453,7 @@ const enSessionGettingStarted = {
   subtitle: {
     connectMachine: ({ targetLabel }: { targetLabel: string }) =>
       `Use the desktop setup flow to connect this machine to ${targetLabel}.`,
+    machinesStopped: "Turn one on, or run this in its terminal. Happier then keeps running there.",
     startDaemon: ({ targetLabel }: { targetLabel: string }) =>
       `Use the desktop setup flow to reconnect the background service for ${targetLabel}.`,
     createSession:

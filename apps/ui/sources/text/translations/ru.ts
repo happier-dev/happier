@@ -18094,6 +18094,7 @@ settingsSession: {
     title: {
       connectMachine: "Настроить эту машину",
       startDaemon: "Переподключить эту машину",
+      machinesStopped: "Ни одна из ваших машин не работает",
       createSession: "Создать сессию",
       selectSession: "Выбрать сессию",
       loading: "Загрузка…",
@@ -18102,6 +18103,7 @@ settingsSession: {
     subtitle: {
       connectMachine: ({ targetLabel }: { targetLabel: string }) =>
         `Используйте настольный мастер настройки, чтобы подключить эту машину к ${targetLabel}.`,
+      machinesStopped: "Включите одну или выполните это в её терминале. После этого Happier будет работать там постоянно.",
       startDaemon: ({ targetLabel }: { targetLabel: string }) =>
         `Используйте настольный мастер настройки, чтобы переподключить фоновую службу для ${targetLabel}.`,
       createSession: "Начните новую сессию кнопкой + или из терминала.",

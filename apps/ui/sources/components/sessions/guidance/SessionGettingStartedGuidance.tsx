@@ -35,6 +35,7 @@ import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { HAPPIER_PAGE_METRICS, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { Icon } from '@/components/ui/icons/Icon';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import {
     shouldForceFreshNewSessionEntryFromPressEvent,
 } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
@@ -138,6 +139,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         maxWidth: 720,
         gap: 28,
     },
+    // One command under its sentence, in the asks' measure below it.
+    stoppedCommand: {
+        maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.default,
+    },
     stepHeader: {
         flexDirection: 'row',
         alignItems: 'flex-start',
@@ -192,7 +197,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 type SessionGettingStartedGuidanceStep = Readonly<{
     id: string;
-    title: string;
+    title?: string;
     description?: string;
     command?: string;
     copyLabel?: string;
@@ -207,17 +212,8 @@ function buildSteps(model: SessionGettingStartedGuidanceViewModel): SessionGetti
             return [
                 {
                     id: 'daemon_install',
-                    title: t('sessionGettingStarted.steps.daemonInstall.title'),
-                    description: t('sessionGettingStarted.steps.startDaemonInstall.description'),
                     command: `${invoker} service install`,
                     copyLabel: t('sessionGettingStarted.steps.daemonInstall.copyLabel'),
-                },
-                {
-                    id: 'daemon_start',
-                    title: t('sessionGettingStarted.steps.daemonStart.title'),
-                    description: t('sessionGettingStarted.steps.daemonStart.description'),
-                    command: `${invoker} service start`,
-                    copyLabel: t('sessionGettingStarted.steps.daemonStart.copyLabel'),
                 },
             ];
         }
@@ -311,8 +307,12 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
     const copyFeedback = useHappierCopyFeedback();
     const writeClipboard = useClipboardWrite();
 
-    const title = getSessionGettingStartedTitle(model.kind);
-    const subtitle = getSessionGettingStartedSubtitle(model.kind, model.targetLabel);
+    // Desktop repairs the machine it runs on. A browser or phone is not that machine: it gives the command to run there.
+    const stoppedElsewhere = model.kind === 'start_daemon' && !isDesktopHost();
+    const title = stoppedElsewhere ? t('sessionGettingStarted.title.machinesStopped') : getSessionGettingStartedTitle(model.kind);
+    const subtitle = stoppedElsewhere
+        ? t('sessionGettingStarted.subtitle.machinesStopped')
+        : getSessionGettingStartedSubtitle(model.kind, model.targetLabel);
     const showSummaryOnly = model.kind === 'create_session' || model.kind === 'select_session';
     const wholePane = props.variant === 'primaryPane';
     // A whole pane without a machine draws its Daybreak scene in the logo's place.
@@ -320,7 +320,7 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
         && model.kind !== 'create_session'
         && model.kind !== 'select_session'
         && model.kind !== 'connect_machine';
-    const showSetupPrimaryCard = model.kind === 'connect_machine' || model.kind === 'start_daemon';
+    const showSetupPrimaryCard = model.kind === 'connect_machine' || (model.kind === 'start_daemon' && !stoppedElsewhere);
     const shouldBuildCliFollowUpSteps = !showSetupPrimaryCard && !showSummaryOnly;
     const steps = React.useMemo(() => (
         shouldBuildCliFollowUpSteps ? buildSteps(model) : []
@@ -351,7 +351,7 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
             style={styles.scrollContainer}
             contentContainerStyle={[
                 styles.contentContainer,
-                props.variant === 'primaryPane' && (showSummaryOnly || showSetupPrimaryCard)
+                props.variant === 'primaryPane' && (showSummaryOnly || showSetupPrimaryCard || stoppedElsewhere)
                     ? styles.contentContainerCentered
                     : null,
             ]}
@@ -405,23 +405,21 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
                 )
             )}
 
-            {showSetupPrimaryCard && props.accessory ? (
-                <View style={styles.accessory}>{props.accessory}</View>
-            ) : null}
-
             {showCliFollowUp ? (
-                <View testID="session-getting-started-cli-follow-up" style={styles.stepsContainer}>
+                <View testID="session-getting-started-cli-follow-up" style={[styles.stepsContainer, stoppedElsewhere ? styles.stoppedCommand : null]}>
                     {showCliFollowUpTitle ? (
                         <Text style={styles.sectionTitle}>{t('sessionGettingStarted.cliFollowUpTitle')}</Text>
                     ) : null}
                     {steps.map((step) => (
                         <View key={step.id} testID={`session-getting-started-step-${step.id}`}>
-                            <View style={styles.stepHeader}>
-                                <View style={styles.stepTextCol}>
-                                    <Text style={styles.stepTitle}>{step.title}</Text>
-                                    {step.description ? <Text style={styles.stepDescription}>{step.description}</Text> : null}
+                            {step.title ? (
+                                <View style={styles.stepHeader}>
+                                    <View style={styles.stepTextCol}>
+                                        <Text style={styles.stepTitle}>{step.title}</Text>
+                                        {step.description ? <Text style={styles.stepDescription}>{step.description}</Text> : null}
+                                    </View>
                                 </View>
-                            </View>
+                            ) : null}
                             {step.command ? (
                                 <View style={styles.codeBlock}>
                                     <Text style={[styles.terminalText, styles.codeText]}>{step.command}</Text>
@@ -449,6 +447,10 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
                         </View>
                     ))}
                 </View>
+            ) : null}
+
+            {(showSetupPrimaryCard || stoppedElsewhere) && props.accessory ? (
+                <View style={styles.accessory}>{props.accessory}</View>
             ) : null}
 
             <View style={styles.buttonsContainer}>

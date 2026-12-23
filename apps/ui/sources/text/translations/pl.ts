@@ -17946,6 +17946,8 @@ settingsSession: {
 
               startDaemon: 'Połącz ponownie tę maszynę',
 
+              machinesStopped: "Żadna z Twoich maszyn nie działa",
+
               createSession: 'Utwórz sesję',
 
               selectSession: 'Wybierz sesję',
@@ -17960,6 +17962,8 @@ settingsSession: {
               connectMachine: ({ targetLabel }: { targetLabel: string }) =>
 
                   `Użyj desktopowego procesu konfiguracji, aby połączyć tę maszynę z ${targetLabel}.`,
+
+              machinesStopped: "Włącz którąś lub uruchom to w jej terminalu. Happier będzie tam potem działać cały czas.",
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

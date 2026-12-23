@@ -18221,6 +18221,8 @@ settingsSession: {
 
               startDaemon: 'Reconecta esta máquina',
 
+              machinesStopped: "Nenhuma das suas máquinas está em execução",
+
               createSession: 'Cria uma sessão',
 
               selectSession: 'Seleciona uma sessão',
@@ -18235,6 +18237,8 @@ settingsSession: {
               connectMachine: ({ targetLabel }: { targetLabel: string }) =>
 
                   `Use o fluxo de configuração da área de trabalho para conectar esta máquina a ${targetLabel}.`,
+
+              machinesStopped: "Ligue uma ou execute isto no terminal dela. Assim o Happier continua em execução nela.",
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

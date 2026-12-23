@@ -15045,6 +15045,8 @@ settingsSession: {
 
                 startDaemon: '重新連線這台機器',
 
+                machinesStopped: "你的機器都沒有在執行",
+
                 createSession: '建立工作階段',
 
                 selectSession: '選擇工作階段',
@@ -15059,6 +15061,8 @@ settingsSession: {
                 connectMachine: ({ targetLabel }: { targetLabel: string }) =>
 
                     `使用桌面設定流程將這台機器連線到 ${targetLabel}。`,
+
+                machinesStopped: "請開啟其中一台，或在它的終端機執行這個指令。之後 Happier 會在那裡持續執行。",
 
                 startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

@@ -18340,6 +18340,8 @@ settingsSession: {
 
               startDaemon: 'Riconnetti questa macchina',
 
+              machinesStopped: "Nessuna delle tue macchine è in funzione",
+
               createSession: 'Crea una sessione',
 
               selectSession: 'Seleziona una sessione',
@@ -18354,6 +18356,8 @@ settingsSession: {
               connectMachine: ({ targetLabel }: { targetLabel: string }) =>
 
                   `Usa il flusso di configurazione desktop per connettere questa macchina a ${targetLabel}.`,
+
+              machinesStopped: "Accendine una o esegui questo nel suo terminale. Happier resterà in funzione lì.",
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

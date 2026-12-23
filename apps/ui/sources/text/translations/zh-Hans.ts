@@ -17629,6 +17629,8 @@ settingsSession: {
 
               startDaemon: '重新连接这台机器',
 
+              machinesStopped: "你的机器都没有在运行",
+
               createSession: '创建会话',
 
               selectSession: '选择会话',
@@ -17643,6 +17645,8 @@ settingsSession: {
               connectMachine: ({ targetLabel }: { targetLabel: string }) =>
 
                   `使用桌面设置流程将这台机器连接到 ${targetLabel}。`,
+
+              machinesStopped: "请打开其中一台，或在它的终端运行这条命令。之后 Happier 会在那里持续运行。",
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 
