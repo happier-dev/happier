@@ -77,7 +77,7 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
 
   async function startCode(projectRef?: { serverId: string; projectKey: string }, settings: {
     initialTriggers?: SessionInitialTriggerV1[];
-    presetId?: string;
+    profileId?: string;
   } = {}): Promise<string> {
     const outcome = await owner.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
       directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
@@ -142,13 +142,13 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(created.result);
     const presetId = randomUUID();
     const now = Date.now();
-    expect(await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+    expect(await owner.executeReviewed('launch_profiles.create', { expectedRevision: 'absent', profile: {
       v: 3, id: presetId, name: 'Build and review', createdAt: now, updatedAt: now,
       startsAs: { kind: 'role', roleId }, automations: [structuredClone(reviewAfterTurn)],
     } })).toMatchObject({ ok: true, result: { status: 'updated' } });
 
     fixture.takeRequestObservations();
-    const sessionId = await startCode(undefined, { presetId });
+    const sessionId = await startCode(undefined, { profileId: presetId });
     expect(await readReviewTriggers(sessionId)).toEqual([
       expect.objectContaining({ kind: 'sessionLifecycle', events: ['parentTurnCompleted'] }),
     ]);
