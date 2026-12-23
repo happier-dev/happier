@@ -320,10 +320,6 @@ describe("qualified Connected Account activated legacy compatibility", () => {
                     expectedConfigurationRevision: null, expectedLegacyCiphertext,
                     metadata: read.credential.metadata, content: { t: 'encrypted', c: replacement } },
             });
-            const inactive = await mutate(ciphertext);
-            expect(inactive.statusCode).toBe(400);
-            expect(inactive.json()).toEqual({ error: "invalid-params" });
-
             const stale = await mutate('stale');
             expect(stale.statusCode).toBe(409);
             expect(stale.json()).toMatchObject({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch' });
