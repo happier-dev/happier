@@ -298,6 +298,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 occurrenceId,
                 sourceCustody,
                 localId: entry.registration.localId,
+                title: admittedTarget.declaration.title,
                 ...(admittedTarget.declaration.execution.target === 'account' ? { accountActionDeclaration: admittedTarget.declaration } : {}),
                 definition: {
                     ...readAdmittedTargetDefinition(admittedTarget),

@@ -78,9 +78,9 @@ function createTargetActionApprovalRequestCandidate(
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
     ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
-    summary: confirmation
-      ? resolveLocalizedConfirmationText(confirmation.title)
-      : 'Action approval required',
+    // An Action that asks no question of its own is named by its declared title. One line: readers take a second one
+    // for the App's own description.
+    summary: resolveLocalizedConfirmationText(confirmation?.title ?? action.title ?? 'Action approval required').replace(/\s+/g, ' ').trim(),
     ...(confirmation?.body
       ? { detail: resolveLocalizedConfirmationText(confirmation.body) }
       : {}),

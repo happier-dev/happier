@@ -154,6 +154,8 @@ export type TargetActionInvocationRegistration = Readonly<{
     /** Durable source custody stamped by the runtime owner. */
     sourceCustody?: PluginSourceCustodyV1;
     localId: string;
+    /** The declared name a review shows; not part of the fingerprinted policy. */
+    title?: ResolvedTargetAction['title'];
     definition: TargetActionDefinition;
     inputParser?: PluginActionInputParser;
     resultParser?: PluginActionInputParser;
@@ -1445,6 +1447,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 return Object.freeze({
                     qualifiedId: `${registration.pluginId}/actions/${registration.localId}`,
                     pluginId: registration.pluginId, localId: registration.localId,
+                    ...(registration.title === undefined ? {} : { title: registration.title }),
                     occurrenceId: registration.occurrenceId, dangerLevel: registration.definition.dangerLevel,
                     ...(registration.definition.personOnly ? { personOnly: registration.definition.personOnly } : {}),
                     ...(registration.definition.confirmationWhen === undefined ? {} : { confirmationWhen: registration.definition.confirmationWhen }),

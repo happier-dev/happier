@@ -17,6 +17,7 @@ import type { ActionExecutorContext, ApprovalExecutionOriginV1, ApprovalRequeste
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionHandlerInvocation } from '@happier-dev/plugin-sdk/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 
 import {
@@ -37,6 +38,8 @@ export { projectTargetActionFailure, type TargetActionExecutionResult } from '@h
 export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   pluginId: string;
   localId: string;
+  /** The Action's own declared name, for a review of an Action that asks no question of its own. */
+  title?: PluginLocalizedStringV2;
   input: unknown;
   secretInputPaths?: readonly string[];
   secretInputLabels?: Readonly<Record<string, string>>;
