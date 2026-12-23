@@ -191,10 +191,9 @@ describe('/oauth/[provider] (auth flow)', () => {
         setRuntimeFetch(fetchMock);
 
         await runWithOAuthScreen(async () => {
-            await flushOAuthEffects();
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
             expect(fetchMock).toHaveBeenCalled();
             expect(await TokenStorage.getCredentialsForServerUrl('http://api.example.test')).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
-            expect(replaceSpy).toHaveBeenCalledWith('/');
         });
     });
 
@@ -329,7 +328,7 @@ describe('/oauth/[provider] (auth flow)', () => {
                 const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
                 expect(body.pending).toBe('p1');
                 expect(typeof body.publicKey).toBe('string');
-                expect(typeof body.challenge).toBe('string');
+                expect(body.challengeId).toBe('oauth-key-challenge');
                 expect(typeof body.signature).toBe('string');
                 return { ok: true, body: ExternalOAuthFinalizeAuthSuccessResponseSchema.parse({ success: true, token: createAccountTokenForTests('tok_1') }) };
             }
@@ -337,14 +336,13 @@ describe('/oauth/[provider] (auth flow)', () => {
         });
 
         await runWithOAuthScreen(async () => {
-            await flushOAuthEffects();
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'));
             expect(fetchMock).toHaveBeenCalledWith(
                 expect.stringContaining('/v1/auth/external/github/finalize'),
                 expect.anything(),
             );
             expect(await TokenStorage.getCredentials()).toEqual({ token: createAccountTokenForTests('tok_1'), secret: OAUTH_SECRET });
             expect(trackAccountCreatedSpy).toHaveBeenCalledTimes(1);
-            expect(replaceSpy).toHaveBeenCalledWith('/');
         });
     });
 
