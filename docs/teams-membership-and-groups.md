@@ -213,7 +213,7 @@ nesting, no Group role, no per-Group policy, no allow/deny precedence, no persis
 "Everyone" Group, and no Group-as-context. The Team principal already denotes active
 non-guest members; a Group is exactly the narrower audience.
 
-- Names and descriptions use the private-label owner described in [Encryption](encryption.md#private-labels-and-server-readable-exceptions-03-development).
+- Names and descriptions use the private-label owner described in [Encryption](encryption-account.md#private-labels-and-server-readable-exceptions-03-development).
   The human author's persisted Account mode decides Plain or E2EE content; the
   recipient projection carries only that viewer's envelope. Raw pre-envelope text
   remains readable until its next normal metadata save. The server orders and

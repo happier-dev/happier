@@ -611,7 +611,7 @@ covers the buffer's start (within a generation the text is append-only, so the
 durable prefix is the live prefix). A terminal live frame ends only the live
 chain; the held durable base stays for the terminal revision's append. An append's
 binding to its message and base is sealed inside the encrypted record (see
-[encryption](encryption.md#durable-transcript-appends-03-development)). The
+[encryption](encryption-sessions.md#durable-transcript-appends-03-development)). The
 publisher sends `append` on a commit's first delivery attempt only; a retry is
 the plain full-body write. The consumer's
 streamed-segment owner (`session-core` `transcriptStreamSegmentAssembly`) holds

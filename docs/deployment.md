@@ -7057,7 +7057,7 @@ bindings remains partial. New development writes retain incomplete secret
 requirements until `deployments.bindings.set` commits; Deploy returns Home's
 existing `secret_scope_*` reason before native work. Complete binding saves
 restore readiness through the same writer. See [Environment installation
-grants](encryption.md#environment-installation-grants-03-development-source).
+grants](encryption-machines.md#environment-installation-grants-03-development-source).
 
 `deployments.domains.add` accepts either authored `content` or prepared Artifact
 references. Both forms use the same canonical Domain content schema. The installed

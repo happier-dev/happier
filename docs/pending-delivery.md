@@ -949,7 +949,7 @@ must not discard the custody outcome produced by retirement itself.
 The acceptance operation optionally retains the host-witnessed acceptance time,
 actual delivery kind (`newTurn`, `followUp`, or `steer`), and turn identity in that
 same user Message's `deliveryResolution`, using the explicit private Session-mode
-envelope described in [encryption](encryption.md#private-accepted-delivery-and-human-completion-facts-03-development).
+envelope described in [encryption](encryption-sessions.md#private-accepted-delivery-and-human-completion-facts-03-development).
 The canonical writer rejects mode mismatches before mutation, and replay preserves
 the first retained facts. Missing historical detail remains unknown; requested
 steering intent and server settlement time are not acceptance evidence. This adds

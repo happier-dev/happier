@@ -673,7 +673,7 @@ observers' checkpoint save uses. Its event config is the commit-published arm
 records are shared with that Team through Collection sharing (`view`) when the
 writer creates them. Grants are not re-armed when a Project changes Teams, and
 lifecycle Actions are admitted by Environment telemetry read access, not by the
-grant (see [Native exception issues](encryption.md#native-exception-issues-03-development)).
+grant (see [Native exception issues](encryption-account.md#native-exception-issues-03-development)).
 The portable Account Actions discover the source and read issue metadata while
 the collector is offline. The scan lists the reader's own records first, then
 records shared with them, using owner-relative refs for the shared records.
@@ -1531,7 +1531,7 @@ Explicit Account, Team and Group grants use the
 existing resource-access evaluator; Project/Home context may prefill a picker
 but creates no inherited audience. View access does not expose edit controls,
 and revocation denies the next server read or write. E2EE sharing and old-client
-refusals follow the [encryption contract](encryption.md#shared-internal-tasks-03-development-integration).
+refusals follow the [encryption contract](encryption-account.md#shared-internal-tasks-03-development-integration).
 The shared task-list client reports an unopenable row in `unavailableTasks`
 without failing other readable rows. This includes malformed Plain content and
 unreadable E2EE content; Account/currentness withdrawal still refuses the invocation.

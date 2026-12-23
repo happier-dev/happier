@@ -4073,7 +4073,7 @@ reference mutation belong to the existing SavedSecret transaction owner, not
 independent Resource writes. Metadata-only writes retain Account-automation
 admission; a packet that creates Resources also requires the incumbent
 SavedSecret present-user admission before any resource or catalog effect. See
-[the catalog encryption owner](encryption.md#private-remote-host-catalog-03-development).
+[the catalog encryption owner](encryption-account.md#private-remote-host-catalog-03-development).
 
 Development client-local `remote_hosts.trusted_keys.*` uses this device’s existing
 trust store. Remove checks the reviewed fingerprint; Clear checks the reviewed
@@ -5241,7 +5241,7 @@ silently repopulate deleted history. An invalid root leaves the old scope intact
 Paths may be shown through the admitted Machine transport but never enter usage
 ingest. All root-bearing Source results use live-only Approval custody, including
 discover/get when a policy forces approval of those safe reads. See
-[encryption.md](encryption.md#usage-accounting-03-development) for the consent
+[encryption.md](encryption-account.md#usage-accounting-03-development) for the consent
 disclosure and server-readable accounting fields.
 
 ### Filesystem mutations and finite transfers (development)
@@ -7285,7 +7285,7 @@ admission owner. Revocation refuses the next Run; admitted Runs finish. Review
 includes full-sign-in custody and trigger lifetime, with the guest's own Connected
 Account credentials and no custodian-profile or native-login fallback. Machine
 access does not widen private Run readership. Missing custody returns the typed
-re-save/start-again refusal described in [requester custody](encryption.md#access-keys).
+re-save/start-again refusal described in [requester custody](encryption-sharing.md#access-keys).
 
 In unreleased 0.3 development source, a saved Workflow project target carries
 optional Session placement separately from its portable definition. A saved
@@ -10986,7 +10986,7 @@ blocks after its base plan and before the existing Role/Notes block. CLI coding
 and Voice adapters and the UI stack adapter use this same resolver; hosts supply
 qualified Artifact reads rather than another parser or composer. Reference,
 Account-mode and read-lifetime rules live in
-[private prompt catalogs](encryption.md#private-prompt-catalogs-and-role-overrides-03-development).
+[private prompt catalogs](encryption-account.md#private-prompt-catalogs-and-role-overrides-03-development).
 
 Protocol selects enabled, non-suppressed entries before requesting an omitted
 scope. An empty effective stack returns no blocks or admission facts without

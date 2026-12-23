@@ -2067,7 +2067,7 @@ Home records an existing resource with manual lifecycle responsibility and
 `until-delete` retention; policy admission (`admitManagedPolicy` and
 `prepareManagedPolicy`) refuses retention sweeps on `until-delete` rows with
 `permission_denied`. The bootstrap path uses the guest's existing user.
-See [SSH credential custody](encryption.md#private-remote-host-catalog-03-development).
+See [SSH credential custody](encryption-account.md#private-remote-host-catalog-03-development).
 
 After the folder picker returns a path, `projects.open` uses
 `materialization.targetManaged` to write the managed V2 Project workspace row.
@@ -2318,7 +2318,7 @@ identity. Review includes selected native definitions, raw setup-input bytes and
 revision-qualified environment binding references, not secret values. Configured
 Action invocation approval and actual human setup consent remain independent.
 The approving-Account client in `projectSetupTrust.ts` consumes the reserved-row
-and persisted Account-mode contract in [encryption](encryption.md#project-setup-trust-03-development-source).
+and persisted Account-mode contract in [encryption](encryption-account.md#project-setup-trust-03-development-source).
 Finite setup admits consent once at entry and carries it through the run; withdrawing
 a remembered grant affects the next invocation that needs setup effects. Exact
 reviewed-byte comparisons, adapter leases and local Stop/cancellation still apply
@@ -2560,7 +2560,7 @@ The daemon selects the guest's retained context and own Connected Account
 credentials, never the custodian's profile or native login. Lost custody returns
 `requester_custody_unavailable` with re-save-on-this-Machine recovery (start again
 for a direct Run). Machine access grants neither Account server access to the
-other's private Runs. See [requester custody](encryption.md#access-keys) for
+other's private Runs. See [requester custody](encryption-sharing.md#access-keys) for
 delivery, lifetime and terminal cleanup.
 
 MI-1 extends that existing launch boundary to admitted non-owner execution,
@@ -11027,7 +11027,7 @@ relationship POST. The UI sends no origin PATCH after a birth handoff, including
 when confirmation fails. Older-daemon creation and Temporary-computer creation
 retain the explicit private checkpoint; recovery consumes the writer choice in
 existing local spawn-attempt custody. See the [compatibility contract](compatibility.md#project-checkout-authoring-relationship-03-development)
-and [private metadata classification](encryption.md#metadata).
+and [private metadata classification](encryption-wire.md#metadata).
 
 In 0.3 development, the Claude plugin retains its effective native account directory in the existing native runtime descriptor. Its daemon environment hook restores that directory before the ambient daemon default; explicit profile and materialized credential selections still take precedence. No parallel host-owned native-environment metadata is introduced.
 

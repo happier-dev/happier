@@ -220,7 +220,7 @@ Inputs reject unknown fields. An inconsistent Account, invalid stored content
 or mode mismatch returns HTTP 503
 `{error:"workspace_execution_config_storage_unavailable"}` without exposing the
 row. Generic KV cannot address this reserved namespace. The
-[encryption contract](encryption.md#workspace-execution-config-03-development-source)
+[encryption contract](encryption-account.md#workspace-execution-config-03-development-source)
 owns envelope admission and conversion behavior. These endpoints describe current
 development source, not released availability.
 
@@ -257,7 +257,7 @@ The physical index basis is documented in the
 These rows use explicit Account-mode envelopes, not Artifact resource keys or
 sharing grants. Published/shared Profile definitions remain Artifacts, while
 private bindings and prompt stacks remain Account data. See the
-[Profile encryption contract](encryption.md#private-profile-rows-03-development).
+[Profile encryption contract](encryption-account.md#private-profile-rows-03-development).
 
 Enablement belongs to the private row once a Profile has membership, including
 a builtin definition. Only a builtin with no entity keeps enablement in Settings.
@@ -343,7 +343,7 @@ the key-holding client admits subjects before writing.
 Malformed known entries remain diagnosable without hiding valid neighbors.
 Only a complete readable catalog or its retained tombstone can authorize source
 and history cleanup or Account-mode conversion. Device-local row disclosure is
-not a third Account row. See the [private catalog encryption contract](encryption.md#private-agent-provider-and-connected-account-catalogs-03-development).
+not a third Account row. See the [private catalog encryption contract](encryption-account.md#private-agent-provider-and-connected-account-catalogs-03-development).
 These routes describe development source, not released availability or completed
 loaded-runtime validation.
 
@@ -372,7 +372,7 @@ item. The existing migration request carries complete `settingsHistory.items`
 with `{version,expectedContent,content}`. Missing/stale coverage or mixed source
 modes produce `400 {error:'invalid-params',reason:'migration_inventory_changed'}` without a partial
 conversion. The existing whole-request byte budget still applies. See
-[Account-mode transitions](encryption.md#account-mode-transition-status) for
+[Account-mode transitions](encryption-account.md#account-mode-transition-status) for
 client sealing, history preservation and replay semantics. This transport is
 0.3 development source and requires matching client/server owners.
 
@@ -397,7 +397,7 @@ preserving valid plugin execution origins. Authority-bearing policy roots retain
 strict input admission. A malformed policy or a preference that cannot produce a
 canonical write fails before mutation; restore does not turn it into defaults.
 
-See the [Account encryption contract](encryption.md#private-profile-rows-03-development)
+See the [Account encryption contract](encryption-account.md#private-profile-rows-03-development)
 for source/history authority and cancellation. This describes development source,
 not released availability or completed loaded-runtime validation.
 
@@ -1489,7 +1489,7 @@ retained ciphertext and key envelopes as bytes. Clients restore the typed
 projection before opening any records. Existing JSON and NDJSON readers can
 continue to negotiate the same shapes, including
 `application/x-ndjson; work-access=dictionary`.
-See [Encryption](encryption.md#session-system-records-in-the-ui).
+See [Encryption](encryption-sessions.md#session-system-records-in-the-ui).
 
 Requests that omit `readWorkFacts` retain the existing detail/evidence contract.
 The reader selects window-relevant Sessions before detail hydration and returns
@@ -1501,7 +1501,7 @@ Normal Session writers publish the owner-approved timing-only `usageTimingV1`
 beside metadata/state and individual messages in both modes. Usage uses that
 coverage and existing clear turn/message times to prune subjects. Unknown coverage
 conservatively retains the Session; missing timestamps never become zero activity.
-See [Encryption](encryption.md#server-visible-usage-timing-bounds-unreleased-03)
+See [Encryption](encryption-sessions.md#server-visible-usage-timing-bounds-unreleased-03)
 for the disclosed fields and the lazy normal-write transition.
 Clients may request `application/x-ndjson`: the first line contains only
 `{requests:[...]}` and each subsequent line is one Session result. Both compact
@@ -1744,7 +1744,7 @@ unknown. A current authorised client backfills readable recipes automatically,
 without an operator step or read-driven write. The strict structured query
 requires a matching development Home; unsupported requests remain unavailable
 and never fall back to an unrestricted list. See
-[the encryption boundary](encryption.md#automation-managed-target-relationship-03-development).
+[the encryption boundary](encryption-machines.md#automation-managed-target-relationship-03-development).
 
 ### Sessions
 - `GET /v2/sessions/active?limit=...`
@@ -1780,7 +1780,7 @@ and never fall back to an unrestricted list. See
   workflow Run, then a unique Session across active and archived Sessions, or null.
   The lookup uses one read snapshot and returns only relationship ids.
   Layout-1 creation accepts the optional `managedCreation`
-  carrier described in [Encryption](encryption.md#managed-resource-birth-relationship-03-development).
+  carrier described in [Encryption](encryption-machines.md#managed-resource-birth-relationship-03-development).
   Run admission accepts the same optional closed managed-creation carrier as Session birth; Keep writes
   no FIN trigger and clearing a rule preserves the relationship.
 - `GET /v1/sessions/:sessionId/messages`
@@ -2264,7 +2264,7 @@ PUT using that token; a stale token returns `409 version_conflict`. A retained
 definition remains privately readable and removable after its Session is deleted.
 
 Content uses the explicit Account-mode envelope described in the
-[encryption contract](encryption.md#key-value-store). The named
+[encryption contract](encryption-account.md#key-value-store). The named
 `sessionFollowRules` Account-transition participant requires the complete active
 census and target-mode content; omission asserts no active rules. It converts
 definitions atomically, preserves progress and supports exact read-only replay.
@@ -2969,7 +2969,7 @@ deployment and the complete endpoint journey remain unverified.
 - `POST /v1/machines` (create or load by id)
 - `GET /v1/machines`
 - `GET /v1/machines/:id`
-- `GET /v1/machines/:id/installation-data-key`, `PUT /v1/machines/:id/installation-data-key` (unreleased 0.3; the Machine data key sealed to its own installation, custodian Account only; see [installation-sealed data keys](encryption.md#installation-sealed-data-keys-unreleased-03))
+- `GET /v1/machines/:id/installation-data-key`, `PUT /v1/machines/:id/installation-data-key` (unreleased 0.3; the Machine data key sealed to its own installation, custodian Account only; see [installation-sealed data keys](encryption-machines.md#installation-sealed-data-keys-unreleased-03))
 
 In 0.3 development, ordinary inventory and selection include only persistent
 Machines. Session-bound temporary Machines retain exact authenticated reads and
@@ -3265,7 +3265,7 @@ revision returns the current Source for comparison; inaccessible metadata is
 not included. Content-free AccountChange invalidation reuses the existing
 change stream. Delete removes metadata only, retaining checkout files,
 Artifact bytes and grants. See the
-[Source storage disclosure](encryption.md#project-source-metadata-03-development).
+[Source storage disclosure](encryption-account.md#project-source-metadata-03-development).
 
 ### Artifacts
 - In 0.3 development, `GET /v1/artifacts/:id/revisions/:bodyVersion`
@@ -3636,7 +3636,7 @@ An unupgraded layout-0 legacy Session returns typed
 `metadata_privacy_upgrade_required`; the viewer asks its owner to open Happier.
 The owner's initial 0.3 sync performs the privacy upgrade through the existing
 metadata tuple owner, after which the same retained token can be read safely.
-See the [encryption custody contract](encryption.md#session-storage-modes).
+See the [encryption custody contract](encryption-sessions.md#session-storage-modes).
 These routes describe current development source, not released availability or
 completed composed live validation.
 
@@ -3663,7 +3663,7 @@ The development `afterKey` query continues the ascending key list after the exac
 last key from the previous page. It preserves the prefix, excludes versioned
 tombstones, and retains the existing list page-size boundary. Account encryption
 migration drains the Todo and Workspace namespaces through this same read owner;
-its [encryption contract](encryption.md#key-value-store) requires complete active
+its [encryption contract](encryption-account.md#key-value-store) requires complete active
 inventories before any mode change.
 
 ### Account and usage

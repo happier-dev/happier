@@ -3203,7 +3203,7 @@ siblings are additive and have no backfill. Text and envelope shells preserve
 serialization, extra fields, and the Workflow cipher prefix. Read owners decode
 before returning domain values or comparing replay/CAS content; writes clear
 obsolete byte siblings. Provider Usage History's nested record payload stays in
-its existing representation. See [other stored-content bytes](encryption.md#other-stored-content-bytes-03-development).
+its existing representation. See [other stored-content bytes](encryption-server.md#other-stored-content-bytes-03-development).
 
 The predecessor basis is `../0.2` at
 `7b0f74960b1393886b994dbda71dcb3439c1ab57`, with no scoped working changes to
@@ -3212,7 +3212,7 @@ nonce and 16-byte tag; secretbox uses a 24-byte nonce and serialized JSON. Readi
 0.2-created content in 0.3 is required. The first 0.3 release includes matching
 Node, browser, native-worker and notification-extension readers together;
 0.2 binaries reading newly framed writes and automatic old-binary rollback are
-not supported directions. See [content bytes](encryption.md#sessionmessage-content-bytes-03-development).
+not supported directions. See [content bytes](encryption-sessions.md#sessionmessage-content-bytes-03-development).
 
 ## Deployment joining settlement (unreleased 0.3)
 
@@ -5896,7 +5896,7 @@ as typed unavailable. Existing personal-task operations may retain their ordinar
 Account-KV path there; sharing does not fall back to a weaker grant or content
 path. Owner-qualified shared identities keep same-id tasks from different Accounts
 distinct while preserving personal aliases. This describes development source,
-not released sharing availability; see [the encryption boundary](encryption.md#shared-internal-tasks-03-development-integration).
+not released sharing availability; see [the encryption boundary](encryption-account.md#shared-internal-tasks-03-development-integration).
 
 The development Task Action contract accepts omitted edit/transition Task scope
 from plugins: the authenticated invocation supplies it, while explicit UI echoes
@@ -6684,7 +6684,7 @@ their existing first-page lookahead/cursor and client opening contract. A clear
 message timestamp can admit an opaque Session. New normal writers additionally
 publish timing-only `usageTimingV1` beside the encrypted metadata/state tuple
 and each message. The owner-approved privacy boundary and unknown-coverage
-semantics are documented in [Encryption](encryption.md#server-visible-usage-timing-bounds-unreleased-03).
+semantics are documented in [Encryption](encryption-sessions.md#server-visible-usage-timing-bounds-unreleased-03).
 Nullable Session, SessionMessage and SessionPendingMessage columns are added by forward migrations;
 applied migration bytes are unchanged. Retained rows have unknown coverage and
 remain conservatively included, without startup backfill or read-triggered writes.
@@ -6754,7 +6754,7 @@ identity check, history format, wire epoch or released-client update floor.
 Legacy V2/V3 quota adapters keep their existing unavailable response shape for a
 refused source; V2 does not recover a predecessor quota snapshot after that
 refusal. Both adapters consume the qualified repository's ownership decision.
-See [Provider Account Usage history](encryption.md#provider-account-usage-history-03-development)
+See [Provider Account Usage history](encryption-account.md#provider-account-usage-history-03-development)
 for the marker's privacy and accepted-source precedence.
 
 Shared Provider quota and share-backed connected-account pool members are 0.3
@@ -9606,7 +9606,7 @@ The index is a machine-local projection, with at most one current and one previo
 complete database per present volume; opting out removes the owned scan databases. Pile refs
 and self-describing Trash manifests remain protected local state, not published
 Machine content. See [Storage ownership](cli-architecture.md#storage-sizing-pile-and-trash-03-development)
-and [Machine encryption boundaries](encryption.md#machine-metadata--daemon-state).
+and [Machine encryption boundaries](encryption-machines.md#machine-metadata--daemon-state).
 
 The inspected clean predecessor at
 `e087d15a2f0cce1de6de8ef0895d9c8bcc035056` has neither the Storage RPC/domain nor
@@ -9649,7 +9649,7 @@ upgrade together under the one-way 0.3 boundary. This is an intentional wire
 epoch change, independent of package versions, and introduces no persisted state,
 new key or negotiation. It does not prevent request replay. Plain-mode accounts
 and reserved server-origin methods keep their existing contracts. See
-[encryption.md](encryption.md#encrypted-socket-rpc-routing-v03-development).
+[encryption.md](encryption-wire.md#encrypted-socket-rpc-routing-v03-development).
 
 The optional `responseContentVersion: 1` offer negotiates the content encoding
 for selected E2EE SCM responses inside that binding. Older Homes drop the
@@ -10572,7 +10572,7 @@ B. Once the first actual accepted observation is retained, timestamp-only
 refreshes do not manufacture additional usage samples. Existing retained
 current records remain readable when their accepted history is not yet available;
 readers must not invent a historical witness or join distinct credential records.
-The existing [B Account-mode conversion lifecycle](encryption.md#provider-account-usage-history-03-development)
+The existing [B Account-mode conversion lifecycle](encryption-account.md#provider-account-usage-history-03-development)
 clears these records and their cascading history; this is not a historical
 rewrap or a promise of continuity across mode conversion.
 
@@ -11216,7 +11216,7 @@ addresses, plus successor new-Session content, use the distinct V2 socket and Ac
 clients materialize their exact addresses before advancing the change cursor. Account encryption
 transitions opt into the V2 draft directive when captured Account-owned content needs it;
 older strict servers reject that directive before mutation. The
-[Account transition contract](./encryption.md#account-mode-transition-status) owns resealing and
+[Account transition contract](./encryption-account.md#account-mode-transition-status) owns resealing and
 replay; Session-bound drafts never participate solely because their address uses V2.
 
 New Discussion V2 addresses may carry an optional UUID `draftId`, serialized as

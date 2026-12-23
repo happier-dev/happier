@@ -1495,7 +1495,7 @@ In 0.3 development, binary speech relay instead consumes the canonical voice rel
 and application caps plus socket-bound grant signing. It does not require a non-empty TCP
 port allowlist; the same empty allowlist still denies generic TCP relay destinations.
 Its payload privacy follows Account mode through a daemon-issued stream key; see
-[Encryption: daemon speech stream payloads](encryption.md#daemon-speech-stream-payloads-03-development).
+[Encryption: daemon speech stream payloads](encryption-wire.md#daemon-speech-stream-payloads-03-development).
 
 Of the three subsystems the audit recorded as permanently dark, **one has been fixed, one is being
 deleted, and one is still dark**:

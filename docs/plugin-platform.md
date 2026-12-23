@@ -8051,7 +8051,7 @@ indexes for the owner; sharing does not introduce extra projected fields or hide
 those fields from an authorized reader. References inside an item grant no access
 to the referenced resource. Plain-owner sharing requires no encryption material.
 E2EE first-share conversion and recipient wraps are described in
-[encryption.md](encryption.md#shared-collection-items-03-development-integration).
+[encryption.md](encryption-account.md#shared-collection-items-03-development-integration).
 The CLI, installed UI and hosted UI bind the same logical sharing client; the
 host retains credentials and keys. Plugin-owned pages list shared items through
 `sharing.sharedWithMe` and open them through the SDK themselves. Collection
@@ -8077,7 +8077,7 @@ time through `PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1` from
 `sharing.sharedWithMe({ query })`. The Home orders by row write time and then
 physical row ID in the requested direction. Its cursor applies to that Account
 or sharing scope and order. The answering client opens the returned page.
-See [native exception issues](encryption.md#native-exception-issues-03-development)
+See [native exception issues](encryption-account.md#native-exception-issues-03-development)
 for the encryption boundary.
 
 Plugin-owned navigation remains with the plugin's page and SDK handle. Existing host surfaces that

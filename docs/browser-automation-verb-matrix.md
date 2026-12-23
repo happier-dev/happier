@@ -469,7 +469,7 @@ extension directories use the same launch flags in either presentation.
 
 macOS managed launches also use `--use-mock-keychain` to avoid a login-Keychain
 lookup during cookie encryption. This includes persistent managed profiles; see
-the [at-rest protection trade-off](encryption.md#material-entrusted-to-a-shared-machine-unreleased-03).
+the [at-rest protection trade-off](encryption-machines.md#material-entrusted-to-a-shared-machine-unreleased-03).
 
 The window is a separate Chromium top-level window, not a Tauri child. Windows
 [SetParent](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setparent)

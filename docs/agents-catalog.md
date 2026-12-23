@@ -851,7 +851,7 @@ as closed compatibility data, not promoted into a new executable authentication
 runner. Private SavedSecret references remain under the shared reference and
 resource mutation owner. Consumer cutover and composed runtime validation are
 still being integrated; the row contract alone does not certify Agent startup.
-See [private catalog encryption](encryption.md#private-agent-provider-and-connected-account-catalogs-03-development).
+See [private catalog encryption](encryption-account.md#private-agent-provider-and-connected-account-catalogs-03-development).
 
 ## What lives where (sources of truth)
 

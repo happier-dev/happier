@@ -1232,7 +1232,7 @@ native fallback. Catalog revision and Account Settings revision are separate
 authority facts. Retained `providerSettingsV1` is an import source, not a second
 current persistence contract. The canonical importer initializes and rereads the
 destination catalog before retiring the retained source and normalizing Settings
-history; incomplete cleanup remains explicit. See [private catalog encryption](encryption.md#private-agent-provider-and-connected-account-catalogs-03-development).
+history; incomplete cleanup remains explicit. See [private catalog encryption](encryption-account.md#private-agent-provider-and-connected-account-catalogs-03-development).
 
 In 0.3 development, Account-scoped connection CRUD, Account endpoint and SavedSecret
 bindings, manual models, visibility and confirmation persistence use the shared

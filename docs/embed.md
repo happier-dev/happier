@@ -130,7 +130,7 @@ Account-secret-keyed Sessions and those with layout-0 metadata return
 
 The owner's signed-in Happier app delivers current Session keys to an Embed when it
 starts, reconnects, or saves the Embed. It does so only for a key and targets the owner
-proved ([encryption](encryption.md#embed-key-handoff-development)). An in-scope Session
+proved ([encryption](encryption-sharing.md#embed-key-handoff-development)). An in-scope Session
 awaiting its key returns `session_key_pending`: the owner has to open Happier.
 Carry the code through the host credential handler.
 
@@ -175,7 +175,7 @@ Plain in-frame new-chat creation sends the preserved draft after the Session
 credential exchange completes. An E2EE new-chat credential request returns
 `session_key_not_transferable` before child issuance. Open an existing Session
 in the Embed to continue an encrypted conversation.
-See [Encryption and data encoding](encryption.md#embed-key-handoff-development).
+See [Encryption and data encoding](encryption-sharing.md#embed-key-handoff-development).
 
 The runner webhook acknowledges physical launch, not native Agent Session open.
 Managed startup keeps the original operation's review, cancellation and failure

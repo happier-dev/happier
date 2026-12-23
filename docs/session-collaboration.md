@@ -255,7 +255,7 @@ makes unavailable readiness exclusive: an inert tuple left behind by an earlier 
 not report a Plain or inconsistent Account as `prepared`. Structural validity of stored bytes is
 never a claim that the recipient can open them, and a retained tuple after revocation is inert —
 it is simply never projected again. The full preparation, repair and page-boundary contract is in
-[encryption.md](encryption.md#recipient-key-delivery-development).
+[encryption.md](encryption-sharing.md#recipient-key-delivery-development).
 
 ## Context documents and private Session preferences (0.3 development)
 
