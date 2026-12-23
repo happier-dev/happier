@@ -575,7 +575,7 @@ export function buildApprovalRequesterConfirmationV1(params: Readonly<{
  * the cause names no requester. The Session that admitted the input, on this Home, is the one asking.
  */
 export function isExternalSenderRequestV1(params: Readonly<{
-  attribution?: ActionRequestAttributionV1; causalPermissionAuthority?: unknown; sessionId?: string; serverId?: string;
+  attribution?: ActionRequestAttributionV1; causalPermissionAuthority?: unknown; sessionId?: string | null; serverId?: string | null;
 }>): boolean {
   const cause = params.attribution;
   if (!cause || cause.requester !== null || !params.sessionId || !params.serverId) return false;
