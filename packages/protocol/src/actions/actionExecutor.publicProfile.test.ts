@@ -737,7 +737,7 @@ describe('public-profile Actions through the shared executor', () => {
     let stored: ApprovalRequest | null = null;
     let offered: unknown;
     let observedTokens = 1234567;
-    const writes: unknown[] = [];
+    const writes: ReturnType<typeof bindPublicProfilePreparedHttpRequestV1>[] = [];
     const observations: unknown[] = [];
     const reviewOrder: string[] = [];
     const reviewed: PreparedPublicProfileAction[] = [];
@@ -774,6 +774,8 @@ describe('public-profile Actions through the shared executor', () => {
         return { ...decision, request: ApprovalRequestV2Schema.parse(decision.request) };
       }, isApprovalExecutionOriginCurrent: async () => true,
       approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
+      // This host holds the waiter, so it answers `local`, as the App does.
+      admitOpenApprovalDecision: ({ artifactId }) => coordinator.getLiveWaiterCount(artifactId) > 0 ? { kind: 'local' } : null,
       observeActionExecution: observation => { observations.push(observation); },
     } as ActionExecutorDeps);
     const appearance = operation === 'preview' ? reviewedPictureAppearance() : DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1;
@@ -832,7 +834,8 @@ describe('public-profile Actions through the shared executor', () => {
     expect(result).toMatchObject({ ok: true, result: { kind: 'updated' } });
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ body: { snapshot: { facts: { tokens: 1234567 } } } });
-    expect(writes[0]).toMatchObject({ body: reviewed[0]!.request.body });
+    // The body sent is exactly the one reviewed; a Usage query clause left at its default is absent from the JSON.
+    expect(writes[0]!.body).toEqual(reviewed[0]!.request.body);
     expect(writes[0]).not.toHaveProperty('body.publicationContext');
     expect(JSON.stringify(writes)).not.toContain('private-unreviewed');
   });
