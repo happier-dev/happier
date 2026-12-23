@@ -1114,6 +1114,29 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         );
     });
 
+    it('tells a person whose key has not arrived that a shared encrypted item is locked, without private content', async () => {
+        const owner = await seedAccount();
+        const recipient = await seedAccount();
+        const stranger = await seedAccount();
+        const artifactId = '66666666-6666-4666-8666-666666666601';
+        const { contentPublicKey } = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { contentPublicKey: true } });
+        await db.artifact.create({ data: { id: artifactId, accountId: owner.id, header: Buffer.from('private-header'), headerVersion: 1,
+            body: Buffer.from('private-body'), bodyVersion: 1, seq: 1,
+            dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: contentPublicKey!, randomBytes: tweetnacl.randomBytes })) } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: recipient.id, accessLevel: 'view',
+            createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
+            const read = async (accountId: string) => (await app.inject({ method: 'POST', url: '/v1/artifacts/read',
+                headers: { 'x-test-user-id': accountId }, payload: { artifactIds: [artifactId], projection: 'headers' } })).json().items[0];
+            const locked = await read(recipient.id);
+            expect(locked).toMatchObject({ artifactId, ok: true, artifact: { id: artifactId, access: 'view',
+                availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } });
+            for (const field of ['header', 'body', 'dataEncryptionKey']) expect(locked.artifact).not.toHaveProperty(field);
+            expect(await read(stranger.id)).toMatchObject({ artifactId, ok: false, error: 'artifact_not_found' });
+        });
+    });
+
     it("serves the current plain Artifact lifecycle without a component-version declaration", async () => {
         process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = "none";
         const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });

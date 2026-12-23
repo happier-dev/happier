@@ -1539,7 +1539,9 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         const header = projectArtifactHeaderForRecipient(row, input.actorAccountId, access, accounts.get(input.actorAccountId)?.readiness, row.currentRecipient);
         const publicAudience = projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null);
         const unavailable = (failure: ArtifactReadFailure): ArtifactBatchReadItem<ArtifactInventoryItemForCaller> => {
-            if (includeLocked && input.projection === 'headers' && access.owner.kind === 'team' && failure.error === 'artifact_content_unavailable') {
+            // A recipient whose key hasn't arrived learns that, instead of a failed read. An owner's failure is their own recovery.
+            if (includeLocked && input.projection === 'headers' && (access.owner.kind === 'team' || access.level !== 'owner')
+                && failure.error === 'artifact_content_unavailable') {
                 return { artifactId, read: { ok: true, artifact: projectArtifactLockedHeaderForCaller(row, access, input.actorAccountId, publicAudience) }, census: null };
             }
             return { artifactId, read: failure, census: null };
