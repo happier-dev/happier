@@ -1,5 +1,4 @@
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { readAccountRemoteAlertSettings } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
@@ -54,13 +53,10 @@ export function readDeviceRemoteAlertNativeSupport(): DeviceRemoteAlertNativeSup
  * `projectionVersion=2` request is a predecessor: ordinary token registration
  * stands and this leg stays unavailable.
  */
-export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
+export async function reconcileHomeRemoteAlertEnrollment(params: HomeTransportFields & Readonly<{
     credentials: AuthCredentials;
     token: string;
     apiEndpoint: string;
-    runtimeOrigin?: string;
-    homeCarrier?: HomeCarrier;
-    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId?: string;
     accountId: string;
     homeServerIdentityId?: string;
@@ -101,11 +97,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         } catch { return false; }
     })();
 
-    const transport = {
-        ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
-        ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
-        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
-    };
+    const transport = homeTransportFields(params);
     const request = createServerRequestForExplicitServerScope({
         serverUrl: params.apiEndpoint,
         ...transport,

@@ -22,6 +22,7 @@ export {
     getActiveServerHomeCarrier,
     getActiveServerCertificateEndpoint,
     readActiveHomeTransport,
+    readActiveServerTransportFields,
     publishActiveServerRuntimeOrigin,
     releaseActiveServerRuntimeOrigin,
     subscribeActiveServerRuntimeOrigin,

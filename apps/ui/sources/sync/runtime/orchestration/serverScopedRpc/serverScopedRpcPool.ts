@@ -1,4 +1,4 @@
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
 import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { MachineKeyBasisStoredReadV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -162,10 +162,8 @@ export function requireMachineTransportRow<T>(machine: T | null | undefined, onC
     return machine;
 }
 
-async function fetchMachineTransport(params: Readonly<{
+async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
     serverUrl: string;
-    runtimeOrigin?: string;
-    homeCarrier?: HomeCarrier;
     token: string;
     machineId: string;
     serverId: string;
@@ -271,11 +269,9 @@ async function fetchMachineTransport(params: Readonly<{
     }
 }
 
-export async function resolveScopedMachineTransport(params: Readonly<{
+export async function resolveScopedMachineTransport(params: HomeTransportFields & Readonly<{
     serverId: string;
     serverUrl: string;
-    runtimeOrigin?: string;
-    homeCarrier?: HomeCarrier;
     token: string;
     machineId: string;
     accountId?: string;
@@ -307,8 +303,7 @@ export async function resolveScopedMachineTransport(params: Readonly<{
     const evidence = await fetchMachineTransport({
             serverId,
             serverUrl: params.serverUrl,
-            ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
-            ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+            ...homeTransportFields(params),
             token,
             machineId,
             cacheKey: keyCacheKey,

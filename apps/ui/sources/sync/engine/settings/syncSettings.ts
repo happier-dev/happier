@@ -25,7 +25,7 @@ import {
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
-    getActiveServerHomeCarrier,
+    readActiveServerTransportFields,
     getActiveServerSnapshot,
 } from '@/sync/domains/server/serverRuntime';
 import {
@@ -319,13 +319,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     // capabilities today. Never borrow them for another captured scope: a
     // non-active scope uses its canonical URL when reachable, otherwise its
     // pending delta remains scoped and retries when that Home becomes active.
-    const activeHomeCarrier = !requestContext && activeSnapshotMatches ? getActiveServerHomeCarrier() : null;
     const capturedRequest = requestContext?.request ?? createServerFetchAtEndpoint({
         endpointUrl: settingsEndpointUrl,
-        ...(activeSnapshotMatches && activeServerSnapshot?.runtimeOrigin
-            ? { runtimeOrigin: activeServerSnapshot.runtimeOrigin }
-            : {}),
-        ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
+        ...(activeSnapshotMatches ? readActiveServerTransportFields() : {}),
         credentials,
         serverId: settingsScope?.serverId ?? activeServerSnapshot?.serverId ?? '',
         signal: params.signal,

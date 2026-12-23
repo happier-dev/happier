@@ -3,7 +3,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { backoff } from '@/utils/timing/time';
 import { createServerFetchAtEndpoint, createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { invalidateAccountEncryptionModeCache } from './apiAccountEncryptionMode';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
@@ -18,11 +18,10 @@ import {
 
 export { AccountEncryptionMigrateRequestSchema, type AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 
-export type AccountEncryptionMigrationTarget = Readonly<{
+export type AccountEncryptionMigrationTarget = Omit<HomeTransportFields, 'runtimeOrigin'> & Readonly<{
   serverUrl: string;
   serverId: string;
   runtimeOrigin?: string | null;
-  homeCarrier?: HomeCarrier;
 }>;
 
 export async function migrateAccountEncryptionMode(
@@ -41,8 +40,7 @@ export async function migrateAccountEncryptionMode(
   const targetRequest = options.request ?? (options.target
       ? createServerFetchAtEndpoint({
           endpointUrl: options.target.serverUrl,
-          ...(options.target.runtimeOrigin ? { runtimeOrigin: options.target.runtimeOrigin } : {}),
-          ...(options.target.homeCarrier ? { homeCarrier: options.target.homeCarrier } : {}),
+          ...homeTransportFields(options.target),
           credentials,
           serverId: options.target.serverId,
         })

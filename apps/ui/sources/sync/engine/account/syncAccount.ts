@@ -52,7 +52,8 @@ import { fetchAccountEncryptionMode, getCachedAccountEncryptionMode } from '@/sy
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { resolveServerScopedTransport, type ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
+import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import {
     reconcileHomeRemoteAlertEnrollment,
 } from '@/sync/engine/account/homeRemoteAlertEnrollment';
@@ -79,17 +80,6 @@ import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAcco
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export { invalidateAccountProfileHttpCache };
-
-type HomeTransportFields = Readonly<Partial<Pick<ResolvedServerScopedTransport, 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'>>>;
-
-/** Every request of one push cycle reaches its Home the way the transport owner resolved it. */
-function homeTransportFields(transport: HomeTransportFields): HomeTransportFields {
-    return {
-        ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
-        ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
-    };
-}
 
 type HomeNotificationSettingsTarget = Readonly<{
     id: string;

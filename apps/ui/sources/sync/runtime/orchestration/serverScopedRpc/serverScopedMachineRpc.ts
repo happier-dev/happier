@@ -63,6 +63,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { runAdmittedMachineRpcRead } from './machineRpcReadAdmission';
 import { prepareMachineRows, type PreparedMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 const SCOPED_MACHINE_RPC_SESSION_WRITE_METHODS = new Set<string>([
     RPC_METHODS.SPAWN_HAPPY_SESSION,
@@ -548,9 +549,7 @@ async function machineRpcWithServerTransport<R, A>(
                         await resolveScopedMachineTransport({
                         serverId: context.targetServerId,
                         serverUrl: context.targetServerUrl,
-                        ...(context.runtimeOrigin ? { runtimeOrigin: context.runtimeOrigin } : {}),
-                        ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
-                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
+                        ...homeTransportFields(context),
                         token: context.token,
                         machineId: context.machineId,
                         accountId: context.targetAccountId,
@@ -565,7 +564,7 @@ async function machineRpcWithServerTransport<R, A>(
                                 serverUrl: context.targetServerUrl, token: context.token,
                                 serverId: context.targetServerId, credentials,
                                 accountEncryptionObservation: context.accountEncryptionObservation,
-                                runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier, timeoutMs,
+                                ...homeTransportFields(context), timeoutMs,
                             });
                             return (await fetchAccountEncryptionMode(credentials ?? { token: context.token }, {
                                 request, signal: setupCancellation.signal, usage: 'identity',

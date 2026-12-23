@@ -457,6 +457,35 @@ describe('generated-key provisioning on a Plain Home', () => {
     expect(home.registered().publicKey).toEqual(expect.any(String));
   });
 
+  it('admits the certificate again for each try and keeps no listener once sign-up ends', async () => {
+    installHome('plain');
+    const working = boundary.request.getMockImplementation()!;
+    let refused = false;
+    certificateBoundary.origin = homeUrl;
+    const firstLease = certificateBoundary.lease;
+    boundary.request.mockImplementation(async (input, init) => {
+      // Only the running listener answers; a try that kept the first one would reach a stopped endpoint.
+      if (!certificateBoundary.listening || new URL(String(input)).origin !== 'http://127.0.0.1:49152') return json({}, 400);
+      if (new URL(String(input)).pathname === '/v1/auth/challenge' && !refused) {
+        refused = true;
+        throw new TypeError('Failed to fetch');
+      }
+      return await working(input, init);
+    });
+    const loginWithCredentials = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
+    try {
+      await executeHomeAuthentication({
+        request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', keyChallengeV2Available: true,
+        progress: { started: () => {}, failed: async () => true },
+      });
+      expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+      expect(certificateBoundary.lease - firstLease).toBe(2);
+      expect(certificateBoundary.listening).toBe(false);
+    } finally {
+      certificateBoundary.origin = '';
+    }
+  });
+
   it('signs nobody in when the person leaves a failed wait', async () => {
     installHome('plain');
     boundary.request.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });

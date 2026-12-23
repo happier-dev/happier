@@ -18,6 +18,7 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 
 export type SessionFollowSourceKeyPreparationResult = SessionFollowSourceKeyPreparationResultV1;
 
@@ -76,8 +77,7 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
             resolveSourceCrypto: async (sessionId) => await resolveScopedSessionCryptoContext({
                 serverId: context.targetServerId,
                 serverUrl: context.targetServerUrl,
-                ...(context.runtimeOrigin ? { runtimeOrigin: context.runtimeOrigin } : {}),
-                ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
+                ...homeTransportFields(context),
                 token: context.token,
                 sessionId,
                 timeoutMs: context.timeoutMs,

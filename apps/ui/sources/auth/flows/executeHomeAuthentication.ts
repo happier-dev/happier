@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import {
@@ -186,14 +187,6 @@ async function startTeamAdmissionConnect(input: Readonly<{
     }
 }
 
-function transportFields(transport: AccountDirectoryAuthTransport | undefined) {
-    return {
-        ...(transport?.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-        ...(transport?.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
-        ...(transport?.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
-    };
-}
-
 function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; admissionReference: string }> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
@@ -333,13 +326,13 @@ async function runExecutableHomeAuthentication(
                     const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
                         verified: options.verifiedServerFeatures,
                         endpointUrl: resolvedTarget.endpointUrl,
-                        ...transportFields(transport),
+                        ...homeTransportFields(transport),
                         serverId: resolvedTarget.serverId,
                         serverIdentityId: resolvedTarget.serverIdentityId,
                     });
                     credentials ??= await authGetTokenAtEndpoint({
                         ...resolvedTarget,
-                        ...transportFields(transport),
+                        ...homeTransportFields(transport),
                         signal: options.signal,
                         secret,
                         ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
@@ -353,7 +346,7 @@ async function runExecutableHomeAuthentication(
                     const requestAtTarget = createServerFetchAtEndpoint({
                         endpointUrl: resolvedTarget.endpointUrl,
                         serverId: resolvedTarget.serverId,
-                        ...transportFields(transport),
+                        ...homeTransportFields(transport),
                         credentials: created,
                         signal: options.signal,
                     });
@@ -613,7 +606,7 @@ async function runExecutableHomeAuthentication(
             const requestOrdinaryHome = createServerFetchAtEndpoint({
                 endpointUrl: callbackTarget.serverUrl,
                 serverId: callbackTarget.serverId,
-                ...transportFields(await acquireHomeTransport(resolvedTarget)),
+                ...homeTransportFields(await acquireHomeTransport(resolvedTarget)),
                 isCurrent: isCurrentCertificateHome,
             });
             const post = (path: string, body: object, signal?: AbortSignal) => requestOrdinaryHome(path, {
@@ -756,7 +749,7 @@ async function runExecutableHomeAuthentication(
                         const requestAtTarget = createServerFetchAtEndpoint({
                             endpointUrl: callbackTarget.serverUrl,
                             serverId: callbackTarget.serverId,
-                            ...transportFields(acquiredHome.transport),
+                            ...homeTransportFields(acquiredHome.transport),
                             signal: options.signal,
                         });
                         return await requestAtTarget('/v1/auth/mtls/start', {

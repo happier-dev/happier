@@ -6,7 +6,7 @@ import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquival
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isStackContext } from './serverContext';
 import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from './url/serverUrlCanonical';
@@ -1858,6 +1858,16 @@ export function getActiveServerHomeCarrier(): HomeCarrier | null {
 
 export function getActiveServerCertificateEndpoint(): PreparedHomeCertificateEndpoint | null {
     return readCurrentRuntimeOriginLease()?.certificateEndpoint ?? null;
+}
+
+/** How requests reach the focused Home now: its address, carrier and certificate from one publication. */
+export function readActiveServerTransportFields(): HomeTransportFields {
+    const lease = readCurrentRuntimeOriginLease();
+    return homeTransportFields({
+        runtimeOrigin: getActiveServerSnapshot().runtimeOrigin,
+        homeCarrier: lease?.homeCarrier,
+        certificateEndpoint: lease?.certificateEndpoint,
+    });
 }
 
 /**

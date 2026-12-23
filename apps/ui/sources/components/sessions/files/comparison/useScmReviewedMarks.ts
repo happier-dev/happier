@@ -6,7 +6,7 @@ import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccur
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -85,13 +85,14 @@ export function useScmReviewedMarks(params: Readonly<{
             setPublished(null);
             return;
         }
-        const carrier = getActiveServerHomeCarrier();
+        const transport = readActiveServerTransportFields();
         let stopped = false;
         const shouldContinue = () => {
             const current = getActiveServerSnapshot();
             return !stopped && lifetime.isCurrent() && current.serverId === server.serverId
                 && current.serverUrl === server.serverUrl && current.generation === server.generation
-                && getActiveServerHomeCarrier() === carrier;
+                && readActiveServerTransportFields().homeCarrier === transport.homeCarrier
+                && readActiveServerTransportFields().certificateEndpoint === transport.certificateEndpoint;
         };
         const accountEncryptionObservation = captureAccountEncryptionObservationForHome({
             serverId: server.serverId,
@@ -102,8 +103,7 @@ export function useScmReviewedMarks(params: Readonly<{
         const request = createServerFetchAtEndpoint({
             endpointUrl: server.serverUrl,
             serverId: server.serverId,
-            ...(server.runtimeOrigin ? { runtimeOrigin: server.runtimeOrigin } : {}),
-            ...(carrier ? { homeCarrier: carrier } : {}),
+            ...transport,
             credentials,
             isCurrent: shouldContinue,
             ...(accountEncryptionObservation ? { accountEncryptionObservation } : {}),

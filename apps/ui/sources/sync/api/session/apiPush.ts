@@ -14,28 +14,17 @@ import { HappyError } from '@/utils/errors/errors';
 import { createServerFetchForActiveServer, serverFetch } from '@/sync/http/client';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { z } from 'zod/mini';
 import { PushTokenSchema, PushTokenRegisterResponseSchema, PushTokensResponseSchema, PushTokensRemoteAlertProjectionV2Schema, type PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import type { DeviceRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
 const PUSH_TOKENS_CACHE_NAMESPACE = 'push-tokens-v1';
 
-/** How an explicitly addressed Home is reached; the canonical address stays its identity. */
-type PushHomeTransport = Readonly<{
-    runtimeOrigin?: string;
-    homeCarrier?: HomeCarrier;
-    certificateEndpoint?: PreparedHomeCertificateEndpoint;
-}>;
-
-function requestPushHome(serverUrl: string, token: string, transport: PushHomeTransport) {
+function requestPushHome(serverUrl: string, token: string, transport: HomeTransportFields) {
     const runtimeOrigin = (transport.runtimeOrigin ?? '').trim().replace(/\/+$/, '');
     return createServerRequestForExplicitServerScope({
-        serverUrl, token,
-        ...(runtimeOrigin ? { runtimeOrigin } : {}),
-        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
-        ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
+        serverUrl, token, ...homeTransportFields({ ...transport, runtimeOrigin }),
     });
 }
 
@@ -60,7 +49,7 @@ function resolvePushTokensConditionalScope(params: Readonly<{
 export async function registerPushToken(
     credentials: AuthCredentials,
     token: string,
-    opts: PushHomeTransport & Readonly<{ serverId?: string; apiEndpoint?: string; clientServerUrl?: string; retry?: 'default' | 'none'; remoteAlerts?: { registrationId: string; policy: DeviceRemoteAlertPolicyV1 | null } }> = {},
+    opts: HomeTransportFields & Readonly<{ serverId?: string; apiEndpoint?: string; clientServerUrl?: string; retry?: 'default' | 'none'; remoteAlerts?: { registrationId: string; policy: DeviceRemoteAlertPolicyV1 | null } }> = {},
 ): Promise<void> {
     const API_ENDPOINT = (opts.apiEndpoint ?? '').trim().replace(/\/+$/, '');
     const CLIENT_SERVER_URL = (opts.clientServerUrl ?? '').trim().replace(/\/+$/, '');
@@ -300,7 +289,7 @@ export async function fetchPushTokens(
 export async function deletePushToken(
     credentials: AuthCredentials,
     token: string,
-    opts: PushHomeTransport & Readonly<{ apiEndpoint?: string; request?: (path: string, init?: RequestInit) => Promise<Response> }> = {},
+    opts: HomeTransportFields & Readonly<{ apiEndpoint?: string; request?: (path: string, init?: RequestInit) => Promise<Response> }> = {},
 ): Promise<void> {
     const API_ENDPOINT = (opts.apiEndpoint ?? '').trim().replace(/\/+$/, '');
     const encodedToken = encodeURIComponent(String(token ?? '').trim());
