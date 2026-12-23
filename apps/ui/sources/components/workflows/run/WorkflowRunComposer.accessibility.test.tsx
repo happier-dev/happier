@@ -220,6 +220,14 @@ describe('workflow composer accessibility', () => {
         const screen = await mount();
         expect(screen.findByTestId('workflow-run-inputs-cancel')).toBeNull();
     });
+    it('gives a refused Start in the New Session composer its own line, not a place in the status line', async () => {
+        const message = 'This Machine belongs to another person. Start on one of your own Machines.';
+        const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}}
+            onCancel={() => {}} workflowChip={{ key: 'workflow', render: () => null }} startProblem={{ message }} />);
+        const footer = screen.findByTestId('workflow-run-inputs-status')!;
+        expect(footer.findAll(node => node.props.testID === 'workflow-run-inputs-reason-text')[0]?.props.children).toBe(message);
+        expect(screen.getTextContent().split(message)).toHaveLength(2);
+    });
     it('explains a disabled Start on the action itself', async () => {
         const screen = await mount();
         const start = screen.findByTestId('workflow-run-inputs-run');

@@ -636,18 +636,20 @@ export function WorkflowRunComposer(
       needed !== null ||
       (roleDraft.status === 'loading' && blocked === null)
     );
-  // In a hosted composer, what start still needs is the composer's own status line, not a line under it.
+  // A refused Start is a sentence to read whole: it keeps its own line under the card. A hosted composer's status
+  // line holds only what Start still needs, beside its other short facts.
+  const reasonInStatusLine = composerHosted && reason !== props.startProblem?.message;
   const neededMarked = retained === null && placementRefusal === null && needed !== null;
   const hostStatusBadges = props.statusBadges;
   const statusBadges = React.useMemo(() => {
-    if (!composerHosted || reason === null) return hostStatusBadges;
+    if (!reasonInStatusLine || reason === null) return hostStatusBadges;
     const readiness: AgentInputStatusBadge = {
       key: 'workflow-start-readiness', label: reason, testID: `${prefix}-reason`,
       tone: readinessOnly ? 'neutral' : 'warning',
       ...(neededMarked ? { icon: (tint: string) => <Icon name="warning" size={ICON_SIZE.xs} color={tint} /> } : {}),
     };
     return [...(hostStatusBadges ?? []), readiness];
-  }, [neededMarked, composerHosted, hostStatusBadges, prefix, readinessOnly, reason]);
+  }, [neededMarked, reasonInStatusLine, hostStatusBadges, prefix, readinessOnly, reason]);
   const visibilityProblem = visibility.error instanceof WorkflowActionError
     ? resolveWorkflowProblemPresentation(visibility.error)
     : null;
@@ -1190,7 +1192,7 @@ export function WorkflowRunComposer(
           <View testID={`${prefix}-status`} style={[styles.status, phoneSheet ? styles.statusStacked : null]}>
             {/* What Start still needs sits directly under the composer card, before the facts about the Run
                 (FIN-DESIGN-ACCEPT-10 P6). */}
-            {reason === null || composerHosted ? null : (
+            {reason === null || reasonInStatusLine ? null : (
               <View
                 testID={`${prefix}-reason`}
                 style={styles.readiness}
