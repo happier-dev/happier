@@ -88,7 +88,13 @@ async function listSourceModules(directory, prefix = '') {
   return modules;
 }
 
-export async function generateProtocolExports({ packageRoot = defaultPackageRoot, check = false, signal } = {}) {
+// v0.3 receives sources before their generated files, so its CI source test runs
+// (tests.yml) refresh them in their own checkout instead of refusing. They publish nothing.
+const isSourceTestRun = env => env.HAPPIER_PROTOCOL_EXPORTS_REFRESH === '1';
+
+export async function generateProtocolExports({
+  packageRoot = defaultPackageRoot, check = false, env = process.env, signal,
+} = {}) {
   signal?.throwIfAborted();
   const readProjection = async () => {
     const manifestPath = join(packageRoot, 'package.json');
@@ -105,7 +111,7 @@ export async function generateProtocolExports({ packageRoot = defaultPackageRoot
   // Current exports are a read: a compiler publishing dist must not hold up
   // unrelated remote dispatch merely because it owns the package build lock.
   if (projection.current) return projection.manifest;
-  if (check) throw new Error('Protocol exports are stale (package.json exports or the generated Plugin UI host modules). Run pnpm --filter @happier-dev/protocol generate:exports.');
+  if (check && !isSourceTestRun(env)) throw new Error('Protocol exports are stale (package.json exports or the generated Plugin UI host modules). Run pnpm --filter @happier-dev/protocol generate:exports.');
   return withWorkspaceBundleLock(async () => {
     // The manifest may have changed while waiting for the writer. Read its
     // current fields under that same publication owner before replacing it.
@@ -139,9 +145,11 @@ export async function generateProtocolExports({ packageRoot = defaultPackageRoot
 export async function prepareProtocolExports({
   packageRoot = defaultPackageRoot, env = process.env, publicationMode = 'live', signal,
 } = {}) {
-  const check = Boolean(env.CI) || publicationMode === 'artifact'
+  const publishes = publicationMode === 'artifact'
     || /^(?:prepack|pack|publish|prepublishOnly)$/.test(String(env.npm_lifecycle_event ?? ''));
-  return generateProtocolExports({ packageRoot, check, signal });
+  return generateProtocolExports({
+    packageRoot, check: publishes || Boolean(env.CI), env: publishes ? {} : env, signal,
+  });
 }
 
 // Authoring command only: runtime and capture readers consume package.json.

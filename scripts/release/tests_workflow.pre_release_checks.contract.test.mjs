@@ -168,3 +168,18 @@ test('pre-release selection streams only paths changed since the admitted baseli
     });
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
+
+test('only v0.3 source test dispatches refresh generated Protocol exports; releases and other refs verify them', () => {
+  const refreshes = (github) => evaluate(workflow.env.HAPPIER_PROTOCOL_EXPORTS_REFRESH, {}, {},
+    { event_name: 'workflow_dispatch', ref: 'refs/heads/v0.3', workflow: 'CI — Tests', ...github });
+  assert.equal(refreshes({}), '1');
+  assert.equal(refreshes({ workflow: 'CI — Tests (manual dispatch)' }), '1');
+  assert.equal(refreshes({ workflow: 'RELEASE — Verify artifacts (post-build)' }), '0');
+  assert.equal(refreshes({ ref: 'refs/heads/dev' }), '0');
+  assert.equal(refreshes({ event_name: 'push' }), '0');
+  const archive = workflow.jobs['gate-prepare'].steps.find((step) => step.name?.startsWith('Archive the current run'));
+  for (const file of ['hostProvidedProtocolSubpaths', 'hostProvidedProtocolModules', 'hostProvidedProtocolModuleLoaders']) {
+    assert.ok(archive.run.includes(`packages/protocol/src/plugins/ui/${file}.generated.ts`),
+      `consumers of the prepared workspace need the refreshed ${file}`);
+  }
+});

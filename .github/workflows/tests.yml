@@ -239,6 +239,9 @@ env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
   # Tests and native builds do not require these assets.
   HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+  # v0.3 receives sources before their generated files, so its manual test runs
+  # refresh the Protocol exports in their own checkout. Releases still verify them.
+  HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && startsWith(github.workflow, 'CI ') && '1' || '0' }}
 
 permissions:
   contents: read
@@ -572,6 +575,10 @@ jobs:
             apps/ui/public/happier-atmosphere-worker.js apps/ui/public/happier-shiki-worker.js \
             apps/ui/sources/components/atmosphere/backdropWorkletCore.generated.js \
             apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js \
+            packages/protocol/package.json \
+            packages/protocol/src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts \
+            packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts \
+            packages/protocol/src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts \
             packages/protocol/src/features/embeddedFeaturePolicies.generated.ts; do
             if [ -e "$output" ]; then
               printf '%s\0' "$output" >> "$archive_paths"
