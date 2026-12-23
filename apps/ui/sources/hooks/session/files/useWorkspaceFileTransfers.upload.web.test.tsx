@@ -75,7 +75,7 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
         expect(hook.getCurrent().uploadState).toEqual({ status: 'done', totalFiles: 1, totalBytes: 5 });
         expect(harness.rpcRequests).toContainEqual(expect.objectContaining({
             machineId: harness.scope.machineId, method: RPC_METHODS.STAT_FILE,
-            payload: { path: '/repo/workspace/files/hello.txt' },
+            payload: { rootPath: '/repo', path: '/repo/workspace/files/hello.txt' },
         }));
     });
 
@@ -129,11 +129,11 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
 
         await act(async () => {
             await expect(hook.getCurrent().startUploads(uploadInput())).resolves.toEqual({
-                ok: false, error: 'Direct import request failed with status 409',
+                ok: false, error: 'Failed to finalize upload',
             });
         });
 
-        expect(hook.getCurrent().uploadState).toEqual({ status: 'error', error: 'Direct import request failed with status 409', reason: 'other' });
+        expect(hook.getCurrent().uploadState).toEqual({ status: 'error', error: 'Failed to finalize upload', reason: 'other' });
         expect(harness.uploads).toHaveLength(1);
         expect(harness.uploads[0]).toEqual(expect.objectContaining({ finalized: false, aborted: true, finalizeAttempts: 1 }));
     });
@@ -190,12 +190,14 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
     });
 
     it('words a machine that stops answering as unreachable, never as the transport\'s own abort text', async () => {
-        const file = new File(['hello'], 'hello.txt', { type: 'text/plain' });
         // An abort nothing the person did caused (the transport's own deadline, a retired scope): its text is the browser's, not ours.
-        vi.spyOn(file, 'slice').mockImplementation(() => { throw new DOMException('signal is aborted without reason', 'AbortError'); });
+        const chunk = harness.deferNextUploadChunk();
         const hook = await renderTransfers();
         await act(async () => {
-            await expect(hook.getCurrent().startUploads(uploadInput(file))).resolves.toMatchObject({ ok: false });
+            const pending = hook.getCurrent().startUploads(uploadInput());
+            await chunk.entered;
+            chunk.fail(new DOMException('signal is aborted without reason', 'AbortError'));
+            await expect(pending).resolves.toMatchObject({ ok: false });
         });
         expect(hook.getCurrent().uploadState).toMatchObject({ status: 'error', reason: 'unreachable' });
         await act(async () => { hook.getCurrent().dismissUploadFailure(); });

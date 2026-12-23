@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     REMOVE_INDEX_LOCK_CONFIRMATION_TOKEN} from '@happier-dev/protocol/scm';
 import {
@@ -14,8 +14,16 @@ const modalMock = createModalModuleMock({ confirmResult: true });
 vi.mock('@/modal', () => modalMock.module);
 const harness = await createScmNetworkTestHarness();
 const { renderHook, standardCleanup } = await import('@/dev/testkit');
+const { scmStatusSync } = await import('@/scm/scmStatusSync');
 const publishResponses = vi.fn();
 const publishRequests = () => harness.network.requests.filter(request => request.method === RPC_METHODS.SCM_REMOTE_PUBLISH);
+
+/** The visible Git view holds this while Publish is on screen; a change re-reads the status only for a view that shows it. */
+const showGitView = () => {
+    const release = scmStatusSync.retainAutoRefresh({ sessionId: 's1', serverId: harness.serverId,
+        intervalMs: 300_000, refreshOnRetain: false });
+    onTestFinished(() => { release(); scmStatusSync.clearForSession('s1', harness.serverId); });
+};
 
 describe('usePublishBranchAction', () => {
     beforeEach(async () => {
@@ -65,6 +73,7 @@ describe('usePublishBranchAction', () => {
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: scmNetworkSnapshot };
             return await publishResponses();
         });
+        showGitView();
 
         const { usePublishBranchAction } = await import('./usePublishBranchAction');
         const { useSessionProjectScmSnapshot } = await import('@/sync/domains/state/storage');
@@ -136,6 +145,7 @@ describe('usePublishBranchAction', () => {
                 error: "fatal: Unable to create '/repo/.git/index.lock': File exists.",
             })
             .mockResolvedValueOnce({ success: true });
+        showGitView();
 
         const { usePublishBranchAction } = await import('./usePublishBranchAction');
         const hook = await renderHook(() =>

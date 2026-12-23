@@ -454,12 +454,13 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         deferNextUploadChunk() {
             let enter!: () => void;
             let release!: () => void;
+            let fail!: (error: unknown) => void;
             let settle!: () => void;
             const entered = new Promise<void>((resolve) => { enter = resolve; });
-            const wait = new Promise<void>((resolve) => { release = resolve; });
+            const wait = new Promise<void>((resolve, reject) => { release = resolve; fail = reject; });
             const settled = new Promise<void>((resolve) => { settle = resolve; });
             deferredUploadChunk = { enter, wait, settle };
-            return { entered, release, settled };
+            return { entered, release, fail, settled };
         },
         deferNextChunk() {
             let enter!: () => void;

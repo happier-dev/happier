@@ -216,9 +216,13 @@ describe('appendToSessionDraft', () => {
     });
     it('commits a browser PNG with one upload, one picked image and its comment paragraph', async () => {
         const { commitBrowserAnnotation } = await import('../browser/commitBrowserAnnotation');
-        const { subscribeAttachmentDraftsForKey } = await import('../attachments/attachmentDraftMemoryStore');
+        const { loadAttachmentDraftsForKey, subscribeAttachmentDraftsForKey } = await import('../attachments/attachmentDraftMemoryStore');
         let publications = 0;
-        const stop = subscribeAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope), () => { publications += 1; });
+        const key = sessionAttachmentDraftKey(attachmentScope);
+        onTestFinished(subscribeAttachmentDraftsForKey(key, () => { publications += 1; }));
+        // Reading the stored files publishes once by itself; the commit is counted after that.
+        await loadAttachmentDraftsForKey(key);
+        publications = 0;
         const bytes = new Uint8Array([137, 80, 78, 71]);
         const uploadFile = vi.fn(async () => ({ success: true as const,
             path: '.happier/uploads/messages/annotation/image.png', sha256: 'a'.repeat(64), sizeBytes: 4,
@@ -238,7 +242,6 @@ describe('appendToSessionDraft', () => {
         expect(readComposerPresentationSnapshot(ref)!.text).toMatch(/\n\nFix this button$/);
         expect(uploadFile).toHaveBeenCalledTimes(1);
         expect(publications).toBe(1);
-        stop();
     });
     it.each(['edit', 'revert'] as const)('sends the browser attachment current marks and uploaded picture after %s', async change => {
         const { commitBrowserAnnotation } = await import('../browser/commitBrowserAnnotation');
@@ -488,6 +491,7 @@ describe('appendToSessionDraft', () => {
             useRenderCommitCounter(unrelatedCounter);
             return useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024, memoryKey: sessionAttachmentDraftKey(other) });
         });
+        await act(async () => { await Promise.all([attachmentScope, other].map(sessionAttachmentDraftKey).map(flushAttachmentDraftsForKey)); });
         mountedCounter.reset(); unrelatedCounter.reset();
         const requestsBefore = rpcRequests;
         const discussionSource = { kind: 'discussion' as const, serverId: scope.serverId,
@@ -543,8 +547,6 @@ describe('appendToSessionDraft', () => {
     it('admits the capture Action through the real append owner using prepared pixels and the persisted disclosure', async () => {
         onTestFinished(retainAttachmentDraftsForKey(sessionAttachmentDraftKey(attachmentScope)));
         const { createScreenCaptureAction } = await import('@/sync/ops/actions/screenCaptureActions');
-        const secure = createDesktopSecureStorageBoundary();
-        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secure.invoke });
         const bytes = new Uint8Array([137, 80, 78, 71]);
         const executor = captureExecutor(createScreenCaptureAction({
             readDelivery: async captureRef => ({ captureRef, image: { kind: 'prepared', bytes, name: 'Prepared.png' },
@@ -564,8 +566,6 @@ describe('appendToSessionDraft', () => {
 
     it('orders two Capture windows into one draft while keeping a different Session separate', async () => {
         const { createScreenCaptureAction } = await import('@/sync/ops/actions/screenCaptureActions');
-        const secure = createDesktopSecureStorageBoundary();
-        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secure.invoke });
         const otherTarget = { ...sessionTarget, sessionId: 'other-capture-session' };
         const otherScope = resolveSessionAttachmentDraftScope(otherTarget);
         storage.setState(state => ({ sessions: { ...state.sessions,

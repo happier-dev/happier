@@ -277,7 +277,8 @@ describe('terminal presentation admission through the shared entry points', () =
         expect(posts()).toHaveLength(0);
     });
     it.each(['scanner', 'manual'] as const)('presents a usable request through %s without sending credentials', async origin => {
-        const home = await addHome({ credentials: keyedCredentials('focused-account') });
+        // Each case signs in as its own Account, so it can't join a read that the case before it left running.
+        const home = await addHome({ credentials: keyedCredentials(`focused-account-${origin}`) });
         const open = await renderEntry(home);
         const request = pairing();
         await expect(open(link(request), origin)).resolves.toMatchObject({ kind: 'ready', serverUrl: home.url });
