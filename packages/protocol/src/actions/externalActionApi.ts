@@ -2613,6 +2613,13 @@ export const ExternalActionNativeCredentialSpawnChildV1Schema: z.ZodMiniObject<{
   originalActionEnvelope: ExternalActionRequestEnvelopeSchema,
 }));
 
+/**
+ * Marks the root verification that admits the replay of a stored Ask the person just allowed. Home then refuses a
+ * requester who no longer has the Machine role the request was admitted with. A header rather than a body field, so an
+ * older Home ignores it instead of refusing the strict verify body.
+ */
+export const APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 = 'x-happier-approved-ask-replay';
+
 export { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,

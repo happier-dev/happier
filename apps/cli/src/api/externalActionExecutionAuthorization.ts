@@ -10,7 +10,7 @@ import { isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparation
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -4249,6 +4249,8 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   retainedDiscussionSource?: SessionInputSourceSessionV1;
   /** The installation-only Describe consumes the fact from this same Home verification. */
   onProviderDescribeSettingsVersion?: (version: number) => void;
+  /** This verification admits the replay of a stored Ask the person allowed; Home checks that the requester still has the role it was made with. */
+  approvedAskReplay?: true;
   /** Approval replay can report Home's verified Session source refusal as stale. */
   onSessionSourceNotCurrent?: (failure: SignedHomeAuthorizationHttpError) => void;
   signal?: AbortSignal;
@@ -4268,6 +4270,7 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
         input.authorization.binding,
         input.managedFiniteWakeTarget ?? null,
         input.retainedDiscussionSource ?? null,
+        input.approvedAskReplay ?? null,
         readsProviderDescribeSettingsVersion,
       ])
     : null;
@@ -4306,7 +4309,8 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   });
   try {
     const response = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, body, {
-      headers: { ...headers, 'Content-Type': 'application/json' },
+      headers: { ...headers, 'Content-Type': 'application/json',
+        ...(input.approvedAskReplay ? { [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' } : {}) },
       timeout: input.signal ? 0 : 15_000,
       ...(input.signal ? { signal: input.signal } : {}),
       validateStatus: () => true,

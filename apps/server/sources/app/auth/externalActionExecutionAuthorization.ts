@@ -1744,6 +1744,8 @@ type ExternalActionExecutionRequestProof = Readonly<{
     idempotencyKey?: string;
     /** Recognized transport. The HTTP route owner admits its scope after proof verification. */
     restrictedMachineSessionRoute?: true;
+    /** The daemon's replay of a stored, allowed Ask marked this root verification as the replay's admission. */
+    approvedAskReplay?: true;
     /** Validated HTTP route operands, used only to compare with the canonical Action binding. */
     routeInput?: unknown;
     /** Session selected by the HTTP route's incumbent operation/target policy, never by a header. */
@@ -8487,6 +8489,19 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     if (!admission.ok) return refuseExternalActionExecutionRequest('credential_action_admission', proof, {
         ok: false, errorCode: admission.errorCode, error: admission.errorCode,
     });
+    // Pressing Allow is new admission, and the root still carries the role its request was admitted with, which later
+    // steps spend. A guest who lost that role asks again. The owner's daemon marks only the replay of a stored Ask;
+    // running work and an older daemon carry no mark and get the checks above. On managed Machines and delegated presets
+    // the root carries the controller owner's role, not the guest's; their own Home routes decide the guest's access.
+    const carriesControllerRole = verified.binding.managedAdmission !== undefined || verified.binding.managedAcquireDelegation === true
+        || verified.binding.sessionPresetAcquisition?.admission?.delegated === true;
+    if (proof.approvedAskReplay && verified.binding.admittedMachineRole === 'manage' && !carriesControllerRole
+        && verified.binding.accountId !== verified.binding.custodianAccountId
+        && await resolveEffectiveMachineRoleInTx(db, { actorAccountId: verified.binding.accountId,
+            machineId: verified.binding.machineId }) !== 'manage') {
+        return refuseExternalActionExecutionRequest('credential_action_admission', proof, {
+            ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+    }
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
     const verification = readCurrentnessBody();
     return verification.success ? { ...publicVerified, currentnessResponse: {

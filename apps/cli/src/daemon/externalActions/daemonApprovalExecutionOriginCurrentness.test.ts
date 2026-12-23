@@ -19,6 +19,7 @@ import {
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { DiscussionCreateInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { projectApprovalExecutionForObservation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -116,14 +117,23 @@ describe('daemon approval execution-origin currentness', () => {
         authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
     } });
     if (!executionOrigin) throw new Error('Expected the signed plugin approval origin');
+    const verify = vi.fn(async (_args: object) => true);
     const currentness = createDaemonApprovalExecutionOriginCurrentness({
       accountId: 'account-1', machineId: target.machineId, serverId: 'profile',
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: 'home-1' }),
       resolveTarget: async () => target, isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
       externalActionMachinePublicKey: keys.publicKey, isPluginInstalled: async () => true,
-      verifyExternalExecutionAuthorization: async () => true,
+      verifyExternalExecutionAuthorization: verify,
     });
     await expect(currentness({ origin: executionOrigin, actionInput: actionArgs })).resolves.toBe(true);
+    // Running work continues with its input and no stored Ask, so it is not a replay.
+    expect(verify.mock.lastCall?.[0]).not.toHaveProperty('approvedAskReplay');
+    // The same origin with its stored request is the replay of an Ask, which Home admits again.
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs, summary: 'Request a permission', executionOriginV1: executionOrigin,
+      approval: { flow: 'deferred', result: 'required' } });
+    await expect(currentness({ origin: executionOrigin, request })).resolves.toBe(true);
+    expect(verify.mock.lastCall?.[0]).toHaveProperty('approvedAskReplay', true);
     await expect(currentness({ origin: { ...executionOrigin, pluginPermissionGrantCallerMaterializationV1: {
       ...materialization, materializationId: 'replacement-install',
     } }, actionInput: actionArgs })).resolves.toBe(false);
@@ -215,9 +225,10 @@ describe('daemon approval execution-origin currentness', () => {
       },
     });
     // Home HTTP, Machine transport, live Session and terminal reads, and Artifact storage are boundaries.
-    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       expect(url).toBe(`https://home.example/v1/actions/${actionId}/execution-authorization/verify`);
       expect(body).toMatchObject({ binding: authorization.binding });
+      expect(config?.headers).toMatchObject({ [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' });
       if (authorizationRefusal) return { status: 401, data: { error: 'invalid_token', authorizationRefusal } };
       return { status: homeCurrent ? 200 : 403, data: homeCurrent ? { ok: true } : {} };
     });
@@ -654,6 +665,7 @@ describe('daemon approval execution-origin currentness', () => {
     await expect(isCurrent({ origin: externalOrigin, request })).resolves.toBe(true);
     expect(verifyExternalExecutionAuthorization).toHaveBeenCalledWith({
       authorization,
+      approvedAskReplay: true,
       effectActionId: 'session.message.send',
       target: { kind: 'session', sessionId: 'session-1' },
     });

@@ -127,6 +127,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
     effectActionId: string;
     target: NonNullable<ApprovalExecutionOriginV1['target']>;
     retainedDiscussionSource?: SessionInputSourceSessionV1;
+    approvedAskReplay?: true;
     onSessionSourceNotCurrent?: () => void;
     signal?: AbortSignal;
   }>) => Promise<boolean>;
@@ -307,6 +308,8 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           // also enforces the captured grant against that resolved effect.
           effectActionId: 'authentication' in binding ? binding.actionId : origin.actionId,
           target,
+          // Only an Ask's replay passes its stored request; a managed continuation of running work passes its input.
+          ...(request ? { approvedAskReplay: true as const } : {}),
           // Generic retained publications keep their incumbent local caller
           // exemption. Only an addressed original can prove this Home purpose.
           ...(retainedDiscussionSource?.discussionAddressing
@@ -571,7 +574,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
       ? {
           externalActionMachinePublicKey: installationIdentity.publicKey,
           verifyExternalExecutionAuthorization: async ({
-            authorization, effectActionId, target, retainedDiscussionSource, onSessionSourceNotCurrent, signal,
+            authorization, effectActionId, target, retainedDiscussionSource, approvedAskReplay, onSessionSourceNotCurrent, signal,
           }) =>
             await verifyExternalActionExecutionAuthorizationCurrent({
               authorization,
@@ -581,6 +584,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
               installationId: installationIdentity.installationId,
               serverHttpBaseUrl: input.serverApiUrl,
               ...(retainedDiscussionSource ? { retainedDiscussionSource } : {}),
+              ...(approvedAskReplay ? { approvedAskReplay } : {}),
               ...(onSessionSourceNotCurrent ? { onSessionSourceNotCurrent } : {}),
               ...(signal ? { signal } : {}),
             }),
