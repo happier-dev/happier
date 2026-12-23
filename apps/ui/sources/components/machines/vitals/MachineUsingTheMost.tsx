@@ -8,6 +8,7 @@ import {
   useProcessesCollectionAnatomy,
 } from '@/components/machines/processes/processesCollectionAnatomy';
 import { useProcessOwnerTitles } from '@/components/machines/processes/processOwnerIdentity';
+import { PROCESSES_TABLE_MIN_WIDTH_PX } from '@/components/machines/processes/ProcessesCollection';
 import {
   buildMachineProcessesView,
   selectMachineProcessesTotals,
@@ -27,7 +28,6 @@ import { useDeviceType } from '@/utils/platform/responsive';
 /** Lab `rv` O: the four biggest owners, then the two totals. The tab lists the rest. */
 const USING_THE_MOST_OWNERS = 4;
 const BY_MEMORY: ProcessesSort = { key: 'memory', direction: 'descending' };
-const TABLE_MIN_WIDTH_PX = 520;
 const keyOf = (item: ProcessesItem) => item.key;
 
 /**
@@ -171,8 +171,8 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
           presentation={compact ? 'list' : 'table'}
           detail="none"
           scroll="page"
-          minListWidth={TABLE_MIN_WIDTH_PX}
-          minDetailWidth={TABLE_MIN_WIDTH_PX}
+          minListWidth={PROCESSES_TABLE_MIN_WIDTH_PX}
+          minDetailWidth={PROCESSES_TABLE_MIN_WIDTH_PX}
           preferredListRatio={1}
           summaryRows={summaryRows}
         />
