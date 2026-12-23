@@ -41,7 +41,7 @@ import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/ses
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
 export type CliWidgetActionDeps = Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetCatalog' | 'sessionBoardAction' | 'sessionBoardPrepareItem'> & Readonly<{
   area: ReturnType<typeof createCliWidgetAreaActionDepsV1>;
-  definition: ReturnType<typeof createCliWidgetDefinitionActionDepsV1>;
+  definition: Partial<ReturnType<typeof createCliWidgetDefinitionActionDepsV1>>;
   input: ReturnType<typeof createCliWidgetInputActionDepsV1>;
   readHomeWidgets: NonNullable<Parameters<typeof createHomeHubArtifactPortV1>[1]['readWidgets']>;
   readWidgetTitles(instances: readonly WidgetInstanceV1[], signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders): Promise<ReadonlyMap<string, string>>;

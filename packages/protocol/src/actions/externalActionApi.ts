@@ -112,7 +112,7 @@ import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
-import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
+import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
@@ -2497,7 +2497,7 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
     candidatePath?: string; signal?: AbortSignal;
   }>): Promise<Readonly<{ rootPath: string; requestedPath?: string; requiresManagedTarget?: true }> | null>;
   isCurrent(): Promise<boolean>;
-  readArtifact(ref: PromptArtifactRefV1 & Readonly<{ serverId: string }>,
+  readArtifact(ref: SourceArtifactRefV1,
     options?: ProjectSourceArtifactReadOptionsV1 & Readonly<{ authorization?: ExternalActionExecutionAuthorizationV1 }>): Promise<Readonly<{
       artifactId: string; header: unknown; promptLibraryArtifact?: PromptLibraryStoredArtifact;
       /** Only documents within the root's admitted signed purpose; never an unrelated root's full-content port. */

@@ -4213,7 +4213,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ...(installedHostEventAccount ? { installedHostEventAccount } : {}),
         connectedAccountDiagnosticLocation: {
             homeId: params?.accountExecution?.serverIdentityId ?? sessionCredentialsHomeServerIdentityId ?? undefined,
-            machineId: pluginActionMachineId,
+            machineId: pluginActionMachineId ?? undefined,
         },
         ...(deploymentTelemetry ? { deploymentTelemetry } : {}),
         ...(postAutomationReplyReceipt ? { reportAutomationReplyDelivered: {

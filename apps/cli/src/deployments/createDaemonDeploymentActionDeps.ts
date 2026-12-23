@@ -2571,21 +2571,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                                 targetLinkId: entry.targetLinkId,
                                                 result: parsed.data,
                                             });
-                                        } else {
-                                            merged.set(entry.targetLinkId, {
-                                                environmentId: entry.environmentId,
-                                                targetLinkId: entry.targetLinkId,
-                                                failure: failure('provider_response_invalid'),
-                                            });
+                                            continue;
                                         }
-                                    } else {
-                                        const { automationNotices, ...refusal } = outcome;
-                                        merged.set(entry.targetLinkId, {
-                                            environmentId: entry.environmentId,
-                                            targetLinkId: entry.targetLinkId,
-                                            failure: automationNotices ? { ...refusal, automationNotices: [...automationNotices] } : refusal,
-                                        });
                                     }
+                                    const { automationNotices, ...refusal } = outcome.ok ? failure('provider_response_invalid') : outcome;
+                                    merged.set(entry.targetLinkId, {
+                                        environmentId: entry.environmentId,
+                                        targetLinkId: entry.targetLinkId,
+                                        failure: automationNotices ? { ...refusal, automationNotices: [...automationNotices] } : refusal,
+                                    });
                                 }
                             }
                             return { ok: true as const, result: { ...page, nativePreviews: [...merged.values()] } };

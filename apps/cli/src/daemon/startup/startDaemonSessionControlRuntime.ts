@@ -7615,7 +7615,7 @@ export async function startDaemonSessionControlRuntime(
           if (request.sessionBirth) {
             const { agentModeId, agentModeUpdatedAt, ...birthOptions } = request.sessionBirth;
             const directory = request.directory;
-            const modelSelection = prepared.prepared.modelSelection;
+            const modelSelection = prepared.prepared.modelSelection ?? undefined;
             const startRecipe = prepared.prepared.startRecipe;
             const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
               sessionCreationTag: birthOptions.sessionCreationTag,

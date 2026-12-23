@@ -18,8 +18,8 @@ export type CliApprovalRequestedHandler = ((artifactId: string, signal: AbortSig
   }>;
 
 /** Reading and deciding the pending request are the only Actions this owner runs. */
-type CliApprovalRequestExecute = (actionId: 'approval.request.get' | 'approval.request.decide', input: unknown,
-  context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
+export type CliApprovalRequestExecute = (actionId: 'approval.request.get' | 'approval.request.decide', input: unknown,
+  context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
 async function readCliApprovalReceipt(execute: CliApprovalRequestExecute, artifactId: string,
   context: ActionExecutorContext | undefined, signal: AbortSignal) {

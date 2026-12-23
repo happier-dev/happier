@@ -69,11 +69,6 @@ function createMetadata(overrides: Record<string, unknown> = {}): Record<string,
   };
 }
 
-const e2eeCtx = {
-  encryptionKey: new Uint8Array(32).fill(1),
-  encryptionVariant: 'legacy' as const,
-};
-
 describe('routeSessionGoalControl', () => {
   it('FIX75 stores and completes a configured ACP objective through the real daemon Goal owner', async () => {
     let metadata: Record<string, unknown> = {
@@ -84,7 +79,7 @@ describe('routeSessionGoalControl', () => {
     const route = (operation: 'get' | 'set' | 'clear', request?: { objective?: string; status?: 'complete' }) => routeSessionGoalControl({
       token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
       rawSession: createRawSession({ active: true }), metadata, currentMachineId: 'machine-local',
-      ctx: null, mode: 'plain', operation, ...(request ? { request } : {}),
+      operation, ...(request ? { request } : {}),
       callLiveSessionRpc: async () => ({ ok: false, errorCode: 'unsupported_session_runtime_method' }),
       stageWorkStateMutation: async mutation => {
         metadata = { ...metadata, sessionWorkStateV1: mutation.op.kind === 'set' ? mutation.op.value : null };
@@ -107,7 +102,7 @@ describe('routeSessionGoalControl', () => {
     await expect(routeSessionGoalControl({
       token: 'token', sessionId: 'sess_1', rawSession: createRawSession({ active: true }),
       metadata: { machineId: 'machine-local', path: '/repo' }, currentMachineId: 'machine-local',
-      ctx: null, mode: 'plain', operation: 'set', request: { objective: 'Finish' },
+      operation: 'set', request: { objective: 'Finish' },
       callLiveSessionRpc: async () => ({ ok: false, errorCode: 'unsupported_session_runtime_method' }),
     })).resolves.toMatchObject({ ok: false, errorCode: 'session_goal_control_work_state_custody_unavailable' });
   });
@@ -130,7 +125,7 @@ describe('routeSessionGoalControl', () => {
       token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
       rawSession: createRawSession({ machineId: 'machine-remote' }),
       metadata: createMetadata({ machineId: 'machine-remote' }), currentMachineId: 'machine-local',
-      ctx: null, mode: 'plain', operation: 'set', request: { status: 'paused' },
+      operation: 'set', request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(), callMachineGoalRpc,
     });
     expect(result).toEqual({ workState: null });
@@ -142,7 +137,7 @@ describe('routeSessionGoalControl', () => {
     const callMachineGoalRpc = vi.fn();
     const base = { token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
       rawSession: createRawSession(), metadata: createMetadata({ machineId: 'machine-remote' }),
-      currentMachineId: 'machine-local', ctx: null, mode: 'plain' as const, operation: 'set' as const,
+      currentMachineId: 'machine-local', operation: 'set' as const,
       request: { objective: 'Finish' }, resumeInactiveWithInitialGoal: true, callLiveSessionRpc: vi.fn(), callMachineGoalRpc };
     await expect(routeSessionGoalControl(base)).resolves.toMatchObject({ ok: false,
       errorCode: 'session_goal_control_target_machine_mismatch' });
@@ -182,8 +177,6 @@ describe('routeSessionGoalControl', () => {
         },
       }),
       currentMachineId: 'machine-local',
-      ctx: null,
-      mode: 'plain',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(),
@@ -202,8 +195,6 @@ describe('routeSessionGoalControl', () => {
       sessionId: 'sess_1',
       request: { status: 'paused' },
       cwd: '/Users/alice/project',
-      ctx: null,
-      mode: 'plain',
     }));
     expect(stageWorkStateMutation).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sess_1',
@@ -223,8 +214,6 @@ describe('routeSessionGoalControl', () => {
       rawSession: createRawSession(),
       metadata: createMetadata(),
       currentMachineId: 'machine-local',
-      ctx: null,
-      mode: 'plain',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(),
@@ -252,8 +241,6 @@ describe('routeSessionGoalControl', () => {
       rawSession: createRawSession({ active: true }),
       metadata: createMetadata(),
       currentMachineId: 'machine-local',
-      ctx: e2eeCtx,
-      mode: 'e2ee',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc,
@@ -285,8 +272,6 @@ describe('routeSessionGoalControl', () => {
       rawSession: createRawSession({ active: true }),
       metadata: createMetadata(),
       currentMachineId: 'machine-local',
-      ctx: e2eeCtx,
-      mode: 'e2ee',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(async () => ({
@@ -318,8 +303,6 @@ describe('routeSessionGoalControl', () => {
       rawSession: createRawSession({ machineId: 'machine-remote' }),
       metadata: createMetadata({ machineId: 'machine-remote' }),
       currentMachineId: 'machine-local',
-      ctx: e2eeCtx,
-      mode: 'e2ee',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(),
@@ -361,8 +344,6 @@ describe('routeSessionGoalControl', () => {
       currentMachineId: 'machine-after-restart',
       currentMachineHost: 'leeroy-mbp',
       currentMachineHomeDir: 'c:/users/leeroy',
-      ctx: e2eeCtx,
-      mode: 'e2ee',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(),
@@ -410,8 +391,6 @@ describe('routeSessionGoalControl', () => {
       currentMachineId: 'machine-new',
       currentMachineHost: 'new-laptop',
       currentMachineHomeDir: '/Users/leeroy',
-      ctx: e2eeCtx,
-      mode: 'e2ee',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(),
@@ -436,8 +415,6 @@ describe('routeSessionGoalControl', () => {
       rawSession: createRawSession({ machineId: 'machine-old' }),
       metadata: createMetadata({ machineId: 'machine-old' }),
       currentMachineId: 'machine-new',
-      ctx: e2eeCtx,
-      mode: 'e2ee',
       operation: 'set',
       request: { status: 'paused' },
       callLiveSessionRpc: vi.fn(),

@@ -82,7 +82,6 @@ export function createCliGoalActionDeps(
           ?? normalizeStringValue(metadata?.machineId),
         operation,
         ...(operation === 'set' ? { request } : {}),
-        ...(params.mode === 'plain' ? { mode: params.mode, ctx: params.ctx } : { mode: params.mode, ctx: params.ctx }),
         signal,
         stageWorkStateMutation: params.stageWorkStateMutation,
         callMachineGoalRpc: relayGoal,

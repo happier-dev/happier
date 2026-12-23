@@ -38,7 +38,7 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import { configuration } from '@/configuration';
 import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import { hasStoredSessionCredentialProvenance, isMachineCliSignIn, type StoredCredentials } from '@/persistence';
-import type { CliApprovalRequestedHandler } from './approvals/deferredResult';
+import type { CliApprovalRequestedHandler, CliApprovalRequestExecute } from './approvals/deferredResult';
 
 const MANAGED_MACHINE_ACTION_ID_SET: ReadonlySet<string> = new Set(MANAGED_MACHINE_ACTION_IDS_V1);
 const MACHINE_REACHABILITY_ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_ID_FAMILIES_V1.machine_reachability);
@@ -65,13 +65,7 @@ export type ExecuteLiveDaemonSignedRootActionParams = Readonly<{
   liveResultCustody?: boolean;
   authorityCeiling?: 'account_automation';
   onApprovalRequested?: CliApprovalRequestedHandler;
-  executeApprovalAction: (
-    actionId: Parameters<CliApprovalRequestedHandler>[2] extends (d: 'approve' | 'reject') => Promise<ActionExecuteResult>
-      ? 'approval.request.decide' | 'approval.request.get'
-      : never,
-    input: unknown,
-    context: ActionExecutorContext,
-  ) => Promise<ActionExecuteResult>;
+  executeApprovalAction: CliApprovalRequestExecute;
   consumeDeferredApproval?: (result: ActionExecuteResult, requestId: string) => Promise<ActionExecuteResult>;
   context: ActionExecutorContext;
   signal?: AbortSignal;

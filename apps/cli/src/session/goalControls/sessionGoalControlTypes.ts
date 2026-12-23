@@ -2,7 +2,6 @@ import type { SessionGoalSetRequestV1 } from '@happier-dev/protocol';
 
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { StoredCredentials } from '@/persistence';
-import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
 export type SessionGoalControlOperation = 'get' | 'set' | 'clear';
@@ -25,7 +24,7 @@ export type SessionGoalControlAdapterParams = Readonly<{
   sessionMachineId: string | null;
   cwd: string | null;
   signal?: AbortSignal;
-}> & SessionStoredContentCryptoContext;
+}>;
 
 export type SessionGoalControlAdapter = Readonly<{
   getGoal?: (params: SessionGoalControlAdapterParams) => Promise<unknown>;

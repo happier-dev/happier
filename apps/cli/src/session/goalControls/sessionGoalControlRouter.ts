@@ -14,7 +14,6 @@ import {
 } from '@/session/machineControlLocality';
 import { splitDurableRegisteredSessionStateMetadata } from '@/agent/runtime/registry/pluginMetadataDurability';
 import type { DaemonWorkStateFieldMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
-import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { logger } from '@/ui/logger';
 import { awaitGoalAcknowledgement } from './awaitGoalAcknowledgement';
@@ -51,7 +50,7 @@ type RouteSessionGoalControlParams = Readonly<{
   callLiveSessionRpc: () => Promise<unknown>;
   resolveAdapter?: ResolveSessionGoalControlAdapter;
   stageWorkStateMutation?: (mutation: DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
-}> & SessionStoredContentCryptoContext;
+}>;
 
 function stableError(errorCode: string): Readonly<{ ok: false; errorCode: string; error: string }> {
   return { ok: false, errorCode, error: errorCode };
@@ -90,7 +89,7 @@ function buildAdapterParams(
   metadata: Record<string, unknown>,
   sessionMachineId: string,
 ): SessionGoalControlAdapterParams {
-  const base = {
+  return {
     token: params.token,
     ...(params.credentials ? { credentials: params.credentials } : {}),
     sessionId: params.sessionId,
@@ -104,10 +103,7 @@ function buildAdapterParams(
       currentMachineId: params.currentMachineId,
       candidatePath: resolveRawSessionString(params.rawSession, 'path') ?? readString(metadata.path),
     }),
-  } as const;
-  return params.mode === 'plain'
-    ? { ...base, mode: params.mode, ctx: params.ctx }
-    : { ...base, mode: params.mode, ctx: params.ctx };
+  };
 }
 
 function readMetadataResult(value: unknown): Record<string, unknown> | null {
