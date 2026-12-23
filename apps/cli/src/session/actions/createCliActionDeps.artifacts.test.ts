@@ -25,6 +25,8 @@ import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/p
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as SETUP_CHILD } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createCliArtifactActions } from './artifactActions';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -85,6 +87,33 @@ const machineTransport = vi.hoisted(() => ({ exact: vi.fn() }));
 vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>(), callExactMachineRpc: machineTransport.exact,
 }));
+
+it('routes a Home Workflow copy refresh through the Home Artifact store', async () => {
+  http.get.mockReset().mockResolvedValue({ status: 404, data: {} });
+  try {
+    const store = createAccountArtifactStore({
+      credentials: { token: 'owner-token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain',
+    });
+    const refreshDesignCloudPublication = vi.fn(async () => ({ publicShare: { id: 'cloud-link' } }));
+    const execute = createCliArtifactActions({
+      store, beforeDelete: async () => {}, resolvePublishCaller: async () => null, refreshDesignCloudPublication,
+    });
+    const args = {
+      actionId: 'artifact.public_link.update',
+      context: { surface: 'cli' },
+      input: { artifactId: 'workflow', shareId: 'home-link', refreshContent: true },
+    } as const;
+
+    await expect(execute({ ...args, input: { ...args.input, cloudDestination: {
+      endpoint: 'https://cloud.example.test', serverIdentityId: 'cloud', accountId: 'owner',
+    } } })).resolves.toEqual({ publicShare: { id: 'cloud-link' } });
+    await expect(execute(args)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
+    expect(http.get).toHaveBeenCalledWith(expect.stringContaining('/workflow'), expect.anything());
+  } finally {
+    http.get.mockReset();
+  }
+});
 
 describe('Account Artifact Actions through the real CLI host composition', () => {
   let root: string;

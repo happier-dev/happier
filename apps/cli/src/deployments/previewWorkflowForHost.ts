@@ -332,7 +332,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
                 } });
             const copyInput: Record<string, WorkflowActionFieldBindingV1> = {
                 ...fields({ serverId: input.templateRef.serverId, machineId: machine.machineId,
-                    installationId: machine.installationId, deploymentId: source.deploymentId,
+                    installationId: machine.installationId,
+                    ...(source.deploymentId === undefined ? {} : { deploymentId: source.deploymentId }),
                     source: { kind: 'repository', snapshotId: source.snapshotId,
                         ...(source.backupOperationId ? { backupOperationId: source.backupOperationId } : {}),
                         origin: { environmentId: source.environmentId, targetLinkId: source.targetLinkId } } }),

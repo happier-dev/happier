@@ -12,6 +12,7 @@ import { createManagedServicesOwner } from '@/plugins/runtime/invocation/service
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { resolvePluginPathWithinRoots } from '@/plugins/runtime/invocation/services/filesystem';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { authorizeResolvedAgentNativeExecLaunchForHost, createStablePluginExecService, spawnAuthorizedHostExecLaunchForHost,
     installPreauthorizedPluginExecSpawnForHost, issueAgentNativeLaunchQualifierForHost,
@@ -164,13 +165,17 @@ describe('runner native launch authority', () => {
         { scenario: 'starts a write-denied native OpenCode Run', env: undefined, starts: true },
         { scenario: 'refuses raw OpenCode config in a write-denied Run', starts: false,
             env: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: { personal: { options: { apiKey: 'unprepared-key' } } } }) } },
-    ])('$scenario through the runner bridge', async ({ env, starts }) => {
+        { scenario: 'prepares an attached Run in its explicit Project folder', env: undefined, starts: true, explicitProject: true },
+    ])('$scenario through the runner bridge', async ({ env, starts, explicitProject }) => {
         await withTempDir('runner-run-policy-', async root => {
+            const project = join(root, 'project');
+            await mkdir(project);
             const controller = new AbortController();
             const unavailable = createUnavailablePluginServices();
             const exec = createStablePluginExecService({ signal: controller.signal, environment: { EXEC_INHERITED_MARKER: 'ambient' },
                 isOccurrenceCurrent: () => true, resolveExecutable: async () => ({ command: process.execPath }),
-                resolvePath: async () => root });
+                resolvePath: async path => resolvePluginPathWithinRoots({ workspace: root, pluginData: root,
+                    projects: new Map([['project', project]]) }, path) });
             const services = { ...unavailable, exec, availability: (id: Parameters<typeof unavailable.availability>[0]) =>
                 id === 'exec' ? { status: 'available' as const } : unavailable.availability(id) };
             // A native-model Run: OpenCode declares its Provider keys, and no Provider was prepared.
@@ -186,7 +191,11 @@ describe('runner native launch authority', () => {
             });
             const host = createRunnerDaemonPluginServicesHost({ createInvocation: async () => ({
                 services, prepareAgentNativeLaunch: async () => undefined, resourceDescriptors: {},
-                prepareNativeOperation: (signal, cwd, launch) => run.prepareNativeOperation(cwd ?? root, signal, 'review-run', launch),
+                prepareNativeOperation: async (signal, cwd, launch) => {
+                    const prepared = await run.prepareNativeOperation(cwd ?? root, signal, 'review-run', launch);
+                    if (explicitProject) expect(prepared?.workingDirectory).toBe(project);
+                    return prepared;
+                },
                 subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
                 dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: async () => null,
                 currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external,
@@ -198,7 +207,7 @@ describe('runner native launch authority', () => {
                 normalizedModulePath: '/plugins/fixture/agent.js', loadMode: 'immutable-js',
             });
             let authorizePreparedLaunch: import('@/plugins/runtime/invocation/services/exec').HostPreparedPluginExecLaunchAuthorizer | undefined;
-            await prepareRunnerDaemonPluginServices({
+            const runnerServices = await prepareRunnerDaemonPluginServices({
                 invocationId: 'review-run', signal: controller.signal, local: unavailable,
                 bindManagedServices: input => {
                     authorizePreparedLaunch = input.authorizePreparedLaunch;
@@ -212,6 +221,14 @@ describe('runner native launch authority', () => {
                     return decodeRunnerDaemonPluginServiceWireValueV1(result.value);
                 },
             });
+            if (explicitProject) {
+                try {
+                    const launched = await runnerServices.exec.run({ executable, args: ['-e', 'process.stdout.write(process.cwd())'],
+                        cwd: { root: 'project', projectId: 'project', relativePath: '' } });
+                    expect(new TextDecoder().decode(launched.stdout)).toBe(await realpath(project));
+                } finally { controller.abort(); await run.disposeNativeOperation(); await host.dispose(); }
+                return;
+            }
             if (!authorizePreparedLaunch) throw new Error('Expected managed launch authorization');
             const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'review', dialect: 'v2', systemToolId: 'opencode-cli',
                 workspaceWrites: 'deny', env });

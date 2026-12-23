@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { createActionExecutor, listActionSpecsForSurface, DeploymentPrepareResultV1Schema, FeaturesResponseSchema, type ActionExecutorContext, type DeploymentPrepareInputV1, type ScmActionId } from '@happier-dev/protocol';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { emptyConnectedAccountCatalogRecordV1, sealConnectedAccountCatalogContentV1, ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createGithubScmHostingProviderAdapter, createGithubRestAdapter } from '@happier-dev/plugins-scm-github';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -18,6 +19,7 @@ import * as persistence from '@/persistence';
 import { SessionMessageContentSchema, UserMessageSchema } from '@/api/types';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -265,7 +267,8 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
   const environment = createDeploymentEnvironmentHeaderV1({ id: 'staging', serverId: workspace.serverId,
     projectSourceId: 'source', controllerMachineId: 'another-controller' });
   const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id });
-  const source = () => ({ id: 'source', revision: sourceRevision, name: 'App', audience: [], createdByAccountId: 'prepare-account',
+  const source = (): ProjectSourceV1 => ({ id: 'source', revision: sourceRevision, name: 'App',
+    owner: { kind: 'account', accountId: 'prepare-account' }, audience: [], createdByAccountId: 'prepare-account',
     repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'prepare/app', cloneUrl: 'https://github.com/prepare/app.git' }, protocol: 'https' } });
   vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -394,7 +397,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
     return { status: 200, data: { v: 1, actionId, requestId: 'prepare-request', execution: { ok: true,
       result: { kind: 'handedOff', sessionRef: { serverId: workspace.serverId, sessionId: 'prepared-session' } } } } };
   });
-  const execute = async (next: DeploymentPrepareInputV1 = input) => {
+  const execute = async (next: DeploymentPrepareInputV1 = input, childSettlement?: SessionSpawnNewHomeActionSuccessV1) => {
     const machineAdmission: SocketRpcMachineAdmissionContextV1 = { actorAccountId: 'prepare-account', custodianAccountId: 'prepare-account',
       machineId: workspace.machineId, installationId: 'workspace-installation', role: 'manage', encryptionMode: 'plain' };
     const native = await createPreparationNativeRpc({ machineAdmission, serverId: workspace.serverId,
@@ -406,7 +409,16 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
       serverId: workspace.serverId, serverIdentityId: 'prepare-home', serverHttpBaseUrl: 'https://prepare-home.test',
       isCredentialCurrent: options.isCredentialCurrent, sessionSpawnDirectTargetTransport: sessionTransport, machineAdmissionTransport,
       machineActionDirectTargetTransport: { machineId: workspace.machineId, invoke: (method, request, options) => native.invokeLocal(method, request, options) } });
-    return runWithServerHttpBaseUrl('https://prepare-home.test', () => createActionExecutor(deps).execute('deployments.prepare', next,
+    const prepare = deps.deploymentPrepare;
+    const executor = createActionExecutor(childSettlement && prepare ? {
+      ...deps,
+      // Supply the settlement at the child Action port; repository admission and the parent result parser stay real.
+      deploymentPrepare: (input, context) => prepare(input, context, async actionId => {
+        expect(actionId).toBe('session.spawn_new');
+        return { ok: true, result: childSettlement };
+      }),
+    } : deps);
+    return runWithServerHttpBaseUrl('https://prepare-home.test', () => executor.execute('deployments.prepare', next,
     { surface: 'ui', authority: 'present_user', serverId: workspace.serverId, runtimeAccountId: 'prepare-account',
       actionCaller: { kind: 'host' }, actionRequestId: 'prepare-request', signal: options.signal,
       externalActionTarget: { kind: 'machine', machineId: workspace.machineId } }));
@@ -1025,6 +1037,19 @@ describe('Prepare native workspace to normal Session handoff', () => {
       .toEqual([{ key: f.input.workspace }]);
   });
 
+  it('settles a Home-owned Session as a partial workspace handoff', async () => {
+    const f = fixture();
+    const result = await f.execute(f.input, {
+      type: 'success',
+      disposition: 'created',
+      sessionId: 'home-session',
+      executionTarget: { kind: 'home', homeId: 'prepare-home' },
+      organizationPlacement: { sectionId: null, tagIds: [] },
+      initialInput: { status: 'notRequested' },
+    });
+    expect(result).toEqual({ ok: true, result: { kind: 'partial', reason: 'input_changed', childOperationRefs: [] } });
+  });
+
   it('checks the admitted handoff once while later Session admission remains with its owner', async () => {
     let admissionReads = 0;
     const f = fixture({ isCredentialCurrent: () => ++admissionReads === 1 });
@@ -1302,9 +1327,9 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
       expect(config.method).toBe('GET');
       expect(new URL(String(config.url)).pathname).toBe(`/v1/projects/sources/${workspace.source.sourceId}`);
       return { status: 200, data: { ok: true, canManage: true, source: { id: workspace.source.sourceId, revision: 1,
-        name: 'Prepare app', audience: [], createdByAccountId: accountId,
+        name: 'Prepare app', owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId,
         repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-          repository: { nameWithOwner: 'prepare/app', cloneUrl: 'https://github.com/prepare/app.git' }, protocol: 'https' } } } };
+          repository: { nameWithOwner: 'prepare/app', cloneUrl: 'https://github.com/prepare/app.git' }, protocol: 'https' } } satisfies ProjectSourceV1 } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       const path = new URL(String(url)).pathname;

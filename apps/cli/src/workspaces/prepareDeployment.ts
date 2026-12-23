@@ -126,8 +126,10 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
         ...('effectAttempted' in settled.data && typeof settled.data.effectAttempted === 'boolean'
           ? { effectAttempted: settled.data.effectAttempted } : {}),
         ...('failureCause' in settled.data && settled.data.failureCause ? { failureCause: settled.data.failureCause } : {}) };
-      const sessionRef = { serverId: settled.data.executionTarget.serverId, sessionId: settled.data.sessionId };
-      if (settled.data.executionTarget.machineId !== workspace.machineId
+      const executionTarget = settled.data.executionTarget;
+      if ('homeId' in executionTarget) return { kind: 'partial', reason: 'input_changed', childOperationRefs: [] };
+      const sessionRef = { serverId: executionTarget.serverId, sessionId: settled.data.sessionId };
+      if (executionTarget.machineId !== workspace.machineId
         || !await isServerProfileHomeIdentity(host.serverId, sessionRef.serverId))
         return { kind: 'partial', sessionRef, childOperationRefs: [], reason: 'input_changed' };
       return settled.data.initialInput.status === 'accepted' || settled.data.initialInput.status === 'alreadyAccepted'

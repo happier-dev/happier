@@ -34,7 +34,8 @@ export function createCliArtifactActions(params: Readonly<{
     signal?: AbortSignal) => Promise<string>;
   onArtifactSignedInLinkOpened?: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
   authorizationHeaders?: (context: ActionExecutorContext, effectActionId: string) => ArtifactRequestAuthorizationHeaders;
-  refreshDesignCloudPublication?: (input: Extract<ArtifactActionInputV1<'artifact.public_link.update'>, { refreshContent: true }>,
+  refreshDesignCloudPublication?: (input: Extract<ArtifactActionInputV1<'artifact.public_link.update'>, { refreshContent: true }>
+    & { cloudDestination: NonNullable<ArtifactActionInputV1<'artifact.public_link.update'>['cloudDestination']> },
     context: ActionExecutorContext, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => Promise<unknown>;
   signedPluginArtifact?: boolean;
 }>) {
@@ -92,8 +93,8 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.public_link.update': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           const authorizationHeaders = effectAuthorization?.(args.context, args.actionId);
-          if ('refreshContent' in input && params.refreshDesignCloudPublication) {
-            return await params.refreshDesignCloudPublication(input, args.context, signal, authorizationHeaders);
+          if ('refreshContent' in input && input.cloudDestination && params.refreshDesignCloudPublication) {
+            return await params.refreshDesignCloudPublication({ ...input, cloudDestination: input.cloudDestination }, args.context, signal, authorizationHeaders);
           }
           return await params.store.publicLinks({ actionId: args.actionId, input, signal }, params.onPublicLinkIssued,
             authorizationHeaders, params.resolveReviewLinkMaterial);

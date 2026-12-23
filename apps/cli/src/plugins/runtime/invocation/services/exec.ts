@@ -681,17 +681,27 @@ type HostPluginExecLaunchRequest = PluginExecSpawnRequest & Readonly<{
 
 const INTERNAL_LAUNCH_AUTHORIZERS = new WeakMap<
     ExecService,
-    (
-        request: HostPluginExecLaunchRequest,
-        options?: Readonly<{ signal?: AbortSignal }>,
-        projectLaunch?: HostProjectNativeLaunchAdmission,
-        nativeExecutableOwner?: ExecService,
-        prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation,
-        agentIsolation?: HostAgentIsolationLaunchContext | null,
-        deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1,
-        linuxUserSessionEnvironment?: LinuxUserSessionEnvironment,
-    ) => Promise<HostAuthorizedPluginExecLaunch>
+    Readonly<{
+        resolvePath(path: PluginPath, signal?: AbortSignal): Promise<string>;
+        authorize(
+            request: HostPluginExecLaunchRequest,
+            options?: Readonly<{ signal?: AbortSignal }>,
+            projectLaunch?: HostProjectNativeLaunchAdmission,
+            nativeExecutableOwner?: ExecService,
+            prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation,
+            agentIsolation?: HostAgentIsolationLaunchContext | null,
+            deploymentRuntimeProjection?: HostDeploymentRuntimeProjectionV1,
+            linuxUserSessionEnvironment?: LinuxUserSessionEnvironment,
+        ): Promise<HostAuthorizedPluginExecLaunch>;
+    }>
 >();
+
+/** Resolve a caller's explicit cwd before host-owned native preparation. */
+export async function resolvePluginExecPathForHost(service: ExecService, path: PluginPath, signal?: AbortSignal): Promise<string> {
+    const owner = INTERNAL_LAUNCH_AUTHORIZERS.get(service);
+    if (!owner) return fail('plugin_exec_launch_authorization_unavailable', 'Exact process launch authorization is unavailable in this invocation host');
+    return await owner.resolvePath(path, signal);
+}
 
 export type PluginExecProcessCustodyForHost = Readonly<{
     requestStop(): Promise<void>;
@@ -731,8 +741,8 @@ export async function authorizePluginExecLaunchForHost(
     options: HostPluginExecLaunchOptions,
 ): Promise<HostAuthorizedPluginExecLaunch> {
     try {
-        const authorize = INTERNAL_LAUNCH_AUTHORIZERS.get(service);
-        if (!authorize) {
+        const owner = INTERNAL_LAUNCH_AUTHORIZERS.get(service);
+        if (!owner) {
             return fail(
                 'plugin_exec_launch_authorization_unavailable',
                 'Exact process launch authorization is unavailable in this invocation host',
@@ -740,7 +750,7 @@ export async function authorizePluginExecLaunchForHost(
         }
         // Only this host entry point supplies the third argument. Extra properties
         // on public run/spawn options cannot opt a plugin into Project effects.
-        return await authorize(request, options, options?.projectLaunch, options?.nativeExecutableOwner,
+        return await owner.authorize(request, options, options?.projectLaunch, options?.nativeExecutableOwner,
             options?.prepareAgentNativeLaunch, options?.agentIsolation, options?.deploymentRuntimeProjection,
             options?.linuxUserSessionEnvironment);
     } catch (error) { throw withExecLaunchNotStarted(error); }
@@ -2911,9 +2921,15 @@ export function createStablePluginExecService(params: Readonly<{
     INTERNAL_OWNER_REBINDERS.set(service, (owner, signal) => createStablePluginExecService({ ...params,
         inheritedEnvironment,
         processOwner: owner, signal: signal ? AbortSignal.any([params.signal, signal]) : params.signal }));
-    INTERNAL_LAUNCH_AUTHORIZERS.set(service, (request, options, project, nativeOwner, prepare, isolation, projection, linuxUserSessionEnvironment) =>
-        authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection,
-            linuxUserSessionEnvironment, request.launchEnvironmentKeys));
+    INTERNAL_LAUNCH_AUTHORIZERS.set(service, {
+        async resolvePath(path, signal) {
+            guard(signal);
+            return await params.resolvePath(path);
+        },
+        authorize: (request, options, project, nativeOwner, prepare, isolation, projection, linuxUserSessionEnvironment) =>
+            authorizeLaunch(request, options, project, nativeOwner, prepare, isolation, undefined, projection,
+                linuxUserSessionEnvironment, request.launchEnvironmentKeys),
+    });
     INTERNAL_PIPELINE_STAGE_SPAWNERS.set(service, (request, options) =>
         launchProcess(request, { signal: options.signal }, true, options.pipeStdout === true));
     INTERNAL_PROCESS_CUSTODY.set(service, custody);

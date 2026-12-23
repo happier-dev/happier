@@ -73,6 +73,7 @@ import {
     authorizeResolvedProjectExecLaunchForHost,
     issueAgentNativeLaunchQualifierForHost,
     resolveNativeExecutableForHost,
+    resolvePluginExecPathForHost,
     resolvePluginExecSystemToolForHost,
     type HostResolvedSystemToolExecutable,
     type HostAgentNativeLaunchPreparation,
@@ -3022,9 +3023,14 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 // Attached Runs own finite native material independently of a
                 // Session's MCP transport. The host-only producer captures the
                 // admitted Run requester; the runner supplies no new authority.
+                const requestedCwd = operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
+                    ? operation.launch?.cwd : operation.request.cwd;
+                const nativeCwd = finiteRun
+                    ? (requestedCwd === undefined || typeof requestedCwd === 'string'
+                        ? requestedCwd : await resolvePluginExecPathForHost(services.exec, requestedCwd, preparationSignal))
+                    : undefined;
                 const nativeOperation = await invocation.prepareNativeOperation?.(preparationSignal,
-                        operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
-                            ? operation.launch?.cwd : operation.request.cwd,
+                        nativeCwd,
                         operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
                             ? { ...operation.launch, sessionEnvironmentKeys: operation.sessionEnvironmentKeys }
                             : { ...operation.request, sessionEnvironmentKeys: operation.sessionEnvironmentKeys });
@@ -3092,6 +3098,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         {
                             ...request,
                             executable,
+                            ...(nativeCwd === undefined ? {} : { cwd: nativeCwd }),
                         ...(stdin !== undefined
                                 ? {
                                     stdin: new Uint8Array(

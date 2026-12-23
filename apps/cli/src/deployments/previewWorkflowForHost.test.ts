@@ -171,7 +171,7 @@ describe('saved deployment preview Workflow composition', () => {
             expectedTargetLinkRevision: 19, content: planned.content,
             ...(domainRevision === undefined ? {} : { expectedDomainRevision: domainRevision }) });
     });
-    it.each(['copy', 'empty', 'missing-backup'] as const)('prepares catalog companion data before the app: %s', async mode => {
+    it.each(['copy', 'copy-without-release', 'empty', 'missing-backup'] as const)('prepares catalog companion data before the app: %s', async mode => {
         const catalog = await nativeCatalogFixture();
         try {
             const current = fixture(neon);
@@ -183,9 +183,9 @@ describe('saved deployment preview Workflow composition', () => {
             current.detail.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.detail.content,
                 previewTemplate: { ...current.detail.content.previewTemplate!, data: [{ kind: 'template',
                     templateRef: catalog.templateRef, dataExportNames: ['DATABASE_URL'], connectTo: { service: 'app' },
-                    ...(mode === 'copy' ? { destinationBackup: catalog.destinationBackup } : {}),
+                    ...(mode === 'copy' || mode === 'copy-without-release' ? { destinationBackup: catalog.destinationBackup } : {}),
                     ...(mode === 'empty' ? {} : { copyFrom: { environmentId: 'source', targetLinkId: 'source-runtime',
-                        deploymentId: 'source-release', snapshotId: 'c'.repeat(64) } }) }] } });
+                        ...(mode === 'copy-without-release' ? {} : { deploymentId: 'source-release' }), snapshotId: 'c'.repeat(64) } }) }] } });
             const workflow = await resolvePreviewWorkflowForHost({ ...current.input,
                 readNativeDataPlacements: ({ selections, existingTemplate }) => catalog.placements(selections, existingTemplate) });
             if (mode === 'missing-backup') {
@@ -228,8 +228,10 @@ describe('saved deployment preview Workflow composition', () => {
                     }
                 }
             } else {
-                expect(DeploymentBackupRestoreInputV1Schema.parse(await bindings(action('preview-copy-0-prepare').input, results)))
+                const restore = await bindings(action('preview-copy-0-prepare').input, results);
+                expect(DeploymentBackupRestoreInputV1Schema.parse(restore))
                     .toMatchObject({ environmentId: 'companion', targetLinkId: 'data-runtime', destination: { service: 'database', database: 'app' } });
+                if (mode === 'copy-without-release') expect(restore).not.toHaveProperty('deploymentId');
             }
             expect(await bindings(action('preview-data-connect').input, results))
                 .toMatchObject({ environmentId: 'main-child', expectedRevision: 2, set: [], remove: [] });
