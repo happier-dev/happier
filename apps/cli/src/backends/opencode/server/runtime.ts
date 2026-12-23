@@ -133,7 +133,7 @@ type RequiredMcpServerReadinessOutcome = Readonly<
 
 type OpenCodeToolObservationProvenance = Readonly<
   | { source: 'provider-live-subscription'; inputComplete?: boolean }
-  | { source: 'control-plane-history' }
+  | { source: 'control-plane-history'; observeForeground?: boolean; partId?: string }
 >;
 
 function createDeferred<T>(): Deferred<T> {
@@ -479,7 +479,7 @@ export function createOpenCodeServerRuntime(params: {
   const suppressedLivePartKeys = new Set<string>();
   const liveMessageProjectionByKey = new Map<string, 'assistant' | 'user' | 'suppressed'>();
   const toolCallForwardingByCallKey = new Map<string, Promise<void>>();
-  const toolResultSentByCallId = new Set<string>();
+  const toolResultSentByCallId = new Map<string, 'turn' | 'runtime'>();
   const observedToolPartByCallKey = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
   const buildOpenCodeToolCallKey = buildOpenCodeProviderToolCallKey;
@@ -642,11 +642,8 @@ export function createOpenCodeServerRuntime(params: {
           if (parsed.sessionID !== remoteSessionId) continue;
           const callKey = buildOpenCodeToolCallKey(parsed.sessionID, parsed.callID);
           if (!turnLiveKnownToolCallKeys.has(callKey)) continue;
-          observedToolPartByCallKey.set(callKey, parsed);
-          const status = normalizeString(parsed.state.status);
-          if (!isTerminalOpenCodeToolPartStatus(status)) continue;
-          await sendToolFromPart(parsed, null, turnChangeCollectorEpoch, { source: 'control-plane-history' });
-          clearedCount += 1;
+          await sendToolFromPart(parsed, null, turnChangeCollectorEpoch, { source: 'control-plane-history', observeForeground: true });
+          if (isTerminalOpenCodeToolPartStatus(normalizeString(parsed.state.status))) clearedCount += 1;
         }
       }
     }
@@ -690,11 +687,8 @@ export function createOpenCodeServerRuntime(params: {
         if (parsed.sessionID !== sessionId) continue;
         const callKey = buildOpenCodeToolCallKey(parsed.sessionID, parsed.callID);
         if (!messageMatchesLiveTurn && !turnLiveKnownToolCallKeys.has(callKey)) continue;
-        observedToolPartByCallKey.set(callKey, parsed);
-        foregroundToolTracker.observeToolPart({
-          part: parsed,
-          source: 'history',
-          partId: normalizeString(asRecord(rawPart)?.id),
+        await sendToolFromPart(parsed, null, turnChangeCollectorEpoch, {
+          source: 'control-plane-history', observeForeground: true, partId: normalizeString(asRecord(rawPart)?.id),
         });
       }
     }
@@ -1380,9 +1374,9 @@ export function createOpenCodeServerRuntime(params: {
     // Native child sessions belong to the runtime, not the parent foreground turn.
     // Preserve their projection/dedupe state across completion, cancellation and new turns.
     const activeChildPrefixes = Array.from(sidechainIdByRemoteSessionId.keys(), (id) => `${id}:`);
-    const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>, keepNativeTaskCalls = false): void => {
+    const clearForegroundEntries = (entries: Map<string, unknown> | Set<string>, keep?: (key: string) => boolean): void => {
       for (const key of entries.keys()) {
-        if (keepNativeTaskCalls && nativeTaskChildByCallKey.has(key)) continue;
+        if (keep?.(key)) continue;
         if (!activeChildPrefixes.some((prefix) => key.startsWith(prefix))) entries.delete(key);
       }
     };
@@ -1391,8 +1385,8 @@ export function createOpenCodeServerRuntime(params: {
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
     clearForegroundEntries(liveMessageProjectionByKey);
-    clearForegroundEntries(toolCallForwardingByCallKey, true);
-    clearForegroundEntries(toolResultSentByCallId, true);
+    clearForegroundEntries(toolCallForwardingByCallKey, (key) => nativeTaskChildByCallKey.has(key));
+    clearForegroundEntries(toolResultSentByCallId, (key) => toolResultSentByCallId.get(key) === 'runtime');
     if (turnControlAbort) {
       try {
         turnControlAbort.abort();
@@ -2070,10 +2064,18 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   type NativeChildSettlement = Readonly<{ error: unknown; flushed: Promise<void> }>;
+  type NativeChildCall = {
+    readonly messageId: string;
+    readonly toolName: string;
+    readonly parentSidechainId: string | null;
+    publishOutcome?: (settlement: NativeChildSettlement) => Promise<void>;
+  };
   type NativeChildSession = {
-    sidechainId: string;
+    readonly remoteSessionId: string;
+    readonly sidechainId: string;
+    readonly calls: Map<string, NativeChildCall>;
+    callRevision: number;
     settlement?: NativeChildSettlement;
-    acknowledgedCalls: Map<string, (settlement: NativeChildSettlement) => Promise<void>>;
   };
   const sidechainIdByRemoteSessionId = new Map<string, NativeChildSession>();
   const nativeTaskChildByCallKey = new Map<string, NativeChildSession | null>();
@@ -2100,8 +2102,7 @@ export function createOpenCodeServerRuntime(params: {
       }),
     };
     child.settlement = settlement;
-    const publications = Array.from(child.acknowledgedCalls.values(), (publish) => publish(settlement));
-    child.acknowledgedCalls.clear();
+    const publications = Array.from(child.calls.values(), (call) => call.publishOutcome?.(settlement));
     await Promise.all([settlement.flushed, ...publications]);
   };
   const sidechainStreamSeenBySidechainId = new Set<string>();
@@ -2186,6 +2187,8 @@ export function createOpenCodeServerRuntime(params: {
           ...Array.from(sidechainIdByRemoteSessionId, ([remoteSessionId, child]) => ({ remoteSessionId, child })),
         ];
         for (const owned of ownedSessions) {
+          const callRevision = owned.child?.callRevision;
+          const awaitingAcknowledgement = owned.child && Array.from(owned.child.calls.values()).some((call) => !call.publishOutcome);
           let raw: unknown;
           try {
             raw = c.sessionMessagesListRaw
@@ -2230,7 +2233,25 @@ export function createOpenCodeServerRuntime(params: {
             }
             externalHistoryReconciliationPending = false;
           }
-          if (owned.child) {
+          // Reuse the history already fetched for projection to recover a missing launch acknowledgement.
+          if (nativeTaskChildByCallKey.size > 0) {
+            for (const entry of raw) {
+              const parts = asRecord(entry)?.parts;
+              if (!Array.isArray(parts)) continue;
+              for (const rawPart of parts) {
+                const part = parseOpenCodeToolPart(rawPart);
+                if (part?.sessionID !== owned.remoteSessionId
+                  || !nativeTaskChildByCallKey.get(buildOpenCodeToolCallKey(part.sessionID, part.callID))) continue;
+                if (turnPromptActive || sessionId !== projectionSessionId) return;
+                await sendToolFromPart(part, null, turnChangeCollectorEpoch, { source: 'control-plane-history' });
+              }
+            }
+          }
+          if (turnPromptActive || sessionId !== projectionSessionId) return;
+          // A child can keep its registration while a new prompt is admitted. History only
+          // covers the calls that were acknowledged before the request and remained current.
+          if (owned.child && !awaitingAcknowledgement && owned.child.callRevision === callRevision
+            && sidechainIdByRemoteSessionId.get(owned.remoteSessionId) === owned.child) {
             const latest = [...raw].reverse().map((entry) => asRecord(asRecord(entry)?.info) ?? asRecord(entry))
               .find((info) => info?.role === 'assistant' || info?.role === 'idle' || info?.role === 'user');
             if (latest?.role === 'idle' && latest.outcome === 'succeeded') await settleNativeChild(owned.remoteSessionId);
@@ -3026,41 +3047,10 @@ export function createOpenCodeServerRuntime(params: {
     const callId = part.callID;
     const callKey = buildOpenCodeToolCallKey(part.sessionID, callId);
 
-    // History is recovery evidence for the current foreground turn, never live producer input.
-    // Keep foreground tool settlement reconcilable after a dropped/replaced stream, but do not
-    // forward transcript tool lifecycle, refresh the current-turn clock, or synthesize attention.
-    // The discriminant is supplied by this provider adapter, not parsed from editor-controlled
-    // message bytes, so persisted rows cannot promote themselves into the live path.
-    if (provenance.source === 'control-plane-history') {
-      observedToolPartByCallKey.set(callKey, part);
-      foregroundToolTracker.observeToolPart({ part, source: 'history' });
-      return;
-    }
-
     const toolRaw = normalizeString(part.tool).trim();
     const toolLower = toolRaw.toLowerCase();
     const isNativeTask = toolLower === 'task' || toolLower === 'subagent';
-    if (isNativeTask && toolResultSentByCallId.has(callKey)) return;
-
-    if (!sidechainId) markTurnActivity();
-    if (sidechainId) sidechainStreamSeenBySidechainId.add(sidechainId);
-
-    if (!sidechainId && turnPromptActive) {
-      turnLiveKnownToolCallKeys.add(callKey);
-    }
-    if (!sidechainId) foregroundToolTracker.observeToolPart({ part, source: 'live' });
-    if (!sidechainId && !isTerminalStatus) {
-      markOpenCodeSessionActive();
-    }
     const messageID = part.messageID;
-    observedToolPartByCallKey.set(callKey, part);
-    const isChangeTitleTool =
-      toolLower === preferredOpenCodeChangeTitleToolName.toLowerCase() || isChangeTitleToolNameAlias(toolLower);
-    if (isChangeTitleTool) {
-      if (!sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
-      return;
-    }
-
     const metadata = asRecord(part.state.metadata);
     const childRemoteSessionId = isNativeTask ? extractOpenCodeTaskChildSessionId({
       output: normalizeString(part.state.output),
@@ -3070,23 +3060,55 @@ export function createOpenCodeServerRuntime(params: {
       && (metadata?.background === true || metadata?.status === 'running')
       && childRemoteSessionId !== null && childRemoteSessionId !== sessionId;
     let child = nativeTaskChildByCallKey.get(callKey);
-
-    // Register before awaiting: child frames can arrive while a tool frame is being forwarded.
-    // Progress identifies a child, but only tool success acknowledges submission to it.
-    if (isNativeTask) {
-      if (childRemoteSessionId && childRemoteSessionId !== sessionId && (!isTerminalStatus || status === 'completed')) {
-        child ??= sidechainIdByRemoteSessionId.get(childRemoteSessionId);
-        if (!child) {
-          child = { sidechainId: callId, acknowledgedCalls: new Map() };
-          sidechainIdByRemoteSessionId.set(childRemoteSessionId, child);
-        }
-        pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
-      } else if (isTerminalStatus) {
-        pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
-      } else {
-        pendingTaskChildSessionDiscoveryCallKeys.add(callKey);
+    let childCall = child?.calls.get(callKey);
+    if (child && childRemoteSessionId && child.remoteSessionId !== childRemoteSessionId) return;
+    if (provenance.source === 'control-plane-history') {
+      if (provenance.observeForeground) {
+        observedToolPartByCallKey.set(callKey, part);
+        foregroundToolTracker.observeToolPart({ part, source: 'history', partId: provenance.partId });
       }
-      nativeTaskChildByCallKey.set(callKey, child ?? null);
+      // A persisted row may only complete the launch of an exact, already live-linked call.
+      // History cannot discover a child or count as new foreground or sidechain activity.
+      if (!child || !childCall || childCall.messageId !== messageID || childCall.toolName !== toolLower
+        || !isTerminalStatus || (status === 'completed' && !isBackgroundLaunch)) return;
+      sidechainId = childCall.parentSidechainId;
+    } else {
+      if (isNativeTask && toolResultSentByCallId.has(callKey)) return;
+      if (!sidechainId) markTurnActivity();
+      if (sidechainId) sidechainStreamSeenBySidechainId.add(sidechainId);
+      if (!sidechainId && turnPromptActive) turnLiveKnownToolCallKeys.add(callKey);
+      if (!sidechainId) foregroundToolTracker.observeToolPart({ part, source: 'live' });
+      if (!sidechainId && !isTerminalStatus) markOpenCodeSessionActive();
+      observedToolPartByCallKey.set(callKey, part);
+      const isChangeTitleTool =
+        toolLower === preferredOpenCodeChangeTitleToolName.toLowerCase() || isChangeTitleToolNameAlias(toolLower);
+      if (isChangeTitleTool) {
+        if (!sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
+        return;
+      }
+
+      // Progress identifies a live child. Only tool success acknowledges submission to it.
+      if (isNativeTask) {
+        if (childRemoteSessionId && childRemoteSessionId !== sessionId && (!isTerminalStatus || status === 'completed')) {
+          child ??= sidechainIdByRemoteSessionId.get(childRemoteSessionId);
+          if (!child) {
+            child = { remoteSessionId: childRemoteSessionId, sidechainId: callId, calls: new Map(), callRevision: 0 };
+            sidechainIdByRemoteSessionId.set(childRemoteSessionId, child);
+          }
+          childCall ??= child.calls.get(callKey);
+          if (!childCall) {
+            childCall = { messageId: messageID, toolName: toolLower, parentSidechainId: sidechainId };
+            child.calls.set(callKey, childCall);
+            child.callRevision += 1;
+          }
+          pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
+        } else if (isTerminalStatus) {
+          pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
+        } else {
+          pendingTaskChildSessionDiscoveryCallKeys.add(callKey);
+        }
+        nativeTaskChildByCallKey.set(callKey, child ?? null);
+      }
     }
 
     const toolNameForAcp = resolveOpenCodeToolNameForAcp(toolRaw);
@@ -3100,7 +3122,8 @@ export function createOpenCodeServerRuntime(params: {
     const isBashLike = part.tool === 'bash' || part.tool === 'Bash' || part.tool === 'execute' || part.tool === 'Terminal';
     const commandHint = isBashLike ? extractBashCommandHint(rawInput) : '';
     let callForwarding = toolCallForwardingByCallKey.get(callKey);
-    if (!callForwarding && (provenance.inputComplete || hasMeaningfulInput || commandHint || isTerminalStatus)) {
+    if (!callForwarding && ((provenance.source === 'provider-live-subscription' && provenance.inputComplete)
+      || hasMeaningfulInput || commandHint || isTerminalStatus)) {
       // SSE handlers can overlap. Register the call before awaiting the stream flush so
       // further observations share its publication and a terminal result follows it.
       callForwarding = flushStreamWritersForSidechainBoundary(sidechainId)
@@ -3123,16 +3146,20 @@ export function createOpenCodeServerRuntime(params: {
     }
     const publishToolResult = (output: unknown, isError = false): void => {
       if (toolResultSentByCallId.has(callKey)) return;
-      toolResultSentByCallId.add(callKey);
-      // The persistent tool publication state covers replays; the child is no longer needed here.
-      if (isNativeTask) nativeTaskChildByCallKey.set(callKey, null);
+      toolResultSentByCallId.set(callKey, isNativeTask ? 'runtime' : 'turn');
+      if (isNativeTask) {
+        child?.calls.delete(callKey);
+        nativeTaskChildByCallKey.delete(callKey);
+        toolCallForwardingByCallKey.delete(callKey);
+      }
       params.session.sendAgentMessage(
         provider,
         { type: 'tool-result', callId, output, id: randomUUID(), ...(isError ? { isError } : {}), ...(sidechainId ? { sidechainId } : {}) },
         { meta },
       );
     };
-    if (isBackgroundLaunch && child) {
+    if (isBackgroundLaunch && child && childCall) {
+      if (childCall.publishOutcome) return;
       const publishChildOutcome = async ({ error, flushed }: NativeChildSettlement): Promise<void> => {
         await Promise.all([flushed, callForwarding]);
         publishToolResult({
@@ -3143,11 +3170,12 @@ export function createOpenCodeServerRuntime(params: {
       };
       if (child.settlement) await publishChildOutcome(child.settlement);
       else {
-        child.acknowledgedCalls.set(callKey, publishChildOutcome);
+        childCall.publishOutcome = publishChildOutcome;
+        child.callRevision += 1;
         await callForwarding;
       }
     } else if (isTerminalStatus) {
-      child?.acknowledgedCalls.delete(callKey);
+      if (child?.calls.delete(callKey)) child.callRevision += 1;
       await callForwarding;
       if (toolResultSentByCallId.has(callKey)) return;
       if (status === 'completed') {
@@ -3210,14 +3238,14 @@ export function createOpenCodeServerRuntime(params: {
       } else {
         publishToolResult({
           status: 'failed',
-          error: normalizeString(part.state.error) || `${status || 'tool'} failed`,
+          error: extractOpenCodeErrorText(part.state.error) || `${status || 'tool'} failed`,
           ...(metadata && Object.keys(metadata).length > 0 ? { metadata } : {}),
         }, true);
       }
     } else {
       await callForwarding;
     }
-    if (!sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
+    if (provenance.source === 'provider-live-subscription' && !sidechainId && isTerminalStatus) settleThinkingAfterProviderWorkUpdate();
   };
 
   const trackPendingTurnToolForwardingWork = (work: Promise<void>): Promise<void> => {

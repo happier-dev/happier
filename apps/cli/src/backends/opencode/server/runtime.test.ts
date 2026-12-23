@@ -11091,6 +11091,9 @@ describe('createOpenCodeServerRuntime', () => {
     await emitNative('session.tool.success', { ...followupCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
 
     await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-msg-2', ordinal: 0, delta: 'PART_TWO' });
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: followupCall.id }),
+    ]));
 
     expect(sentAgentMessagesOfType(session, 'tool-result').filter((value) => {
       const callId = (value as { callId?: string }).callId;
@@ -11208,7 +11211,7 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.reset();
   });
 
-  it.each(['new registration', 'new user message'] as const)(
+  it.each(['new registration', 'new user message', 'new acknowledged call', 'new progress before acknowledgement'] as const)(
     'does not use stale passive history to settle current child work (%s)',
     async (staleEvidence) => {
       const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
@@ -11219,14 +11222,14 @@ describe('createOpenCodeServerRuntime', () => {
         });
         await client.__emit({ directory: '/tmp', payload: { type, properties } });
       };
-      const attachChildCall = async (callId: string) => {
+      const attachChildCall = async (callId: string, status = 'completed') => {
         await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
           type: 'tool', sessionID: 'ses_1', messageID: `msg-${callId}`, callID: callId, tool: 'subagent',
-          state: { status: 'completed', input: { prompt: 'Work' }, metadata: { sessionID: childSessionId, status: 'running' } },
+          state: { status, input: { prompt: 'Work' }, metadata: { sessionID: childSessionId, status: 'running' } },
         } } } });
       };
       const currentCallId = 'current-history-child-call';
-      await attachChildCall(staleEvidence === 'new registration' ? 'old-history-child-call' : currentCallId);
+      await attachChildCall(staleEvidence === 'new user message' ? currentCallId : 'old-history-child-call');
       await emitTerminalAssistantAndIdle(client, { messageId: 'parent-before-child-history' });
       await promptPromise;
 
@@ -11252,7 +11255,9 @@ describe('createOpenCodeServerRuntime', () => {
         await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
           expect.objectContaining({ callId: 'old-history-child-call' }),
         ]));
-        await attachChildCall(currentCallId);
+      }
+      if (staleEvidence !== 'new user message') {
+        await attachChildCall(currentCallId, staleEvidence === 'new progress before acknowledgement' ? 'running' : 'completed');
         await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
           expect.objectContaining({ callId: currentCallId }),
         ]));
@@ -11263,6 +11268,7 @@ describe('createOpenCodeServerRuntime', () => {
         ...(staleEvidence === 'new user message' ? [{ info: { role: 'user', id: 'later-child-prompt' } }] : []),
       ]);
       await secondParentRead.promise;
+      if (staleEvidence === 'new progress before acknowledgement') await attachChildCall(currentCallId);
       await emitChildOutcome('failed');
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
         .filter((message) => (message as { callId?: string }).callId === currentCallId)).toEqual([
@@ -11271,6 +11277,55 @@ describe('createOpenCodeServerRuntime', () => {
       await runtime.reset();
     },
   );
+
+  it.each(['completed', 'error'] as const)('recovers the exact live-known task acknowledgement from parent history after a stream gap (%s)', async (status) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const identity = { sessionID: 'ses_1', assistantMessageID: 'parent-recovered-ack', id: 'recovered-ack' };
+    const input = { agent: 'general', description: 'Recovery', prompt: 'Work', background: true };
+    const metadata = { sessionID: 'ses_ack_child', status: 'running' };
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: normalized });
+    };
+    try {
+      await emitNative('session.tool.input.started', { ...identity, name: 'subagent' });
+      await emitNative('session.tool.called', { ...identity, input, executed: true });
+      await emitNative('session.tool.progress', { ...identity, metadata });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-call')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: identity.id, input }),
+      ]));
+      const parentSettlement = promptPromise.catch(() => undefined);
+      await runtime.cancel();
+      await parentSettlement;
+      await emitNative('session.execution.succeeded', { sessionID: metadata.sessionID });
+      client.sessionMessagesListRaw.mockClear();
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === 'ses_1' ? [{
+        info: { role: 'assistant', id: identity.assistantMessageID, sessionID: identity.sessionID },
+        parts: [
+          { type: 'tool', id: 'mismatched-message', messageID: 'other-message', sessionID: identity.sessionID,
+            callID: identity.id, tool: 'subagent', state: { status: 'error', input, error: 'Stale launch' } },
+          { type: 'tool', id: 'mismatched-child', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+            callID: identity.id, tool: 'subagent', state: { status: 'error', input, error: 'Different child',
+              metadata: { sessionID: 'other-child' } } },
+          { type: 'tool', id: 'unobserved', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+            callID: 'unobserved', tool: 'subagent', state: { status: 'completed', input, metadata } },
+          { type: 'tool', id: 'persisted-part', messageID: identity.assistantMessageID, sessionID: identity.sessionID,
+            callID: identity.id, tool: 'subagent', state: { status, input, metadata,
+              ...(status === 'error' ? { error: { name: 'ProviderError', message: 'Launch failed' } } : {}) } },
+        ],
+      }] : [{ info: { role: 'idle', outcome: 'succeeded' } }]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect.poll(() => client.sessionMessagesListRaw.mock.calls).toContainEqual([{ sessionId: 'ses_1' }]);
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual([
+        expect.objectContaining({ callId: identity.id, output: expect.objectContaining(status === 'error'
+          ? { status: 'failed', error: 'Launch failed' }
+          : { status: 'completed' }) }),
+      ]);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual([expect.objectContaining({ callId: identity.id, input })]);
+    } finally {
+      await runtime.reset();
+    }
+  });
 
   it('retires only a terminal child’s pending attention through the real permission owner', async () => {
     let agentState: AgentState = { requests: {}, completedRequests: {} };
