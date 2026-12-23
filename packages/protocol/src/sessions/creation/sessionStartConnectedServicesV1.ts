@@ -1,5 +1,7 @@
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../../account/settings/connectedServicesSettings.js';
+import { QualifiedConnectedAccountPurposeV1Schema, type QualifiedConnectedAccountPurposeV1 } from '../../connect/connectedAccountPurposeIdentity.js';
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import type { ConnectedServicesLaunchAuthIntentV1 } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { ManagedConnectedServiceDefaultV1 } from '../../teams/managedSessionDefaultsV1.js';
@@ -15,7 +17,19 @@ type Choices = SessionSetupConnectedAccountsV1 | undefined;
 type Choice = NonNullable<Choices>[number]['choice'];
 export type TeamRefusal = NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>> | 'resource_unavailable';
 export type SessionStartConnectedServiceOverridesV1 = Pick<SessionSpawnNewSelectionV2, 'teamCredentialBindings'>
-  & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null }>;
+  & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null;
+    useOwnAccountForPurpose?: QualifiedConnectedAccountPurposeV1;
+    connectedServicesAuthIntent?: ConnectedServicesLaunchAuthIntentV1;
+  }>;
+const USE_OWN_ACCOUNT_RECOVERY = 'use_own_account_for_start';
+
+export function readSessionStartOwnAccountRecoveryV1(details: unknown): QualifiedConnectedAccountPurposeV1 | undefined {
+  if (typeof details !== 'object' || details === null || !('recovery' in details)
+    || details.recovery !== USE_OWN_ACCOUNT_RECOVERY || !('purpose' in details)) return undefined;
+  const parsed = QualifiedConnectedAccountPurposeV1Schema.safeParse(details.purpose);
+  return parsed.success ? parsed.data : undefined;
+}
+
 export type SessionStartConnectedServiceFactsV1 = Readonly<{
   purposes: readonly ManagedConnectedServiceDefaultV1[];
   resources?: readonly TeamCredentialResourceCatalogEntryV1[];
@@ -28,8 +42,11 @@ export function readSessionSetupConnectedResourceIdsV1(
   const eligible = unoverriddenPurposes(purposes, overrides);
   const selected = choicesByPurpose(choices, eligible);
   const resources = new Set<string>();
+  const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
   for (const purpose of eligible) {
-    const choice = selected.get(qualifiedPurposeKey(purpose.purpose));
+    const key = qualifiedPurposeKey(purpose.purpose);
+    if (key === ownKey) continue;
+    const choice = selected.get(key);
     const id = choice?.account === 'team' ? choice.resourceId
       : choice?.account === 'own' ? purpose.teamResource?.selection.resourceId : undefined;
     if (id) resources.add(id);
@@ -52,7 +69,11 @@ export function usesRequesterSessionSetupConnectedAccountsV1(
 ): boolean {
   const eligible = unoverriddenPurposes(purposes, overrides);
   const selected = choicesByPurpose(choices, eligible);
-  return eligible.some(({ purpose }) => selected.get(qualifiedPurposeKey(purpose))?.account === 'own');
+  const ownKey = overrides?.useOwnAccountForPurpose && qualifiedPurposeKey(overrides.useOwnAccountForPurpose);
+  return eligible.some(({ purpose }) => {
+    const key = qualifiedPurposeKey(purpose);
+    return key === ownKey || selected.get(key)?.account === 'own';
+  });
 }
 
 function choicesByPurpose(choices: Choices, purposes: readonly ManagedConnectedServiceDefaultV1[]): Map<string, Choice | null> {
@@ -73,11 +94,22 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
   const { facts } = input;
   const purposes = unoverriddenPurposes(facts?.purposes ?? [], input.overrides);
   const choices = new Map([...choicesByPurpose(input.row, purposes), ...choicesByPurpose(input.preset, purposes)]);
+  const own = input.overrides?.useOwnAccountForPurpose;
+  const ownKey = own && qualifiedPurposeKey(own);
+  let personalChoice: ManagedConnectedServiceDefaultV1 | undefined;
+  const authIntent = input.overrides?.connectedServicesAuthIntent;
   for (const purpose of purposes) {
     const key = qualifiedPurposeKey(purpose.purpose);
+    const native = { ...purpose, target: null, teamResource: null };
+    if (key === ownKey) {
+      if (purpose.target && (!authIntent || authIntent.kind === 'default')) {
+        personalChoice = { ...native, target: purpose.target };
+        resolved.push(personalChoice);
+      }
+      continue;
+    }
     const choice = choices.get(key);
     if (choice === undefined) continue;
-    const native = { ...purpose, target: null, teamResource: null };
     if (choice === null) {
       resolved.push(native);
       continue;
@@ -116,15 +148,25 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
   }
   return { bindings: resolved, complete(decisions: readonly ManagedDefaultDecision<ManagedConnectedServiceDefaultV1>[],
     composerPurposes: ReadonlySet<string>) {
+    if (own && !personalChoice) return { ok: false as const,
+      refusal: { code: 'connected_services_default_unavailable' as const, purpose: own } };
     const intents: SessionTeamCredentialBindingIntentV1[] = [];
     const chosen: ManagedConnectedServiceDefaultV1[] = [];
     for (const { value, source } of decisions) {
       if (!value) continue;
       const key = qualifiedPurposeKey(value.purpose);
+      if (own && key === ownKey) {
+        if (source !== 'explicit' || composerPurposes.has(key)) return { ok: false as const,
+          refusal: { code: 'permission_denied' as const, purpose: own } };
+        chosen.push(value);
+        continue;
+      }
       if (!choices.has(key) || composerPurposes.has(key)) continue;
       if (source === 'explicit') {
         const refusal = refusals.get(key);
-        if (refusal) return { ok: false as const, refusal: { code: refusal, purpose: value.purpose } };
+        if (refusal) return { ok: false as const, refusal: { code: refusal, purpose: value.purpose,
+          ...(choices.get(key)?.account === 'team' ? { recovery: USE_OWN_ACCOUNT_RECOVERY } : {}),
+        } };
         const resource = revisions.get(key);
         if (resource && value.teamResource) intents.push({
           v: 1, slot: { kind: 'connected_service_purpose', purpose: value.purpose },
@@ -146,3 +188,8 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
     return { ok: true as const, bindings, intents };
   } };
 }
+
+export type SessionStartConnectedServiceRefusalV1 = Extract<
+  ReturnType<ReturnType<typeof resolveSessionSetupConnectedServicesV1>['complete']>,
+  { ok: false }
+>['refusal'];

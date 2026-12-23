@@ -19,7 +19,7 @@ import { readSessionCreationTargetPreparationResultV1, needsSessionCreationDirec
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { UiActionExecutorContext } from './defaultActionExecutor';
-import type { SessionSpawnNewInputV2, SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewActionAuthoringInputV2, SessionSpawnNewInputV2, SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionRequesterBootstrapV1, SessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -49,7 +49,8 @@ import { buildManualSessionCreationKey, readManualSessionSpawnOperation, readMan
 import { recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
 export { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 
-export type StrictSessionSpawnNewInput = SessionSpawnNewTargetedAuthoringInputV2 & Readonly<{
+export type StrictSessionSpawnNewInput = SessionSpawnNewTargetedAuthoringInputV2
+    & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'> & Readonly<{
     creationKey: NonNullable<SessionSpawnNewInputV2['creationKey']>;
 }>;
 

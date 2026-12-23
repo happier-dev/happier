@@ -10,10 +10,11 @@ import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionMod
 import { t } from '@/text';
 
 import { StartAsFacts } from './StartAsDetails';
-import type {
-  StartAsFact,
-  StartAsRow,
-  StartAsSource,
+import {
+  START_AS_ICONS,
+  type StartAsFact,
+  type StartAsRow,
+  type StartAsSource,
 } from './startAsPickerTypes';
 
 export type StartAsPresetSourceParams = Readonly<{
@@ -91,7 +92,7 @@ export function useStartAsPresetSource(
         summary: [describeProfile(profile), describeNote?.(profile)].filter(Boolean).join(' · '),
         mark: (
           <Icon
-            name={isDefault ? 'code' : 'sliders-horizontal'}
+            name={isDefault ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset}
             size={ICON_SIZE.sm}
             color={theme.colors.text.secondary}
           />

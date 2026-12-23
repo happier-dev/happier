@@ -29,6 +29,7 @@ type Props = Readonly<{
   /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
   roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
   crewSelection?: NewSessionCrewSelection;
+  useOwnAccount?: () => void;
 }>;
 
 /**
@@ -120,6 +121,7 @@ export function NewSessionStartAsContent(props: Props) {
       }}
       editAllLabel={crewSelection?.value ? t('newSession.crewStart.editCrews') : undefined}
       pagination={crews.pagination}
+      useOwnAccount={props.useOwnAccount}
       pinnedRow={crewSelection?.value ? (
         <Item
           title={t('newSession.crewStart.keepRunningAsBot')}

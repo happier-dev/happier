@@ -8805,6 +8805,7 @@ export const zhHans: TranslationStructure = {
     // Used by new-session screen and launch flows
     title: "启动新会话",
     startAs: {
+    useOwnAccount: '本次启动使用我自己的账号',
       agent: '代理',
       model: '模型',
       permission: '权限',

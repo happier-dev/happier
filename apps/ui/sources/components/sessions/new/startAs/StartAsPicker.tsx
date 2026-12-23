@@ -58,6 +58,7 @@ export type StartAsPickerProps = Readonly<{
   editAllLabel?: string;
   /** More rows of a paged source, loaded at the end of the list. */
   pagination?: SelectionListProps['pagination'];
+  useOwnAccount?: () => void;
   /** Pinned above the footer while it applies (a chosen Crew's "Keep running as a Bot"). */
   pinnedRow?: React.ReactNode;
   maxHeight: number;
@@ -332,7 +333,21 @@ export function StartAsPicker(props: StartAsPickerProps) {
             pagination={props.pagination}
             {...(sheet ? {} : { detailPane: START_AS_DETAIL_PANE })}
             pinnedRow={props.pinnedRow}
-            footerAction={editAll}
+            footerAction={props.useOwnAccount ? (
+              <View style={styles.recoveryFooter}>
+                <HappierPressable
+                  testID="start-as-use-own-account"
+                  accessibilityRole="button"
+                  onPress={() => {
+                    onRequestClose();
+                    props.useOwnAccount?.();
+                  }}
+                >
+                  <Text style={styles.footerLink}>{t('newSession.startAs.useOwnAccount')}</Text>
+                </HappierPressable>
+                {editAll}
+              </View>
+            ) : editAll}
             onSelect={() => {}}
             onRequestClose={onRequestClose}
           />
@@ -420,6 +435,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  recoveryFooter: { gap: theme.space.s8 },
   footerLink: {
     ...Typography.variant('body', 'medium'),
     color: theme.colors.text.primary,

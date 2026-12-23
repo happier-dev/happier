@@ -133,6 +133,7 @@ export interface NewSessionWizardProfilesProps {
     startAsLabel?: string;
     roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
+    useOwnAccountForThisStart?: () => void;
     openStartAs?: () => void;
     closeStartAs?: () => void;
     onPressDefaultEnvironment: () => void;

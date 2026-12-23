@@ -17,6 +17,7 @@ import {
     settleSpawnAttemptCustodyFromActionOperation,
 } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -71,6 +72,26 @@ const result: SessionSpawnNewResultV1 = {
 };
 
 beforeEach(() => frontDoorExecute.mockReset());
+
+it('sends the one-start account choice through manual Session custody to the Action', async () => {
+    getPersistenceStorage().clearAll();
+    const scope = { serverId: 'server-1', accountId: 'account-1' };
+    const userAttemptId = 'own-account-launch';
+    const purpose: QualifiedConnectedAccountPurposeV1 = {
+        consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'subscription',
+    };
+    frontDoorExecute.mockResolvedValue({ ok: true, result: projectSessionSpawnNewActionResultV1(result) });
+    try {
+        const opening = executeManualSessionSpawnNewAction({ ...input,
+            creationKey: buildManualSessionCreationKey(userAttemptId), useOwnAccountForPurpose: purpose },
+        { surface: 'ui', actionRequestId: userAttemptId }, { scope, machineHomeDir: '/home/tester', userAttemptId });
+        await expect(opening).resolves.toMatchObject({ status: 'executed', action: { ok: true, result },
+            custody: { createdSessionId: result.sessionId } });
+        expect(frontDoorExecute).toHaveBeenCalledWith('session.spawn_new', expect.objectContaining({
+            useOwnAccountForPurpose: purpose, creationKey: buildManualSessionCreationKey(userAttemptId),
+        }), expect.objectContaining({ actionRequestId: userAttemptId }));
+    } finally { getPersistenceStorage().clearAll(); }
+});
 
 it('starts and presents the committed Session when local recovery writes fail', async () => {
     const backing = await installLegacyNativeMmkvBoundaryForTest();

@@ -8911,6 +8911,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     // Used by new-session screen and launch flows
     title: "Nouvelle session",
     startAs: {
+    useOwnAccount: 'Utiliser mon compte pour ce démarrage',
       agent: 'Agent',
       model: 'Modèle',
       permission: 'Autorisation',

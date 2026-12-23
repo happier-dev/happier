@@ -3769,6 +3769,24 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it.each([
+        { start: 'Code', draft: {}, icon: 'code' },
+        { start: 'Work', draft: { selectedProfileId: 'builtin:work' }, icon: 'sliders-horizontal' },
+        { start: 'a Role', draft: { authoredAgentChoice: { kind: 'role', roleId: 'reviewer' } }, icon: 'user-circle' },
+    ])('draws the selected row’s own mark on the Start as chip for $start', async ({ draft, icon }) => {
+        loadNewSessionDraftMock.mockImplementation(() => ({ ...JSON.parse(JSON.stringify(persistedDraft)), ...draft }));
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useProfiles = true;
+        settingsState.useEnhancedSessionWizard = false;
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(model.simpleProps.profilePopover?.selectionIcon).toBe(icon);
+        } finally { await hook.unmount(); }
+    });
+
     it('shows No folder for Work even when the Machine has a remembered folder', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });

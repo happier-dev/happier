@@ -1,8 +1,17 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
+import type { IconName } from '@/components/ui/icons/Icon';
+
 /** What a new Session starts as: a Preset (Code and Work included), a Role, or a Crew. */
 export type StartAsKind = 'preset' | 'role' | 'crew';
+
+/** The glyph a Preset or Role draws in its row and on the composer's chip. A Crew draws its own mark. */
+export const START_AS_ICONS = {
+    defaultPreset: 'code',
+    preset: 'sliders-horizontal',
+    role: 'user-circle',
+} as const satisfies Readonly<Record<string, IconName>>;
 
 export type StartAsChoice = Readonly<{ kind: StartAsKind; id: string }>;
 

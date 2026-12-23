@@ -16229,6 +16229,14 @@ errors without it. No Action, persisted format, wire epoch or adapter changes.
 The inspected `../0.2` frontier at `7b37d65ca75e58560f8f3ca850958ac5407d2e75`
 has no Session creation launch-error schema in tracked or scoped local source.
 
+Unreleased 0.3 `session.spawn_new` adds optional authoring input
+`useOwnAccountForPurpose` with the closed qualified Connected Account purpose
+shape. Current readers accept its absence. Earlier strict Action readers refuse
+the new operand, so the App, CLI, MCP host and SDK use matching 0.3 declarations
+for this choice. Session start admission consumes it before exact launch
+projection. The existing Session RPC and saved Preset and Crew formats keep
+their existing schemas and versions.
+
 Unreleased 0.3 Voice Session creation uses the ordinary Session creation Action
 schema. Ordinary creation preparation settles an omitted `agentTarget` through
 the managed defaults and default-Agent resolver before native Machine/Agent

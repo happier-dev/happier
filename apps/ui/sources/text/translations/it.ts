@@ -9318,6 +9318,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     // Used by new-session screen and launch flows
     title: "Avvia nuova sessione",
     startAs: {
+    useOwnAccount: 'Usa il mio account per questo avvio',
       agent: 'Agente',
       model: 'Modello',
       permission: 'Permesso',

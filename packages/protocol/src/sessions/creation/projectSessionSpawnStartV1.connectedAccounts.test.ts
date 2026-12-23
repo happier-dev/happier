@@ -5,8 +5,11 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../../teams/credentials/resourceV1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
-import { readSessionSetupConnectedResourceIdsV1 } from './sessionStartConnectedServicesV1.js';
+import { readSessionSetupConnectedResourceIdsV1, usesRequesterSessionSetupConnectedAccountsV1,
+  type SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
+import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
+import { SessionSpawnNewActionInputV2Schema } from './sessionSpawnNewInputV2.js';
 
 it('preserves the Home refusal for a saved Team account whose routes are unavailable', () => {
   const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -43,8 +46,9 @@ it('overrides only the named service and skips readiness for its displaced Team 
   const publish = { consumer: agentTarget.identity, purpose: 'publish' };
   const authService = { pluginId: 'test.accounts', localId: 'auth' };
   const publishService = { pluginId: 'test.accounts', localId: 'publish' };
+  const personal = { kind: 'group', service: authService, groupId: 'requester-group' } as const;
   const purposes = [
-    { purpose: auth, service: authService, target: null, teamResource: null },
+    { purpose: auth, service: authService, target: personal, teamResource: null },
     { purpose: publish, service: publishService, target: null, teamResource: null },
   ];
   const publishBinding = { source: 'team_resource', resourceId: 'publisher', deliveryMode: 'brokered' } as const;
@@ -67,13 +71,23 @@ it('overrides only the named service and skips readiness for its displaced Team 
   const nativeAuth = { v: 2, bindingsByServiceId: {
     [buildQualifiedPluginContributionKey(authService)]: { source: 'native' },
   } } as const;
-  const decide = (connectedServices?: typeof nativeAuth | null) => projectSessionSpawnStartV1({
-    agentTarget, directory: { kind: 'managed' }, executionTarget: { serverId: 'home', machineId: 'machine' },
-    connectedServices,
-  }, {
-    documents: { preset }, routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
-    managed: {}, setupConnectedServiceFacts: { purposes, resources: [blockedAuth, publisher] },
-  });
+  const decide = (connectedServices?: typeof nativeAuth | null, useOwnAccountForPurpose?: typeof auth,
+    facts: SessionStartConnectedServiceFactsV1['purposes'] = purposes, managed: ManagedSessionDefaultsContext = {}) => {
+    const input = {
+      agentTarget, directory: { kind: 'managed' } as const, executionTarget: { serverId: 'home', machineId: 'machine' },
+      connectedServices, ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}),
+    };
+    // Null is a resolver-only control. The one-start choice goes through public Action admission.
+    const parsed = useOwnAccountForPurpose ? SessionSpawnNewActionInputV2Schema.safeParse(input) : null;
+    if (parsed) {
+      expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.error.issues)).toBe(true);
+      if (!parsed.success) throw parsed.error;
+    }
+    return projectSessionSpawnStartV1(parsed?.data ?? input, {
+      documents: { preset }, routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+      managed, setupConnectedServiceFacts: { purposes: facts, resources: [blockedAuth, publisher] },
+    });
+  };
 
   expect(readSessionSetupConnectedResourceIdsV1(preset.connectedAccounts!, purposes, { connectedServices: nativeAuth }))
     .toEqual([publisher.id]);
@@ -84,7 +98,28 @@ it('overrides only the named service and skips readiness for its displaced Team 
     teamCredentialBindings: [{ resourceId: 'publisher', expectedResourceRevision: 7, deliveryMode: 'brokered' }],
   } });
   expect(decide(null)).toMatchObject({ ok: true, input: { connectedServices: null } });
+  expect(decide()).toMatchObject({ ok: false, refusal: {
+    code: 'update_required', purpose: auth, recovery: 'use_own_account_for_start',
+  } });
+
+  expect(readSessionSetupConnectedResourceIdsV1(preset.connectedAccounts!, purposes, { useOwnAccountForPurpose: auth }))
+    .toEqual([publisher.id]);
+  expect(usesRequesterSessionSetupConnectedAccountsV1(preset.connectedAccounts!, purposes, { useOwnAccountForPurpose: auth })).toBe(true);
+  const own = decide(undefined, auth);
+  expect(own).toMatchObject({ ok: true, input: {
+    connectedServices: { v: 2, bindingsByServiceId: {
+      [buildQualifiedPluginContributionKey(authService)]: { source: 'connected', selection: 'group', groupId: personal.groupId },
+      [buildQualifiedPluginContributionKey(publishService)]: publishBinding,
+    } },
+    teamCredentialBindings: [{ resourceId: 'publisher', expectedResourceRevision: 7, deliveryMode: 'brokered' }],
+  } });
+  if (own.ok) expect(own.input).not.toHaveProperty('useOwnAccountForPurpose');
   expect(decide()).toMatchObject({ ok: false, refusal: { code: 'update_required', purpose: auth } });
+  expect(decide(undefined, auth, purposes.map(purpose => ({ ...purpose, target: null }))))
+    .toMatchObject({ ok: false, refusal: { code: 'connected_services_default_unavailable', purpose: auth } });
+  expect(decide(undefined, auth, purposes, { policyDefaults: { locked: true, organization: 'Example', values: {
+    connectedServicesByAgentTargetKey: { [key]: [{ ...purposes[0], target: null }] },
+  } } })).toMatchObject({ ok: false, refusal: { code: 'permission_denied', purpose: auth } });
 });
 
 it.each([{}, { approvalProfileId: null }])('projects an independent Start as JSON while preserving an explicit profile clear (%j)', approval => {

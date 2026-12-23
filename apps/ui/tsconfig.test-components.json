@@ -3013,7 +3013,6 @@
     "sources/components/sessions/new/components/NewSessionModelSelectionContent.test.tsx",
     "sources/components/sessions/new/components/NewSessionModelSelectionContent.virtualization.test.tsx",
     "sources/components/sessions/new/components/NewSessionPathSelectionContent.test.tsx",
-    "sources/components/sessions/new/components/NewSessionProfileChipPopoverContent.test.tsx",
     "sources/components/sessions/new/components/NewSessionRequesterFolderHint.test.tsx",
     "sources/components/sessions/new/components/NewSessionResumeSelectionContent.test.tsx",
     "sources/components/sessions/new/components/NewSessionServerSelectionContent.test.tsx",

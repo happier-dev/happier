@@ -22,6 +22,7 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     agentLaunchRefusal: UseCreateNewSessionResult['agentLaunchRefusal'];
     profileLaunchFailure: UseCreateNewSessionResult['profileLaunchFailure'];
     retryProviderLaunch: UseCreateNewSessionResult['retryProviderLaunch'];
+    useOwnAccountForThisStart: UseCreateNewSessionResult['useOwnAccountForThisStart'];
     managedMachineCreationProgress: UseCreateNewSessionResult['managedMachineCreationProgress'];
     retainedManagedMachine: UseCreateNewSessionResult['retainedManagedMachine'];
     retryManagedMachineInstallation: UseCreateNewSessionResult['retryManagedMachineInstallation'];

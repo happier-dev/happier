@@ -161,3 +161,34 @@ describe('a phone composer whose Send is named', () => {
     expect(Math.abs((send.left - card.left) - (card.right - send.right))).toBeLessThanOrEqual(2);
   });
 });
+
+it('keeps Start as Code beside the full Agent chip at a 390px viewport', async () => {
+    const width = 390;
+    setWindowWidth(width);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+        root!.render(
+            <runtime.Wrapper>
+                <div style={{ width, padding: '0 16px', boxSizing: 'border-box' }}>
+                    <AgentInput value="" placeholder="Message" onChangeText={() => {}} onSend={() => {}}
+                        agentType="codex" onAgentClick={() => {}}
+                        profileSelectionLabel="Code" onProfileClick={() => {}}
+                        autocompleteKinds={[]} autocompleteSuggestions={async () => []} />
+                </div>
+            </runtime.Wrapper>,
+        );
+    });
+    const layout = await measureWebLayout(container, {
+        viewport: { width, height: 844 },
+        settle: replay => act(replay),
+    });
+    const startAs = layout.rect('agent-input-profile-chip');
+    const agent = layout.rect('agent-input-agent-chip');
+    const card = layout.rect('agent-input-material-surface');
+    expect(startAs.right).toBeLessThanOrEqual(agent.left);
+    expect(Math.abs(startAs.top - agent.top)).toBeLessThanOrEqual(1);
+    expect(agent.right).toBeLessThanOrEqual(card.right);
+    expect(agent.clipped).toBe(false);
+});

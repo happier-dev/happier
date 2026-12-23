@@ -9060,6 +9060,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         // Used by new-session screen and launch flows
         title: 'Neue Session starten',
         startAs: {
+    useOwnAccount: 'Für diesen Start mein eigenes Konto verwenden',
           agent: 'Agent',
           model: 'Modell',
           permission: 'Berechtigung',

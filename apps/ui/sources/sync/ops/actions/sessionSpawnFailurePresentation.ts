@@ -19,6 +19,8 @@ import { connectedServicePoolExclusionCountsText } from '@/components/sessions/c
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { resolveRequesterAccountMaterialCauseCopy, resolveMachineUnsupportedOperationReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
+import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
@@ -165,6 +167,12 @@ export function resolveSessionSpawnNewActionFailureMessage(
 
     const unavailable = presentStartSelectionUnavailable(result);
     if (unavailable) return unavailable;
+    if (readSessionStartOwnAccountRecoveryV1(result.details)) {
+        const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(result.errorCode);
+        return reason.success ? presentSessionTeamCredentialBindingRejection(reason.data)
+            : t('session.startFailure.cause.teamCredential');
+    }
+
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);
     return key === 'newSession.failedToStart'

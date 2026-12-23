@@ -9198,6 +9198,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     // Used by new-session screen and launch flows
     title: "Iniciar nova sessão",
     startAs: {
+    useOwnAccount: 'Usar a minha conta neste início',
       agent: 'Agente',
       model: 'Modelo',
       permission: 'Permissão',

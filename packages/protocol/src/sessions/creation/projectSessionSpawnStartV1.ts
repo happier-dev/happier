@@ -19,12 +19,14 @@ export type SessionStartDocumentsV1 = Readonly<{
   parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1 }>;
 }>;
 export function readSessionStartSetupConnectedAccountsV1(
-  input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent'>,
+  input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent' | 'useOwnAccountForPurpose'>,
   documents: SessionStartDocumentsV1 | undefined,
 ) {
   const profile = documents?.preset;
   if (input.connectedServices === null || input.connectedServicesAuthIntent && input.connectedServicesAuthIntent.kind !== 'default') return undefined;
-  return (profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined) ?? documents?.row?.connectedAccounts;
+  const choices = (profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined)
+    ?? documents?.row?.connectedAccounts;
+  return input.useOwnAccountForPurpose && choices === undefined ? [] : choices;
 }
 
 export type ReadSessionStartRoutingV1 = (target: BackendTargetKeyV2 | string) => SessionStartRoutingV1 | undefined;
@@ -91,7 +93,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       : {}) });
     if (!decision.ok) return decision;
     const { fields, connected } = decision;
-    const { modelSelectionInput: _modelSelectionInput, ...authored } = input;
+    const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount, ...authored } = input;
     const automatic = model && modelSelectionRef === null && fields.modelSelection === null;
     const configuration = automatic ? {
       ...fields.configuration,

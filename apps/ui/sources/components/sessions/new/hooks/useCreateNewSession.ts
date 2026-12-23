@@ -206,6 +206,8 @@ import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachin
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import { persistCreatedSessionAuthoringOrigin } from '@/components/sessions/new/modules/newSessionAuthoringOrigin';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
 import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -265,6 +267,7 @@ export type TemporaryComputerCreatorSettlement = Readonly<{
 }>;
 
 export type HandleCreateSessionOptions = Readonly<{
+    useOwnAccountForPurpose?: QualifiedConnectedAccountPurposeV1;
     /** Create the reviewed Machine and keep this composer draft without starting a Session. */
     managedMachineOnly?: boolean;
     /** What follows this Send, overriding the "After sending" setting. */
@@ -347,6 +350,7 @@ type AgentLaunchRefusal = Readonly<{
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
+    | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
     | Readonly<{ kind: 'profile'; profileId: string; message: string; profile: AIBackendProfile | null }>
@@ -424,7 +428,7 @@ function buildLaunchErrorScopeKey(
         resolveBackendTargetKeyV2(backendTarget),
         params.useProfiles,
         normalizeLaunchScopePart(params.selectedProfileId),
-        ...(kind === 'preparation' || kind === 'agent' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
+        ...(kind === 'preparation' || kind === 'agent' || kind === 'connectedAccount' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -608,6 +612,7 @@ export function useCreateNewSession(params: Readonly<{
     agentLaunchRefusal: AgentLaunchRefusal | null;
     profileLaunchFailure: Readonly<{ profileId: string; message: string }> | null;
     retryProviderLaunch: () => void;
+    useOwnAccountForThisStart: (() => void) | undefined;
     managedMachineCreationProgress: ManagedMachineCreationProgress;
     /** The draft's retained resource row while no operation reports for it: its stages and "Setup interrupted" (58d U5). */
     retainedManagedMachine: Readonly<{ machine: ManagedMachineV1; serverId: string }> | null;
@@ -2284,7 +2289,8 @@ export function useCreateNewSession(params: Readonly<{
                 const birthOrigin = current.authoringOrigin && supportsMachineOperationProtocolCapabilityV1(
                     current.selectedMachine?.operationProtocolCapabilities, 'sessionSpawnAuthoringOrigin',
                 ) ? current.authoringOrigin : undefined;
-                const spawnInput = { ...authoredSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}) };
+                const spawnInput = { ...authoredSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
+                    ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
                 authoredFirstInput = spawnInput.initialInput;
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
@@ -2805,6 +2811,12 @@ export function useCreateNewSession(params: Readonly<{
                     // Action failure; ordinary UI creation never falls back. A
                     // presented Session already says it on its first message.
                     if (!launcherLeftForDestination) {
+                        const purpose = readSessionStartOwnAccountRecoveryV1(actionResult.details);
+                        if (purpose && submittedLaunch.isSubmittedDraftShown()
+                            && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature) {
+                            setLaunchFailure({ kind: 'connectedAccount', purpose, intent: submittedIntent.signature,
+                                scopeKey: buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'connectedAccount') });
+                        }
                         const machine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
                             ? current.selectedMachine : undefined;
                         alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
@@ -3316,6 +3328,15 @@ export function useCreateNewSession(params: Readonly<{
         void handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
 
+    const retryWithOwnAccount = React.useCallback(() => {
+        const current = latestParamsRef.current;
+        const failure = readCurrentLaunchFailure(launchFailure, current);
+        if (failure?.kind !== 'connectedAccount' || failure.intent !== readLaunchIntent(current)) return;
+        void handleCreateSession({ ...lastCreateOptionsRef.current, useOwnAccountForPurpose: failure.purpose });
+    }, [handleCreateSession, launchFailure]);
+    const useOwnAccountForThisStart = visibleLaunchFailure?.kind === 'connectedAccount'
+        && visibleLaunchFailure.intent === launchIntentSignature ? retryWithOwnAccount : undefined;
+
     const retryManagedMachineInstallation = React.useCallback(() => {
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: true, managedMachineSetupRecovery: undefined });
     }, [handleCreateSession]);
@@ -3395,7 +3416,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineInstallation, retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         deleteManagedMachineAfterFailedCreation, releaseFailedCreationThen, cancelManagedMachineCreation };
 }

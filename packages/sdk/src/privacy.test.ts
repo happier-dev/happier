@@ -972,6 +972,36 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(disclosedContentAccess).toBe(custody === 'own' && expectsContentAccess);
     } finally { await client.close(); await server.close(); }
   });
+  it('carries a one-start account choice only to the Session start resolver', async () => {
+    const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' } as const;
+    const purpose = { consumer, purpose: 'personal-account-purpose-sentinel' } as const;
+    const server = await serve({ invoke: ({ binding, input, request }, response) => {
+      expect(binding.actionId).toBe('session.spawn_new');
+      expect(input).toMatchObject({ useOwnAccountForPurpose: purpose });
+      expect(request.sessionSpawnAdmission).toMatchObject({
+        executionTarget: { serverId: pins.serverIdentityId, machineId: 'machine-1' },
+      });
+      expect(request.sessionSpawnAdmission).not.toHaveProperty('useOwnAccountForPurpose');
+      expect(openExternalActionRequestV2({
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: request, binding, material,
+      })?.apiTokenContentAccess).toBeDefined();
+      server.send(response, prepareExternalActionResponseV2({ binding, request, material,
+        executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
+        execution: { ok: false, errorCode: 'approval_required', error: 'approval_required' },
+      }).response);
+    } });
+    const client = connect({ endpoint: server.endpoint, token });
+    try {
+      await expect(client.machine('machine-1').actions.execute('session.spawn_new', {
+        directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: consumer },
+        useOwnAccountForPurpose: purpose,
+      })).rejects.toMatchObject({ code: 'approval_required' });
+      expect(server.failures).toEqual([]);
+      expect(server.captured.find(call => call.path === '/v1/actions/session.spawn_new')?.body)
+        .not.toContain(purpose.purpose);
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('does not project requester Account content access for a malformed conditional request', async () => {
     let disclosedContentAccess = false;
     const server = await serve({ invoke: ({ binding, request }, response) => {

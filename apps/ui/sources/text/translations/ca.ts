@@ -8542,6 +8542,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     // Used by new-session screen and launch flows
         title: 'Inicia una nova sessió',
         startAs: {
+    useOwnAccount: 'Fes servir el meu compte per a aquest inici',
           agent: 'Agent',
           model: 'Model',
           permission: 'Permís',

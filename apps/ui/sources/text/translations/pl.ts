@@ -8943,6 +8943,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     // Used by new-session screen and launch flows
     title: "Rozpocznij nową sesję",
     startAs: {
+    useOwnAccount: 'Użyj mojego konta przy tym uruchomieniu',
       agent: 'Agent',
       model: 'Model',
       permission: 'Uprawnienia',

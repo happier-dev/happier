@@ -9402,6 +9402,7 @@ localTailscale: {
     // Used by new-session screen and launch flows
     title: "新しいセッションを開始",
     startAs: {
+    useOwnAccount: '今回の開始には自分のアカウントを使う',
       agent: 'エージェント',
       model: 'モデル',
       permission: '権限',

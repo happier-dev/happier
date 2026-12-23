@@ -1788,7 +1788,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return `${t('status.unknown')} (${shortId})`;
         }, [props.profileId, props.profileSelectionLabel, currentProfile]);
 
-    const profileIcon: IconName = props.profilePopover?.selectionIcon ?? 'user-circle';
+    const profileIcon: IconName = props.profilePopover?.selectionIcon ?? 'code';
     const profileIconColor = props.profilePopover?.selectionUnavailable ? theme.colors.state.warning.foreground : undefined;
 
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');

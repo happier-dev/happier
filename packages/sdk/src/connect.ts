@@ -1308,12 +1308,12 @@ function createClient(
             let sessionSpawnAdmission;
             try {
               if (actionId === 'session.spawn_new' && target.data.kind === 'machine') {
-                const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema }] = await Promise.all([
+                const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema }] = await Promise.all([
                   loadApiTokenGrantModule(),
                   loadSessionSpawnNewInputV2Module(),
                 ]);
-                sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewActionInputV2(
-                  SessionSpawnNewActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
+                sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(
+                  SessionSpawnNewMachineActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
                     serverId: encryption.pins.serverIdentityId, machineId: target.data.machineId,
                   } }),
                 ));

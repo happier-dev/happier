@@ -7,7 +7,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { StartAsFacts } from './StartAsDetails';
-import type { StartAsRow, StartAsSource } from './startAsPickerTypes';
+import { START_AS_ICONS, type StartAsRow, type StartAsSource } from './startAsPickerTypes';
 
 /**
  * Roles as Start as rows, from the one role catalog owner (`useRoleRailCatalog`): the same roles, names, engines
@@ -34,7 +34,7 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
     const rows = catalog.items.filter(item => !runsAs || item.runsAs === runsAs).map((item): StartAsRow => {
       const mark = item.engineIcon ?? (
         <Icon
-          name="user-circle"
+          name={START_AS_ICONS.role}
           size={ICON_SIZE.sm}
           color={theme.colors.text.secondary}
         />

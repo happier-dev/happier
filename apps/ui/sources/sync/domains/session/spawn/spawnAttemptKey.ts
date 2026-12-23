@@ -1,6 +1,7 @@
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { SessionSpawnNewTargetedAuthoringInputV2Schema, type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewTargetedAuthoringInputV2Schema, type SessionSpawnNewActionAuthoringInputV2,
+    type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -35,12 +36,13 @@ function resolveSpawnAttemptDirectoryIntentIdentity(
 }
 
 export function createSpawnAttemptKeyForSessionSpawnNewInput(
-    input: SessionSpawnNewTargetedAuthoringInputV2,
+    input: SessionSpawnNewTargetedAuthoringInputV2 & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'>,
     machineHomeDir: string,
 ): string {
     // Only immutable authored fields enter custody identity; raw launch
     // environment values remain outside the digest.
-    const parsed = SessionSpawnNewTargetedAuthoringInputV2Schema.parse(input);
+    const { useOwnAccountForPurpose, ...targeted } = input;
+    const parsed = SessionSpawnNewTargetedAuthoringInputV2Schema.parse(targeted);
     const authoredImmutableIntent = {
         executionTarget: parsed.executionTarget,
         directory: parsed.directory ? resolveSpawnAttemptDirectoryIntentIdentity(parsed.directory, parsed.creationKey, machineHomeDir) : null,
@@ -56,6 +58,7 @@ export function createSpawnAttemptKeyForSessionSpawnNewInput(
         agentModeId: parsed.agentModeId ?? null,
         configuration: parsed.configuration ?? null,
         connectedServices: parsed.connectedServices ?? null,
+        ...(useOwnAccountForPurpose ? { useOwnAccountForPurpose } : {}),
         capabilitySelection: parsed.capabilitySelection ?? null,
         transcriptStorage: parsed.transcriptStorage ?? null,
         terminal: parsed.terminal ?? null,

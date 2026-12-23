@@ -9090,6 +9090,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     // Used by new-session screen and launch flows
     title: "Iniciar nueva sesión",
     startAs: {
+    useOwnAccount: 'Usar mi propia cuenta para este inicio',
       agent: 'Agente',
       model: 'Modelo',
       permission: 'Permiso',

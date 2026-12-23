@@ -8837,6 +8837,7 @@ export const ru: TranslationStructure = {
     // Used by new-session screen and launch flows
     title: "Начать новую сессию",
     startAs: {
+    useOwnAccount: 'Использовать мой аккаунт для этого запуска',
       agent: 'Агент',
       model: 'Модель',
       permission: 'Разрешения',

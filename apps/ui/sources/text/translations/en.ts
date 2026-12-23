@@ -9461,6 +9461,7 @@ const enDeps = {
 
 const enNewSession = {
   startAs: {
+    useOwnAccount: 'Use my own account for this start',
     agent: 'Agent',
     model: 'Model',
     permission: 'Permission',
@@ -9663,7 +9664,6 @@ const enNewSession = {
     actionDefault: newSessionActionDefaultTranslations['en'],
   // Used by new-session screen and launch flows
   title: 'Start New Session',
-  startAsPresets: 'Presets',
   crewStart: {
     search: "Search presets, roles and crews",
     keepRunningAsBot: "Keep running as a Bot",

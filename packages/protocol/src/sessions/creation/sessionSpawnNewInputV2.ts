@@ -41,6 +41,7 @@ import { AgentInstallJobConsentSchema } from '../../daemon/agentInstallJobs.js';
 import { SessionPlacementSelectionV1Schema, SessionProjectFilesSourceV1Schema } from './sessionPlacementSelectionV1.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServicesLaunchAuthIntentV1Schema } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
 import { ProviderModelIdSchema } from '../../providers/ids.js';
 export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from './sessionAttestedContextV1.js';
@@ -273,6 +274,7 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
     }),
   ])),
   connectedServicesAuthIntent: z.optional(ConnectedServicesLaunchAuthIntentV1Schema),
+  useOwnAccountForPurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
 export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
@@ -321,7 +323,7 @@ export function isSessionSpawnNewHomeActionInputV2(
 
 /** Whether this authoring can use a pool before the destination Account's preference is opened. */
 export function couldUseMultiProviderPoolOnSessionSpawnV2(input: SessionSpawnNewActionAuthoringInputV2): boolean {
-  if (input.sourceContext || input.configuration?.providerSessionResume || input.configuration?.providerEnvironment
+  if (input.useOwnAccountForPurpose || input.sourceContext || input.configuration?.providerSessionResume || input.configuration?.providerEnvironment
     || input.multiProviderPoolId === null) return false;
   if (input.multiProviderPoolId !== undefined) return true;
   const model = input.modelSelection?.ref;
@@ -397,10 +399,12 @@ export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAu
 
 /** Preserve authoring omissions while opening the exact public request, before effective creation admission. */
 export function admitSessionSpawnNewTargetedAuthoringInputV2(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewTargetedAuthoringInputV2 {
-  return SessionSpawnNewTargetedAuthoringInputV2Schema.parse(projectSessionSpawnNewActionSelectionV2(input));
+  const { useOwnAccountForPurpose: _ownAccount, ...targeted } = input;
+  return SessionSpawnNewTargetedAuthoringInputV2Schema.parse(projectSessionSpawnNewActionSelectionV2(targeted));
 }
 
-export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<SessionSpawnNewTargetedAuthoringInputV2, 'executionTarget'> & {
+export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<SessionSpawnNewTargetedAuthoringInputV2, 'executionTarget'>
+  & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'> & {
   executionTarget?: SessionSpawnNewInputV2['executionTarget'];
 }): SessionSpawnNewActionAuthoringInputV2 {
   const { organizationPlacement, ...selection } = input;

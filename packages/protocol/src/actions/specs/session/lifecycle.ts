@@ -207,6 +207,8 @@ export const SessionSpawnNewInputHints = {
     { path: 'profileId', title: 'Profile id', widget: 'text', optionsSourceId: 'sessions.spawn.profiles.available' },
     { path: 'crewRowId', title: 'Crew row id', description: 'Start a row from the managed Session’s current Crew roster. A person also supplies manager.sessionId.', widget: 'text' },
     { path: 'connectedServices', title: 'Connected services', description: 'From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; {v:2,bindingsByServiceId:{}} requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.', widget: 'json', optionsSourceId: 'sessions.spawn.connected_services.available' },
+    { path: 'useOwnAccountForPurpose', title: 'Use my own account for this start', widget: 'json',
+      description: 'Pass the qualified purpose from a saved Team account refusal. This start uses the requester’s personal Connected Account for that purpose without editing the saved choice.' },
     { path: 'multiProviderPoolId', title: 'Multi-provider pool', description: 'Pass a saved pool ID from settings.get with anchor connectedServices.multiProviderPools. Use null to skip the Account default for this Session.', widget: 'json' },
     { path: 'capabilitySelection', title: 'Capability selection', widget: 'json', optionsSourceId: 'sessions.spawn.capabilities.preview' },
     { path: 'transcriptStorage', title: 'Transcript storage', widget: 'text' },
@@ -810,7 +812,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       if (parsed.sessionPlacement?.kind === 'in_place'
         || Boolean(parsed.machineSetupPlanInput)
         || sessionProjectFilesConsumeRequesterAccountContentV1(parsed)) return true;
-      return hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
+      return parsed.useOwnAccountForPurpose || hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
     approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,

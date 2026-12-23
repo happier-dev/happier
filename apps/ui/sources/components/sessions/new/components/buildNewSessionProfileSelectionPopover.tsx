@@ -1,8 +1,10 @@
 import * as React from 'react';
+import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 
 import { buildNewSessionProfilesListProps } from '@/components/sessions/new/components/buildNewSessionProfilesListProps';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { NewSessionStartAsContent } from '@/components/sessions/new/startAs/NewSessionStartAsContent';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { t } from '@/text';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -63,7 +65,10 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                 : crewSelection?.project?.unlistedPreset?.unavailable
                     && params.profilesProps.selectedProfileId === crewSelection.project.presetId
                     ? { selectionIcon: 'warning-circle' as const, selectionUnavailable: true,
-                        selectionAccessibilityLabel: `${t('newSession.wizardSection.startAs')}: ${t('newSession.wizardSection.profile')}, ${crewSelection.project.unlistedPreset.label}` } : {}),
+                        selectionAccessibilityLabel: `${t('newSession.wizardSection.startAs')}: ${t('newSession.wizardSection.profile')}, ${crewSelection.project.unlistedPreset.label}` }
+                    : { selectionIcon: roleSelection?.value ? START_AS_ICONS.role
+                        : !params.profilesProps.selectedProfileId || params.profilesProps.selectedProfileId === DEFAULT_SESSION_PRESET_ID
+                            ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset }),
             ...(roleSelection ? { header: { title: t('newSession.wizardSection.startAs'), placement: 'label' as const } } : {}),
             onRequestOpen: params.profilesProps.openStartAs,
             onRequestClose: params.profilesProps.closeStartAs,
@@ -77,6 +82,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                     profilesListProps={sharedProfilesListProps}
                     crewSelection={crewSelection}
                     roleSelection={roleSelection}
+                    useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
                     serverId={params.serverId}
                     machineName={params.machineName}
                 />

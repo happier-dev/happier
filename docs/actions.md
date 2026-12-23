@@ -3704,6 +3704,15 @@ Session result remains in `details`, including the launch cause, so approval
 execution and clients report the same refusal. Failure phase and attempted-effect
 facts are carried only when the receiving owner supplied them.
 
+In unreleased 0.3 source, a start that cannot use a saved Team credential may
+return `details.recovery: 'use_own_account_for_start'` with the qualified
+Connected Account `details.purpose`. The refusal keeps the Team readiness code.
+Retry `session.spawn_new` as a new launch attempt with that purpose in
+`useOwnAccountForPurpose`. The start resolver binds the requester's personal
+selection for that purpose. Other purposes and managed policy still apply.
+The saved Preset or Crew choice stays intact, and the final launch recipe carries
+the resolved binding. CLI JSON input, MCP, and the SDK expose the same operand.
+
 While native startup is still pending, the receiving host's existing tracked
 operation is returned as optional `operation: {serverId, machineId, operationId}`.
 Use that address with `action.operations.get` or an `action_operation` wait target

@@ -107,6 +107,17 @@ function sectionRowIds(
 
 // One list of what a new session starts as: Recent first, then each owner's rows, with the chosen row's details.
 describe('StartAsPicker', () => {
+  it('runs the personal-account recovery without replacing the selected Preset', async () => {
+    const useOwnAccount = vi.fn();
+    const p = props({ useOwnAccount });
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    expect(screen.tree.findAll(node => node.props?.testID === 'start-as-use-own-account').length).toBeGreaterThan(0);
+    await pressRow(screen, 'start-as-use-own-account');
+    expect(useOwnAccount).toHaveBeenCalledTimes(1);
+    expect(p.onChoose).not.toHaveBeenCalled();
+    expect(p.onRequestClose).toHaveBeenCalledTimes(1);
+  });
+
   it('lifts recent choices out of their own sections and chooses a row once', async () => {
     const p = props();
     const screen = await renderScreen(<StartAsPicker {...p} />);
