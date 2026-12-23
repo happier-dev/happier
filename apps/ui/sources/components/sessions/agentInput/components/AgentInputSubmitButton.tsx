@@ -125,6 +125,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     sessionId?: string;
     submitAccessibilityLabel?: string;
     submitTooltipLabel?: string;
+    submitDisabledReason?: string;
     submitLabel?: string;
     /** The composer gave a named Send its own row (a phone): it takes the row's width. */
     fillsRow?: boolean;
@@ -314,9 +315,10 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     }
 
     if (armedSubmit && !sendMenuEnabled) return armedSubmit;
-    const tooltipLabel = sendMenuEnabled
+    const disabledReason = disabled ? props.submitDisabledReason : undefined;
+    const tooltipLabel = disabledReason ?? (sendMenuEnabled
         ? (props.sendMenuItems ?? []).map(item => item.shortcut ? `${item.title} (${item.shortcut})` : item.title).join('\n')
-        : hasSendIntent ? props.submitTooltipLabel : undefined;
+        : hasSendIntent ? props.submitTooltipLabel : undefined);
 
     return (
         <View
@@ -347,6 +349,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
             active={!disabled && (props.hasSendableContent || props.isSending || showDictation || showStopWhenEmpty)}
             loading={props.isSending || dictationStarting || dictationTranscribing || (showStopWhenEmpty && props.isStopping)}
             disabled={disabled}
+            disabledReason={disabledReason}
             preserveFocusOnPress={hasSendIntent}
             accessibilityLabel={
                 dictationTranscribing

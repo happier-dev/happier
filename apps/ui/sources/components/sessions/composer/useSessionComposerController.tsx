@@ -7195,7 +7195,7 @@ export function useSessionComposerController({
                                 ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })
                                 : t('session.inputPlaceholder')))}
                 submitAccessibilityLabel={externalSendUnavailableReason}
-                submitTooltipLabel={externalSendUnavailableReason}
+                submitDisabledReason={externalSendUnavailableReason}
                 onChangeText={setVisibleComposerDraftValue}
                 onComposerFocusChange={onComposerFocusChange}
                 onComposerFocusRequestChange={onComposerFocusRequestChange}

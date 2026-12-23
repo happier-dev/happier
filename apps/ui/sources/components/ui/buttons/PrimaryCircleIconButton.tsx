@@ -47,6 +47,9 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
+/** The reason is already on screen while the pointer or focus is on the circle; the press itself stays refused. */
+const explainDisabledPress = () => {};
+
 export const PrimaryCircleIconButton = React.memo(
   (
     props: Readonly<{
@@ -54,6 +57,8 @@ export const PrimaryCircleIconButton = React.memo(
       /** Static previews supply the same resolved theme as their surrounding panel. */
       appearance?: Theme;
       disabled?: boolean;
+      /** Why it is disabled: the circle stays reachable, so its `overlay` can say so on hover and focus. */
+      disabledReason?: string;
       loading?: boolean;
       testID?: string;
       themeSurface?: SurfaceAddress;
@@ -113,13 +118,14 @@ export const PrimaryCircleIconButton = React.memo(
           testID={props.testID}
           accessibilityRole="button"
           accessibilityLabel={props.accessibilityLabel}
-          accessibilityHint={props.accessibilityHint}
+          accessibilityHint={props.disabled ? props.disabledReason ?? props.accessibilityHint : props.accessibilityHint}
           busy={props.loading || props.accessibilityState?.busy === true}
           selected={props.accessibilityState?.selected === true}
           expanded={typeof props.accessibilityState?.expanded === 'boolean' ? props.accessibilityState.expanded : undefined}
           checked={typeof props.accessibilityState?.checked === 'boolean' ? props.accessibilityState.checked : undefined}
           hitReach={props.hitReach}
           disabled={computedDisabled}
+          onDisabledPress={props.disabled && props.disabledReason ? explainDisabledPress : undefined}
           preserveFocusOnPress={props.preserveFocusOnPress}
           onPress={() => { props.onPress?.(); }}
           overlay={props.overlay}

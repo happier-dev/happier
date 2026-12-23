@@ -511,6 +511,8 @@ interface AgentInputProps {
     /** A named primary action, such as creating an automation from a New Session draft. */
     submitLabel?: string;
     submitTooltipLabel?: string;
+    /** Why Send can't be used now: a disabled Send stays reachable and says so on hover and focus. */
+    submitDisabledReason?: string;
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
     /** Resolved launch preview; running Sessions report this through metadata. */
@@ -4628,6 +4630,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
             submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
                 : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}
+            submitDisabledReason={props.submitDisabledReason}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
             isStopping={isAborting}
