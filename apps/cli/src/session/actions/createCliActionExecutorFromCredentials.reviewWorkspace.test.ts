@@ -220,7 +220,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       approvalHome.get('/v1/features/authenticated', async () => features);
       approvalHome.get('/v1/machines', async () => [machine]);
       // A reopened Run's requester custody checks the Machine access class at Home.
-      if (workflowComparison) approvalHome.get(`/v1/machines/${machineId}/access`, async () =>
+      if (workflowSourceApproval) approvalHome.get(`/v1/machines/${machineId}/access`, async () =>
         createMachineAccessReadFixture({ machineId, custodianAccountId, effectiveAccessClass: 'full' }));
       approvalHome.get('/v1/machines/:id', async () => ({ machine }));
       approvalHome.post('/v1/machines/:id/admission/verify', async () => ({ v: 1, ok: true }));
@@ -276,14 +276,18 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     const triage = createTriageSourceV1Fixture();
     const providerInput = { v: 1, instance: { ...triage.configuredInstance,
       instance: { ...triage.configuredInstance.instance, source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' } },
-      binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT }, localInstanceKey: 'github.com',
+      // A selected account fetches through the repository relay (scmRpc.requesterHostingCredentials covers it);
+      // this file's local repository is reached with this computer's own Git sign-in.
+      binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, ...(workflowComparison ? { account: GITHUB_TEST_ACCOUNT }
+        : { source: 'native' as const, service: GITHUB_TEST_ACCOUNT.service }) }, localInstanceKey: 'github.com',
       configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) } },
       entryRef: { source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' },
       lastKnownLocator: { v: 1, routingToken: 'octo-org/example-app' },
       observed: { baseSha: sourceHeadSha, headSha: sourceHeadSha, nativeRevision: sourceHeadSha, observedAtMs: 1_700_000_000_000 },
       workspace: { serverId, machineId, rootPath: root },
       ...(verifyShape ? { prepared: { kind: 'acceptedCheckout' as const, repositoryPath: root } } : {}) };
-    const github = createStubGithubTransport({ respond: request => request.url.endsWith('/pulls/1284')
+    const github = createStubGithubTransport({ ...(workflowComparison ? {} : { binding: null,
+      nativeMaterialization: { kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer synthetic' } } }), respond: request => request.url.endsWith('/pulls/1284')
       ? { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE,
         head: { ...(GITHUB_PULL_REQUEST_RESPONSE.head as Readonly<Record<string, unknown>>), ref: 'source', sha: sourceHeadSha,
           repo: { id: 4210, full_name: 'octo-org/example-app', name: 'example-app', owner: { login: 'octo-org' }, clone_url: sourceUrl } },
@@ -325,7 +329,9 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
         },
       } } });
     const accountSettings = accountSettingsParse({
-      actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
+      // Verifying a prepared checkout only reads. These shapes follow an Ask, so this person chose to be asked.
+      actionsSettingsV1: { v: 1, actions: approvalShape && verifyShape
+        ? { 'scm.reviewWorkspace.materializePrepared': { approvalRequiredSurfaces: ['ui', 'plugin'] } } : {}, approvalWaivedSurfaces: {
         'scm.reviewWorkspace.materializePrepared': approvalShape ? [] : ['ui', 'plugin'],
       } },
     });
@@ -709,6 +715,12 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       }
       if (workflowSessionStatus) {
         expect(result).toMatchObject({ ok: true, result: { success: true, snapshot: { repo: { isRepo: true } } } });
+        return;
+      }
+      if (shape === 'owner-foreign-manage') {
+        // Another person never fetches with the Machine owner's Git sign-in; without an account of their own it ends here.
+        expect(result).toMatchObject({ ok: true, result: { success: false, errorCode: 'REMOTE_AUTH_REQUIRED' } });
+        expect(runScmExecutable(root, 'git', ['worktree', 'list', '--porcelain'])).not.toContain(targetPath);
         return;
       }
       expect(result, JSON.stringify({ result, sourceEntered, approvalPaths,
