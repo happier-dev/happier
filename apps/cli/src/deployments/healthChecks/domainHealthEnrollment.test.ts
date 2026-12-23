@@ -61,7 +61,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
 
         expect(selectDeploymentEdgeDomainControllerV1(assigned.environment, nativeDomain, {
             ...nativeDomain.content,
-            target: { kind: 'provider', workload: 'web' },
+            target: { kind: 'provider' },
         })).toEqual({ kind: 'notApplicable' });
     });
 
@@ -74,6 +74,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
         const savedHost = createSavedHealthChecksHost({
             serverId: detail.environment.serverId,
             homeServerIdentityId: detail.environment.serverId,
+            resolveAdoptedDefinitionSet: () => null,
             readObserver: () => ({ machineId: 'controller-machine', installationId: 'install-1' }),
         });
         const makeSeed = (approvalContext: ActionExecutorContext) => ({
@@ -181,6 +182,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
 
         const prepared = await plan!.prepareExecutionContext!({ ...baseContext, hostReviewedChild });
         const savedDomain = {
+            v: 1 as const,
             id: nativeDomain.domainId,
             environmentId: detail.environment.id,
             targetLinkId: nativeDomain.targetLinkId,
@@ -189,6 +191,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
             contentArtifactId: 'artifact-1',
             contentHeaderVersion: 1,
             contentBodyVersion: 1,
+            createdByAccountId: 'account-1',
             createdAtMs: 1,
             updatedAtMs: 1,
         };
@@ -216,6 +219,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
         }), savedServices);
         await expect(mismatchedService!.setup({
             sourceInstanceId,
+            heartbeatContributionId: 'heartbeat',
             sourceConfig: {
                 v: 1,
                 subject: { kind: 'environment', environmentId: detail.environment.id },
@@ -245,6 +249,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
         expect(plan!.children).toEqual([]);
         const prepared = await plan!.prepareExecutionContext!(baseContext);
         const result = await prepared.deploymentDomainHealthEnrollment!({
+            v: 1,
             id: nativeDomain.domainId,
             environmentId: detail.environment.id,
             targetLinkId: nativeDomain.targetLinkId,
@@ -253,6 +258,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
             contentArtifactId: 'artifact-1',
             contentHeaderVersion: 1,
             contentBodyVersion: 1,
+            createdByAccountId: 'account-1',
             createdAtMs: 1,
             updatedAtMs: 1,
         }, prepared);
@@ -275,10 +281,18 @@ describe('native Domain Add automatic health-check enrollment', () => {
             },
             context: baseContext,
         }, {
-            storage: async () => ({ ok: true, ...detail }),
+            storage: async () => ({
+                ok: true,
+                environment: detail.environment,
+                targetLinks: detail.targetLinks.map(item => item.targetLink),
+            }),
             open: async () => null,
             dispatch: async () => ({ ok: true }),
             readEnvironment: async () => detail,
+            readReceipt: async () => {
+                throw new Error('unexpected readReceipt');
+            },
+            readInstallation: async () => 'install-1',
             prepareHealthEnrollment(domain, environment, context) {
                 return prepareNativeDomainHealthEnrollment({
                     domain,

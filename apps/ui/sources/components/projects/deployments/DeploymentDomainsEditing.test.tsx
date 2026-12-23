@@ -1751,7 +1751,7 @@ describe('Environment → Domains: the platform\'s built-in address', () => {
     const controller = createController();
     const screen = await renderScreen(
       <DeploymentDomainsPanel controller={controller} environmentId="environment-staging"
-        environment={{ runtimeTargetLinkId: 'target-link' }} demand={shown} builtInUrls={builtInUrls} />,
+        environment={{ runtimeTargetLinkId: 'target-link', controllerMachineId: null }} demand={shown} builtInUrls={builtInUrls} />,
     );
     return { screen, controller };
   }
