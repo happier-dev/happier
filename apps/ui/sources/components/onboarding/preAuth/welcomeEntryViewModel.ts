@@ -296,7 +296,7 @@ export function projectWelcomeEntryViewModel(
         if (!input.place) {
             homeBlocked = {
                 title: refusal?.title ?? certificateProblem?.title ?? (incompatible ? t('welcome.homeIncompatibleTitle', { home: homeName }) : unreachable.title),
-                reason: refusal?.reason ?? certificateProblem?.body ?? (incompatible ? t('welcome.homeIncompatibleReason') : undefined),
+                reason: refusal ? refusal.reason : certificateProblem?.body ?? (incompatible ? t('welcome.homeIncompatibleReason') : undefined),
                 retry: refusal ? undefined : { label: unreachable.retryLabel, busy: input.retrying === true },
                 chooseHome: model.homeCorner ? { label: t('welcome.chooseAnotherHome') } : undefined,
                 othersLead: t('welcome.startDifferently'),
@@ -309,7 +309,7 @@ export function projectWelcomeEntryViewModel(
             slot: 'home',
             testID: 'welcome-auth-blocked', kind: 'unavailable',
             title: refusal?.title ?? certificateProblem?.title ?? t(incompatible ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'),
-            reason: refusal?.reason ?? certificateProblem?.body ?? t(incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: home }),
+            reason: refusal ? refusal.reason : certificateProblem?.body ?? t(incompatible ? 'welcome.serverIncompatibleBody' : 'welcome.serverUnavailableBody', { serverUrl: home }),
             action: refusal ? undefined : retry('welcome-auth-blocked-retry'),
         });
     } else if (status && options.authEntryUnavailable) {

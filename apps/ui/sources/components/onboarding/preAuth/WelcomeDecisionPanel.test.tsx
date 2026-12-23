@@ -874,6 +874,18 @@ describe('WelcomeDecisionPanel', () => {
         await screen.unmount();
     });
 
+    it('asks to update this app, not the Home, when the Home needs a newer Happier', async () => {
+        const refusal = { v: 1, state: 'update_required', reason: 'client_update_required', autoRedirect: null } as unknown as NonNullable<AuthEntryOptions['authEntryRefusal']>;
+        const { screenPromise } = renderPanel({
+            authenticationActions: [], serverAvailability: 'incompatible', showAuthActions: false, authEntryRefusal: refusal,
+        });
+        const screen = await screenPromise;
+        const blocked = textOf(screen.findByTestId('welcome-auth-blocked'));
+        expect(blocked).toContain(t('welcome.homeSignInClientUpdateTitle'));
+        expect(blocked).not.toContain(t('welcome.homeIncompatibleReason'));
+        await screen.unmount();
+    });
+
     it('keeps Home actions usable and offers a retry notice when only the live auth-entry probe failed', async () => {
         const retryServerCheck = vi.fn();
         const { screenPromise } = renderPanel({ authEntryUnavailable: true, retryServerCheck });
