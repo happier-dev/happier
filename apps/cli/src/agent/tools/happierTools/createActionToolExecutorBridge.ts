@@ -515,41 +515,31 @@ export function createActionToolExecutorBridge(params: Readonly<{
       }
 
       const providedToolNameToId = params.getActionToolNameToId?.() ?? params.actionToolNameToId;
-      let actionId: string | undefined;
-      if (providedToolNameToId) {
-        actionId = providedToolNameToId.get(toolName);
-        if (!actionId) {
-          return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
-        }
-        const availability = resolveAvailability(actionId, toolName, currentActionsSettings);
-        if (!availability.available) {
-          return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
-        }
-      } else {
-        // O(1) single-tool lookup: resolve only the requested tool instead of materializing
-        // and checking every ActionSpec in the catalog.
-        const resolvedId = getActionToolIdForToolName(toolName, {
+      // O(1) single-tool lookup: resolve only the requested tool instead of materializing
+      // and checking every ActionSpec in the catalog.
+      const actionId = providedToolNameToId ? providedToolNameToId.get(toolName)
+        : getActionToolIdForToolName(toolName, {
           registry: params.registry,
           pluginToolCatalog: params.pluginToolCatalog,
         });
-        if (!resolvedId) {
-          return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
-        }
-        const availability = resolveAvailability(resolvedId, toolName, currentActionsSettings);
-        const directAvailable = availability.available && isActionDirectToolAvailableOnToolSurface({
-          actionId: resolvedId,
-          toolName,
-          surface,
-          isActionEnabled,
-          actionsSettings: currentActionsSettings,
-          requiredDirectActionIds: readRequiredDirectActionIds(defaultSessionWorkspace),
-          registry: params.registry,
-          pluginToolCatalog: params.pluginToolCatalog,
-        }, undefined, availability);
-        if (!directAvailable) {
-          return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
-        }
-        actionId = resolvedId;
+      if (!actionId) {
+        return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
+      }
+      const availability = resolveAvailability(actionId, toolName, currentActionsSettings);
+      if (!availability.available) {
+        return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+      }
+      if (!providedToolNameToId && !isActionDirectToolAvailableOnToolSurface({
+        actionId,
+        toolName,
+        surface,
+        isActionEnabled,
+        actionsSettings: currentActionsSettings,
+        requiredDirectActionIds: readRequiredDirectActionIds(defaultSessionWorkspace),
+        registry: params.registry,
+        pluginToolCatalog: params.pluginToolCatalog,
+      }, undefined, availability)) {
+        return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
       }
 
       const actionInput = bindContextualActionToolInput({
