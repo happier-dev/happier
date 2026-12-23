@@ -1,18 +1,16 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 
 import type {
+  AgentAcpConversationLaunch,
   AgentAcpRuntimeOptions,
   AgentRuntimeFactory,
   AgentSessionConfigurationSnapshot,
-  AgentSessionRuntime,
-  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
   AgentSessionRuntimeContext,
-  AgentSessionDisposeReason,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildCopilotAcpArgv } from '../acp/callbacks.js';
@@ -53,34 +51,20 @@ function createCopilotAcpOptions(
   } satisfies AgentAcpRuntimeOptions;
 }
 
-export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
-  sessions: {
-    open(request, context) {
-      return openCopilot(request, context, (prepared, options) => context.protocols.acp.open(prepared, options));
-    },
-    executionRunContextV1: {
-      async openConversation(request, context) {
-        const open = requireAcpExecutionRunConversation(context.protocols.acp);
-        return openCopilot(request, context, open);
-      },
-    },
-  },
-});
+export const createCopilotAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
+  sessions: { open: createAcpConversationOpener(prepareCopilot) },
+})) satisfies AgentRuntimeFactory;
 
-async function openCopilot<
-  TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
-  TRuntime extends AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1,
->(request: TRequest, context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
-  open: (request: TRequest, options: AgentAcpRuntimeOptions) => TRuntime | Promise<TRuntime>,
-): Promise<TRuntime> {
+async function prepareCopilot(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+): Promise<AgentAcpConversationLaunch> {
   const prepared = await prepareCopilotConnectedAccount(request, context, request.configuration?.model.value);
   let sessionHome: ReturnType<typeof createSecureTempDirectorySync> | undefined;
-  const disposePrepared = () => { sessionHome?.cleanup(); prepared.dispose(); };
+  const dispose = () => { sessionHome?.cleanup(); prepared.dispose(); };
   try {
-    const options = createCopilotAcpOptions(request.configuration, context.session
-      ? createCopilotSessionQuotaReader(prepared.request, context)
-      : undefined, prepared);
-    let launchOptions: AgentAcpRuntimeOptions = options;
+    let options: AgentAcpRuntimeOptions & Pick<ReturnType<typeof createCopilotAcpOptions>, 'transport'> = createCopilotAcpOptions(
+      request.configuration, context.session ? createCopilotSessionQuotaReader(prepared.request, context) : undefined, prepared);
     const servers = Object.entries(request.mcpServers ?? {});
     if (servers.length > 0) {
       sessionHome = createSecureTempDirectorySync({ prefix: 'copilot-session' });
@@ -96,18 +80,10 @@ async function openCopilot<
           tools: server.enabledTools?.filter(tool => tool !== '*') ?? ['*'],
         }])),
       }) });
-      launchOptions = { ...options, transport: { ...options.transport,
+      options = { ...options, transport: { ...options.transport,
         args: [...options.transport.args, '--additional-mcp-config', `@${configPath}`],
       }, requiredFiles: [configPath] };
     }
-    const runtime = await open(prepared.request, launchOptions);
-    if (!prepared.models && !sessionHome) return runtime;
-    // ACP returns frozen closure handles. Preserve their live getter descriptors.
-    return Object.create(Object.getPrototypeOf(runtime), {
-      ...Object.getOwnPropertyDescriptors(runtime),
-      dispose: { enumerable: true, value: async (reason?: AgentSessionDisposeReason) => {
-        try { await runtime.dispose(reason); } finally { disposePrepared(); }
-      } },
-    }) as TRuntime;
-  } catch (error) { disposePrepared(); throw error; }
+    return { options, request: { launchEnvironment: prepared.request.launchEnvironment }, dispose };
+  } catch (error) { dispose(); throw error; }
 }

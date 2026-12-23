@@ -3018,7 +3018,7 @@ describe('createPublicAcpSession', () => {
         }),
       };
       const host = createNativeAgentExecutionRunHostRuntime({
-        runtime, executionRunContextV1: runtime.sessions?.executionRunContextV1,
+        runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
         retainedConversation: true, supportsResume: false, lease, generationSignal: signal,
         options: { cwd: dir, runId, scope: 'detached', backendId: lease.agentId, permissionMode, start },
         services: Promise.resolve(services),

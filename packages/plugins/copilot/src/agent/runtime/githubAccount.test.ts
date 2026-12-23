@@ -162,8 +162,8 @@ describe('Copilot selected native GitHub account', () => {
     const runtime = await createCopilotAgentRuntime({} as never);
     await runtime.sessions.open(request, context);
     await runtime.sessions.open({ ...request, kind: 'resume', providerSessionId: 'native-session' }, context);
-    await runtime.sessions.executionRunContextV1!.openConversation({ ...request, executionRunId: 'finite-run' }, context);
-    await runtime.sessions.executionRunContextV1!.openConversation!({ ...request, executionRunId: 'retained-run' }, context);
+    await runtime.sessions.open({ ...request, runId: 'finite-run' }, context);
+    await runtime.sessions.open({ ...request, runId: 'retained-run' }, context);
     expect(materialize).toHaveBeenCalledTimes(4);
     expect(open).toHaveBeenCalledTimes(4);
     for (const [prepared] of open.mock.calls as unknown as Array<[typeof request]>) {

@@ -1,4 +1,4 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpRuntimeOptions,
   AgentRuntimeFactory,
@@ -37,18 +37,12 @@ function createAuggieAcpOptions(configuration: AgentSessionConfigurationSnapshot
   };
 }
 
-export const createAuggieAgentRuntime: AgentRuntimeFactory = () => ({
+export const createAuggieAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: {
-    async open(request, context) {
-      const runtime = await context.protocols.acp.open(request, createAuggieAcpOptions(request.configuration, request.skills));
+    open: createAcpConversationOpener(({ configuration, skills }) => ({
+      options: createAuggieAcpOptions(configuration, skills),
       // This custom launch leaf, not the declarative composer, supplied the native carrier.
-      return request.skills ? { ...runtime, skillsDelivered: true } : runtime;
-    },
-    executionRunContextV1: {
-      openConversation: (request, context) => requireAcpExecutionRunConversation(context.protocols.acp)(
-        request,
-        createAuggieAcpOptions(request.configuration, request.skills),
-      ),
-    },
+      ...(skills ? { overrides: () => ({ skillsDelivered: true }) } : {}),
+    })),
   },
-});
+})) satisfies AgentRuntimeFactory;

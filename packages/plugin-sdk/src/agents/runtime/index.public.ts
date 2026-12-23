@@ -172,7 +172,8 @@ export type { AgentConnectedAccountProviderOutcomeTargetV1 } from '../../agentRu
 export type { AgentConnectedAccountProviderOutcomeVerificationResultV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthAdapterResultV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthFailureKind } from '../../agentRuntime/projections.js';
-export { createAcpAgentRuntime, requireAcpExecutionRunConversation } from '../../agentRuntime/createAcpAgentRuntime.js';
+export { createAcpAgentRuntime, createAcpConversationOpener, requireAcpExecutionRunConversation } from '../../agentRuntime/createAcpAgentRuntime.js';
+export type { AgentAcpConversationLaunch } from '../../agentRuntime/createAcpAgentRuntime.js';
 export { createAcpSessionLoadResumeReachabilityProbe } from '../../agentRuntime/acpResumeReachability.js';
 export type { AgentConnectedAccountRuntimeAuthSelectionV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthHotApplyInputV1 } from '../../agentRuntime/projections.js';

@@ -21,7 +21,8 @@ const openSession = async (request: Parameters<typeof fixture.open>[0]) => {
   if (!factory.sessions) throw new Error('Expected Copilot Sessions.');
   // The host ACP service is the plugin's external boundary; its real file
   // shaping runs in the fixture and the composed CLI suite covers the process.
-  const context = { protocols: { acp: { open: fixture.open } } } as unknown as AgentSessionRuntimeContext;
+  const context = { services: { connectedAccounts: { getBinding: async () => null } },
+    protocols: { acp: { open: fixture.open } } } as unknown as AgentSessionRuntimeContext;
   return await factory.sessions.open({ ...request, configuration: {
     mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
     permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},

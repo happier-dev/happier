@@ -64,15 +64,16 @@ describe('Copilot activation', () => {
     await expect(runtime.sessions.open(request, {
       services: { connectedAccounts: { getBinding: async () => null } },
       protocols: { acp: { open } },
-    } as AgentSessionRuntimeContext)).resolves.toBe(session);
+    } as AgentSessionRuntimeContext)).resolves.toMatchObject({ send: session.send });
     expect(open).toHaveBeenCalledWith(request, {
+      prepareExternalTranscriptSource: expect.any(Function),
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'copilot-cli' },
         args: ['--acp', '--yolo'],
       },
       definition: expect.objectContaining({
-        mcp: { policy: 'pass_through' },
+        mcp: { policy: 'drop' },
         timeouts: expect.any(Object),
         stderrRules: expect.any(Object),
         toolNameInference: expect.any(Object),

@@ -166,7 +166,7 @@ describe('Copilot plugin manifest', () => {
               loginLaunches: [{ kind: 'primary', args: ['login'] }],
             },
           },
-          capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'followUp'], cancel: true } },
+          capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'followUp', 'steer'], cancel: true } },
         }],
         systemTools: [{ id: 'copilot-cli', executableNames: ['copilot'] }],
         settings: [COPILOT_AGENT_SETTINGS_CONTRIBUTION],

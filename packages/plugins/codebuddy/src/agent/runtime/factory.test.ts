@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentAcpRuntimeOptions, AgentRuntimeContext, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentExecutionRunRuntimeContextV1, AgentRuntimeContext, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEBUDDY_PLUGIN } from '../../manifest.js';
@@ -121,12 +121,10 @@ describe('CodeBuddy admitted Provider startup', () => {
       } as const;
       const sessions = createCodeBuddyAgentRuntime().sessions!;
       if (entry === 'execution_run') {
-        const owner = sessions.executionRunContextV1!;
-        const openRun = owner.openConversation;
-        const runtime = await openRun({
+        const runtime = await sessions.open({
           ...request, kind: 'create', runId: 'run', input: { text: 'Prompt' },
           profile: { pluginId: 'happier.agent.codebuddy', localId: 'codebuddy' },
-        }, context as Parameters<typeof openRun>[1]);
+        }, context as unknown as AgentExecutionRunRuntimeContextV1);
         await runtime.dispose();
       } else {
         const startup = entry === 'resume'
@@ -176,8 +174,7 @@ it.each(['session', 'run'] as const)('reopens the same CodeBuddy %s with the new
       await runtime.dispose('session_closed');
       expect(open.mock.calls[0]?.[0]).toMatchObject({ providerSessionId: expectedIdentity });
     } else {
-      const openRun = sessions.executionRunContextV1!.openConversation;
-      const runtime = await openRun({ ...request, runId: 'run', checkpointId: expectedIdentity }, context as Parameters<typeof openRun>[1]);
+      const runtime = await sessions.open({ ...request, runId: 'run', checkpointId: expectedIdentity }, context as unknown as AgentExecutionRunRuntimeContextV1);
       await runtime.dispose();
       expect(open.mock.calls[0]?.[0]).toMatchObject({ checkpointId: expectedIdentity });
     }
