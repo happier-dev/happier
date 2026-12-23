@@ -1,6 +1,8 @@
 import type { MarkdownSpan } from './markdownTypes';
 import {
+    markdownLinkTrailingPunctuation,
     normalizeMarkdownLinkUrl,
+    readInlineCodeMarkdownLink,
     portableMarkdownLinkPolicy,
     type MarkdownLinkNormalizationOptions,
     type MarkdownLinkPolicy,
@@ -46,7 +48,6 @@ const hasUrlPrefixPattern = /https?:\/\/|www\./;
 const hasUnstyledTriggerPattern = /[\[`*]|https?:\/\/|www\./;
 const hasStyledTriggerPattern = /[\[`]|https?:\/\/|www\./;
 const EMPTY_STYLES: MarkdownSpan['styles'] = [];
-const trailingPunctuationPattern = /[.,}]/;
 
 // The outer syntax tree still needs to see emphasis closers after a URL.
 const syntaxTrailingPunctuationPattern = /[.,!?;:}*_~]/;
@@ -90,7 +91,7 @@ export function readMarkdownWebAutoLinkAt(source: string, start: number): { text
 type EmitSpan = (span: MarkdownSpan, sourceStart: number) => void;
 
 function emitAutoLink(full: string, sourceStart: number, styles: MarkdownSpan['styles'], emit: EmitSpan): void {
-    const text = trimAutoLinkText(full, trailingPunctuationPattern);
+    const text = trimAutoLinkText(full, markdownLinkTrailingPunctuation);
     emit({ styles, text, url: webAutoLinkHref(text) }, sourceStart);
     if (text.length < full.length) {
         emit({ styles, text: full.slice(text.length), url: null }, sourceStart + text.length);
@@ -219,7 +220,7 @@ function emitInlineSpans(
         const bold = hasAutoLink ? second : first;
         const italic = hasAutoLink ? third : second;
         const code = multiCode ?? singleCode;
-        const codeUrl = code && options.workspaceFileLinks ? policy.readInlineCodeWorkspaceFileReference(code) : null;
+        const codeUrl = code ? readInlineCodeMarkdownLink(code, options, policy) : null;
         const renderCode = code !== undefined && (!emphasis || multiCode !== undefined || codeUrl !== null);
         const leading = renderCode && singleCode !== undefined ? token.length - singleCode.length - 2 : 0;
         const plainEnd = match.index + leading;

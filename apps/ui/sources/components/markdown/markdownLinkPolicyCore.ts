@@ -16,6 +16,31 @@ export const portableMarkdownLinkPolicy: MarkdownLinkPolicy = {
     readInlineCodeWorkspaceFileReference: () => null,
 };
 
+export const markdownLinkTrailingPunctuation = /[.,}]/;
+export const markdownExternalLinkPrefix = /https?:\/\/|www\.|mailto:/i;
+
+/** Inline code links only when its whole text is a URL or an enabled workspace reference. */
+export function readInlineCodeMarkdownLink(
+    text: string,
+    options: MarkdownLinkNormalizationOptions,
+    policy: MarkdownLinkPolicy,
+): string | null {
+    if (markdownExternalLinkPrefix.test(text) && !/[<>`\\]/.test(text)) {
+        const candidate = normalizeMarkdownLinkUrl(text.trim().replace(/[.,}]+$/, ''));
+        if (candidate && isExternallyOpenableMarkdownLink(candidate)) {
+            try {
+                const parsed = new URL(candidate);
+                if (parsed.protocol === 'mailto:' ? parsed.pathname.length > 0 : parsed.hostname && /^https?:\/\/[^/?#]/i.test(candidate)) {
+                    return candidate;
+                }
+            } catch {
+                // The code span may still refer to a workspace file.
+            }
+        }
+    }
+    return options.workspaceFileLinks ? policy.readInlineCodeWorkspaceFileReference(text) : null;
+}
+
 export function isExternallyOpenableMarkdownLink(value: string): boolean {
     const lower = value.toLowerCase();
     return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('mailto:');

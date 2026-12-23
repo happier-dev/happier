@@ -8,6 +8,8 @@ import {
     isExternallyOpenableMarkdownLink as isExternallyOpenableMarkdownLinkCore,
     isMarkdownAppLinkUrl as isMarkdownAppLinkUrlCore,
     normalizeMarkdownLinkUrl as normalizeMarkdownLinkUrlCore,
+    markdownExternalLinkPrefix,
+    readInlineCodeMarkdownLink,
     type MarkdownLinkNormalizationOptions,
     type MarkdownLinkPolicy,
 } from '../markdownLinkPolicyCore';
@@ -148,7 +150,7 @@ function normalizeExplicitMarkdownLinks(
     options: MarkdownLinkNormalizationOptions = {},
 ): string {
     const hasExplicitLinks = markdown.includes('](');
-    const linkInlineCode = options.workspaceFileLinks === true && markdown.includes('`');
+    const linkInlineCode = markdown.includes('`') && (options.workspaceFileLinks === true || markdownExternalLinkPrefix.test(markdown));
     if (!hasExplicitLinks && !linkInlineCode) return markdown;
     const closingDelimiters = hasExplicitLinks ? indexClosingMarkdownDelimiters(markdown) : undefined;
     const codeRanges: { start: number; end: number; target: string | null }[] = [];
@@ -158,7 +160,7 @@ function normalizeExplicitMarkdownLinks(
             if (node.name === 'Link' || node.name === 'Image') linkEnd = node.to;
             if (node.name !== 'InlineCode' && node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
             const target = linkInlineCode && node.name === 'InlineCode' && node.from >= linkEnd
-                ? readInlineCodeWorkspaceFileReference(markdown.slice(node.node.firstChild?.to ?? node.to, node.node.lastChild?.from ?? node.to))
+                ? readInlineCodeMarkdownLink(markdown.slice(node.node.firstChild?.to ?? node.to, node.node.lastChild?.from ?? node.to), options, markdownUiLinkPolicy)
                 : null;
             codeRanges.push({ start: node.from, end: node.to, target });
             return false;
@@ -375,7 +377,7 @@ export function sanitizeEnrichedMarkdownWithInlineReferences(markdown: string, r
     references: ReadonlyMap<string, MarkdownInlineReference>;
 }> {
     const source = String(markdown ?? '');
-    if (!source.includes('[') && !source.includes('<') && !(options.workspaceFileLinks && source.includes('`'))) {
+    if (!source.includes('[') && !source.includes('<') && !(source.includes('`') && (options.workspaceFileLinks || markdownExternalLinkPrefix.test(source)))) {
         return { markdown: source, references: EMPTY_INLINE_REFERENCES };
     }
     const resolved = new Map<string, MarkdownInlineReference>();

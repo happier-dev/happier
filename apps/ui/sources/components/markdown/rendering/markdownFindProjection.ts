@@ -2,7 +2,8 @@ import { readMarkdownSpecialCodeSources, type MarkdownContainerBlock } from '../
 import type { MarkdownSpan } from '@/components/markdown/parseMarkdown';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
 import { normalizeInlineCodeText } from '../parseMarkdownSpansCore';
-import { readInlineCodeWorkspaceFileReference, type MarkdownLinkNormalizationOptions } from '../enriched/enrichedMarkdownLinkHandling';
+import { markdownUiLinkPolicy } from '../enriched/enrichedMarkdownLinkHandling';
+import { readInlineCodeMarkdownLink, type MarkdownLinkNormalizationOptions } from '../markdownLinkPolicyCore';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
 import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
@@ -98,7 +99,7 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
             const to = marks[marks.length - 1]?.from ?? node.to;
             const rawCode = source.slice(from, to);
             const { text, leadingPadding } = normalizeInlineCodeText(rawCode);
-            const target = url === undefined && options?.workspaceFileLinks ? readInlineCodeWorkspaceFileReference(rawCode) : url;
+            const target = url === undefined ? readInlineCodeMarkdownLink(rawCode, options ?? {}, markdownUiLinkPolicy) : url;
             append(text, base + from + leadingPadding, [...styles, 'code'], target);
             return;
         }

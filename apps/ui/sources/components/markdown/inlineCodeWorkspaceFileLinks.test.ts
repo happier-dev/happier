@@ -27,6 +27,24 @@ describe('inline code workspace file links', () => {
         }
     });
 
+    it('links whole web and mail addresses in inline code across both renderers', async () => {
+        const source = [
+            '`http://localhost:5173` ``www.example.com/report.,`` `mailto:dev@example.com`',
+            '[`https://example.com`](https://happier.dev)',
+            '`curl https://example.com` `javascript:alert(1)` `ftp://example.com`',
+        ].join(' ');
+        const expected = [
+            'http://localhost:5173', 'https://www.example.com/report',
+            'mailto:dev@example.com', 'https://happier.dev',
+        ];
+        expect(parseMarkdownSpans(source, false).flatMap(span => span.url ?? [])).toEqual(expected);
+        const ast = await parseEnrichedMarkdown(sanitizeEnrichedMarkdownLinkTargets(source));
+        const links = (node: ASTNode): string[] => node.type === 'Link'
+            ? [node.attributes?.url ?? '']
+            : (node.children ?? []).flatMap(links);
+        expect(links(ast)).toEqual(expected);
+    });
+
     it('resolves home-relative links on the Session machine with the authored anchor', () => {
         expect(workspaceReferences.resolveWorkspaceFileReference({
             url: '~\\src\\README#L4-L8', workspacePath: 'C:\\work', homeDir: 'C:\\Users\\alice', allowOutsideWorkspace: true,
