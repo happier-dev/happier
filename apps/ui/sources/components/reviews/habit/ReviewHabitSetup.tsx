@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
-import { useExecutableParticipantSections } from '@/components/discussions/useExecutableParticipantSections';
+import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource,
+  type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
@@ -23,13 +26,20 @@ import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles'
 import { t } from '@/text';
 
 type Choice = 'off' | 'eachTurn';
-const NO_REVIEWERS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
+const NO_REVIEWERS: readonly AuthoredExecutableParticipantSelectionV1[] = Object.freeze([]);
+
+/** A habit starts its reviewer on every turn: a saved Role or Preset, or an agent set up here. */
+const HABIT_REVIEWERS = {
+  who: ['role', 'preset', 'newAgent'], machine: 'select', folder: 'select',
+} as const satisfies ContextualStartAdmissibleSet;
+const HABIT_START_AS = ['role', 'preset'] as const;
+const NOTHING_CHOSEN: readonly AuthoredExecutableParticipantSelectionV1[] = Object.freeze([]);
+const noChange = () => undefined;
 
 /**
- * Who reviews each turn, chosen once when the habit is set up (ORCH ruling 2026-11-22): the shared "add an agent"
- * recipe opens pre-filled from the New Session selection — its default-Agent owner, `resolvePreferredBackendTarget`,
- * and the New Session profile intent from `resolveLaunchProfileAuthoringIntent` — and the person saves it explicitly.
- * Mounted only while that choice is open, so nothing here reads at rest.
+ * Who reviews each turn, chosen once when the habit is set up (ORCH ruling 2026-11-22) from the shared Who picker:
+ * a saved Role or Preset, or "Add an agent", whose recipe opens pre-filled from the New Session selection. Choosing
+ * is the save. Mounted only while that choice is open, so nothing here reads at rest.
  */
 export function ReviewHabitReviewerSetup(
   props: Readonly<{
@@ -41,40 +51,45 @@ export function ReviewHabitReviewerSetup(
   }>,
 ) {
   const seedProfileId = useNewSessionProfileIntentId();
-  const { onChoose, onCancel } = props;
+  const { onChoose, onCancel, consumerSessionId } = props;
+  const serverId = props.accountLifetime.scope.serverId;
   const choose = React.useCallback(
-    (selection: ExecutableParticipantSelectionV1) => {
-      if (selection.kind === 'model') onChoose(selection);
+    (selection: AuthoredExecutableParticipantSelectionV1) => {
+      if (selection.kind !== 'session') onChoose(selection);
     },
     [onChoose],
   );
-  const { addAgent, recipeEditor, offersAgents } = useExecutableParticipantSections({
+  // An all-sessions habit has no Session to take its Machine and folder from, so the person names them here.
+  const asksWhere = consumerSessionId === null;
+  const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const startAs = React.useMemo(() => ({ kinds: HABIT_START_AS, ...(asksWhere ? { placement: project?.directory ? {
+    executionTarget: { serverId, machineId: project.machineId }, directory: { kind: 'path' as const, path: project.directory },
+  } : null } : {}) }), [asksWhere, project, serverId]);
+  const source = useContextualStartParticipantSource({
     accountLifetime: props.accountLifetime,
     enabled: true,
     requireWorkspaceWriteDenial: true,
-    consumerSessionId: props.consumerSessionId,
+    consumerSessionId,
     sessionsContext: '',
     seedProfileId,
     onChoose: choose,
+    selected: NOTHING_CHOSEN,
+    startAs,
+    onReplace: noChange,
+    question: '',
+    onQuestionChange: noChange,
+    showWhere: asksWhere,
+    onProject: setProject,
   });
-  // The recipe opens once its Machines are known; closing it without a choice cancels the setup.
-  const opened = React.useRef(false);
-  React.useEffect(() => {
-    if (opened.current || !addAgent) return;
-    opened.current = true;
-    addAgent();
-  }, [addAgent]);
-  const shown = React.useRef(false);
-  React.useEffect(() => {
-    if (recipeEditor !== null) shown.current = true;
-    else if (shown.current) onCancel();
-  }, [recipeEditor, onCancel]);
+  const model = useContextualStartComposer({ ...source, question: undefined }, HABIT_REVIEWERS);
   // No Machine can run a reviewer (the participant owner decides that once): say so and lead to adding one.
   const router = useRouter();
-  const serverId = props.accountLifetime.scope.serverId;
   return (
     <View testID="review-habit-reviewer-setup">
-      {offersAgents ? recipeEditor : (
+      {source.participants.who.offersAgents ? <>
+        <ContextualStartComposerBody model={model} choice="single" whoLabel={t('reviewWalkthrough.start.whoReviews')} />
+        <TextLinkButton testID="review-habit-reviewer-cancel" label={t('common.cancel')} onPress={onCancel} />
+      </> : (
         <SurfaceStateCard testID="review-habit-no-machine" size="line" kind="unavailable"
           title={t('addFlows.addMachineDescription')}
           action={{ label: t('settings.addMachine'), onPress: () => router.push(buildMachineAddHref({ serverId }) as never) }} />
@@ -111,7 +126,7 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
     status: 'loading' | 'ready';
     row: AccountTriggerRow | null;
     /** Who the saved habit runs: its trigger's reviewers input, read by `readReviewHabitReviewers`. */
-    reviewers: readonly ExecutableParticipantSelectionV1[];
+    reviewers: readonly AuthoredExecutableParticipantSelectionV1[];
     /** The Home whose Machines name where each reviewer runs. */
     serverId: string | null;
     pending: boolean;
@@ -184,7 +199,7 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
  */
 function ReviewHabitReviewersRow(
   props: Readonly<{
-    reviewers: readonly ExecutableParticipantSelectionV1[];
+    reviewers: readonly AuthoredExecutableParticipantSelectionV1[];
     serverId: string | null;
     onPress: () => void;
   }>,
