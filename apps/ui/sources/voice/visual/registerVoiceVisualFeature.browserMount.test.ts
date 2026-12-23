@@ -165,7 +165,8 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 ['browser.automation.queryElements', { locator: '#send', form: true }],
                 ['browser.automation.queryElements', { locator: '#send', form: true }],
             ]);
-            expect(feature.browserWork.read()).toMatchObject({ phase: 'refused', review: null });
+            // No form was read, so the card has no draft to call "not sent".
+            expect(feature.browserWork.read()).toMatchObject({ phase: 'working', review: null });
         } finally {
             surface.abort();
         }
