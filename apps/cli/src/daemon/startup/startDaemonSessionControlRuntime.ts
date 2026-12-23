@@ -206,6 +206,7 @@ import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceRespo
 import { logger } from '@/ui/logger';
 import { readSessionHeldAgents } from '@/daemon/local/services/sessionHeldAgents';
 import { createDaemonQualifiedRequestAuthCallbacks } from '../connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
+import { resolveBindingAccountRuntime } from '../connectedServices/requestAuth/bindingAccountRuntime';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/createRequesterSessionRuntimeContext';
 import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCredentialBinding, listRequesterSessionCredentialBindings } from "../sessionEncryption/requesterSessionCredentials";
 import { captureOrdinaryAccountOperationContext, captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
@@ -2734,7 +2735,8 @@ export async function startDaemonSessionControlRuntime(
   });
   const switchAfterConnectedAccountRequestAuthFailure = async (
     input: Readonly<{
-      parentSessionId?: string;
+      accountContext: RequesterSessionRuntimeContext | null;
+      parentSessionId: string | null;
       service: QualifiedConnectedAccountServiceRef;
       failure: Parameters<
         ConnectedAccountRequestAuthRecoveryInput['switchAfterClassifiedFailure']
@@ -2746,21 +2748,23 @@ export async function startDaemonSessionControlRuntime(
     if (support !== 'advertised') {
       return null;
     }
-    return await withSessionAccountContext(input.parentSessionId ?? null, async (accountContext) => {
-      const coordinator = input.parentSessionId
-        ? await createSessionQualifiedAuthGroupSwitchCoordinator({
-            sessionId: input.parentSessionId,
-            accountContext,
-            serviceId: buildQualifiedPluginContributionKey(input.service),
-            reason: 'request_auth_recovery',
-            applyGeneration: async () => ({ ok: true }),
-          })
-        : qualifiedRequestAuthGroupSwitchCoordinator;
-      if (!coordinator) return null;
-      return await coordinator.switchAfterClassifiedFailure({
-        ...input.failure,
-        serviceId: input.service,
-      });
+    const { accountContext, parentSessionId } = input;
+    const coordinator = parentSessionId || accountContext
+      ? await createSessionQualifiedAuthGroupSwitchCoordinator({
+          sessionId: parentSessionId,
+          accountContext,
+          serviceId: buildQualifiedPluginContributionKey(input.service),
+          reason: 'request_auth_recovery',
+          applyGeneration: async () => ({ ok: true }),
+          ...(!parentSessionId && accountContext ? { assertCurrent: async (signal?: AbortSignal) => {
+            if (!await accountContext.isCurrent(signal)) throw new Error('requester_session_not_current');
+          } } : {}),
+        })
+      : qualifiedRequestAuthGroupSwitchCoordinator;
+    if (!coordinator) return null;
+    return await coordinator.switchAfterClassifiedFailure({
+      ...input.failure,
+      serviceId: input.service,
     });
   };
   let connectedAccountRequestAuthHttpPort: number | null = null;
@@ -2823,13 +2827,13 @@ export async function startDaemonSessionControlRuntime(
   };
   const recordConnectedAccountRequestAuthTemporaryRetry = async (
     input: ConnectedAccountRequestAuthTemporaryRetry,
-    accountContext: RequesterSessionRuntimeContext | null = null,
-    parentSessionId?: string,
+    bindingAccount: ReturnType<typeof resolveBindingAccountRuntime>,
+    assertCurrent: () => Promise<void>,
   ): Promise<ConnectedAccountRequestAuthTemporaryRetryRecordResult> => {
     const serviceId = resolveFirstPartyConnectedAccountServiceId(input.service);
-    const quotaCoordinator = accountContext
-      ? accountContext.connectedServiceQuotasCoordinator
-      : params.getConnectedServiceQuotasCoordinator();
+    const quotaCoordinator = bindingAccount && (bindingAccount.context
+      ? bindingAccount.context.connectedServiceQuotasCoordinator
+      : params.getConnectedServiceQuotasCoordinator());
     const unavailable = (
       reason: Extract<
         ConnectedAccountRequestAuthTemporaryRetryRecordResult,
@@ -2855,8 +2859,7 @@ export async function startDaemonSessionControlRuntime(
       return unavailable('backoff_owner_unavailable');
     }
     try {
-      if (parentSessionId)
-        await assertSessionAccountCurrent(parentSessionId, accountContext);
+      await assertCurrent();
       if (serviceId) {
         quotaCoordinator.recordRequestAuthProviderBackoff({
           serviceId,
@@ -2908,7 +2911,9 @@ export async function startDaemonSessionControlRuntime(
       if (!input.subject.isCurrent()) return { status: 'stale_context' };
       if (parentSessionId)
         await assertSessionAccountCurrent(parentSessionId, accountContext);
-      return await withSessionAccountHome(accountContext, async () => {
+      const bindingAccount = resolveBindingAccountRuntime({ bindingAuthority: input.subject.bindingAuthority,
+        installedAccountId: params.externalActionAccountId, sessionContext: accountContext });
+      return await withSessionAccountHome(bindingAccount?.context ?? null, async () => {
         const legacyServiceId =
           input.resolved.legacyServiceKeyedCompatibility === true
             ? resolveFirstPartyConnectedAccountServiceId(
@@ -2937,9 +2942,9 @@ export async function startDaemonSessionControlRuntime(
             if (!input.subject.isCurrent()) return false;
             if (parentSessionId)
               await assertSessionAccountCurrent(parentSessionId, accountContext);
-            const refreshCoordinator = accountContext
-              ? accountContext.connectedServiceRefreshCoordinator
-              : params.getConnectedServiceRefreshCoordinator();
+            const refreshCoordinator = bindingAccount && (bindingAccount.context
+              ? bindingAccount.context.connectedServiceRefreshCoordinator
+              : params.getConnectedServiceRefreshCoordinator());
             if (!refreshCoordinator) return false;
             const refreshed = legacyServiceId
               ? await refreshCoordinator
@@ -2968,8 +2973,11 @@ export async function startDaemonSessionControlRuntime(
             if (!input.subject.isCurrent()) return null;
             if (parentSessionId)
               await assertSessionAccountCurrent(parentSessionId, accountContext);
+            if (!bindingAccount) return null;
             const result = await switchAfterConnectedAccountRequestAuthFailure({
-              ...(parentSessionId ? { parentSessionId } : {}),
+              accountContext: bindingAccount.context,
+              // Another Account's pool is switched as that Account, not as this Session's.
+              parentSessionId: parentSessionId && bindingAccount.context === accountContext ? parentSessionId : null,
               service: input.resolved.account.service,
               failure,
             }).catch(() => null);
@@ -2979,8 +2987,10 @@ export async function startDaemonSessionControlRuntime(
           recordTemporaryRetry: async (retry) =>
             await recordConnectedAccountRequestAuthTemporaryRetry(
               retry,
-              accountContext,
-              parentSessionId,
+              bindingAccount,
+              async () => {
+                if (parentSessionId) await assertSessionAccountCurrent(parentSessionId, accountContext);
+              },
             ),
         });
         input.signal.throwIfAborted();
@@ -3021,6 +3031,8 @@ export async function startDaemonSessionControlRuntime(
       recordScopeChallenge: params.establishedConnectedAccountRuntimeOwner?.recordScopeChallenge,
       withSessionAccountContext,
       assertSessionAccountCurrent,
+      resolveBindingAccount: (bindingAuthority, sessionContext) => resolveBindingAccountRuntime({
+        bindingAuthority, installedAccountId: params.externalActionAccountId, sessionContext }),
     });
   const connectedAccountRequestAuthService =
     createConnectedAccountRequestAuthService({
@@ -3149,19 +3161,21 @@ export async function startDaemonSessionControlRuntime(
         if (resolved.legacyServiceKeyedCompatibility === true) return;
         const parentSessionId = subject.parentSessionId;
         await withSessionAccountContext(parentSessionId ?? null, async (accountContext) => {
-          const refreshCoordinator = accountContext
-            ? accountContext.connectedServiceRefreshCoordinator
-            : params.getConnectedServiceRefreshCoordinator();
-          if (!refreshCoordinator) return;
+          const bindingAccount = resolveBindingAccountRuntime({ bindingAuthority: subject.bindingAuthority,
+            installedAccountId: params.externalActionAccountId, sessionContext: accountContext });
+          const refreshCoordinator = bindingAccount && (bindingAccount.context
+            ? bindingAccount.context.connectedServiceRefreshCoordinator
+            : params.getConnectedServiceRefreshCoordinator());
+          if (!bindingAccount || !refreshCoordinator) return;
           const assertCurrent = async () => {
             signal.throwIfAborted();
             if (!subject.isCurrent()) throw new Error('request_auth_not_active');
             if (parentSessionId) await assertSessionAccountCurrent(parentSessionId, accountContext);
           };
-          await withSessionAccountHome(accountContext, () => refreshExpiredConnectedAccountRequestAuthReplacement({
+          await withSessionAccountHome(bindingAccount.context, () => refreshExpiredConnectedAccountRequestAuthReplacement({
             resolved, signal, refreshCoordinator, assertCurrent,
             readAccounts: async (service, signal) => (await listQualifiedConnectedAccountsV4({
-              token: (accountContext?.bootstrap.credentials ?? params.credentials).token,
+              token: (bindingAccount.context?.bootstrap.credentials ?? params.credentials).token,
               service, signal,
               requestPurpose: 'connected-accounts:request-auth-replacement',
             })).accounts,

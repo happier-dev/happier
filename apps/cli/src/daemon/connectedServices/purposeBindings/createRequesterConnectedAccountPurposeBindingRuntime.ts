@@ -27,6 +27,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
   signal?: AbortSignal;
   resolveQualifiedConnectedAccountV4Support: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['resolveQualifiedConnectedAccountV4Support'];
   coordinatorInventoryIsObserved?: () => boolean;
+  readAccountRuntime?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['readAccountRuntime'];
   allowNativeAccountCredentials: boolean;
   openTeamDirect?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['openTeamDirect'];
   executeTeamCredentialBrokerAction?: Parameters<typeof createDaemonConnectedAccountPurposeBindingRuntime>[0]['executeTeamCredentialBrokerAction'];
@@ -75,7 +76,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     readAccountEncryptionMode: signal => withHome(() => input.getAccountEncryptionMode({ usage: 'fresh-authority', signal }), signal),
   });
   const purposes = createDaemonConnectedAccountPurposeBindingRuntime({ establishedRuntimeOwner: established,
-    credentialOwnerAccountId: input.accountId, workerMachineId: input.machineId, store, reloadController: input.reloadController,
+    credentialOwnerAccountId: input.accountId, readAccountRuntime: input.readAccountRuntime, workerMachineId: input.machineId, store, reloadController: input.reloadController,
     nativeReloadController: input.nativeReloadController,
     listTeamResources: createConnectedAccountActionTeamResourceCatalogReader({
       privateLabelOpen: createCliPrivateLabelActionOpener(credentials.encryption),

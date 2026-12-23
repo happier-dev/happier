@@ -38,6 +38,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       'deviceLocalSecretStorage' | 'onHappySessionWebhook' | 'createRequesterSessionRuntimeContext'
       | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onDevicesRoleStopped' | 'machineRoles' | 'onBrowserStoragePurgeOwnerReady' | 'onLocalServicesRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
       | 'agentIsolation' | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'describeProviderForRequester' | 'resolveServerFeaturesSnapshot'
+      | 'getConnectedServiceRefreshCoordinator' | 'getConnectedServiceQuotasCoordinator'
       | 'readLiveWorkInventory' | 'managedProviderOperationAuthority' | 'resolveExternalSessionHostAction'>>;
 }>) {
   const previousConfiguration = {
@@ -107,8 +108,10 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       sessionAttachCleanupByKey: new Map(),
       connectedServicesRestartRequestedSessions: new Set(),
       getApiMachineForSessions: input.getApiMachineForSessions ?? (() => null),
-      getConnectedServiceRefreshCoordinator: () => input.getRequester()?.connectedServiceRefreshCoordinator ?? null,
-      getConnectedServiceQuotasCoordinator: () => input.getRequester()?.connectedServiceQuotasCoordinator ?? null,
+      getConnectedServiceRefreshCoordinator: input.startup?.getConnectedServiceRefreshCoordinator
+        ?? (() => input.getRequester()?.connectedServiceRefreshCoordinator ?? null),
+      getConnectedServiceQuotasCoordinator: input.startup?.getConnectedServiceQuotasCoordinator
+        ?? (() => input.getRequester()?.connectedServiceQuotasCoordinator ?? null),
       resolveRequesterSessionRuntimeContext: input.resolveRequesterSessionRuntimeContext ?? (async sessionId => {
         const requester = input.getRequester();
         return requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null;

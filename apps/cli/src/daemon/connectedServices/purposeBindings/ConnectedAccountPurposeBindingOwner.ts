@@ -112,6 +112,8 @@ type ActiveConnectedAccountTeamDirectMaterialOrigin =
 export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
   /** Authenticated Account whose credential materializer this owner uses. */
   credentialOwnerAccountId?: string;
+  /** Another person's Account runtime on this Machine; it renews and pauses the accounts this owner binds. */
+  readAccountRuntime?: ConnectedAccountRequestAuthBindingAuthority['readAccountRuntime'];
   store: ConnectedAccountPurposeBindingStore;
   /** Genuine UI/policy boundary: the owner validates this result before persistence. */
   selectTarget(input: Readonly<{
@@ -1206,6 +1208,8 @@ export function createConnectedAccountPurposeBindingOwner(
       subjectId: state.subjectId,
       requestAuth: Object.freeze({
         ownerScope,
+        ...(dependencies.credentialOwnerAccountId ? { accountId: dependencies.credentialOwnerAccountId } : {}),
+        ...(dependencies.readAccountRuntime ? { readAccountRuntime: dependencies.readAccountRuntime } : {}),
         resolveCurrentBinding: async (request: Parameters<ConnectedAccountRequestAuthBindingAuthority['resolveCurrentBinding']>[0]) => {
           if (!isCurrent()) return null;
           return await resolveCurrentRequestAuthBinding({ ...request, subjectId: state.subjectId });

@@ -2372,6 +2372,9 @@ account-scoped `usage_limit`: the managed runtime reports the code from a 402 bo
 and a pool moves to its next member. A request larger than the remaining credit can
 move the pool too, because the service may send the same code for it. A 402 for requests
 still in flight or a free-model daily 429 stays on the account.
+Renewal, the usage pause and the pool move belong to the Account that owns the binding, not to
+the Session: a guest's account uses the guest's own runtime or none, and a shared account
+stays with the Account that shares it (`resolveBindingAccountRuntime`).
 In 0.3 development source, a Voice turn consumes the daemon's existing
 usage-limit recovery waiting fact and retry date. The Voice stream emits a
 short spoken waiting notice and its normal terminal result, allowing listening

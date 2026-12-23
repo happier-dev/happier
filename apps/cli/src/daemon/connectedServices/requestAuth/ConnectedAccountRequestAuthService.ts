@@ -1,3 +1,4 @@
+import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { readCredentialRedactionValues } from '@happier-dev/cli-common/plugins/http';
@@ -55,6 +56,10 @@ export class ConnectedAccountRequestAuthError extends Error {
 export type ConnectedAccountRequestAuthBindingAuthority = Readonly<{
     /** Process-local owner identity (one per Happier Account purpose-binding owner) so bearer leases never cross Accounts. */
     ownerScope?: object;
+    /** Happier Account whose credentials this owner binds; absent when it only holds credentials granted to one Session. */
+    accountId?: string;
+    /** That Account's own runtime on this Machine, when it runs one beside the installed Account's. */
+    readAccountRuntime?: () => RequesterSessionRuntimeContext | null;
     resolveCurrentBinding(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; signal: AbortSignal }>): Promise<ConnectedAccountRequestAuthResolvedBinding | null>;
     materializeHeaders(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; resolved: ConnectedAccountRequestAuthResolvedBinding;
         materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization']; signal: AbortSignal }>): Promise<HeadersMaterial>;

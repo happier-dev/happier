@@ -12,6 +12,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { ApiClient } from '@/api/api';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createProviderAccountUsagePersistenceScheduler, flushProviderAccountUsagePersistenceForTrackedSessions } from '../connectedServices/accountUsage/persistence';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
@@ -241,6 +242,9 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
   const runPurposeSurface = surface === 'managed-provider-authority' || surface === 'run-purpose-home-recovery' || surface === 'run-binding-home-recovery';
   const runService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
   const runCredentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+  // Every person's first account of a service has this id, so the machine owner's has it too.
+  const runAccountId = surface === 'managed-provider-authority' ? 'default' : 'work';
+  let ownerConnectedServices: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | undefined;
   const directory = await mkdtemp(join(tmpdir(), 'requester-profiles-'));
   let current = true;
   let revision = 2;
@@ -275,7 +279,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
   const requesterToken = accountToken('bob');
   const control: { routes?: Parameters<typeof controlServer.startDaemonControlServer>[0] } = {};
   // The loopback HTTP server is the boundary; retain the real startup Action factory.
-  const controlBoundary = actionPolicySurface || runSurface || surface === 'follow-source' ? vi.spyOn(controlServer, 'startDaemonControlServer')
+  const controlBoundary = actionPolicySurface || runSurface || surface === 'follow-source' || surface === 'managed-provider-authority' ? vi.spyOn(controlServer, 'startDaemonControlServer')
     .mockImplementation(async input => { control.routes = input; return { port: 43127, stop: async () => {} }; }) : null;
   const approvalIds: string[] = [];
   const approvalArtifacts = new Map<string, ReturnType<typeof ArtifactHttpReadV1Schema.parse>>();
@@ -452,11 +456,11 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       expect(new URL(url).origin).toBe('https://bob-home.test');
       if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
       if (path === '/v4/connect/qualified/accounts') return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
-        service: runService, accounts: [{ ref: { service: runService, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth',
+        service: runService, accounts: [{ ref: { service: runService, accountId: runAccountId }, status: 'connected', authenticationModeId: 'oauth',
           revisionSemantics: 'revisioned', credentialRevision: runCredentialRevision, configurationReady: true, configurationRevision: null, scopes: [] }],
       }) };
       if (path === '/v4/connect/qualified/credential') return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-        ref: { service: runService, accountId: 'work' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        ref: { service: runService, accountId: runAccountId }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
         credentialRevision: runCredentialRevision, configurationRevision: null, metadata: { scopes: [] },
         content: { t: 'plain', v: { v: 1, values: { accessToken: 'fixture-bob-subscription', refreshToken: 'fixture-bob-refresh',
           idToken: 'fixture-bob-id', providerAccountId: 'fixture-bob-billing' } } },
@@ -546,7 +550,18 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       ...(actionPolicySurface || surface === 'follow-wake' || surface === 'follow-source' || surface === 'follow-receiver' || surface === 'follow-pending' ? { startup: { resolveCurrentMachineExecutionOriginContext: async () => {
         authorizationProfileReads = 0;
         return { machineId: 'machine', serverIdentityId: 'bob-home' };
-      } } } : {}) });
+      } } } : {}),
+      ...(surface === 'managed-provider-authority' ? { startup: {
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'bob-home' }),
+        getConnectedServiceRefreshCoordinator: () => ownerConnectedServices?.connectedServiceRefreshCoordinator ?? null,
+        getConnectedServiceQuotasCoordinator: () => ownerConnectedServices?.connectedServiceQuotaRuntime ?? null,
+      } } : {}) });
+    if (surface === 'managed-provider-authority') {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+        features: { connectedServices: { enabled: true, quotas: { enabled: true } } }, capabilities: {},
+      })), { status: 200, headers: { 'content-type': 'application/json' } }));
+      resetServerFeaturesClientForTests();
+    }
     if (surface === 'follow-wake') {
       openedRunPluginRuntime = true;
       // Establish the daemon's real Agent catalog before requester admission,
@@ -555,7 +570,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         controller: runPluginRuntimeController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     }
     const admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: requesterToken } },
-      ...(actionPolicySurface || runSurface || surface === 'background-refresh-owned-by-quota' || surface === 'refresh-observations' || surface === 'request-auth-observations' || surface === 'currentness-phase' || surface === 'resolution-currentness' || surface === 'spawn-currentness' || surface === 'follow-wake' || surface === 'follow-source' || surface === 'follow-receiver' || surface === 'follow-pending' || surface === 'follow-idle-source' ? { existingSessionId: requesterSessionId } : {}),
+      ...(actionPolicySurface || runSurface || surface === 'managed-provider-authority' || surface === 'background-refresh-owned-by-quota' || surface === 'refresh-observations' || surface === 'request-auth-observations' || surface === 'currentness-phase' || surface === 'resolution-currentness' || surface === 'spawn-currentness' || surface === 'follow-wake' || surface === 'follow-source' || surface === 'follow-receiver' || surface === 'follow-pending' || surface === 'follow-idle-source' ? { existingSessionId: requesterSessionId } : {}),
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory,
         ...(surface === 'follow-wake' || surface === 'follow-pending'
           ? { getObservedServerIdentityId: async () => 'srv_bob_home' } : {}) },
@@ -576,8 +591,9 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           // Environment reads are the boundary after runtime resources start.
           get HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED() {
             if (surface === 'startup-home-failure') runHomeStatus = 503;
-            return '0';
-          }, HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+            return surface === 'managed-provider-authority' ? '1' : '0';
+          }, ...(surface === 'managed-provider-authority' ? { HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1' }
+            : { HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' }) },
         trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
         connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator }
     } satisfies Parameters<typeof createRequesterSessionRuntimeContext>[0];
@@ -604,13 +620,14 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       const { createConnectedAccountRequestAuthSubjectRegistry } = await import('../connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry');
       const { readFile } = await import('node:fs/promises');
       const unavailable = async (): Promise<never> => { throw new Error('Requester used the daemon Account owner'); };
+      const ownerCredentialRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
       const daemonOwner = createConnectedAccountPurposeBindingOwner({ credentialOwnerAccountId: 'alice',
         store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
         selectTarget: unavailable,
         resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Alice work account' } : null,
-        resolveCredentialRevision: async () => runCredentialRevision,
+        resolveCredentialRevision: async () => ownerCredentialRevision,
         materializeAccount: async request => {
-          request.credentialRevisionBasis?.captureCredentialRevision(runCredentialRevision);
+          request.credentialRevisionBasis?.captureCredentialRevision(ownerCredentialRevision);
           return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-alice-subscription' } };
         },
         projectTargetAccounts: unavailable, assertTargetAccountMaterializable: async () => {} });
@@ -624,7 +641,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       const pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
         controller: runPluginRuntimeController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
       const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' };
-      const binding = { purpose, target: { kind: 'account' as const, account: { service: runService, accountId: 'work' } } };
+      const binding = { purpose, target: { kind: 'account' as const, account: { service: runService, accountId: runAccountId } } };
       const materialization = { kind: 'httpHeaders' as const, origin: 'https://chatgpt.com', headerNames: ['authorization'] };
       let activation: Awaited<ReturnType<typeof original.activate>> | undefined;
       try {
@@ -641,7 +658,83 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         if (!resolved) throw new Error('Missing requester account');
         const headers = await runWithServerHttpBaseUrl('https://bob-home.test', () => subject.bindingAuthority!.materializeHeaders({ binding, resolved, materialization, signal }));
         expect(headers.headers.authorization).toBe('Bearer fixture-bob-subscription');
-      } finally { await activation?.cleanup(); await pluginRuntime.dispose(); }
+
+        // The gateway's refusals reach the daemon's own request-auth service. Both people run real coordinators.
+        const requestAuth = control.routes?.connectedAccountRequestAuth;
+        if (!requestAuth) throw new Error('Missing daemon request-auth service');
+        ownerConnectedServices = await startDaemonConnectedServiceRuntime({
+          api: await ApiClient.create(aliceCredentials), credentials: aliceCredentials, machineId: 'machine', machineIdProvider: () => 'machine',
+          runtimeId: 'owner', happyHomeDir: directory, activeServerDir: directory,
+          logger: { debug: () => {}, info: () => {}, warn: () => {} },
+          processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1', HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1' },
+          trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+          providerAccountUsageStore: host.runtime.providerAccountUsageStore,
+          connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
+        });
+        const people = { owner: { renew: ownerConnectedServices.connectedServiceRefreshCoordinator, pause: ownerConnectedServices.connectedServiceQuotaRuntime },
+          guest: { renew: runtime.connectedServiceRefreshCoordinator, pause: runtime.connectedServiceQuotasCoordinator } };
+        if (!people.owner.renew || !people.owner.pause || !people.guest.renew || !people.guest.pause) throw new Error('Missing real coordinators');
+        const handled: string[] = [];
+        const watch = <T extends object, K extends keyof T & string>(who: string, effect: string, target: T, method: K) => {
+          const original = target[method];
+          if (typeof original !== 'function') throw new Error('Missing coordinator effect');
+          Object.defineProperty(target, method, { configurable: true, value: (input: { account?: { accountId: string }; profileId?: string; expectedCredentialRevision?: string }) => {
+            handled.push([who, effect, input.account?.accountId ?? input.profileId, ...(input.expectedCredentialRevision ? [input.expectedCredentialRevision] : [])].join(':'));
+            return original.call(target, input);
+          } });
+        };
+        for (const who of ['owner', 'guest'] as const) {
+          watch(who, 'renew', people[who].renew!, 'refreshQualifiedConnectedAccountCredentialForRequestAuth');
+          watch(who, 'pause', people[who].pause!, 'recordRequestAuthProviderBackoff');
+        }
+        const refuse = async (operationAuthority: typeof original, operationId: string, parentSessionId?: string) => {
+          handled.length = 0;
+          const lease = await operationAuthority.activate({ identity: purpose.consumer, operationId, purposes: [purpose],
+            purposeBindings: { v: 1, bindings: [binding] }, requestAuthUses: [{ purpose, materialization }], isCurrent: () => true });
+          try {
+            if (!lease.requestAuth) throw new Error('Missing managed capability');
+            const capability: { capability?: unknown } = JSON.parse(await readFile(lease.requestAuth.capabilityPath, 'utf8'));
+            const principal = requestAuthRegistry.authenticate(capability.capability);
+            if (!principal) throw new Error('Missing managed subject');
+            const source = parentSessionId ? { ...principal, parentSessionId } : principal;
+            const evidenceSource = { kind: 'structured' as const };
+            const limited = await requestAuth.lookupRequestAuth({ subject: source, purpose });
+            const pause = await requestAuth.reportQuotaFailure({ subject: source, request: { credentialContext: limited.credentialContext,
+              normalizedFailure: { class: 'quota', evidence: { httpStatus: 429, retryAfterMs: 60_000, limitCategory: 'rate_limit',
+                quotaScope: 'unknown', evidenceSource } } } });
+            const rejected = await requestAuth.lookupRequestAuth({ subject: source, purpose });
+            const renewal = await requestAuth.refreshAfterAuthFailure({ subject: source, request: { credentialContext: rejected.credentialContext,
+              normalizedFailure: { class: 'authentication', evidence: { httpStatus: 401, limitCategory: 'auth_invalid',
+                quotaScope: 'unknown', evidenceSource } } } });
+            return { handled: [...handled], authorization: limited.headers.authorization, pause: pause.status, renewal: renewal.status };
+          } finally { await lease.cleanup(); }
+        };
+        expect(await refuse(authority.operationAuthority, 'guest-gateway')).toEqual({ authorization: 'Bearer fixture-bob-subscription',
+          handled: ['guest:pause:default', `guest:renew:default:${runCredentialRevision}`], pause: 'current_unchanged', renewal: 'current_unchanged' });
+        // The owner's own gateway and a shared account serving the guest's Session both use the owner's binding.
+        expect(runtime.bootstrap.getBoundSessionId()).toBe(requesterSessionId);
+        for (const parentSessionId of [undefined, requesterSessionId]) {
+          expect(await refuse(original, `owner-gateway-${parentSessionId ?? 'own'}`, parentSessionId)).toEqual({
+            authorization: 'Bearer fixture-alice-subscription',
+            handled: ['owner:pause:default', `owner:renew:default:${ownerCredentialRevision}`], pause: 'current_unchanged', renewal: 'current_unchanged' });
+        }
+        // A guest whose account came as a grant has no renewal or usage reading here, so nobody's is touched.
+        const { createSessionGrantConnectedAccounts } = await import('../connectedServices/sessionGrants/sessionGrantConnectedAccounts');
+        const registryLease = await runPluginRuntimeController.acquireRuntimeRegistry();
+        try {
+          const granted = createSessionGrantConnectedAccounts({ registry: registryLease.registry, reloadController: runPluginRuntimeController,
+            grants: new Map([['openai-codex', { account: binding.target.account, content: { kind: 'connectedService', credentialRevision: runCredentialRevision,
+              authenticationModeId: 'oauth', payload: { v: 1, values: { accessToken: 'fixture-bob-granted', refreshToken: 'fixture-bob-refresh',
+                idToken: 'fixture-bob-id', providerAccountId: 'fixture-bob-billing' } } } }]]) });
+          expect(await refuse(original.forPurposeBindingOwner(granted.owner), 'granted-gateway')).toEqual({
+            authorization: 'Bearer fixture-bob-granted', handled: [], pause: 'denied', renewal: 'current_unchanged' });
+        } finally { await registryLease.release(); }
+      } finally {
+        await ownerConnectedServices?.connectedServiceRefreshLoopHandle?.stop();
+        await ownerConnectedServices?.connectedServiceQuotasLoopHandle?.stop();
+        vi.mocked(globalThis.fetch).mockRestore();
+        await activation?.cleanup(); await pluginRuntime.dispose();
+      }
       return;
     }
     if (surface === 'usage-owner') {

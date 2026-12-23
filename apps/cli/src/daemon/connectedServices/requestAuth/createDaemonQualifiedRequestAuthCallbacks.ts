@@ -8,6 +8,7 @@ import {
     type ConnectedAccountRequestAuthDiagnostic,
     type ConnectedAccountRequestAuthErrorCode,
     type ConnectedAccountRequestAuthServiceDependencies,
+    type ConnectedAccountRequestAuthSubject,
 } from './ConnectedAccountRequestAuthService';
 
 const ownerCauseCodes = [
@@ -52,6 +53,9 @@ export function createDaemonQualifiedRequestAuthCallbacks<T extends RequestAuthA
     /** The Session owner verifies both captured-context identity and fresh
      * admission. Direct context checks serve only the assertion-free adapter. */
     assertSessionAccountCurrent?: (sessionId: string, expected: T | null) => Promise<void>;
+    /** Whose Account records a binding's refusal. Without it the Session's Account does. */
+    resolveBindingAccount?: (bindingAuthority: ConnectedAccountRequestAuthSubject['bindingAuthority'], sessionContext: T | null) =>
+        Readonly<{ context: T | null }> | null;
 }>): Pick<ConnectedAccountRequestAuthServiceDependencies, 'resolveCurrentBinding' | 'materializeHeaders' | 'reportScopeFailure'> {
     const withSessionAccountContext = async <Result>(sessionId: string | null, operation: (context: T | null) => Promise<Result>) => {
         if (sessionId && params.withSessionAccountContext) {
@@ -72,11 +76,13 @@ export function createDaemonQualifiedRequestAuthCallbacks<T extends RequestAuthA
                     await params.assertSessionAccountCurrent?.(subject.parentSessionId, context);
                 }
                 if (context && !params.assertSessionAccountCurrent && !await context.isCurrent()) return { status: 'stale_context' as const };
-                const record = context ? context.qualifiedConnectedAccountEstablishedRuntimeOwner?.recordScopeChallenge : params.recordScopeChallenge;
-                if (!record) return { status: 'denied' as const };
+                const account = params.resolveBindingAccount ? params.resolveBindingAccount(subject.bindingAuthority, context) : { context };
+                const record = account && (account.context
+                    ? account.context.qualifiedConnectedAccountEstablishedRuntimeOwner?.recordScopeChallenge : params.recordScopeChallenge);
+                if (!account || !record) return { status: 'denied' as const };
                 const write = () => record({ account: resolved.account, expectedCredentialRevision: resolved.credentialRevision,
                     requiredScopes: failure.requiredScopes, signal });
-                const result = await (context ? runWithServerHttpBaseUrl(context.bootstrap.serverHttpBaseUrl, write) : write());
+                const result = await (account.context ? runWithServerHttpBaseUrl(account.context.bootstrap.serverHttpBaseUrl, write) : write());
                 signal.throwIfAborted();
                 if (!subject.isCurrent()) return { status: 'stale_context' as const };
                 return result;

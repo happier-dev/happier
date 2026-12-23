@@ -163,9 +163,11 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     },
   });
   let releaseConnectedAccountObservation: (() => void) | undefined;
+  let accountRuntime: RequesterSessionRuntimeContext | null = null;
   const { established, qualifiedConnectedAccountApi, purposes, invokeConnectedAccountNativeModels } = createRequesterConnectedAccountPurposeBindingRuntime({
     serverId: bootstrap.attribution.serverId, operationContext: savedSecrets, accountId: bootstrap.attribution.accountId, machineId: bootstrap.attribution.machineId,
     reloadController: pluginReloadController,
+    readAccountRuntime: () => disposed ? null : accountRuntime,
     getAccountEncryptionMode: async options => await withHome(() => api.getAccountEncryptionMode(options)),
     // New secret acquisition admits through the captured credential owner.
     isCurrent: savedSecrets.isCurrent, signal: lifetime.signal,
@@ -257,7 +259,7 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     operationAuthority: operationAuthority.forPurposeBindingOwner(purposes),
     connectedAccountsOwner: purposes.owner,
   });
-  return Object.freeze({ bootstrap, isCurrent, api, sessionFollowRuleCache, sessionFollowRunRoutes,
+  accountRuntime = Object.freeze({ bootstrap, isCurrent, api, sessionFollowRuleCache, sessionFollowRunRoutes,
     bindSessionFollowSourceReconciliation: followSourceReconciliation.bind,
     readAccountSettingsSnapshot: readSnapshot, refreshAccountSettings, readAccountLaunchProfiles,
     subscribeAccountSettingsSnapshot: (listener: () => void, keys: ActiveAccountSettingsKeys) => {
@@ -285,4 +287,5 @@ export async function createRequesterSessionRuntimeContext(input: Readonly<{
     readSessionPurposeBindingSnapshot: purposes.readSessionPurposeBindingSnapshot,
     dispose,
   });
+  return accountRuntime;
 }

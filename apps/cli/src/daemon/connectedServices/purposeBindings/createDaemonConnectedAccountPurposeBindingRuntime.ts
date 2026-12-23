@@ -288,6 +288,7 @@ export type RequesterActionFormConnectedAccountInventory = Readonly<{
 
 export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readonly<{
   credentialOwnerAccountId?: string;
+  readAccountRuntime?: Parameters<typeof createConnectedAccountPurposeBindingOwner>[0]['readAccountRuntime'];
   establishedRuntimeOwner: QualifiedConnectedAccountMaterializationOwner;
   listTeamResources?: ConnectedAccountPurposeTargetSource['listTeamResources'];
   openTeamDirect?: TeamCredentialDirectMaterialClient['open'];
@@ -752,6 +753,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     params.store ?? createActiveAccountSettingsConnectedAccountPurposeBindingStore();
   const bindingOwner = createConnectedAccountPurposeBindingOwner({
     credentialOwnerAccountId: params.credentialOwnerAccountId,
+    readAccountRuntime: params.readAccountRuntime,
     store: bindingStore,
     selectTarget,
     resolveTarget,

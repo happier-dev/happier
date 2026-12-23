@@ -7138,6 +7138,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const runtime = await startDaemonSessionControlRuntime({
             machineId: 'machine-1',
+            externalActionAccountId: 'pool-owner',
             credentials: {
                 token: 'token-daemon',
                 encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
@@ -7169,7 +7170,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (!dependencies) throw new Error('Expected request-auth broker dependencies');
             const externalSubject = {
                 subjectId: 'agent-session:external',
-                bindingAuthority: { resolveCurrentBinding, materializeHeaders },
+                bindingAuthority: { accountId: 'pool-owner', resolveCurrentBinding, materializeHeaders },
                 isCurrent: () => true,
                 registerRedaction: () => undefined,
                 resolvePurposeUse: (candidate) => (
