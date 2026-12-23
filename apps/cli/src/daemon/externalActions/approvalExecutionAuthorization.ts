@@ -9,7 +9,7 @@ import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/a
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody, readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitOwnApiTokenAccountRoot, prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { openExternalActionRequestV2, type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -28,6 +28,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
     Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>>>,
       'authorization' | 'actionsSettings'> | undefined;
   resolveEncryption?: ResolveExternalActionEncryption;
+  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
   /** Snapshot from this admitted requester's Account/Home owner, never the deciding caller's policy. */
   readAdmittedRequesterActionsSettings?: (request: Parameters<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>[0]) =>
     Promise<ActionExecutorContext['actionsSettings'] | null>;
@@ -54,6 +55,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       let actionInput: unknown;
       let access: ExternalActionApiTokenContentAccessV2 | undefined;
       let accessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
+      let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
       if (binding.accountEncryptionMode === 'e2ee' && originalActionEnvelope?.v === 2) {
         const encryption = await input.resolveEncryption?.(signal, projected);
         if (!encryption || encryption.serverIdentityId !== binding.serverIdentityId) return null;
@@ -62,6 +64,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
             credentialId: binding.credentialId, actionId: binding.actionId,
             requestId: binding.requestId, target: binding.target } });
         if (!opened) return null;
+        openedOwnTransport = { ciphertext: originalActionEnvelope.payload.c, encryption };
         actionInput = opened.input;
         access = opened.apiTokenContentAccess;
         const resolveAuthenticatedOwnAccountId = encryption.resolveAuthenticatedOwnAccountId;
@@ -76,21 +79,26 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         if (originalActionEnvelope?.v === 1) actionInput = originalActionEnvelope.input;
         else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
       }
+      const openedOwnAccountRoot = await admitOwnApiTokenAccountRoot({ binding,
+        opened: openedOwnTransport, admitPlainOwnAccount: input.admitPlainOwnAccount, signal,
+      });
+      if (openedOwnAccountRoot === null) return null;
       const contentDemand = readExternalActionRequesterAccountContentDemandV1({
         actionId: binding.actionId, input: actionInput, target: binding.target,
       });
       // The stored request may come from an older client; replay admits its access by the ingress rule.
-      if (!allowsApiTokenContentDelegation(contentDemand, binding.accountId === binding.custodianAccountId)) access = undefined;
+      if (openedOwnAccountRoot || !allowsApiTokenContentDelegation(contentDemand, binding.accountId === binding.custodianAccountId)) access = undefined;
       // Rebuild the ingress owner's projection from the stored binding. It owns
       // keyless metadata and typed content refusal as well as PAT content custody.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
       const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access, accessSource) : undefined;
       try {
         const content = await prepareApiTokenDeploymentAccountProjection(projected, signal,
-          { ...(contentDemand === true ? {} : { metadataOnly: true as const }), resolveEncryption: input.resolveEncryption });
+          { ...(contentDemand === true ? {} : { metadataOnly: true as const }),
+            ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
         if (!content) {
           releaseAccess?.();
-          return !plain && !access ? { authorization: projected } : null;
+          return !plain && !access && !openedOwnAccountRoot ? { authorization: projected } : null;
         }
         return { authorization: projected, dispose: async () => { content.dispose(); releaseAccess?.(); } };
       } catch (error) {

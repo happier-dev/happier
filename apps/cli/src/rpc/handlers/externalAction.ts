@@ -40,6 +40,7 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   executor: ExternalActionExecutor & Partial<Pick<ReturnType<typeof createActionExecutor>,
     'continueConfidentialApprovalRequest'>> & Readonly<{ replayApprovedApprovalRequest?: ExternalActionApprovalReplay }>;
   resolveEncryption?: ResolveExternalActionEncryption;
+  admitPlainOwnAccount?: Parameters<typeof executeExternalAction>[0]['admitPlainOwnAccount'];
   prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
   invokeResource?: Parameters<typeof executeExternalAction>[0]['invokeResource'];
   approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
@@ -58,6 +59,7 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'resolveTarget'
   | 'executor'
   | 'resolveEncryption'
+  | 'admitPlainOwnAccount'
   | 'externalActionMachineRequestPrivateKey'
   | 'acquirePluginRuntimeRegistryLease'
   | 'resolvePluginExecutionOriginContext'
@@ -211,6 +213,7 @@ export function registerExternalActionRpcHandler(
         return current && options.resolveInstallationId() === installationId;
       },
       resolveEncryption: options.resolveEncryption,
+      admitPlainOwnAccount: options.admitPlainOwnAccount,
       resolveTarget: options.resolveTarget,
       executor: options.executor,
       approvalAcknowledgement: options.approvalAcknowledgement,

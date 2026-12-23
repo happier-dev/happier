@@ -331,6 +331,7 @@ type DaemonSelfRestartRequest = Readonly<{
 type DaemonExternalActionApi = Readonly<{
   currentServerId: string;
   currentAccountId?: string;
+  admitPlainOwnAccount?: Parameters<typeof executeExternalAction>[0]['admitPlainOwnAccount'];
   currentServerHttpBaseUrl?: string;
   verifyPat: DaemonPatVerifier;
   readEncryptionAccess?: AccountServerPatReader;

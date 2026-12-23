@@ -16,7 +16,8 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import type { StoredCredentials } from '@/persistence';
-import { assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
+import { admitOwnApiTokenAccountRoot, assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -156,7 +157,7 @@ export type ResolveExternalActionTarget = (input: Readonly<{
 export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorization?: ExternalActionExecutionAuthorizationV1) => Promise<Readonly<{
   serverIdentityId: string;
   material: ExternalActionEncryptionMaterialV2;
-  /** This Machine's own Account keys. Only its Account's consented remote assistant opens content with them. */
+  /** Installed Account material, projected only by the daemon's own credential resolver. */
   accountContentEncryption?: StoredCredentials['encryption'];
   resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
 }> | null>;
@@ -256,6 +257,7 @@ type ExecuteExternalActionInput = Readonly<{
   currentServerId?: string;
   /** Account admitted by the private receiving host; never an envelope field. */
   currentAccountId?: string;
+  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
   /** Produced only by the authenticated installed private-root route. */
   authenticatedLocalRootCustody?: RpcActionExecutorContext['authenticatedLocalRootCustody'];
   /** Stamped by authenticated private terminal ingress, never accepted from an envelope. */
@@ -395,8 +397,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : executionAuthorization.data.binding.machineId !== input.currentMachineId ? 'authorization_machine'
     : executionAuthorization.data.binding.installationId !== input.currentInstallationId ? 'authorization_installation'
     : executionAuthorization.data.binding.actionId !== actionId.data ? 'authorization_action'
-    // Ordinary PAT V1 deliberately permits Home-readable transport. Account
-    // mode requires V2 for signed private origination, as at Home issuance.
+    // The own-Account PAT proof is checked after strict opening so it can return the existing typed refusal.
     : (accountPrincipal && executionAuthorization.data.binding.accountEncryptionMode !== undefined
         && !isExternalActionRequestVersionAllowedForAccountModeV1({
           accountEncryptionMode: executionAuthorization.data.binding.accountEncryptionMode, envelopeVersion: envelope.data.v,
@@ -609,6 +610,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let selectedActionInputDigest: string | undefined;
   let decodedTokenContentAccess: NonNullable<ReturnType<typeof openExternalActionRequestV2>>['apiTokenContentAccess'];
   let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
+  let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
   let hasProtectedLogsOperands = false;
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   let prepare = preparedResponse;
@@ -636,7 +638,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material: openedTransport.material,
       });
     } else {
-      resolveEncryption = requesterContext?.resolveEncryption ?? input.resolveEncryption;
+      // Same-Account tokens prove their request against the installed root even when
+      // the Action also carries an admitted requester context for its other dependencies.
+      resolveEncryption = apiTokenPrincipal && apiTokenPrincipal.accountId === input.currentAccountId
+        ? input.resolveEncryption : requesterContext?.resolveEncryption ?? input.resolveEncryption;
     }
     if (!resolveEncryption) return {
       kind: 'invalid_request', errorCode: 'encrypted_action_unsupported', requestId: request.requestId,
@@ -701,6 +706,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       refuseExternalActionPhase('response_material', input.currentMachineId, error);
       return refuseExternalActionEnvelope(request, 'response_seal_material_unusable');
     }
+    if (resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
+      openedOwnTransport = { ciphertext: request.payload.c, encryption };
+    }
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
@@ -741,6 +749,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     logsOperands = envelope.data;
     hasProtectedLogsOperands = envelope.data.resourceContinuation !== undefined || envelope.data.machineServiceLogsGeneration !== undefined;
   }
+
+  const openedOwnAccountRoot = await admitOwnApiTokenAccountRoot({
+    binding: executionAuthorization?.success ? executionAuthorization.data.binding : undefined,
+    requesterAccountId: apiTokenPrincipal?.accountId,
+    installedAccountId: input.currentAccountId, opened: openedOwnTransport,
+    admitPlainOwnAccount: input.admitPlainOwnAccount, signal: input.signal,
+  }).catch((error: unknown) => {
+    if (error instanceof CliAccountModeDowngradeUnverifiedError) return null;
+    throw error;
+  });
+  if (openedOwnAccountRoot === null) return prepare({ v: 1, actionId: actionId.data,
+    requestId: envelope.data.requestId, execution: apiTokenEncryptionAccessRequired() });
+  if (openedOwnAccountRoot) decodedTokenContentAccess = undefined;
 
   // Native inventory retains its admitted invocation codec without Account
   // credentials. Credential-consuming Resources still need requester custody.
@@ -937,7 +958,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   // Surface selects this Account's Require and a named Session opens delegated
   // decisions, so those facts come only from this Account's own admitted invocation.
   const ownInvocation = envelope.data.managedCreationCodec ? requesterContext?.invocation : invocation;
-  const pressedSend = requesterContext?.invocation?.presentUserSessionSend;
+  const sendSessionId = readRecord(decodedInput).sessionId;
+  const pressedSend = openedOwnAccountRoot && typeof sendSessionId === 'string'
+    ? sendSessionId : requesterContext?.invocation?.presentUserSessionSend;
   const sessionCreationDefaults = managedSessionCreationTag ? controllerInvocation?.sessionCreationDefaults : ownInvocation?.sessionCreationDefaults;
   const patAdmission = executionAuthorization?.success && 'credentialId' in executionAuthorization.data.binding
     ? executionAuthorization.data.binding : apiTokenPrincipal;
@@ -1254,7 +1277,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }
     : undefined;
   const originalAuthorization = executionAuthorization?.success ? executionAuthorization.data : undefined;
-  const hasProtectedTokenContentAccess = decodedTokenContentAccess !== undefined;
+  const hasProtectedTokenContentAccess = openedOwnAccountRoot !== undefined || decodedTokenContentAccess !== undefined;
   // Home admitted this exact root above. Finite work keeps the same local port
   // as RPC ingress; withdrawal applies at the next signed request.
   const originalRootCurrentness = originalAuthorization
@@ -1262,9 +1285,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : undefined;
   const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
     && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
-  // The Action spec decides once whether this PAT root carries the requester's
-  // Account content. Metadata roots still carry requester identity and mode,
-  // without opening content custody. Demanding roots keep their content cause.
+  // An admitted Account-root request carries custody for the entire call. Other token
+  // transports keep their existing exact-Session or consented Account projection.
   const tokenAccountProjection = admittedAuthorization && 'credentialId' in admittedAuthorization.binding
     ? hasProtectedTokenContentAccess || admittedAuthorization.binding.actionId === 'deployments.deploy' ? 'required'
       : doesExternalActionConsumeRequesterAccountContentV1({ actionId: actionId.data, input: decodedInput,
@@ -1286,7 +1308,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     try {
       projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal,
         { ...(tokenAccountProjection === 'metadata' || invocationSessionKey ? { metadataOnly: true as const } : {}),
-          ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}), resolveEncryption: input.resolveEncryption });
+          ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}),
+          ...(openedOwnAccountRoot ? { openedOwnAccountRoot } : {}), resolveEncryption: input.resolveEncryption });
     } catch (error) {
       homeRefusal = parseActionExecuteFailure(error);
       if (!homeRefusal) throw error;
@@ -1468,8 +1491,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...(selectedCarrier && mountedCaller.status === 'available' ? { mountedSelectedActionInput: {
       carrier: selectedCarrier, isMountedCallerCurrent: mountedCaller.isMountedCallerCurrent,
     } } : {}),
-    ...(pressedSend && actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1 && accountPrincipal?.authentication.kind === 'account'
-      && !sessionActionOrigin && !workflowActionOrigin && pressedSend === readRecord(decodedInput).sessionId
+    ...(pressedSend && actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
+      && (openedOwnAccountRoot || accountPrincipal?.authentication.kind === 'account')
+      && !sessionActionOrigin && !workflowActionOrigin && pressedSend === sendSessionId
       ? { presentUserSessionSend: pressedSend } : {}),
     ...(actionId.data === ACTION_INVOKE_ACTION_ID_V1 && requesterContext?.invocation?.mountedHostedUiAction
       && admittedAuthorization?.binding.actionId === ACTION_INVOKE_ACTION_ID_V1

@@ -28,6 +28,8 @@ import {
 } from '@happier-dev/protocol';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { connect } from '@happier-dev/sdk';
@@ -67,6 +69,14 @@ const credentialId = '00000000-0000-4000-8000-000000000001';
 const principal = { accountId: 'account-1', principalId: 'principal-1', credentialId,
   grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
+const rootMaterial = { ...material, contentRoot: new Uint8Array(32).fill(10) };
+const currentWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+const projectedRoot = (installed: typeof rootMaterial) => ({
+  serverIdentityId: binding.serverIdentityId,
+  material: installed,
+  accountContentEncryption: { ...installed, publicKey: tweetnacl.box.keyPair.fromSecretKey(installed.machineKey).publicKey },
+  resolveAuthenticatedOwnAccountId: async () => principal.accountId,
+});
 const target = { kind: 'machine' as const, machineId: 'machine-1' };
 const installationIdentity = tweetnacl.sign.keyPair();
 const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId, credentialId,
@@ -218,8 +228,9 @@ describe('private external Action origins with the real CLI executor', () => {
       const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId: binding.serverIdentityId,
         accountId: principal.accountId, tokenId: credentialId, contentPublicKey }, wrappingSecret,
         contentPrivateKey: material.machineKey, randomBytes: tweetnacl.randomBytes });
-      const machineMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(54) };
-      const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      const machineMaterial = opensContent ? rootMaterial : { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(54) };
+      const envelope = sealExternalActionRequestV2({ writePolicy: opensContent ? currentWritePolicy : 'invocation',
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: requestBinding, material: machineMaterial, randomBytes: tweetnacl.randomBytes,
         input: { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } },
         apiTokenContentAccess: { contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') } });
@@ -240,7 +251,8 @@ describe('private external Action origins with the real CLI executor', () => {
         machineId: target.machineId, serverId: binding.serverIdentityId, serverBaseUrl: home,
         daemonWorkSignal: new AbortController().signal,
         resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: binding.serverIdentityId }),
-        resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material: machineMaterial }),
+        resolveEncryption: async () => opensContent ? projectedRoot(rootMaterial)
+          : { serverIdentityId: binding.serverIdentityId, material: machineMaterial },
       });
       let prepared: Awaited<ReturnType<typeof prepare>> = null;
       try {
@@ -248,7 +260,7 @@ describe('private external Action origins with the real CLI executor', () => {
         expect(prepared).not.toBeNull();
         expect({ access: readApiTokenDeploymentContentAccess(prepared!.authorization) !== null, accessReads,
           key: readRequesterTokenAccountKvCredentials(prepared!.authorization)?.encryption?.type })
-          .toEqual({ access: opensContent, accessReads: opensContent ? 1 : 0, key: opensContent ? 'dataKey' : undefined });
+          .toEqual({ access: false, accessReads: 0, key: opensContent ? 'dataKey' : undefined });
       } finally {
         await prepared?.dispose?.();
         restore();
@@ -256,7 +268,7 @@ describe('private external Action origins with the real CLI executor', () => {
       }
     }));
 
-  it('does not acquire Account content for a protected read carrying legacy content access', async () => {
+  it('refuses a legacy token frame without acquiring Account content', async () => {
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
     const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -280,10 +292,10 @@ describe('private external Action origins with the real CLI executor', () => {
       if (result.kind !== 'response') throw new Error('Expected protected read response');
       expect(network).not.toHaveBeenCalled();
       const execution = openExternalActionResponseV2({ binding, request: envelope, envelope: result.response, material });
-      expect(execution && { ok: execution.ok, ...(!execution.ok ? { errorCode: execution.errorCode } : {}) }).toMatchObject({ ok: true });
+      expect(execution).toMatchObject({ ok: false, errorCode: 'client_required', effectAttempted: false });
     } finally { network.mockRestore(); }
   });
-  it.each(['plain', 'e2ee'] as const)('opens same-token deployment custody before freezing the admitted root and retires it after real execution (%s)', async mode => {
+  it.each(['plain', 'e2ee'] as const)('retires admitted deployment custody and refuses limited encrypted tokens (%s)', async mode => {
     const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(3);
     const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, approve: false,
@@ -326,6 +338,13 @@ describe('private external Action origins with the real CLI executor', () => {
         currentInstallationId: 'machine-installation-1', executionAuthorization: authorization });
       expect(result.kind, JSON.stringify({ result: result.kind === 'invalid_request' ? result : { kind: result.kind },
         phases: diagnostics.mock.calls.filter(call => call[0] === '[external-action-phase]').map(call => call[1]) })).toBe('response');
+      if (mode === 'e2ee') {
+        expect(executed).not.toHaveBeenCalled();
+        expect(result.kind === 'response' && openExternalActionResponseV2({
+          binding: deploymentBinding, request: encrypted, envelope: result.response, material,
+        })).toMatchObject({ ok: false, errorCode: 'client_required', effectAttempted: false });
+        return;
+      }
       expect(executed).toHaveBeenCalled();
       const admitted = executed.mock.calls[0]?.[2]?.externalActionExecutionAuthorization;
       expect(admitted).toBeDefined();
@@ -347,8 +366,9 @@ describe('private external Action origins with the real CLI executor', () => {
     const invokeBinding = { ...binding, actionId: 'action.invoke', requestId: `invoke-${mode}` };
     const input = { action: { pluginId: 'happier.database', localId: 'rows/read' }, input: { operation: 'rows.read' } };
     const envelope = mode === 'e2ee'
-      ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: invokeBinding,
-        input, material, apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
+      ? sealExternalActionRequestV2({ writePolicy: custodian === principal.accountId ? currentWritePolicy
+        : admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: invokeBinding,
+        input, material: custodian === principal.accountId ? rootMaterial : material, apiTokenContentAccess: { contentPublicKey: publicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') },
         randomBytes: length => new Uint8Array(length).fill(1) })
       : { v: 1 as const, requestId: invokeBinding.requestId, target, input };
     const access = wrapApiTokenEncryptionAccessV1({ context: { serverIdentityId: binding.serverIdentityId,
@@ -388,6 +408,7 @@ describe('private external Action origins with the real CLI executor', () => {
         accountEncryptionMode: mode, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } });
       Object.freeze(authorization);
       await executeExternalAction({ ...owner(), executor, actionId: 'action.invoke', envelope, principal,
+        ...(custodian === principal.accountId ? { resolveEncryption: async () => projectedRoot(rootMaterial) } : {}),
         currentMachineId: target.machineId, currentInstallationId: 'machine-installation-1', executionAuthorization: authorization });
       expect(executed).toHaveBeenCalled();
       const admitted = executed.mock.calls[0]?.[2]?.externalActionExecutionAuthorization;
@@ -401,6 +422,7 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(projection && { accountId: projection.accountId, mode: projection.accountEncryptionMode })
         .toEqual({ accountId: principal.accountId, mode });
       expect(opened).toMatchObject({ value: { pinned: true } });
+      expect(network).not.toHaveBeenCalled();
     } finally { executed.mockRestore(); network.mockRestore(); }
   });
   it.each(['bearer', 'sealed-without-access'] as const)('tells an E2EE CI deploy without token encryption access what it needs (%s)', async shape => {
@@ -763,21 +785,25 @@ describe('private external Action origins with the real CLI executor', () => {
     const home = fastify();
     const ingress = fastify();
     const homeUrl = 'http://session-list-home.test';
-    const restore = installAxiosFastifyAdapter({ app: home, origin: homeUrl });
+    const restore = installAxiosFastifyAdapter({ app: home, origin: homeUrl, restoreSignedRequests: true });
     resetInMemoryAccountSettingsContextForTests();
     const sentinel = 'PRIVATE_LIST_RESULT_SENTINEL';
     const contentKey = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
-    const listMaterial = { type: 'dataKey' as const, machineKey: contentKey };
+    const listMaterial = { type: 'dataKey' as const, machineKey: contentKey, contentRoot: rootMaterial.contentRoot };
     const wrappingSecret = new Uint8Array(32).fill(7);
     const context = { serverIdentityId: binding.serverIdentityId, accountId: principal.accountId,
-      tokenId: credentialId, contentPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=' };
+      tokenId: credentialId, contentPublicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey),
+      accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(listMaterial.contentRoot), 'base64url') };
     const bearer = `hap_v1_${credentialId}_${encodeBase64(new Uint8Array(32).fill(8), 'base64url')}`;
     const token = formatAccountApiTokenCredentialV1({ bearer,
       wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
       serverIdentityId: context.serverIdentityId, accountId: context.accountId,
-      contentPublicKey: context.contentPublicKey });
-    const encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret,
-      contentPrivateKey: contentKey, randomBytes: (length) => new Uint8Array(length).fill(3) });
+      contentPublicKey: context.contentPublicKey, accountXWingPublicKey: context.accountXWingPublicKey });
+    const encryptionAccess = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret, contentRoot: listMaterial.contentRoot,
+      contentPrivateKey: contentKey, randomBytes: tweetnacl.randomBytes });
+    const currentness = createAccountEncryptionCurrentnessFixture({
+      mode: 'e2ee', accountScopedWriteV2At: 1, pqEnrollmentAvailable: true,
+    });
     const baseQuery = { v: 1 as const, storage: 'active' as const,
       includeInactive: false, scope: 'assigned_to_me' as const, attention: 'needs_my_attention' as const,
       includeAttention: true, audiences: { include: [{ kind: 'team' as const, teamId: 'team-1' }], exclude: [] }, tagIds: { include: ['tag-1'], exclude: [] },
@@ -870,7 +896,7 @@ describe('private external Action origins with the real CLI executor', () => {
         publicKey: installationIdentity.publicKey,
         signature: String(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? ''),
       })).toBe(true);
-      return createAccountEncryptionCurrentnessFixture();
+      return currentness;
     });
     const createListExecutor = (serverIdentityId: string) => createCliActionExecutorFromCredentials({
       credentials: { token: 'runtime-list-token', encryption: null },
@@ -888,6 +914,7 @@ describe('private external Action origins with the real CLI executor', () => {
     };
     const carrier: string[] = [];
     let fault: 'none' | 'tampered' | 'unsupported' = 'none';
+    ingress.get('/v1/account/encryption/currentness', async () => currentness);
     ingress.addHook('preHandler', async (request, reply) => {
       if (!request.url.startsWith('/v1/actions/')) return;
       carrier.push(JSON.stringify(request.body));
@@ -904,14 +931,14 @@ describe('private external Action origins with the real CLI executor', () => {
       return payload;
     });
     registerDaemonExternalActionRoute(ingress, { ...owner(), executor,
-      currentServerId: 'home-profile-routing-id',
+      currentServerId: 'home-profile-routing-id', currentServerHttpBaseUrl: homeUrl,
       resolvePatExecutor: () => executor, currentMachineId: target.machineId,
       mintExecutionAuthorization: async ({ actionId, envelope }) => {
         const authorization = executionAuthorization(actionId, envelope, 'session-list-authorization');
         authorizedRequestId = authorization.binding.requestId;
-        return { ok: true, authorization };
+        return { ok: true, authorization: { ...authorization, binding: { ...authorization.binding, accountEncryptionMode: 'e2ee' as const } } };
       },
-      resolveEncryption: async () => ({ serverIdentityId: context.serverIdentityId, material: listMaterial }),
+      resolveEncryption: async () => projectedRoot(listMaterial),
       verifyPat: async (received) => {
         expect(received).toBe(bearer);
         return { ...principal, ok: true, expiresAt: null };
@@ -956,11 +983,13 @@ describe('private external Action origins with the real CLI executor', () => {
       expect(accountSettingsRequests).toBe(0);
       const raw = connect({ endpoint, token: bearer });
       clients.push(raw);
-      await expect(raw.machine(target.machineId).actions.session.list(attentionInput)).resolves.toEqual(attentionResult);
-      expect(domainRequests).toBe(3);
+      await expect(raw.machine(target.machineId).actions.session.list(attentionInput)).rejects.toMatchObject({
+        code: 'client_required', details: { requiredFact: 'api_token_encryption_access' },
+      });
+      expect(domainRequests).toBe(2);
       activeExecutor = createListExecutor('srv_different_cryptographic_home');
-      await expect(raw.machine(target.machineId).actions.session.list(attentionInput)).rejects.toThrow();
-      expect(domainRequests).toBe(3);
+      await expect(encrypted.machine(target.machineId).actions.session.list(attentionInput)).rejects.toThrow();
+      expect(domainRequests).toBe(2);
       activeExecutor = createListExecutor(binding.serverIdentityId);
       const diagnostics: string[] = [];
       for (const failure of ['tampered', 'unsupported'] as const) {
@@ -983,7 +1012,7 @@ describe('private external Action origins with the real CLI executor', () => {
           expect(`${carrier.join('')}\n${diagnostics.join('\n')}`).not.toContain(privateSentinel);
         }
       }
-      expect(domainRequests).toBe(4);
+      expect(domainRequests).toBe(3);
       expect(accountSettingsRequests).toBe(0);
     } finally {
       await Promise.all(clients.map((client) => client.close()));
@@ -1139,17 +1168,19 @@ describe('private external Action origins with the real CLI executor', () => {
   it('uses the same sealed execution behind the reserved server-origin RPC', async () => {
     const handlers: RpcHandlerMap = new Map();
     registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
-      ...owner(), machineId: target.machineId, resolveAccountId: async () => principal.accountId,
+      ...owner(), currentServerHttpBaseUrl: 'https://token.test', resolveEncryption: async () => projectedRoot(rootMaterial),
+      machineId: target.machineId, resolveAccountId: async () => principal.accountId,
     });
-    const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+    const request = sealExternalActionRequestV2({ writePolicy: currentWritePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material: rootMaterial,
       input: { id: 'session.message.send' }, randomBytes: (length) => new Uint8Array(length).fill(3) });
+    const root = executionAuthorization(binding.actionId, request);
     const handle = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
     const dispatch = {
       actionId: binding.actionId,
       envelope: request,
       principal,
       placement: { machineId: target.machineId, target },
-      executionAuthorization: executionAuthorization(binding.actionId, request),
+      executionAuthorization: { ...root, binding: { ...root.binding, accountEncryptionMode: 'e2ee' as const } },
     };
     const result = parseExternalActionDaemonDispatchResult(await handle(dispatch, {
       signal: new AbortController().signal, authorization: ACTION_API_SERVER_ORIGIN,
@@ -1157,7 +1188,7 @@ describe('private external Action origins with the real CLI executor', () => {
     expect(result?.kind).toBe('response');
     if (result?.kind !== 'response') throw new Error('Expected protected response');
     expect(result.prepared.body).not.toContain('session.message.send');
-    expect(openExternalActionResponseV2({ envelope: result.prepared.response, binding, request, material }))
+    expect(openExternalActionResponseV2({ envelope: result.prepared.response, binding, request, material: rootMaterial }))
       .toMatchObject({ ok: true });
     await expect(handle(dispatch)).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   });

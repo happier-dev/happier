@@ -910,6 +910,7 @@ resolveServerFeaturesSnapshot?: () =>
           return { authorization, actionsSettings: snapshot?.settings.actionsSettingsV1 };
         },
         resolveEncryption: externalActionIngressOwner?.resolveEncryption,
+        admitPlainOwnAccount: externalActionIngressOwner?.admitPlainOwnAccount,
         readAdmittedRequesterActionsSettings: async ({ authorization, signal }) => {
           const workSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
           const runtime = await resolveInstalledObservationRuntime({

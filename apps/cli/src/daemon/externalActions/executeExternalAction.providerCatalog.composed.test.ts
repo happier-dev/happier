@@ -74,6 +74,10 @@ async function sendCatalogRead(
     ? { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) }
     : accessVersion === 1 ? { type: 'dataKey' as const, machineKey: contentPrivateKey }
       : { type: 'contentRoot' as const, contentRoot };
+  const installedEncryption = { type: 'dataKey' as const,
+    machineKey: recipient === 'independent' ? new Uint8Array(32).fill(21) : contentPrivateKey,
+    publicKey: dataKey.publicKey, ...(recipient === 'independent' ? {} : { contentRoot }),
+  };
   const envelope = sealExternalActionRequestV2({
     binding, material, input: { ...read.input, machineId: selectedMachine }, randomBytes: tweetnacl.randomBytes,
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
@@ -121,11 +125,7 @@ async function sendCatalogRead(
       rpc: async ({ machineId: resolvedMachineId, request, context }) => {
         expect(resolvedMachineId).toBe(machineId);
         expect(request.actionId).toBe(read.actionId);
-        const installed = { token: 'installed-sign-in', encryption: {
-          type: 'dataKey' as const,
-          machineKey: custodianAccountId === accountId ? contentPrivateKey : new Uint8Array(32).fill(21),
-          publicKey: dataKey.publicKey,
-        } };
+        const installed = { token: 'installed-sign-in', encryption: installedEncryption };
         const projected = projectInstalledCredentialsForCall(installed, context.externalActionExecutionAuthorization);
         if (projected.encryptionUnavailable) throw createActionExecuteFailureError(projected.encryptionUnavailable);
         expect(projected.encryption).toBe(installed.encryption);
@@ -142,7 +142,8 @@ async function sendCatalogRead(
     externalActionMachineRequestPrivateKey: installation.secretKey,
     verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
       privateKey: installation.secretKey, installationId, serverHttpBaseUrl }),
-    resolveEncryption: async () => ({ serverIdentityId, material, resolveAuthenticatedOwnAccountId: async () => custodianAccountId }),
+    resolveEncryption: async () => ({ serverIdentityId, material, accountContentEncryption: installedEncryption,
+      resolveAuthenticatedOwnAccountId: async () => custodianAccountId }),
     resolveTarget: async request => request.target ?? target,
     executor,
   });
@@ -153,13 +154,18 @@ async function sendCatalogRead(
   };
 }
 
-it.each(reads.flatMap(read => ([1, 2] as const).map(version => ({ read, version, actionId: read.actionId }))))(
-  'opens PAT access v$version for $actionId on the own Machine', async ({ version, read }) => {
-    expect(await sendCatalogRead(read, version, 'owner')).toMatchObject({
-      result: { ok: true, result: read.result }, accessReads: 1, successfulMachineReads: 1,
-    });
-  },
-);
+it.each(reads)('opens $actionId from the Account-root frame without looking up the token wrapper', async read => {
+  expect(await sendCatalogRead(read, 2, 'owner')).toMatchObject({
+    result: { ok: true, result: read.result }, accessReads: 0, successfulMachineReads: 1,
+  });
+});
+
+it('refuses own Account custody to an older token frame even when its wrapper is available', async () => {
+  expect(await sendCatalogRead(reads[1], 1, 'owner')).toMatchObject({
+    result: { ok: false, errorCode: 'client_required', details: { requiredFact: 'api_token_encryption_access' } },
+    accessReads: 0, successfulMachineReads: 0,
+  });
+});
 
 it('does not open the PAT owner’s Account through an independent recipient', async () => {
   expect(await sendCatalogRead(reads[1], 2, 'independent')).toMatchObject({

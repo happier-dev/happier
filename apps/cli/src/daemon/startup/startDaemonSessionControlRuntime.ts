@@ -236,6 +236,7 @@ import {
   ConnectedServiceIdSchema,
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
@@ -12663,6 +12664,9 @@ export async function startDaemonSessionControlRuntime(
       ? {
           currentServerId: params.serverId,
           get currentServerHttpBaseUrl() { return params.serverBaseUrl; },
+          admitPlainOwnAccount: async accountId => {
+            if (accountId === externalActionAccountId) await admitCliReportedAccountMode('plain', params.credentials);
+          },
           approvalAcknowledgement: createSignedRootActionApprovalAcknowledgement(),
           invokeResource: async (method, request, context) => {
             const apiMachine = params.getApiMachineForSessions();

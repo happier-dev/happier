@@ -1,4 +1,5 @@
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isExternalActionInvocationTransportFrameV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -239,6 +240,38 @@ async function openOwnAccountEncryptionForConsentedMcp(authorization: ExternalAc
   return structuredClone(own.accountContentEncryption);
 }
 
+type OpenedOwnApiTokenAccountRoot = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']> }>;
+
+/** The root frame counts only after strict opening with the receiving daemon's own resolver. */
+export async function admitOwnApiTokenAccountRoot(input: Readonly<{
+  binding: ExternalActionExecutionAuthorizationBindingV1 | undefined;
+  requesterAccountId?: string;
+  installedAccountId?: string | null;
+  admitPlainOwnAccount?: (accountId: string) => Promise<void>;
+  opened?: Readonly<{ ciphertext: string; encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
+  signal?: AbortSignal;
+}>): Promise<OpenedOwnApiTokenAccountRoot | null | undefined> {
+  const { binding, installedAccountId, opened } = input;
+  if (!binding) {
+    const accountId = input.requesterAccountId;
+    if (accountId && accountId === installedAccountId) await input.admitPlainOwnAccount?.(accountId);
+    return undefined;
+  }
+  if (!('credentialId' in binding)) return undefined;
+  const ownAccount = binding.accountId === (installedAccountId ?? binding.custodianAccountId);
+  if (!ownAccount || binding.homeMcp || binding.sessionActionOrigin || binding.workflowActionOrigin) return undefined;
+  if (binding.accountEncryptionMode === 'plain') {
+    await input.admitPlainOwnAccount?.(binding.accountId);
+    return undefined;
+  }
+  if (binding.custodianAccountId !== binding.accountId || binding.accountEncryptionMode !== 'e2ee'
+    || isApiTokenGrantRestrictedV1(binding.grant) || !opened?.encryption.accountContentEncryption
+    || !opened.encryption.material.contentRoot || opened.encryption.serverIdentityId !== binding.serverIdentityId
+    || !isExternalActionInvocationTransportFrameV2(opened.ciphertext, 'current')) return null;
+  const accountId = installedAccountId ?? await opened.encryption.resolveAuthenticatedOwnAccountId?.(input.signal);
+  return accountId === binding.accountId ? { encryption: opened.encryption.accountContentEncryption } : null;
+}
+
 /** An API token opens an encrypted Account's content only with its own key, which a sealed
  * request proves when the call is admitted. Without that proof the call, and work it admitted,
  * never gets the Machine's keys. */
@@ -306,6 +339,7 @@ export function readRequesterApiTokenExactSessionMaterial(
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
   signal?: AbortSignal, options?: Readonly<{
     metadataOnly?: true; resolveEncryption?: ResolveExternalActionEncryption; exactSessionKey?: Uint8Array;
+    openedOwnAccountRoot?: OpenedOwnApiTokenAccountRoot;
   }>,
 ): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
@@ -378,7 +412,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     return response.data;
   };
   try {
-    if (consentedMcp) {
+    if (options?.openedOwnAccountRoot) {
+      encryption = structuredClone(options.openedOwnAccountRoot.encryption);
+    } else if (consentedMcp) {
       // Content reads declare no content demand of their own, so the consent opens custody for every call.
       // A failed proof counts as none: content stays refused below and other calls still answer.
       encryption = await openOwnAccountEncryptionForConsentedMcp(authorization, options?.resolveEncryption, signal).catch(() => null);
