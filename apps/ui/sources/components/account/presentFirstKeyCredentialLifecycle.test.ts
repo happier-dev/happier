@@ -105,6 +105,32 @@ describe('presentFirstKeyCredentialLifecycle', () => {
         expect(afterAbandon).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { answer: 'completed', completions: 1 },
+        { answer: 'recovery_failed', completions: 0 },
+    ] as const)('lets a running Discard decide when its own sign-out closes the dialog ($answer)', async ({ answer, completions }) => {
+        const { result, fixture } = await retainRecovery();
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, fixture.currentCredentials)).toBe(true);
+        setRuntimeFetch(async (input: RequestInfo | URL) => {
+            const response = createPlainAccountEncryptionCurrentnessHttpResponse(new URL(input instanceof Request ? input.url : String(input)).pathname);
+            if (!response) throw new TypeError('Failed to fetch');
+            return response;
+        });
+        let settled = false;
+        const onCompleted = vi.fn();
+        const presented = presentFirstKeyCredentialLifecycle({ run: async () => result, onCompleted, afterAbandon: async () => {
+            // Signing out closes every open dialog, this one too.
+            shownConfig().onHostUnmount();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(settled).toBe(false);
+            return { kind: answer };
+        } }).finally(() => { settled = true; });
+        await vi.waitFor(() => expect(mocks.show).toHaveBeenCalledTimes(1));
+        await expect(shownConfig().props.abandon()).resolves.toEqual({ kind: answer });
+        await presented;
+        expect(onCompleted).toHaveBeenCalledTimes(completions);
+    });
+
     it('presents completion only after successful finish recovery and modal settlement', async () => {
         const { result } = await retainRecovery();
         const finish = vi.fn(async () => ({ kind: 'completed' as const }));
