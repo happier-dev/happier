@@ -92,7 +92,7 @@ export function buildProductEventsSnippet(
           '',
           `const analytics = createAnalyticsClient({ url: '${url}', key: ${credential} });`,
           '',
-          "analytics.capture('signup_completed', { actorId: user.id });",
+          "analytics.capture('signup_completed', { plan: user.plan }, { actorId: user.id });",
         ].join('\n'),
       };
     }

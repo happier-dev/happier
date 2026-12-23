@@ -37,6 +37,8 @@ Native and server events without a browser identity or explicit actor are
 counted as events without a visitor ID.
 
 Call `identify(actorId)` when the product needs stable, cross-day attribution.
+A server that handles many people names the person on each event instead:
+`capture('signup_completed', { plan: 'pro' }, { actorId: user.id })`.
 Use an opaque app-specific ID and avoid emails, names, credentials, or personal
 data in event fields. The actor ID is an analytics label supplied by the
 emitter. It does not authenticate the visitor.

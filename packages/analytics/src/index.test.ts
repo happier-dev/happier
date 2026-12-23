@@ -169,6 +169,32 @@ describe('browser analytics', () => {
     } finally { client.dispose(); vi.unstubAllGlobals(); }
   });
 
+  it('finishes a visit already being sent when the visitor leaves and still sends large batches', async () => {
+    const { window, events } = browser();
+    // A browser drops ordinary requests with the page and refuses keepalive bodies above 64 KiB.
+    const fetch = vi.fn<typeof globalThis.fetch>((_url, init) => new Promise((resolve, reject) => {
+      const body = String(init?.body);
+      if (init?.keepalive && Buffer.byteLength(body) > 64 * 1024) return reject(new TypeError('keepalive body too large'));
+      const arrive = setTimeout(() => {
+        events.push(...(JSON.parse(body) as { events: unknown[] }).events);
+        resolve(new Response());
+      });
+      if (!init?.keepalive) window.addEventListener('pagehide', () => { clearTimeout(arrive); reject(new TypeError('page closed')); });
+    }));
+    const client = createAnalyticsClient({ ...options, fetch, captureWebVitals: false });
+    try {
+      for (let index = 0; index < 50; index += 1) client.capture('large', { note: '\u20ac'.repeat(512) });
+      await client.flush();
+      expect(events).toHaveLength(50);
+      client.pageview('/pricing');
+      const sending = client.flush();
+      await Promise.resolve();
+      window.dispatchEvent(new Event('pagehide'));
+      await sending;
+      expect(events.at(-1)).toMatchObject({ name: '$pageview', path: '/pricing' });
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
   it('preserves the five campaign parameters and sends the document referrer only with the entry pageview', async () => {
     const { events, fetch, location } = browser();
     const client = createAnalyticsClient({ ...options, fetch });

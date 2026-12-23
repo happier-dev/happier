@@ -54,7 +54,8 @@ export type AnalyticsClientOptions = Readonly<{
 }>;
 
 export type AnalyticsClient = Readonly<{
-  capture(name: string, properties?: AnalyticsProperties): void;
+  /** `actorId` names the person for this event only, for a server that handles many people at once. */
+  capture(name: string, properties?: AnalyticsProperties, options?: Readonly<{ actorId?: string }>): void;
   pageview(path?: string, properties?: AnalyticsProperties): void;
   screen(name: string, properties?: AnalyticsProperties): void;
   identify(actorId: string, properties?: AnalyticsProperties): void;
@@ -223,10 +224,13 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         fallbackTimer = setTimeout(() => controller.abort(), timeoutMs);
         signal = controller.signal;
       }
+      const body = JSON.stringify({ events });
       await transport(postUrl, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ events }),
+        body,
+        // Finish sending after the visitor leaves. Browsers refuse such bodies above 64 KiB (at most 3 bytes per character).
+        keepalive: body.length * 3 <= 64 * 1024,
         credentials: 'omit',
         signal,
       });
@@ -341,7 +345,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   }
 
   return {
-    capture: (name, properties) => void enqueue(name, distinctId, properties),
+    capture: (name, properties, event) => void enqueue(name, event?.actorId ?? distinctId, properties),
     pageview(path, properties) {
       const resolvedPath = pageviewPath(path, typeof location === 'undefined' ? undefined : location);
       const referrer = hasPageview ? undefined : browserReferrerHost(browserDocument?.referrer);

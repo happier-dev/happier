@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { createAnalyticsClient, type AnalyticsClient, type AnalyticsClientOptions } from '../../../../../../packages/analytics/src/index';
 
 const collectionState = vi.hoisted(() => ({
   items: [] as Array<{
@@ -127,6 +128,29 @@ describe('DeploymentInsights empty states and auto-selection', () => {
     expect(node).toContain("from '@happier-dev/analytics'");
     expect(node).toContain('HAPPIER_TELEMETRY_TOKEN');
     expect(hostedHtml).toBe('<script defer src="https://api.happier.dev/v1/hosted/analytics/script.js" data-key="pub_live"></script>');
+  });
+
+  it('counts each person when a server runs the copied Node example for several people', async () => {
+    const { code } = buildProductEventsSnippet('node', {
+      origin: 'https://t.acme.dev', publicKey: 'pub_live', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN',
+    });
+    const example = code.replace(/^import .*$/mu, '');
+    const sent: { name: string; actorId?: string; properties?: Record<string, unknown> }[] = [];
+    let client: AnalyticsClient | undefined;
+    const handleSignup = new Function('createAnalyticsClient', 'process', 'user', example);
+    for (const id of ['person-a', 'person-b']) {
+      handleSignup((options: AnalyticsClientOptions) => (client = createAnalyticsClient({
+        ...options,
+        fetch: async (_url, init) => {
+          sent.push(...JSON.parse(String(init?.body)).events);
+          return new Response();
+        },
+      })), { env: {} }, { id, plan: 'pro' });
+      await client?.flush();
+      client?.dispose();
+    }
+    expect(sent.map(({ actorId }) => actorId)).toEqual(['person-a', 'person-b']);
+    expect(sent.every(({ properties }) => properties?.actorId === undefined)).toBe(true);
   });
 
   it('lets React Native apps copy an events-only example from setup', async () => {
