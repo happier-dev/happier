@@ -2,12 +2,14 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, createProviderModelProjectionFixture,
+    createExperimentalProviderModelProjectionFixture,
     installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -23,6 +25,7 @@ const rpc = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { buildNewSessionAgentPickerOptionInteractions } = await import('./buildNewSessionAgentPickerOptionInteractions');
+const { buildNewSessionAgentPickerOptions } = await import('./buildNewSessionAgentPickerOptions');
 const { useNewSessionAgentPickerControls } = await import('./useNewSessionAgentPickerControls');
 const { useNewSessionAgentPickerEngineSelectionState } = await import('./useNewSessionAgentPickerEngineSelectionState');
 const { useProviderModelProjection } = await import('@/providers/hooks/useProviderModelProjection');
@@ -282,4 +285,54 @@ it('opening detail reuses the screen projection without repeating its Provider r
     const providerRequests = projectionRequests().filter(request => !('connectedServices' in (request.payload as object)));
     expect(providerRequests).toHaveLength(1);
     expect(projectionRequests()).toHaveLength(2);
+});
+
+it('shows a saved Provider model when opening an Agent pane before selecting it', async () => {
+    await restoreAccount();
+    const { applyConnectedAccountCatalogSnapshot } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+    applyConnectedAccountCatalogSnapshot({ serverId, accountId: 'account-a' }, 'purposes', {
+        status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } },
+    }, true);
+    const [target] = getResolvedBackendCatalogEntries({ enabledAgentIds: ['ohMyPi'],
+        acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: [] } } });
+    if (!target) throw new Error('Expected the installed Agent entry');
+    const modelId = 'inclusionai/ling-3.0-flash';
+    const connectionId = 'pc_gateway';
+    const catalog = createExperimentalProviderModelProjectionFixture({ agentTargetKey: target.backendTargetKey,
+        modelId, confirmationSource: { connectionId, catalogSourceKey: 's'.repeat(43) } });
+    const targetQuery = { agentTargetKey: target.backendTargetKey, includeSavedConnections: true };
+    rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, request => {
+        const query = DaemonProviderModelProjectionRequestV1Schema.parse(request.payload);
+        if (query.agentTargetKey !== targetQuery.agentTargetKey || !query.includeSavedConnections) {
+            return createProviderModelProjectionFixture({ agentTargetKey: query.agentTargetKey, groups: [] });
+        }
+        return { ...catalog, groups: catalog.groups.map(group => ({ ...group, rows: group.rows.map(row => ({
+            ...row, compatibility: { ...row.compatibility, confirmed: true },
+        })) })), combinedProjection: {
+            savedConnections: { status: 'success', groupCount: 1 }, managedSources: { status: 'success' },
+        } };
+    });
+    function Browse() {
+        const projection = useProviderModelProjection({ enabled: true, machineId, serverId,
+            agentTargetKey: installed.backendTargetKey });
+        const { agentPickerOptions } = buildNewSessionAgentPickerOptions({
+            resolvedBackendEntries: [installed, target], selectedProfileId: null, profileMap: new Map(),
+            getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true,
+            getEngineSelectionForTargetKey: () => selection, selectBackendTarget: ignore, selectEngineSelection: ignore,
+            selectedMachineId: machineId, capabilityServerId: serverId, selectedPath: '/repo',
+            projectionCurrent: true, selectedBackendTargetKey: installed.backendTargetKey, selectedModelId: 'default',
+            providerProjection: projection,
+        });
+        const pane = projection.status === 'success' && agentPickerOptions?.find(option => option.id === target.backendTargetKey)
+            ?.renderDetailContent?.({ onRequestClose: ignore });
+        return <>{projection.status === 'success' ? <span>Projection settled</span> : null}{pane}</>;
+    }
+    const screen = await renderHostedPicker(<Browse />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Projection settled'));
+    await waitForHomeGovernance(() => {
+        expect(rpc.state.requests).toEqual(expect.arrayContaining([expect.objectContaining({
+            method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, payload: expect.objectContaining(targetQuery),
+        })]));
+        expect(screen.findByTestId(`model-picker-overlay-option:${JSON.stringify([target.backendTargetKey, connectionId, modelId])}`)).toBeTruthy();
+    });
 });

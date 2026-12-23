@@ -290,7 +290,8 @@ export function buildNewSessionAgentPickerOptions(
                         params.onToggleFavoriteBackendTarget?.(entry.backendTargetKey);
                     },
                 } : undefined,
-                ...(params.providerProjection ? { providerProjection: params.providerProjection } : {}),
+                ...(entry.backendTargetKey === params.selectedBackendTargetKey && params.providerProjection
+                    ? { providerProjection: params.providerProjection } : {}),
                 teamModels: params.teamModels,
                 nativeSourceLabel: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedNativeSourceLabel : null,
                 runtimeDescriptorV1: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedRuntimeDescriptor : null,
