@@ -742,9 +742,27 @@ export function HappierListItem({
   const replaceTrailingValue = collectionItem !== null && !navigationRow && precisePointer && !rowActionsAtRest && overflow != null;
   const overlayTouchActions = !rowActionsAtRest && collectionRow && overflow != null && authoredAccessory == null
     && !precisePointer;
+  // A busy row's ⋯ is disabled, so where it stands at rest the spinner takes its place and no cell moves.
+  const busyInOverflow = rowActionsAtRest && overflow != null;
+  const inFlowOverflow = !busyInOverflow ? overflow : (
+    <View>
+      <View style={busy === true ? { opacity: 0 } : null}>{overflow}</View>
+      {busy === true ? (
+        <View pointerEvents="none" style={{ position: 'absolute', start: 0, end: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>
+          <HappierSpinner
+            aria-hidden
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            size="small"
+            color={resolvedTheme?.colors.secondaryText}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
   const endCellContent = replaceTrailingValue || overlayTouchActions || overflow == null ? authoredAccessory
-    : authoredAccessory == null ? overflow
-      : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{overflow}</View>;
+    : authoredAccessory == null ? inFlowOverflow
+      : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>{authoredAccessory}{inFlowOverflow}</View>;
   // A table row's ⋯ at rest stands in the row's flow, so its cells end before the header's: the cell reports its width
   // and holds the table's widest, and the Collection keeps that slot after its last title (Settings › Storage, cut 92).
   // Every row of that table ends in this one cell, whatever it holds: its control, the ⋯ when its menu has anything (its
@@ -954,7 +972,7 @@ export function HappierListItem({
       style={{ ...resolveHappierPageTextStyle('rowDescription', hostTypography), ...pageRowMetrics?.subtitle,
         color: detailTone === undefined ? resolvedTheme.colors.secondaryText : resolveHappierToneTextColor(resolvedTheme, detailTone) }}
     >{detailContent ?? detail}</HappierText> : null;
-    const busyIndicator = isBusy ? (
+    const busyIndicator = isBusy && !busyInOverflow ? (
       <HappierSpinner
         aria-hidden
         accessibilityElementsHidden

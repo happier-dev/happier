@@ -57,6 +57,8 @@ type Entry = Readonly<{
   size: string;
   /** The row's own actions (Storage offers them once the item's header is read). */
   actions: boolean;
+  /** One of the row's actions is running. */
+  busy?: boolean;
 }>;
 
 const FIELDS: readonly CollectionField<Entry>[] = [
@@ -118,6 +120,7 @@ const anatomy: CollectionAnatomy<Entry> = {
 function useRowActions(item: Entry) {
   if (!item.actions) return {};
   return {
+    busy: item.busy === true,
     secondaryActions: [{ id: 'delete', label: 'Delete' }],
     onSecondaryAction: () => {},
     secondaryActionAccessibilityLabel: 'Item actions',
@@ -275,6 +278,14 @@ it("lines every row's cells up under the header and keeps them still while a nam
         )
         .toBeLessThanOrEqual(1);
     }
+    await render([SHORT, { ...LONG, busy: true }, SETTLED]);
+    const running = await measureWebLayout(host, {
+      viewport: { width: 1100, height: 900 },
+      texts,
+      settle: (replay) => act(replay),
+    });
+    // A running delete shows its spinner without moving the row's cells.
+    expectSharedColumns(running, ['short', 'long', 'arriving']);
   } finally {
     await act(async () => root.unmount());
     host.remove();
