@@ -250,6 +250,14 @@ function readWindowsProcessCreationDatePredecessorIsoSync(
   ));
 }
 
+// Every lock records when its own process started. Asking Windows takes a blocking program start,
+// and the answer can't change while this process runs.
+let ownWindowsCreationDate = null;
+
+function readOwnWindowsCreationDateSync() {
+  return ownWindowsCreationDate ??= readWindowsProcessCreationDatePredecessorIsoSync(process.pid, spawnSync);
+}
+
 export function readProcessInstanceFingerprintSync(
   pidValue,
   {
@@ -291,7 +299,9 @@ export function readProcessInstanceFingerprintSync(
         ? readWindowsProcessCreationDateDmtfSync(pid, spawnSyncImpl)
         : expectedWindowsCreationDate || windowsCreationDateFormat === 'legacy'
           ? readWindowsProcessCreationDateLegacySync(pid, spawnSyncImpl)
-          : readWindowsProcessCreationDatePredecessorIsoSync(pid, spawnSyncImpl);
+          : pid === process.pid && spawnSyncImpl === spawnSync
+            ? readOwnWindowsCreationDateSync()
+            : readWindowsProcessCreationDatePredecessorIsoSync(pid, spawnSyncImpl);
     return creationDate ? `win32-cim:${creationDate}` : null;
   }
 
