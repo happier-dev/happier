@@ -453,7 +453,7 @@ export function DatabaseWorkbenchSpecimen(
   );
   const sharedScope = React.useMemo(createSpecimenScope, []);
   const execute = React.useCallback(
-    (actionId: string, input: unknown) => CLIENT_ACTIONS.has(actionId) ? CLIENT_ACTIONS.get(actionId)!(input as never, {
+    async (actionId: string, input: unknown): Promise<unknown> => CLIENT_ACTIONS.has(actionId) ? CLIENT_ACTIONS.get(actionId)!(input as never, {
       signal: new AbortController().signal, ephemeralSharedScope: sharedScope, invocationSurface: 'ui',
     } as never) : answer({
       ...(rowsState ? { rows: rowsState } : {}),
