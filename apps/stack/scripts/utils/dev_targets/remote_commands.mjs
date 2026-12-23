@@ -885,16 +885,17 @@ function exactCommandPolicy(args, options) {
   return { facts, policy, compilerClass };
 }
 
-// A prepared checkout can still launch a compiler or install during the
-// payload. The placement already accounts for compilers inside shell chains.
+// A prepared checkout can still launch a typecheck or install during the
+// payload. A build writes its outputs a little at a time once the checkout is
+// prepared (nl3 2026-12-23: an exact CLI build wrote 5-20 MiB/min for 50 min),
+// so like a test it yields the rotational writer after setup.
 export function exactPayloadWrites(args, { repoRoot, cwd, resourceClass, validationKind }) {
-  if (validationKind === 'typecheck' || isTypeScriptCompilationClass(resourceClass)
-    || resourceClass === 'package-dist' || resourceClass === 'runtime-build') return true;
+  if (validationKind === 'typecheck' || resourceClass === 'runtime-build') return true;
   const options = { repoRoot, cwd };
   const payload = exactShellPlan(args, options)?.payload ?? { args, ...options };
   const { facts, policy } = exactCommandPolicy(payload.args, payload);
   if (policy.payloadDiskWrites === '1' || policy.commandClass === 'dependency-install' || policy.commandClass === 'dependency-input-writer'
-    || isTypeScriptCompilationClass(policy.heavyClass) || policy.heavyClass === 'package-dist') return true;
+    || policy.kind === 'typecheck') return true;
   // The external authoring fixture runs a package install inside its test.
   return facts.entryRepositoryPath === 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'
     || (facts.component === 'packages/plugin-ui' && facts.script.startsWith('test:external-authoring:'));

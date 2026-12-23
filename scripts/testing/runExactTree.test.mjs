@@ -1807,7 +1807,7 @@ workerTest('a scoped pair runs isolated trees in order and preserves failed phas
   }
 });
 
-workerTest('exact writer turns cover builds and snapshot updates but yield for prepared tests', async t => {
+workerTest('exact writer turns cover typechecks, installs and snapshot updates but yield for prepared tests and builds', async t => {
   const { once } = await import('node:events');
   const { createServer } = await import('node:net');
   const dockerRunner = 'packages/tests/scripts/run-extended-db-docker.mjs';
@@ -1826,6 +1826,11 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
       `);
       writeFileSync(join(root, 'component', 'case.test.mjs'), '');
       writeFileSync(join(root, 'component', 'run-playwright-with-heartbeat.mjs'), '');
+      writeFileSync(join(root, 'scripts/workspaces/buildTypeScriptPackageDist.mjs'), `
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        mkdirSync('dist', { recursive: true });
+        writeFileSync('dist/index.js', '');
+      `);
       mkdirSync(join(root, 'packages/plugin-ui/scripts'), { recursive: true });
       writeFileSync(join(root, 'packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'), '');
       mkdirSync(dirname(join(root, dockerRunner)), { recursive: true });
@@ -1862,6 +1867,8 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
     [[process.execPath, '--test', 'case.test.mjs'], true],
     [[process.execPath, 'run-playwright-with-heartbeat.mjs'], true],
     [['bash', '-c', 'node ../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json'], false],
+    // nl3 2026-12-23: a build wrote 5-20 MiB/min after setup while holding the only writer turn.
+    [[process.execPath, '../scripts/workspaces/buildTypeScriptPackageDist.mjs', '--noCheck'], true],
     [['./pnpm', 'install'], false],
     [[process.execPath, '../packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'], false],
     [docker, false, true],
