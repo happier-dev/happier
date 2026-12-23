@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createLoadingMarkScene, fieldDotLayer, glyphFrame, loadingMarkSize, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, fieldDotLayer, frontGlyphLayer, glyphFrame, loadingMarkSize, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 
 import { createNativeGlyphPainter, warmNativeGlyphAtlas } from './glyphPainter.native';
@@ -80,6 +80,27 @@ it("clips the Loading mark's body to its own silhouette, its mask uploaded once 
         native.imageSizes.length = 0;
         for (const frame of frames) painter.paint(frame).dispose();
         expect(native.imageSizes.filter(size => size === `${mask.width}x${mask.height}`)).toHaveLength(1);
+    } finally {
+        painter.dispose();
+    }
+});
+
+it('sets a page cover on whole pixels, so an odd cell width leaves no seam between cells', async () => {
+    // Most Android phones: 2.625 pixels a point makes a cell 21 pixels wide.
+    const dpr = 2.625;
+    const frame = glyphFrame({ view: { w: 80, h: 80 }, dpr, theme: 'light', layers: [frontGlyphLayer({
+        shape: 'horizontal', rect: { x: 0, y: 0, width: 80, height: 80 }, front: 400, band: 8, ragged: 0, alpha: 1,
+        ink: [0, 0, 0], mode: 'decode', cover: [255, 255, 255],
+    })] });
+    const [w, h] = frame.grid.cell;
+    expect(w % 2).toBe(1);
+    const painter = createNativeGlyphPainter(frame.grid, dpr, await warmNativeGlyphAtlas(frame.grid, dpr));
+    try {
+        native.sprites.length = 0;
+        painter.paint(frame).dispose();
+        const covers = native.sprites.filter(([tile]) => tile === 20 * w);
+        expect(covers.length).toBeGreaterThan(0);
+        expect(covers.filter(([, x, y]) => x % w !== 0 || y % h !== 0)).toEqual([]);
     } finally {
         painter.dispose();
     }

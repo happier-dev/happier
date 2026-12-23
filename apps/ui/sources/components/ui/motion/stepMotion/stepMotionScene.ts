@@ -114,7 +114,11 @@ export function createStepMotionScene(input: Readonly<{
             climbProgress: climbing ? p : undefined,
         }));
         if ((cover || visual.arriveFront > 0) && visual.arriveFront < 1) {
-            const area = animation.grammar === 'opening' && !cover ? viewport : incoming;
+            // The front draws the cells whose centre is in its area; a cover also takes those the step only touches.
+            const [cellW, cellH] = grid.cell;
+            const area = cover ? {
+                x: incoming.x - cellW / 2, y: incoming.y - cellH / 2, width: incoming.width + cellW, height: incoming.height + cellH,
+            } : animation.grammar === 'opening' ? viewport : incoming;
             const openingSoft = animation.grammar === 'opening' ? Math.min(1, p * t.openingS / 0.3) : 1;
             layers.push(frontGlyphLayer({
                 shape: arrivingFromControl ? 'superellipse' : 'roundRect', origin: arriveOrigin, rect: area,

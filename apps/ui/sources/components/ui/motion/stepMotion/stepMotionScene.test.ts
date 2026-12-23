@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createGlyphFrameSampler } from '@happier-dev/brand/glyph-scene';
+import { createGlyphFrameSampler, glyphFrame } from '@happier-dev/brand/glyph-scene';
 
 import { resolveMoveGrammar } from './stepMotionChoreography';
 import { createStepMotionScene, type StepAnimation } from './stepMotionScene';
@@ -128,4 +128,27 @@ describe('first-open glyph choreography', () => {
         expect(home(1.5).find(layer => layer.kind === 'front')?.rect).toEqual(geometry.incoming);
         expect(home(3.4)).toEqual([]);
     });
+});
+
+it('covers every cell a phone step touches until the climb reaches it', () => {
+    // A column off the glyph grid on every side.
+    const incoming = { x: 13, y: 219, width: 385, height: 342 };
+    const cover = [1, 2, 3] as const;
+    const read = createStepMotionScene({
+        grid: { width: 411, height: 914, cols: 51, rows: 57, cell: [8, 16] }, incoming, cover,
+        animation: { grammar: 'opening', from: 0, to: 1, secondsPerProgress: 1.32, epoch: 0 },
+    });
+    const { grid, sprites } = glyphFrame({ view: { w: 411, h: 914 }, dpr: 1, theme: 'light', layers: read(0) }, { time: 0 });
+    const covered = new Set<string>();
+    for (let i = 0; i < sprites.glyph.length; i++) {
+        if (!cover.every((channel, at) => sprites.rgba[i * 4 + at] === channel)) continue;
+        covered.add(`${(sprites.at[i * 2] - 4) / 8},${(sprites.at[i * 2 + 1] - 8) / 16}`);
+    }
+    const missing: string[] = [];
+    for (let row = Math.floor(incoming.y / 16); row * 16 < incoming.y + incoming.height; row++) {
+        for (let col = Math.floor(incoming.x / 8); col * 8 < incoming.x + incoming.width; col++) {
+            if (col < grid.cols && !covered.has(`${col},${row}`)) missing.push(`${col},${row}`);
+        }
+    }
+    expect(missing).toEqual([]);
 });

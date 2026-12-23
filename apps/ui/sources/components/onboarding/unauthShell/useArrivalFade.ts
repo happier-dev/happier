@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Animated, Easing, Platform } from 'react-native';
 
 import { HOME_ARRIVAL_WORDS_LEAVE, registerWelcomeWordsFade, type HomeArrival } from '@/components/hub/homeArrival';
+import { useOpeningBuildGlyphs } from '@/components/ui/motion/stepMotion/StepMotionStage';
 
 const ease = Easing.inOut(Easing.quad);
 // The two quadratic halves of the native easing, using Béziers with a linear time axis.
@@ -30,6 +31,29 @@ export function useArrivalWordsFade(
         if (prepareOnWeb) return registerWelcomeWordsFade(() => startWebArrivalFade(target.current, HOME_ARRIVAL_WORDS_LEAVE));
     }, [prepareOnWeb, target]);
     return useArrivalFade(target, !prepareOnWeb && moving && !moving.reduced ? HOME_ARRIVAL_WORDS_LEAVE : null, moving?.epoch);
+}
+
+/**
+ * A phone's Welcome during the first opening: out of sight while the opening draws its mark, then fading in as the climb
+ * starts, the column still under the climb's cover. The web hides each word itself until the climb passes it. `null`
+ * without an opening.
+ */
+export function useOpeningWordsFade(): Animated.Value | null {
+    const opening = useOpeningBuildGlyphs();
+    const opacity = React.useMemo(() => opening && Platform.OS !== 'web' ? new Animated.Value(0) : null, [opening]);
+    React.useLayoutEffect(() => {
+        if (!opening || !opacity) return;
+        const animation = Animated.timing(opacity, {
+            toValue: 1,
+            delay: Math.max(0, opening.animation.epoch - performance.now()),
+            duration: opening.duration * 500,
+            easing: ease,
+            useNativeDriver: true,
+        });
+        animation.start();
+        return () => animation.stop();
+    }, [opacity, opening]);
+    return opacity;
 }
 
 /** Fades a part of Welcome out while Home arrives. `null` leaves it visible. */

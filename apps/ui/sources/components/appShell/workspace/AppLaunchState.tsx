@@ -118,7 +118,7 @@ function StillMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
   }, []);
   if (Platform.OS !== 'web') {
     const source = theme === 'dark' ? require('../../../../public/launch-planet-dark.png') : require('../../../../public/launch-planet-light.png');
-    return <Image testID="launch-curtain-still" source={source} fadeDuration={0} style={StyleSheet.absoluteFill} accessible={false}
+    return <Image testID="launch-curtain-still" source={source} fadeDuration={0} style={styles.still} accessible={false}
       onLoad={releaseNativeSplash} />;
   }
   return React.createElement('div', { ref: host, className: 'launch-planet-still', 'data-theme': theme, 'data-testid': 'launch-curtain-still' });
@@ -229,6 +229,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     backgroundColor: theme.colors.background.canvas,
   },
+  // An image takes its file's own size (twice the mark's) unless it is given one.
+  still: { position: 'absolute', width: loadingMarkSize, height: loadingMarkSize },
   live: { width: loadingMarkSize, height: loadingMarkSize },
   window: { ...StyleSheet.absoluteFill },
 }));

@@ -26,8 +26,9 @@ export async function warmNativeGlyphAtlas(grid: GlyphGrid, dpr: number) {
 
 export function createNativeGlyphPainter(grid: GlyphGrid, dpr: number, pixels: Awaited<ReturnType<typeof warmNativeGlyphAtlas>>) {
     const [w, h] = grid.cell;
-    const halfW = w / 2;
-    const halfH = h / 2;
+    // A sprite's centre is a whole pixel, so an odd cell reaches half a pixel further before it: its corner stays whole.
+    const halfW = Math.ceil(w / 2);
+    const halfH = Math.ceil(h / 2);
     const atlasImage = makeImage(pixels.width, pixels.height, pixels.pixels);
     if (!atlasImage) throw new Error('Could not create the glyph atlas');
     const atlas = atlasImage;

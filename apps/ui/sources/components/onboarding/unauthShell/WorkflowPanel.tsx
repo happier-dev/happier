@@ -14,7 +14,7 @@ import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBa
 
 import { useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
-import { useArrivalWordsFade } from './useArrivalFade';
+import { useArrivalWordsFade, useOpeningWordsFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
 import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
@@ -162,7 +162,8 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const pane = React.useRef<View>(null);
     const arrival = useHomeArrival();
     const moving = arrival.phase === 'moving' ? arrival : null;
-    const wordsOpacity = useArrivalWordsFade(pane, moving);
+    const arrivalOpacity = useArrivalWordsFade(pane, moving);
+    const wordsOpacity = useOpeningWordsFade() ?? arrivalOpacity;
     const readWebChrome = React.useCallback((scope?: 'shell') => {
         const root = pane.current;
         if (typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return [];
