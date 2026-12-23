@@ -55,10 +55,18 @@ export function SessionBoardDeclarativeContent(props: Readonly<{
     actionBinding?: SessionBoardHostActionBinding | null;
     /** A posted snapshot: frozen numbers that say they will not update (lab VS). */
     snapshot?: boolean;
+    /**
+     * The height a card that fits its content declares for a body that fills it. Its measured height would feed back:
+     * whatever stands under a chart makes the card taller, and the chart would fill that too.
+     */
+    declaredHeight?: number;
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const widgetPresentation = useWidgetPresentation();
+    const framePresentation = useWidgetPresentation();
+    const { declaredHeight } = props;
+    const widgetPresentation = React.useMemo(() => declaredHeight === undefined || !framePresentation?.geometry ? framePresentation
+        : { ...framePresentation, geometry: { ...framePresentation.geometry, height: declaredHeight } }, [declaredHeight, framePresentation]);
     const presentationTheme = usePluginUiTheme(theme);
     const actionBinding = props.actionBinding ?? null;
 
