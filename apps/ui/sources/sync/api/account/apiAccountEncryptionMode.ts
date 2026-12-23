@@ -196,6 +196,8 @@ function shouldFallbackFromObservationReadError(error: unknown): boolean {
     return Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'StaleServerGenerationError');
 }
 
+// Boot handoffs carry the admitted HTTP or socket witness for the same credential
+// scope, which includes custody. Only a new Home answer needs admission.
 type SocketBootWitnessController = Readonly<{
     isBootPhase: () => boolean;
     peekBootWitness: () => AccountEncryptionCurrentnessResponse | null;
@@ -286,12 +288,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         const preEntry = preSocketBootWitnesses.get(bootLookupKey);
         if (preEntry) {
             preSocketBootWitnesses.delete(bootLookupKey);
-            try {
-                admitReportedAccountMode({ reported: preEntry.witness.mode, custody: readAccountE2eeCustody(options.credentials) });
-                bootWitness = preEntry.witness;
-            } catch {
-                // Downgrade refusal stays on the live read path.
-            }
+            bootWitness = preEntry.witness;
         }
     }
     const observation = createAccountEncryptionCurrentnessObservation({
@@ -357,7 +354,6 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         },
         recordBootWitness: witness => {
             if (!bootEligible || !options.isCurrent() || observation.peek() !== null) return;
-            admitReportedAccountMode({ reported: witness.mode, custody: readAccountE2eeCustody(options.credentials) });
             bootWitness = witness;
         },
     };
@@ -553,7 +549,6 @@ async function readPendingAccountEncryptionCurrentness(
             const connectingWitness = connectingCtrl?.peekBootWitness()
                 ?? (connectingCtrl ? await connectingCtrl.readSettledWitness(signal) : null);
             if (connectingWitness) {
-                admitReportedAccountMode({ reported: connectingWitness.mode, custody: readAccountE2eeCustody(credentials) });
                 return connectingWitness;
             }
         }
@@ -610,7 +605,6 @@ async function readPendingAccountEncryptionCurrentness(
         const connectingWitness = connectingCtrl?.peekBootWitness()
             ?? (connectingCtrl ? await connectingCtrl.readSettledWitness(signal) : null);
         if (connectingWitness) {
-            admitReportedAccountMode({ reported: connectingWitness.mode, custody: readAccountE2eeCustody(credentials) });
             return connectingWitness;
         }
         const existingBinding = sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId) ?? null;
@@ -624,7 +618,6 @@ async function readPendingAccountEncryptionCurrentness(
         ) {
             const bootWitness = resolveSocketBootWitnessController(existingBinding, credentials)?.peekBootWitness();
             if (bootWitness) {
-                admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
                 return bootWitness;
             }
             const settledWitness = await existingBinding.readWitness(signal).catch(error => {
@@ -675,7 +668,6 @@ export async function fetchAccountEncryptionIdentity(
         const bootCtrl = resolveSocketBootWitnessController(binding, credentials);
         const bootWitness = bootCtrl?.peekBootWitness();
         if (bootWitness) {
-            admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
             return projectAccountEncryptionIdentity(bootWitness);
         }
         return await binding.read(options.signal);
@@ -703,14 +695,12 @@ export async function fetchOperationAccountEncryptionIdentity(
     if (binding) {
         const peeked = binding.peek();
         if (peeked) {
-            admitReportedAccountMode({ reported: peeked.mode, custody: readAccountE2eeCustody(credentials) });
             return peeked;
         }
         const bootCtrl = resolveSocketBootWitnessController(binding, credentials);
         if (bootCtrl?.isBootPhase()) {
             const bootWitness = bootCtrl.peekBootWitness();
             if (bootWitness) {
-                admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
                 return projectAccountEncryptionIdentity(bootWitness);
             }
             const witness = await readPendingAccountEncryptionCurrentness(credentials, options);
@@ -724,7 +714,6 @@ export async function fetchOperationAccountEncryptionIdentity(
         return null;
     });
     if (!settled) return projectAccountEncryptionIdentity(await readPendingAccountEncryptionCurrentness(credentials, options));
-    admitReportedAccountMode({ reported: settled.mode, custody: readAccountE2eeCustody(credentials) });
     return settled;
 }
 
@@ -746,7 +735,6 @@ export async function fetchBorrowedAccountEncryptionCurrentness(
         if (bootCtrl?.isBootPhase()) {
             const bootWitness = bootCtrl.peekBootWitness();
             if (bootWitness) {
-                admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
                 return bootWitness;
             }
             const witness = await readPendingAccountEncryptionCurrentness(credentials, options);
@@ -760,7 +748,6 @@ export async function fetchBorrowedAccountEncryptionCurrentness(
         return null;
     });
     if (!held) return await readPendingAccountEncryptionCurrentness(credentials, options);
-    admitReportedAccountMode({ reported: held.mode, custody: readAccountE2eeCustody(credentials) });
     return held;
 }
 
@@ -1019,7 +1006,6 @@ export async function fetchAccountEncryptionMode(
             if (binding) {
                 const bootWitness = resolveSocketBootWitnessController(binding, credentials)?.peekBootWitness();
                 if (bootWitness) {
-                    admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
                     return project(bootWitness);
                 }
                 return project(await binding.read(opts.signal));
@@ -1203,7 +1189,6 @@ async function readSharedAccountEncryptionMode(
                     throw error;
                 }
                 if (!isSameAccount() || !successor.isCurrent()) throw error;
-                admitReportedAccountMode({ reported: identity.mode, custody: readAccountE2eeCustody(credentials) });
                 return project(identity);
             } finally {
                 currentness.dispose();
