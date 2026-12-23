@@ -15,7 +15,7 @@ const scope = { serverId: 'home-a', accountId: 'account-a' };
 const repository = { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
     repository: { nameWithOwner: 'owner/repo', visibility: 'private' }, protocol: 'https' } satisfies ProjectSourceRepositorySelectorV1;
 const source = (revision = 1) => ({ id: 'source-a', revision, name: 'Repository', repository,
-    audience: [], createdByAccountId: scope.accountId });
+    owner: { kind: 'account' as const, accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId });
 function harness(request: ServerFetch, observeContext?: (context: Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]) => void,
     sharedWithTeamId?: string) {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
