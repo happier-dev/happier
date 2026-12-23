@@ -186,6 +186,18 @@ describe('prepareWorkspaceSyncBetween', () => {
     expect(flushed).toEqual(['ab', 'ab']);
   });
 
+  it('observes a managed endpoint through its exact controller Machine during relationship retirement', () => {
+    const managed: WorkspaceRefV1 = {
+      v: 2, kind: 'managed', id: 'guest', serverId: 's', rootPath: '/guest', createdAtMs: 1,
+      managedId: 'native-guest', controller: { machineId: 'guest-controller', installationId: 'guest-installation' },
+    };
+    expect(resolveWorkspaceSyncRelationshipDependencyMachines({
+      serverId: 's', relationshipId: 'guest-link', workspaceRefs: [...refs, managed],
+      relationships: [relationship('guest-link', 'a', 'guest'), relationship('ab', 'a', 'b')],
+      scope: 'relationship',
+    }).sort()).toEqual(['guest-controller', 'ma']);
+  });
+
   it('resolves the selected worker from the reviewed source through the canonical star, never another component or first match', () => {
     const relationships = [relationship('ca', 'a', 'c'), workerCopy(relationship('ab', 'a', 'b', 'keep_synced'))];
     const input = { serverId: 's', sourceWorkspaceRefId: 'c', targetMachineId: 'mb', workspaceRefs: refs, relationships,

@@ -1,6 +1,6 @@
 import { areWorkspaceSyncWorkerCopyProvenancesEqual,
   getWorkspaceSyncWorkerCopyV1, WorkspaceSyncStatusV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncTransferRoute,
+import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncTransferRoute,
   type WorkspaceSyncChildMachineFacts, type WorkspaceSyncTopology, type WorkspaceSyncTransferRoute } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -341,7 +341,7 @@ export function resolveWorkspaceSyncRelationshipDependencyMachines(input: Readon
     .filter(relationship => input.scope !== 'relationship' || relationship.relationshipId === input.relationshipId)
     .flatMap(relationship => [relationship.alphaWorkspaceRefId, relationship.betaWorkspaceRefId]));
   return [...new Set(input.workspaceRefs.filter(ref => ref.serverId === input.serverId && endpointIds.has(ref.id))
-    .map(ref => ref.machineId))];
+    .map(resolveWorkspaceSyncExecutionMachineIdV1))];
 }
 
 export function isWorkspaceSyncStatusClean(status: WorkspaceSyncStatusV1): boolean {
