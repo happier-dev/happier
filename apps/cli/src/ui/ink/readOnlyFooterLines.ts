@@ -1,15 +1,7 @@
-/**
- * Shared footer copy for read-only terminal displays.
- *
- * These displays intentionally do not accept prompts from stdin; users should
- * interact via the Happier app/web until an interactive terminal mode exists for
- * the provider.
- */
-
+/** Shared footer copy for terminal displays that follow a Session and take no prompts from stdin. */
 export function buildReadOnlyFooterLines(providerName: string): string[] {
-  const name = providerName.trim().length > 0 ? providerName.trim() : 'this provider';
   return [
-    "Logs only — you can’t send prompts from this terminal.",
-    `Use the Happier app/web (interactive terminal mode isn’t supported for ${name}).`,
+    'This terminal only follows the session.',
+    `Write to ${providerName.trim() || 'the agent'} in the Happier app or on the web.`,
   ];
 }
