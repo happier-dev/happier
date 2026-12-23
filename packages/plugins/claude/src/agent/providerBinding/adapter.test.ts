@@ -362,6 +362,8 @@ describe('Claude provider-binding adapter V1', () => {
     expect(output.env.map(row => row.name)).toEqual([...new Set(output.env.map(row => row.name))]);
     expect(applyOverlay(ambient, output.env)).toEqual({
       ANTHROPIC_BASE_URL: 'https://gateway.example.test/anthropic',
+      // Claude asks for a sign-in without any credential, even when the endpoint needs none.
+      ANTHROPIC_AUTH_TOKEN: 'no-key-required',
       UNRELATED_SESSION_VALUE: 'preserved',
     });
     // The adapter is declarative: a following native spawn still inherits the untouched source env.

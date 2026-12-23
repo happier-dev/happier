@@ -22,6 +22,9 @@ type ProviderCredentialTransport = NonNullable<
 
 export const CLAUDE_PROVIDER_BINDING_ADAPTER_VERSION_V1 = 4;
 
+/** Not a secret. Claude asks for a sign-in without any credential, even when the endpoint needs none. */
+const KEYLESS_AUTH_TOKEN = 'no-key-required';
+
 export const CLAUDE_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   ...CLAUDE_AUTH_ISOLATION_ENV_KEYS,
   'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
@@ -101,7 +104,7 @@ function resolveCredential(input: AgentProviderBindingMaterializeInput): Readonl
     if (input.binding.runtimeCredentialTransport !== null) {
       throw new Error('Claude provider binding credential does not match its selected transport');
     }
-    return { apiKey, authToken, headers, redactionValues };
+    return { apiKey, authToken: KEYLESS_AUTH_TOKEN, headers, redactionValues };
   }
 
   const { transport, value } = input.credential;
