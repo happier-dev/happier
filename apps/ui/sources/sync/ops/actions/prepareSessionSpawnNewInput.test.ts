@@ -102,7 +102,7 @@ describe('UI Session authoring preparation', () => {
             authoredChoices: { executionTarget, agentTarget: authoredAgent },
         } });
         expect(prepared.defaultSubagentsList).toEqual(projectList
-            ? { crewId: projectList, source: { kind: 'project_personal', name: 'web' } }
+            ? { crewId: projectList, source: { kind: 'project_personal' } }
             : { crewId: 'account-list', source: { kind: 'account' } });
     });
 

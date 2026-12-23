@@ -266,7 +266,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         ...(input.agentTarget ? { agentTarget: input.agentTarget } : {}) } } satisfies CliSessionCreationDefaults;
     const defaultSubagentsList = !retained && !context.admittedSessionRolesV1?.crew
       ? projectDefaultSubagentsListV1(decision.managed.subagentsCrewId, () => memberSnapshot?.settings.defaultSubagentsCrewId, {
-        project: captured.source?.name ?? input.projectContext?.projectRef?.projectKey,
+        project: captured.source?.name,
         team: captured.teamName,
       }) : undefined;
     return { input: projectSessionSpawnNewActionInputV2(exactInput), defaults, defaultSubagentsList };

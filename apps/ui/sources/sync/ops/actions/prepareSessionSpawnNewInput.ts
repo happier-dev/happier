@@ -61,8 +61,8 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const readDefaultSubagents = (decision: ManagedDefaultDecision<string>) =>
             projectDefaultSubagentsListV1(decision,
                 () => settings ? settings.defaultSubagentsCrewId : ports.readDefaultSubagentsCrewId?.(), {
-                project: 'source' in loaded ? loaded.source?.name ?? input.projectContext?.projectRef?.projectKey
-                    : input.projectContext?.projectRef?.projectKey,
+                // Only a readable name: the project key is an internal id, and the origin alone already reads well.
+                project: 'source' in loaded ? loaded.source?.name : undefined,
                 team: 'teamName' in loaded ? loaded.teamName : undefined,
             });
         // A submitted Agent is the one its model and connected services were chosen for, so every
