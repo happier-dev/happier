@@ -497,6 +497,7 @@ export function doesWorkspaceSyncProjectSourceRequestMatchRouting(
         : undefined;
   if (
     !selected ||
+    selected.kind === 'managed' ||
     selected.serverId !== source.accountServerId ||
     selected.machineId !== source.sourceMachineId ||
     selected.rootPath !== source.sourceRootPath
@@ -1067,6 +1068,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
                 writerTarget,
               ))) ||
           (!targetRouting && targetReceiver) ||
+          input.method === undefined ||
           !isWorkspaceSyncSourceWriterTargetMethodV1(writerTarget.target.phase, input.method,
             targetMethodMachineId ?? writerTargetReceiver?.destinationMachineId ?? writerTargetReceiver?.machineId ?? context.machineId) ||
           (isWorkspaceSyncSourceWriterCleanupPhaseV1(writerTarget.target.phase) && writerTarget.target.phase !== 'release' &&
@@ -1291,7 +1293,7 @@ function readSessionIdFromParams(
 
 function forbidden(
   admissionPredicate: RpcAdmissionPredicate = 'machine_admission',
-): RpcAuthorizationResult {
+): Extract<RpcAuthorizationResult, { ok: false }> {
   return {
     ok: false,
     error: RPC_ERROR_MESSAGES.FORBIDDEN,
@@ -1642,7 +1644,7 @@ export async function authorizeMachineRpcRequest(
       || !machine?.resolveHomeServerIdentityId || request.machineAdmission
       || request.method !== `${machine.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`
       || !sameStrictJsonValue(body.data.params, stamp.data.scope)) return forbidden();
-    const { delegate, homeId, expiresAtMs } = stamp.data.scope;
+    const { delegate, homeId } = stamp.data.scope;
     if (delegate.machineId !== machine.machineId) return forbidden();
     try {
       const [custodian, home] = await Promise.all([
@@ -1650,7 +1652,7 @@ export async function authorizeMachineRpcRequest(
         machine.resolveHomeServerIdentityId(request.signal),
       ]);
       if (custodian !== delegate.accountId || home !== homeId || request.signal?.aborted
-        || machine.resolveInstallationId() !== delegate.installationId || Date.now() >= expiresAtMs) return forbidden();
+        || machine.resolveInstallationId() !== delegate.installationId) return forbidden();
       return { ok: true };
     } catch {
       return forbidden('authorization_unavailable');
@@ -2255,7 +2257,7 @@ export async function authorizeMachineRpcRequest(
           : WorkspaceSyncTargetBootstrapReleaseV1Schema.safeParse(request.params))
         : null;
       if (handoffRootTargetBootstrap && !handoffTargetBody?.success) {
-        return forbidden('invalid_workspace_sync_target_request');
+        return forbidden('machine_request_target');
       }
       const privateTargetBody = privateTargetRouting?.phase === 'prepare'
         ? WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(request.params)

@@ -210,13 +210,12 @@ async function prepareReviewedRunnerPluginAcquisition(input: Readonly<{
   // activation-local Home: it revalidates the committed listing against the
   // freshly resolved one, stages the artifact, and produces the same
   // installation review every other Happier surface decides on.
-  const changeService = createDaemonPluginChangeService({
-    prepare: createDaemonNpmPluginChangePreparer({
-      happyHomeDir: homeDirectory,
-      runtimeLifecycle: RUNNER_INERT_PLUGIN_RUNTIME_LIFECYCLE,
-      readRegistrySources: async () => sources,
-    }),
+  const prepareNpm = createDaemonNpmPluginChangePreparer({
+    happyHomeDir: homeDirectory,
+    runtimeLifecycle: RUNNER_INERT_PLUGIN_RUNTIME_LIFECYCLE,
+    readRegistrySources: async () => sources,
   });
+  const changeService = createDaemonPluginChangeService({ prepare: request => prepareNpm(request) });
   let requested;
   try {
     requested = await changeService.requestPluginChange({

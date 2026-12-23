@@ -45,8 +45,9 @@ export function createNativeUsageProjectResolver(input: NativeUsageProjectResolv
                 }>();
                 return async (project: NativeUsageProjectWitness): Promise<{ projectKey: string; workspaceId?: string }> => {
                     signal.throwIfAborted();
-                    if (!isCanonicalAbsoluteObservationFilePath(project.rootPath)) throw refusal('usage_project_root_invalid');
-                    const normalizedRoot = normalizeWorkspaceRootPathV1(project.rootPath);
+                    const normalizedRoot = isCanonicalAbsoluteObservationFilePath(project.rootPath)
+                        ? normalizeWorkspaceRootPathV1(project.rootPath) : null;
+                    if (normalizedRoot === null) throw refusal('usage_project_root_invalid');
                     const label = project.label?.trim() || resolveWorkspacePathBasenameV1(project.rootPath)?.trim() || undefined;
                     const existing = resolvedByRoot.get(normalizedRoot);
                     if (existing && (existing.hasLabel || label === undefined)) {

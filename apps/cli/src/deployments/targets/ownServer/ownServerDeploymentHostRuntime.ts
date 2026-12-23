@@ -417,7 +417,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             }
                             if (source.fact === 'domainUrl' || source.fact === 'primaryUrl') {
                                 const captured = content?.domainUrlFacts ?? request.context.invocationServices?.deploymentDomainUrlFacts;
-                                const planned = captured ? undefined : await readPreviewDomain(source);
+                                const planned = captured ? undefined : await readPreviewDomain(
+                                    source.fact === 'domainUrl' ? source : { kind: 'deploymentFact', fact: 'primaryUrl' });
                                 return readAdmittedDeploymentUrlForHost(source, captured, planned) ?? refuse('reference_unavailable');
                             }
                             return resolveEnvironmentDeploymentFactForHost(source.fact, { environmentName, commitSha,

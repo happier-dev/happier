@@ -214,7 +214,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
             if (!updated?.ok) {
               const code = updated?.error.code ?? 'install-failed';
               if (code === 'termination-failed') cleanupError = new ExecFileTerminationError(new Error(updated?.error.message));
-              cliFailure = fail(failureCode(code), updated?.error.message ?? 'Agent update failed.', updated && !updated.ok ? updated.error.failureCause : undefined);
+              cliFailure = fail(failureCode(code), updated?.error.message ?? 'Agent update failed.', updated && !updated.ok ? updated.error.failureCause?.actionCause : undefined);
             }
           } else {
             const installed = await installAgentCliForRuntime({

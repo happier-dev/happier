@@ -7,7 +7,8 @@ import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execut
 import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { z as mini } from 'zod/mini'
 import { UsageSchema } from './usage'
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, type SocketRpcCancellationPayload, type SocketRpcContinuationDeliveryV1Schema,
+  type SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
 import {
   HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1, type HostedAnalyticsWatchResultV1,
   type HostedAnalyticsChangedV1Schema, type HostedAnalyticsWatchV1Schema,
@@ -40,6 +41,7 @@ import {
   type SessionMessageReplySourceTurnReleaseResultV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SentFromSchema } from '@happier-dev/protocol/sentFrom';
+import type { SessionNativeVendorResumeIdFieldV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type {
   AcceptedPendingSettlementRequestV1,
   AcceptedPendingSettlementResponseV1,
@@ -157,6 +159,7 @@ export interface ServerToClientEvents {
   session: (data: SessionBroadcast) => void
   'server:restarting': (data: { retryAfterMs?: number }) => void
   [SOCKET_RPC_EVENTS.REQUEST]: (data: SocketRpcRequestPayload, callback: (response: unknown) => void) => void
+  [SOCKET_RPC_EVENTS.CONTINUATION]: (data: z.infer<typeof SocketRpcContinuationDeliveryV1Schema>) => void
   [SOCKET_RPC_EVENTS.REGISTERED]: (data: { method: string }) => void
   [SOCKET_RPC_EVENTS.UNREGISTERED]: (data: { method: string }) => void
   [SOCKET_RPC_EVENTS.ERROR]: (data: { type: string, error: string }) => void
@@ -322,6 +325,8 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
   'ping': (callback: (response: unknown) => void) => void
   [SOCKET_RPC_EVENTS.REGISTER]: (data: { method: string }) => void
   [SOCKET_RPC_EVENTS.UNREGISTER]: (data: { method: string }) => void
+  [SOCKET_RPC_EVENTS.CANCEL]: (data: SocketRpcCancellationPayload) => void
+  [SOCKET_RPC_EVENTS.CONTINUATION]: (data: z.infer<typeof SocketRpcContinuationFrameV1Schema>) => void
   [SOCKET_RPC_EVENTS.CALL]: (data: SocketRpcCallPayload, callback: (response: SocketRpcCallResponse) => void) => void
   'usage-event': (data: UsageEventIngestRequest, callback: (answer: unknown) => void) => void
 }
@@ -641,6 +646,7 @@ export type SessionOptionOverrideRuleV1 = AgentModelOptionOverrideRule;
 
 export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Readonly<SessionIdentityAdditions>
   & SessionCapabilityMetadataV1
+  & Partial<Record<SessionNativeVendorResumeIdFieldV1, string>>
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>
   & Pick<NonNullable<SessionOwnerMetadataV1['workspace']>, 'branch' | 'projectId' | 'workspaceId'>
   & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1'>
@@ -677,29 +683,15 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   /** Durable connected-service generation reconciliation state; parsed fail-closed by its owner. */
   connectedServicePendingAuthGroupGenerationsV1?: unknown,
   locallyConsumedUserMessageSeqsV1?: number[],
-  claudeSessionId?: string, // Claude Code session ID
   claudeTranscriptPath?: string | null, // Claude Code transcript path (hooks)
   claudeLastCheckpointId?: string | null, // Claude SDK file checkpoint UUID (remote)
   claudeLastAssistantUuid?: string | null, // Legacy Claude SDK assistant message UUID metadata (not used for normal resume)
-  codexSessionId?: string, // Codex session/conversation ID (uuid)
-  geminiSessionId?: string, // Gemini ACP session ID (opaque)
-  grokSessionId?: string, // Grok ACP session ID (opaque)
-  opencodeSessionId?: string, // OpenCode ACP session ID (opaque)
   opencodeBackendMode?: 'server' | 'acp',
   opencodeServerBaseUrl?: string,
   opencodeServerBaseUrlExplicit?: true,
   externalSessionV1?: ExternalSessionMetadataV1,
   externalHistoryImportV1?: ExternalHistoryImportMetadataV1,
   handoffV1?: SessionHandoffMetadataV1,
-  auggieSessionId?: string, // Auggie ACP session ID (opaque)
-  qwenSessionId?: string, // Qwen Code ACP session ID (opaque)
-  kimiSessionId?: string, // Kimi ACP session ID (opaque)
-  kiloSessionId?: string, // Kilo ACP session ID (opaque)
-  kiroSessionId?: string, // Kiro ACP session ID (opaque)
-  devinSessionId?: string, // Devin ACP session ID (opaque)
-  ohMyPiSessionId?: string, // oh-my-pi ACP session ID (opaque)
-  piSessionId?: string, // Pi RPC session ID (opaque)
-  copilotSessionId?: string, // Copilot ACP session ID (opaque)
   auggieAllowIndexing?: boolean, // Auggie indexing enablement (spawn-time)
   tools?: string[],
   slashCommands?: string[],

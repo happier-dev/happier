@@ -349,7 +349,6 @@ async function runWaitCancel(args: readonly string[], restart: boolean): Promise
         await allowCommit.promise;
         const committed = readSessionMetadataViews({ credentials, accountEncryptionMode: 'plain', rawSession: {
             ...home, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
-            displayProjectionV1: patch.displayProjectionV1 ?? undefined, metadataVersion: home.metadataVersion + 1,
         } }).presentation.metadata?.sessionUsageLimitRecoveryV1;
         if (!committed) throw new Error('Expected the stopped Session wait in the committed owner patch');
         await writeFile(resultPath, JSON.stringify(committed));

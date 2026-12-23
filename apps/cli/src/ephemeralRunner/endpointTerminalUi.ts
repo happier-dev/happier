@@ -793,7 +793,9 @@ function pluginInstallationFacts(
     ].join('\n')),
     fact('plugin_integrity', t('review.pluginIntegrity'), review.source.kind === 'path'
       ? review.source.locator
-      : `${review.source.integrity} (${review.source.integrityBasis})`),
+      : review.source.kind === 'git'
+        ? `${review.source.locator} @ ${review.source.resolvedCommit}`
+        : `${review.source.integrity} (${review.source.integrityBasis})`),
     fact('plugin_publisher', t('review.pluginPublisher'), publisher),
     fact('plugin_update_channel', t('review.pluginUpdateChannel'), updateChannel),
     fact('plugin_curation', t('review.pluginCuration'), curation),

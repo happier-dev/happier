@@ -164,7 +164,7 @@ export type AccountServerActionDeps = Pick<
   | 'publicProfileActions'
 >;
 
-type AccountServerActionFixedHome =
+export type AccountServerActionFixedHome =
   | Readonly<{ serverId?: undefined; serverHttpBaseUrl?: undefined }>
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 
@@ -1758,9 +1758,10 @@ export function createAccountServerActionDeps(input: Readonly<{
       if (mismatch) return mismatch;
       const path = machinePoolActionEndpointPathV1(actionId);
       let body = MachinePoolWireInputSchemasV1[actionId].parse(actionInput);
-      if (actionId === 'machines.pools.resolve' && 'requestKey' in body
-        && (body.purpose === undefined || body.purpose === 'session')
-        && body.repository && body.localRepositoryMachineIds === undefined) {
+      const pool = actionId === 'machines.pools.resolve' ? MachinePoolWireInputSchemasV1[actionId].parse(actionInput) : undefined;
+      if (pool && 'requestKey' in pool
+        && (pool.purpose === undefined || pool.purpose === 'session')
+        && pool.repository && pool.localRepositoryMachineIds === undefined) {
         const homeId = serverIdentityId ?? serverId;
         const authorization = actionContext.externalActionExecutionAuthorization;
         if (actionContext.externalActionCredential && !authorization) return externalTransportUnsupported(actionContext);
@@ -1768,8 +1769,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           ...(authorization ? { authorization, effectActionId: actionId } : { credentials }),
           serverId: homeId, signal, selection: { kinds: ['workspace-ref'], serverId: homeId },
         }));
-        body = { ...body, localRepositoryMachineIds: deriveLocalRepositoryMachineIdsForRepositoryV1(
-          observation.snapshot.workspaceRefs.filter(ref => ref.serverId === homeId), body.repository,
+        body = { ...pool, localRepositoryMachineIds: deriveLocalRepositoryMachineIdsForRepositoryV1(
+          observation.snapshot.workspaceRefs.filter(ref => ref.serverId === homeId), pool.repository,
         ) };
       }
       const root = actionContext.externalActionExecutionAuthorization?.binding.actionId;

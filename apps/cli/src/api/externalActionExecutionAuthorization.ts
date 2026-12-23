@@ -126,7 +126,7 @@ import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLaunc
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isSessionProjectFilesSourceOpenChildInputV1, readManagedWorkflowProjectFilesPlacementV1, readSessionProjectFilesSourceOpenChildRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
-import { SessionSpawnNewInputV2Schema, SessionSpawnNewTargetedAuthoringInputV2Schema, SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, admitSessionSpawnNewTargetedAuthoringInputV2,
+import { SessionSpawnNewInputV2Schema, SessionSpawnNewTargetedAuthoringInputV2Schema, SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, admitSessionSpawnNewTargetedAuthoringInputV2,
   projectSessionSpawnNewActionAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewInputV2,
   type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
@@ -284,7 +284,7 @@ async function readReviewedSessionSpawnInput(
     const spawn = preparation.success ? deriveDeploymentPrepareSessionSpawnInputV1(preparation.data) : null;
     return spawn ? admitSessionSpawnNewActionInputV2(spawn) : null;
   }
-  const parsed = SessionSpawnNewActionInputV2Schema.safeParse(root);
+  const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(root);
   return parsed.success ? admitSessionSpawnNewActionInputV2(parsed.data) : null;
 }
 
@@ -610,7 +610,7 @@ export function createPrepareSessionCreationAuthorization(input: Readonly<{
   const parent = readHostReviewedParentV1(context);
   const child = readHostAdmittedReviewedChildV1(context);
   const root = DeploymentPrepareInputV1Schema.safeParse(parent?.input);
-  const spawn = SessionSpawnNewActionInputV2Schema.safeParse(child?.input);
+  const spawn = SessionSpawnNewMachineActionInputV2Schema.safeParse(child?.input);
   const admission = context.machineAdmission;
   const identity = authorization && deriveDeploymentPrepareSessionCreationIdentityV1(authorization.binding);
   // The fixed reason is safe for the Action result and the diagnostic log.
@@ -627,7 +627,7 @@ export function createPrepareSessionCreationAuthorization(input: Readonly<{
     || admission.installationId !== authorization.binding.installationId) return refused('machine_admission_installation');
   if (admission.actorAccountId !== authorization.binding.accountId) return refused('machine_admission_actor');
   if (admission.custodianAccountId !== authorization.binding.custodianAccountId) return refused('machine_admission_custodian');
-  if (spawn.data.executionTarget.machineId !== admission.machineId
+  if (spawn.data.executionTarget?.machineId !== admission.machineId
     || spawn.data.executionTarget.serverId !== root.data.workspace.serverId) return refused('spawn_target');
   if (!sameStrictJsonValue(spawn.data, materializeSessionCreationActionInput('session.spawn_new',
     deriveDeploymentPrepareSessionSpawnInputV1(root.data), context))) return refused('spawn_not_derived');
@@ -1546,8 +1546,11 @@ async function prepareOriginalAccountAction(
   let scopedController: (NonNullable<ManagedMachineV1['controllerAccess']> & ManagedMachineV1['controller']) | undefined;
   const sessionCreationDefaults = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
     ? input.invocation?.sessionCreationDefaults : undefined;
+  // A Home-run Session has no Machine receiver; its own Action port starts it.
+  if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    && SessionSpawnNewHomeActionInputV2Schema.safeParse(input.input).success) return fail('invalid_parameters');
   const sessionInput = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    ? SessionSpawnNewActionInputV2Schema.safeParse(input.input) : undefined;
+    ? SessionSpawnNewMachineActionInputV2Schema.safeParse(input.input) : undefined;
   const sessionSpawnAdmission = sessionInput?.success
     ? projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(sessionInput.data),
       sessionInput.data.sessionPlacement?.kind === 'preset' && sessionCreationDefaults?.managedPresetAcquisition
@@ -2159,7 +2162,7 @@ async function prepareOriginalAccountAction(
       if (!installationXWing || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
-        if (account.mode !== 'e2ee' || !account.material.contentRoot || !await isCurrent()) return fail('requester_account_material_unavailable');
+        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) return fail('requester_account_material_unavailable');
         restrictedReviewBirth = createRestrictedReviewBirth(account.material.contentRoot, restrictedSessionDataKey);
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable'); }
     }
@@ -2336,7 +2339,7 @@ async function prepareOriginalAccountAction(
             const wake = authorization.managedFiniteWake;
             if (foreign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe) {
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
-                owner: (scopedController?.custodian ?? access?.custodian)?.displayName || null });
+                owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {
               // The person's own scoped start sends no sign-in; an Agent's start leaves the notice for the app, as before.
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
@@ -3265,7 +3268,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
         ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (!sessionActionOrigin
           || input.input !== null && typeof input.input === 'object' && 'machineSetupPlanInput' in input.input
             && input.input.machineSetupPlanInput !== undefined)
-          ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewActionInputV2Schema.parse(input.input))) }
+          ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input.input))) }
           : {}),
       });
       if (telemetryMaterial) {
@@ -4129,7 +4132,7 @@ export type ExternalActionHandoffAuthorizationRefusalReason = 'cancelled' | 'roo
 
 /** Read only the exact admitted peers while the original Session publisher remains current. */
 export async function prepareExternalActionHandoffPreflightAuthorization(input: Omit<
-  Parameters<typeof prepareExternalActionHandoffContinuationAuthorization>[0], 'handoffId' | 'actionId'
+  Parameters<typeof prepareExternalActionHandoffContinuationAuthorization>[0], 'handoffId' | 'actionId' | 'targetCapturePreflight'
 >): Promise<ExternalActionExecutionAuthorizationV1 | null> {
   return prepareExternalActionHandoffAuthorization({ ...input, phase: 'preflight', actionId: 'session.handoff' });
 }

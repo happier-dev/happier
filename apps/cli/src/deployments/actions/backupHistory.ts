@@ -48,6 +48,8 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
     let scoped = false;
     for (const { snapshot, input } of completed) {
         if (snapshot.state !== 'succeeded' && snapshot.state !== 'failed' && snapshot.state !== 'cancelled') continue;
+        // Restore has its own history and names no backup configuration.
+        if (!('configRevision' in input)) continue;
         let action: 'backup' | 'verify' | 'prune';
         let snapshotIds: string[] = [];
         let excludedPostgresSchemas: DeploymentBackupHistoryV2['entries'][number]['excludedPostgresSchemas'];

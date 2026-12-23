@@ -6,6 +6,7 @@ import { registerMachineDirectTransferImportRpcHandlers } from '@/api/machine/rp
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createLocalServicesDaemonRuntime, type LocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { createLocalServicePublicPreviewServerRoutes, type LocalServicePublicPreviewRoutes } from '@/daemon/local/services/public/routes';
+import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
 import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { createFilesystemEffectAdmission, createFilesystemEffectRpcRegistrar } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -48,7 +49,11 @@ export function registerRestrictedRunnerMachineServices(input: Readonly<{
   publicPreviewRoutes?: LocalServicePublicPreviewRoutes;
   terminalDeps?: Omit<MachineTerminalRpcHandlerDeps, 'workingDirectory' | 'accessPolicy' | 'requiredSessionId'>;
   directTransferLifecycle?: DirectTransferServerLifecycle;
-}>): Readonly<{ ensureDirectTransferListening(): Promise<number>; dispose(): Promise<void> }> {
+}>): Readonly<{
+  ensureDirectTransferListening(): Promise<number>;
+  resolvePreviewApplication: LocalServicePreviewRoutes['resolveApplication'];
+  dispose(): Promise<void>;
+}> {
   const serverId = configuration.activeServerId;
   const effectAdmission = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: () => resolveServerProfileHomeIdentityId(serverId) });
   const filesystemRpcHandlerManager = createFilesystemEffectRpcRegistrar(input.rpcHandlerManager, effectAdmission);
@@ -118,7 +123,6 @@ export function registerRestrictedRunnerMachineServices(input: Readonly<{
 
   const directTransferLifecycle = input.directTransferLifecycle ?? createDirectTransferServerLifecycle({
     bindPort: 0,
-    bindHost: '127.0.0.1',
     listenerClasses: ['loopback_http'],
     advertisedHosts: ['127.0.0.1'],
     accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY,

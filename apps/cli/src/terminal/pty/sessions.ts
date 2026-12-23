@@ -689,7 +689,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         terminalIdByKey.set(storageKey, legacy.terminalId);
         if (terminalRegistry && legacy.pid && !legacy.ended) terminalRegistry.registerTerminalProcesses({
           terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pid], terminalId: legacy.terminalId,
-          sessionId: legacy.sessionId, foregroundPid: legacy.pty.ownedProcessGroupId ?? undefined,
+          sessionId: legacy.sessionId, foregroundPid: legacy.pty?.ownedProcessGroupId ?? undefined,
           ...(legacy.recordedRestart ? { restartTerminalKey: legacy.terminalKey } : {}),
         });
         notifyLiveWorkChanged();

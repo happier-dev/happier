@@ -3,7 +3,7 @@ import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
     type ActionExecutorContext } from '@happier-dev/protocol';
-import type { HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { HostReviewedChildInvocationV1, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -190,6 +190,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             activeDeploymentId: string | undefined;
             targetTitle: PluginLocalizedStringV2;
             pendingReceiptEvents?: StablePluginEventsBroker;
+            statusIntervalMs: number | undefined;
             admit(input: unknown, phase: 'preparation' | 'execution', receipt?: DeploymentReceiptDetailV1): Promise<void>;
         }>) => Promise<T>, absent?: () => T): Promise<T> {
         if (!host.acquirePluginRuntimeRegistryLease) return refuse('unsupported_action');
@@ -990,8 +991,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         headSha?: string;
         pullRequests?: DeploymentTargetFindPreviewInputV1['pullRequests'];
         context: ActionExecutorContext;
-    }>): Promise<Readonly<{ child: HostReviewedChildrenPlanV1['children'][number] }> | null> {
-        return await withRole<Readonly<{ child: HostReviewedChildrenPlanV1['children'][number] }> | null>(
+    }>): Promise<Readonly<{ child: HostReviewedChildInvocationV1 }> | null> {
+        return await withRole<Readonly<{ child: HostReviewedChildInvocationV1 }> | null>(
             { environmentId: request.environment.environment.id, targetLinkId: request.targetLinkId, context: request.context },
             request.environment,
             'findPreview',

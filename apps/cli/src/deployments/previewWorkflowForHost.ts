@@ -11,7 +11,7 @@ import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
@@ -318,6 +318,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             const destinationCreateId = placement.placement === 'repository' ? createId : companionId;
             const destinationIndex = placement.placement === 'repository' ? repositoryIndex++ : companionIndex++;
             if (selection?.kind !== 'template' || !selection.copyFrom) continue;
+            if (!machine?.installationId) return { kind: 'refused', reason: 'unsupported_action' };
             const source = selection.copyFrom;
             const currentId = index === 0 ? 'preview-data-current' : `preview-data-current-${index}`;
             const prepareId = `preview-copy-${index}-prepare`;
@@ -330,8 +331,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
                     serverId: literal(input.templateRef.serverId), environmentId: result(destinationCreateId, 'environmentId'),
                 } });
             const copyInput: Record<string, WorkflowActionFieldBindingV1> = {
-                ...fields({ serverId: input.templateRef.serverId, machineId: machine!.machineId,
-                    installationId: machine!.installationId, deploymentId: source.deploymentId,
+                ...fields({ serverId: input.templateRef.serverId, machineId: machine.machineId,
+                    installationId: machine.installationId, deploymentId: source.deploymentId,
                     source: { kind: 'repository', snapshotId: source.snapshotId,
                         ...(source.backupOperationId ? { backupOperationId: source.backupOperationId } : {}),
                         origin: { environmentId: source.environmentId, targetLinkId: source.targetLinkId } } }),
@@ -400,7 +401,7 @@ function previewDomainBlocks(input: Readonly<{
             id: 'preview-domain-add', kind: 'action', actionId: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
             onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'item', field: 'value', path: ['id'] },
                 right: current('environment', 'runtimeTargetLinkId') }, input: {
-                ...fields({ serverId: input.serverId, requestKey: `${input.requestKey}-domain`, content: input.content,
+                ...fields({ serverId: input.serverId, requestKey: `${input.requestKey}-domain`, content: projectNativeJsonValueForTransport(input.content),
                     ...(input.domainRevision === undefined ? {} : { expectedDomainRevision: input.domainRevision }) }),
                 environmentId: current('environment', 'id'), domainId: current('environment', 'id'),
                 expectedRevision: current('environment', 'revision'), targetLinkId: { kind: 'item', field: 'value', path: ['id'] },

@@ -28,7 +28,7 @@ function encodedLength(profile: DeploymentTemplateSecretProfileV1): number {
         case 'lowercase-alphanumeric-characters': return profile.characters;
         case 'hex-bytes': return profile.bytes * 2;
         case 'base64-bytes': return 4 * Math.ceil(profile.bytes / 3);
-        case 'hex-characters': return profile.parts.reduce((length, part) => length + (typeof part === 'string' ? part.length : part), 0);
+        case 'hex-characters': return profile.parts.reduce<number>((length, part) => length + (typeof part === 'string' ? part.length : part), 0);
         case 'jwt-hs256': return jwtSigningInput(profile).length + 1 + 43;
     }
 }

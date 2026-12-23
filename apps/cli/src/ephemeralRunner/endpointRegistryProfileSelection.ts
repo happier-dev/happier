@@ -13,8 +13,8 @@ const ENDPOINT_PROFILE_ACTOR = 'runner-endpoint';
 function requireSuccess(
   result: DaemonNpmRegistryProfileMutationResponseV1,
 ): Extract<DaemonNpmRegistryProfileMutationResponseV1, { status: 'success' }> {
-  if (result.status === 'error') throw new Error(`runner_registry_profile_${result.code}`);
-  return result;
+  if (result.status === 'success') return result;
+  throw new Error(`runner_registry_profile_${result.status === 'error' ? result.code : result.status}`);
 }
 
 /**

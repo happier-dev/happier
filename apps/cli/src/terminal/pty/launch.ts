@@ -102,7 +102,7 @@ export async function resolveDaemonTerminalLaunch(
           const resolved = await createSystemToolAuthenticationResolver(tool, env, deps.platform).resolve({
             toolId: tool.tool.definition.id, purpose: 'Sign this machine CLI in',
           });
-          return { file: resolved.launch.executablePath, args: [...resolved.launch.args, ...declaration.args],
+          return { file: resolved.launch.executablePath, args: [...(resolved.launch.args ?? []), ...declaration.args],
             env: { ...env, ...resolved.launch.env } };
         } catch { throw new AgentLoginLaunchError('agent_cli_missing'); }
       }

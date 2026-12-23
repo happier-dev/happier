@@ -1,5 +1,5 @@
 import type { MachineDeploymentDomainReferenceV1 } from '@happier-dev/protocol/machines/machineDeploymentDomainReferenceV1';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainServingUrlV1, readDeploymentDomainTemporaryMachineIdV1, selectPublicTelemetryCollectorDomainV1,
     type DeploymentDomainUrlFactsV1, type PublicTelemetryCollectorDomainInputV1, type PublicTelemetryCollectorDomainResultV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { NativeCaddyObservationResult } from '@happier-dev/cli-common/machineSetup';
@@ -292,7 +292,7 @@ export async function readDeploymentDomainUrlFactsForHost(input: DomainInventory
 
 export type TelemetryCollectorDomainEndpoint = PublicTelemetryCollectorDomainResultV1 & Readonly<{
     viaHost?: true;
-    failure?: DeploymentActionFailureV1;
+    failure?: DeploymentActionFailureV1 | ActionExecuteFailure;
 }>;
 
 export type TelemetryCollectorPlacement = Readonly<{ kind: 'ready'; machineId: string; installationId: string;

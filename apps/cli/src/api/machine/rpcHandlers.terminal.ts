@@ -289,7 +289,9 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     selectedIdentity?: HostRequesterExecutionIdentity): Promise<DaemonTerminalShellAvailabilityV1> => {
     const admission = context?.machineAdmission;
     if (!context || !admission || context.signal.aborted || params.deps?.requiredSessionId) return err('terminal_forbidden');
-    const resolvedRequester = selectedIdentity ? { identity: selectedIdentity } : await resolveRequesterIdentity(context);
+    const resolvedRequester = selectedIdentity
+      ? { identity: selectedIdentity, cause: undefined }
+      : await resolveRequesterIdentity(context);
     const identity = resolvedRequester.identity;
     if (identity.kind === 'unknown') return unavailableIdentityTransport(resolvedRequester.cause);
     const placed = placeTerminal(identity, context);
@@ -689,7 +691,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       return authorized;
       } });
       return { ok: true as const, authorizedProjectLaunch,
-        validate: assertCurrent, release };
+        validate: assertCurrent, release: async () => { await release?.(); } };
     } catch (error) {
       // The capture owner waits for physical settlement without holding the caller's
       // observation open or interpreting uncertainty as permission to spawn.
@@ -724,7 +726,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       sessionId: input.sessionId, operationId: input.context.transportRequestId ?? input.terminalKey,
       actionId: input.actionId, signal: input.context.signal });
     try {
-      const base = input.launchProcess ?? resolveTerminalShell(env, params.deps?.platform ?? process.platform);
+      const base: TerminalLaunchProcess = input.launchProcess ?? resolveTerminalShell(env, params.deps?.platform ?? process.platform);
       const original = Object.fromEntries(Object.entries({ ...env, ...base.env })
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
       const produced = await credentials.produce(original, input.context.signal);

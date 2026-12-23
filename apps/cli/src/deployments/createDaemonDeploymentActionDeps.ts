@@ -159,7 +159,7 @@ import { deploymentMoveToRepositoryReviewedChildrenV1, type DeploymentNativePrev
 import { DeploymentTargetFindPreviewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
-import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
+import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
@@ -2491,7 +2491,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     const preparedLinks: Array<{
                         environmentId: string;
                         targetLinkId: string;
-                        child: HostReviewedChildrenPreparationV1['children'][number];
+                        child: HostReviewedChildInvocationV1;
                     }> = [];
                     const needsGitAccessResults: DeploymentNativePreviewLinkResultV1[] = [];
                     const seenCursors = new Set<string>();
@@ -2548,7 +2548,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     return {
                         children: preparedLinks.map(entry => entry.child),
-                        executeAdmittedAction: async ({ context }) => {
+                        executeAdmittedAction: async ({ context }: Readonly<{ context: ActionExecutorContext }>) => {
                             const rawPage = await storage(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, input.data, context);
                             if (isActionExecuteFailure(rawPage)) return rawPage;
                             const page = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1].parse(rawPage);
@@ -2579,15 +2579,16 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                             });
                                         }
                                     } else {
+                                        const { automationNotices, ...refusal } = outcome;
                                         merged.set(entry.targetLinkId, {
                                             environmentId: entry.environmentId,
                                             targetLinkId: entry.targetLinkId,
-                                            failure: outcome,
+                                            failure: automationNotices ? { ...refusal, automationNotices: [...automationNotices] } : refusal,
                                         });
                                     }
                                 }
                             }
-                            return { ok: true, result: { ...page, nativePreviews: [...merged.values()] } };
+                            return { ok: true as const, result: { ...page, nativePreviews: [...merged.values()] } };
                         },
                     };
                 } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }

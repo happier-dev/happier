@@ -557,7 +557,7 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
         ok: true as const,
         metadata: params.persistedSession.metadata,
         linkedMetadataResolution: { ok: true as const } as ReturnType<typeof resolveLinkedExternalSessionMetadataV1>,
-        historyImportResolution: { state: 'not_found' as const } as ReturnType<typeof resolveExternalHistoryImportV1FromMetadata>,
+        historyImportResolution: { state: 'absent' as const } as ReturnType<typeof resolveExternalHistoryImportV1FromMetadata>,
         direct: readNonAuthoritativeLinkedExternalSessionV1FromMetadata(params.persistedSession.metadata),
       }
     : inspectPersistedLinkedExternalSessionMetadata(tryDecryptSessionOwnerMetadataView(params));

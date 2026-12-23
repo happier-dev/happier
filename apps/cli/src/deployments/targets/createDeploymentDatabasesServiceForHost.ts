@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { DeploymentDatabasesServiceV1, DeploymentTargetPreparationBaseV1, DeploymentTargetDatabaseRuntimeV1 } from '@happier-dev/plugin-sdk';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     type DatabaseCompletenessV1,
@@ -684,7 +685,9 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     // Direct local bearer calls on this controller skip Home hairpinning; signed external Actions
                     // and Session children still route through Home/Session so per-Environment read admission
                     // (required for batched link-artifact opens) and grant/policy checks stay server-enforced.
-                    const reads = [...groupedLinks.entries()].flatMap(([environmentId, linkIds]) => {
+                    const reads = [...groupedLinks.entries()].flatMap(([environmentId, linkIds]): readonly Readonly<{
+                        result: Promise<ActionExecuteResult>; projectName: string | undefined; linkIds: ReadonlySet<string>;
+                    }>[] => {
                         const row = environments.get(environmentId);
                         if (!row?.controllerMachineId) {
                             completeness = unavailable;

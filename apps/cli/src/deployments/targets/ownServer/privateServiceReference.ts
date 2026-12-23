@@ -124,7 +124,7 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
     const sameEnvironment = source.environmentId === input.environment.environment.id;
     const environment = sameEnvironment ? input.environment : input.readEnvironment
         ? await input.readEnvironment({ environmentId: source.environmentId, context: input.context }) : unavailable();
-    const exported = environment.content.ownServer?.serviceExports?.find(item => item.key === source.export);
+    const exported = environment.content?.ownServer?.serviceExports?.find(item => item.key === source.export);
     if (!exported) return unavailable();
     // Compose owns service DNS within this Environment's native project.
     if (sameEnvironment && source.via === 'auto') return { kind: 'compose', url: `${exported.scheme}://${exported.service}:${exported.containerPort}` };

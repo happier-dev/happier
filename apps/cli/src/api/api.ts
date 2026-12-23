@@ -36,6 +36,7 @@ import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, St
 import axios from '@/api/client/credentialAxios';
 import { MachineEnrollmentCorrelationV1Schema, isDeploymentAppEnrollmentCorrelationV1, type MachineEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
+import { ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readSessionCreationInitialTriggerError } from './session/sessionCreationInitialTriggerError';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
@@ -1721,7 +1722,7 @@ export class ApiClient {
       ? MachineEnrollmentCorrelationV1Schema.parse(opts.managedEnrollment) : undefined;
     const devcontainerChild = managedEnrollment && !isDeploymentAppEnrollmentCorrelationV1(managedEnrollment) ? deriveManagedDevcontainerChildProjectionV1({
       managedMachineId: managedEnrollment.managedId, controllerMachineId: managedEnrollment.controller?.machineId,
-      enrolledMachineId: opts.machineId, resource: managedEnrollment.resource,
+      enrolledMachineId: opts.machineId, resource: ManagedEnrollmentFullCorrelationV1Schema.safeParse(managedEnrollment).data?.resource,
     }) : undefined;
     // The managed claim only routes the CLI to the enrollment reads. Home
     // verifies and binds it when registration commits.
@@ -2155,7 +2156,6 @@ export class ApiClient {
         ?? { kind: 'owner', credentials: this.credential, readCurrentCredentials: readStoredCredentials },
       ...(sessionOptions.actionsSettingsProvider ? { actionsSettingsProvider: sessionOptions.actionsSettingsProvider } : {}),
       ...(runtimePrincipalAccountId ? { runtimePrincipalAccountId } : {}),
-      getAccountEncryptionMode: async () => await this.getAccountEncryptionMode({ usage: 'identity', throwOnTransportError: true }),
       getBrowserDaemonControlRoutes: this.getBrowserDaemonControlRoutes,
       getBrowserDaemonContextRoutes: this.getBrowserDaemonContextRoutes,
       getBrowserDaemonAutomationRoutes: this.getBrowserDaemonAutomationRoutes,

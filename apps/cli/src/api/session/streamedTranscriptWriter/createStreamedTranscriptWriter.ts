@@ -5,9 +5,10 @@ import { createEphemeralSendFailure, normalizeEphemeralSendOutcome } from '../cl
 import {
   createStreamedTranscriptWriter as createWriter,
   type CreateStreamedTranscriptWriterInput,
+  type StreamedTranscriptWriter,
 } from '@happier-dev/agent-session-host/streamedTranscriptWriter';
 
-export function createStreamedTranscriptWriter(input: CreateStreamedTranscriptWriterInput) {
+export function createStreamedTranscriptWriter(input: CreateStreamedTranscriptWriterInput): StreamedTranscriptWriter {
   return createWriter(input, {
     createEphemeralSendFailure,
     normalizeEphemeralSendOutcome,

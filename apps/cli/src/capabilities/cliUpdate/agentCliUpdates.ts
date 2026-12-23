@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/cli-common/agents';
 import { compareVersions } from '@happier-dev/cli-common/update';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { configuration } from '@/configuration';
 import { buildDetectContext } from '@/capabilities/context/buildDetectContext';
@@ -191,10 +192,11 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
       installerDeps: deps.installerDeps,
     });
     if (!result.ok) {
+      const failureCause = readSessionRuntimeFailureCause({ failureCause: result.failureCause }, 'client_start');
       return {
         ok: false,
         error: { message: result.errorMessage, code: result.errorCode,
-          ...(result.failureCause ? { failureCause: result.failureCause } : {}) },
+          ...(failureCause ? { failureCause } : {}) },
         ...(result.logPath ? { logPath: result.logPath } : {}),
       };
     }

@@ -25,7 +25,7 @@ import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './wo
 type SessionHandoffSourceStopState = 'stopped' | 'already_inactive' | 'failed';
 
 type SessionHandoffPrepareJobStoreLike = Readonly<{
-  write: (record: SessionHandoffPrepareTargetJobRecordInput) => Promise<void>;
+  write: (record: SessionHandoffPrepareTargetJobRecordInput) => Promise<unknown>;
 }>;
 
 type SessionHandoffSourceExportStoreLike = Readonly<{

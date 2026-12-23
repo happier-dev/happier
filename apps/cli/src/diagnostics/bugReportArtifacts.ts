@@ -220,11 +220,7 @@ export async function collectBugReportDiagnosticsArtifacts(
       }
       try {
         const lines = resolveBugReportServerDiagnosticsLines(input.contextWindowMs);
-        let outcome:
-          | { kind: 'collected'; content: string }
-          | { kind: 'disabled_404' }
-          | { kind: 'http_error'; status: number } = { kind: 'disabled_404' };
-        await withAbortTimeout(6_000, async (signal) => {
+        return await withAbortTimeout(6_000, async (signal) => {
           const response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(input.serverUrl)}/v1/diagnostics/bug-report-snapshot?lines=${lines}`, {
             method: 'GET',
             headers: {
@@ -233,15 +229,10 @@ export async function collectBugReportDiagnosticsArtifacts(
             },
             signal,
           }, fetchWithConfiguredHomeTransport);
-          if (response.ok) {
-            outcome = { kind: 'collected', content: await response.text() };
-          } else if (response.status === 404) {
-            outcome = { kind: 'disabled_404' };
-          } else {
-            outcome = { kind: 'http_error', status: response.status };
-          }
+          if (response.ok) return { kind: 'collected' as const, content: await response.text() };
+          if (response.status === 404) return { kind: 'disabled_404' as const };
+          return { kind: 'http_error' as const, status: response.status };
         });
-        return outcome;
       } catch (error) {
         if (error instanceof CredentialRequestRedirectError) {
           return { kind: 'redirect_error' as const, error };
