@@ -315,6 +315,37 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   return prepared;
 }
 
+/**
+ * Reseal an owner's own copy of a resource key to their current recovery key, before a write.
+ * Call it only when the stored copy opened through recovery history. The data key stays the same, `ownRecipient` is
+ * the Home's signed proof matched to this device's own key, and the Home replaces the copy only while it is still the
+ * one that was opened. Returns the new copy.
+ */
+export async function refreshOwnResourceKeyCopyV1(params: Readonly<{
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  dataKey: Uint8Array;
+  openedDataEncryptionKey: string;
+  /**
+   * Whether this key opens this item's stored content. Required, because an old
+   * envelope doesn't name the item it belongs to.
+   */
+  opensContent: (dataKey: Uint8Array) => boolean | Promise<boolean>;
+  ownRecipient: Awaited<ReturnType<typeof requireOwnAccountSealRecipientV1>>;
+  randomBytes: (length: number) => Uint8Array;
+  commit: (input: ResourceRecipientKeyEnvelopeCommitInputV1) => Promise<ResourceRecipientKeyEnvelopeCommitResponseV1>;
+  signal?: AbortSignal;
+}>): Promise<string> {
+  params.signal?.throwIfAborted();
+  if (!await params.opensContent(params.dataKey)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  const own = await sealAccountRecipientDataKey({ recipient: params.ownRecipient, purpose: params.purpose,
+    dataKey: params.dataKey, randomBytes: params.randomBytes });
+  params.signal?.throwIfAborted();
+  const result = await params.commit({ expectedDataEncryptionKey: params.openedDataEncryptionKey, recipientKeyEnvelopes: [own] });
+  // The Home leaves a copy out when the Account's key moved on after it was read.
+  if (!result.appliedRecipientAccountIds.includes(own.recipientAccountId)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  return own.encryptedDataKey;
+}
+
 /** Resource address validation and additional key channels remain in the resource adapter. */
 export async function runResourceRecipientKeyPreparationV1<Census extends Omit<ResourceAccessRecipientCensusV1, 'ownerAccountId'> & Readonly<{ ownerAccountId: string | null }>>(params: Readonly<{
   dataKey: Uint8Array | null;

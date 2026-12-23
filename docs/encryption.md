@@ -1780,6 +1780,28 @@ no audience and cannot re-expose new content to former recipients. Physical
 forget retains its existing cascade. This is unreleased integration work pending
 Coordination's encryption review and loaded-runtime replay.
 
+### Items encrypted before a recovery-key replacement (0.3 development)
+
+An owner's own copy of an item's key stays sealed to the key they had when it
+was written. After a replacement the owner reads the item through their recovery
+history. Reading changes nothing.
+
+**Artifacts, Workflow definitions and Discussions.** The CLI's first edit or
+share reseals the owner's copy to their current key, then continues. The item's
+content key stays the same, so everyone else's copy keeps working. An Artifact's
+content key and private revision metadata key are replaced together. The App
+edits and shares with the key it already opened.
+
+`refreshOwnResourceKeyCopyV1` writes an OTHER recipient envelope. That envelope
+carries no author proof. The helper uses the device's verified current
+recipient and requires the key to open the item's stored content. The Home
+accepts the copy from the owner while the stored copy still matches the one
+they opened. A concurrent change returns `artifact_data_key_changed` or
+`discussion_data_key_changed`. The item keeps its last-changed time.
+
+Discussion requests signed for an Agent or API token keep their existing
+refusal.
+
 ### Team-owned Artifacts (0.3 development)
 
 A Team can own an Artifact. The row then has a Team and no owner Account.

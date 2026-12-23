@@ -31,7 +31,9 @@ import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { DiscussionInitialParticipantsV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
-import { runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import type { ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ActionExecutorContext, ActionExecutorDeps, FeatureDecision, StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
@@ -403,6 +405,39 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       return null;
     }
+    const commitRecipientKeys = async (discussionId: string, body: ResourceRecipientKeyEnvelopeCommitInputV1) =>
+      DiscussionRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request({
+        method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', encodeURIComponent(discussionId)), body,
+      }));
+    /**
+     * Opens a Discussion to write or share it. When the owner's own key copy only opens through recovery history, it is
+     * resealed to their current key first. Reads never do this, and signed requests keep their refusal.
+     */
+    async function openKeyForWrite(row: DiscussionSummaryV1): Promise<ResourceDataKey> {
+      try { return await openKey(row); }
+      catch (error) {
+        const { dataEncryptionKey } = row;
+        const accountId = readAccountIdFromToken(options.credentials.token);
+        if (!(error instanceof DiscussionRequestError) || error.code !== 'encryption_material_unavailable' || !dataEncryptionKey
+          || row.access !== 'owner' || !accountId || signedBinding || context.externalActionCredential) throw error;
+        return await withDiscussionReadHistory(transport, signal, async history => {
+          const key = await openDiscussionKey(row, history);
+          if (key.mode !== 'e2ee' || !key.historical) throw error;
+          const homeId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
+          if (!homeId) throw new DiscussionRequestError('recipient_key_unavailable');
+          const currentness = await fetchAccountSealEncryptionCurrentness({ token: options.credentials.token, serverBaseUrl: serverUrl,
+            ...(signal ? { signal } : {}) });
+          const refreshed = await refreshOwnResourceKeyCopyV1({ purpose: 'discussion', dataKey: key.dataKey,
+            openedDataEncryptionKey: dataEncryptionKey, randomBytes: getRandomBytes, ...(signal ? { signal } : {}),
+            opensContent: dataKey => DiscussionTitleV1StoredSchema.safeParse(
+              openPayload(cryptoContext({ mode: 'e2ee', dataKey, dataEncryptionKey }), row.titleContent)).success,
+            ownRecipient: await requireOwnAccountSealRecipient({ credentials: options.credentials, homeId, accountId,
+              signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness) }),
+            commit: body => commitRecipientKeys(row.id, body) });
+          return { mode: 'e2ee', dataKey: key.dataKey, dataEncryptionKey: refreshed };
+        });
+      }
+    }
     async function prepareRecipients(discussion: DiscussionSummaryV1, key: ResourceDataKey | null) {
       if (discussion.encryptionMode === 'plain') return;
       const path = (template: string) => template.replace(':discussionId', encodeURIComponent(discussion.id));
@@ -418,9 +453,7 @@ export function createDiscussionActionDeps(options: Readonly<{
             || census.encryptionMode !== discussion.encryptionMode) throw new DiscussionRequestError('discussion_content_unavailable');
         },
         dataKeyChangedError: () => new DiscussionRequestError('discussion_data_key_changed'),
-        commit: async body => DiscussionRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request({
-          method: 'PUT', path: path(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), body,
-        })),
+        commit: body => commitRecipientKeys(discussion.id, body),
       });
     }
 
@@ -680,7 +713,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       if (isPost) {
         const args = DiscussionPostInputV1Schema.parse(actionInput);
-        const key = await openKey(taskThread ?? await getSummary(args.discussionId));
+        const key = await openKeyForWrite(taskThread ?? await getSummary(args.discussionId));
         const mentions = readDiscussionMentionedParticipantIdsV1(args.content);
         const intent = { content: args.content, mentionedAccountIds: args.mentionedAccountIds ?? mentions.mentionedAccountIds,
           mentionedSessionIds: args.mentionedSessionIds ?? mentions.mentionedSessionIds,
@@ -743,7 +776,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         const ownerAccountId = context.externalActionExecutionAuthorization?.binding.accountId
           ?? readAccountIdFromToken(options.credentials.token);
         if (!ownerAccountId) return failure('recipient_key_unavailable');
-        const key = await openKey(row);
+        const key = await openKeyForWrite(row);
         if (key.mode !== 'e2ee') return failure('recipient_key_unavailable');
         const path = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', encodeURIComponent(row.id));
         const census = DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({ method: 'GET', path, body: undefined }));
@@ -755,7 +788,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       if (actionId === 'discussion.rename') {
         const args = DiscussionRenameInputV1Schema.parse(parsed.data);
-        const key = await openKey(await getSummary(args.discussionId));
+        const key = await openKeyForWrite(await getSummary(args.discussionId));
         const value = DiscussionDetailsResponseV1Schema.parse(await request(bound, buildDiscussionMutationRequestBodyV1({
           kind: 'rename', titleContent: sealSessionStoredContent({ ...cryptoContext(key), payload: DiscussionTitleV1Schema.parse({ v: 1, title: args.title }) }),
         })));
@@ -774,7 +807,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       // Grant admission does not depend on content-key availability. The
       // shared preparer preserves missing-key readiness without inventing an
       // envelope; content mutations still require a real opened resource key.
-      const key = resource ? await openKey(resource).catch(() => null) : null;
+      const key = resource ? await openKeyForWrite(resource).catch(() => null) : null;
       const value = discussionActionOutputSchemaV1(actionId).parse(await request(bound));
       if (resource) {
         try { await prepareRecipients(resource, key); }

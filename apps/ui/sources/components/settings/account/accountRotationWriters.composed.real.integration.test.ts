@@ -59,7 +59,7 @@ import { createUiTaskResourceClient } from '@/sync/domains/todos/taskResourceTra
 import { isTodoStoredContentUnavailableError } from '@/sync/domains/todos/todoStoredContent';
 import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
-import { createArtifactWithHeaderResultViaApi, fetchArtifactWithBodyFromApi } from '@/sync/engine/artifacts/syncArtifacts';
+import { createArtifactWithHeaderResultViaApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } from '@/sync/engine/artifacts/syncArtifacts';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -861,6 +861,62 @@ it('opens newly written content after rotating an Account', async () => {
     const after = await exerciseMountedWriters(account.accountId, credentials, { ...viewer, credentials: viewerCredentials }, before);
     expect(after.results, 'after rotation').toEqual({ ...expected,
         'Pre-rotation Artifact grant reopens for rotated recipient after owner reconciliation': 'opened' });
+});
+
+it('edits an older Artifact and Discussion after the owner replaced their recovery key, and a new person reads both', async () => {
+    const owner = await newAccount();
+    const newcomer = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, newcomer.accountId);
+    const text = (value: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text: value }] });
+    const context = { surface: 'ui' as const, serverId: homeId };
+    const grant = { principal: { kind: 'account' as const, accountId: newcomer.accountId }, accessLevel: 'view' as const };
+    const discuss = async (args: Omit<Parameters<typeof executeDiscussionActionInAccountContext>[2], 'context'>) => {
+        const captured = await captureLazyActionAccountContext(homeId, undefined, undefined, { accountId: owner.accountId, serverId: homeId });
+        try { return await executeDiscussionActionInAccountContext(captured, 'available', { ...args, context }); }
+        finally { captured.dispose(); }
+    };
+    // Direct Artifact writes read the resolved Account scope, as the App does before its first request.
+    const resolveScope = async () => {
+        const resolved = await resolveServerCredentialAccountScope(homeId);
+        if (resolved.kind !== 'bound') throw new Error(`Account scope: ${resolved.kind}`);
+        expect(captureServerCredentialAccountScopeLifetime(resolved).isCurrent()).toBe(true);
+    };
+    let artifactId = '', discussionId = '';
+    await withMountedAccount(owner.credentials, async () => {
+        await resolveScope();
+        const { artifact } = await createArtifactWithHeaderResultViaApi({ credentials: owner.credentials, request: requestFor(owner.credentials),
+            serverId: homeId, encryption: getSyncSingleton().encryption, header: { kind: 'bot_template.v1', title: 'Older' }, body: 'Older content',
+            artifactDataKeys: new Map(), addArtifact: () => {} });
+        artifactId = artifact.id;
+        const created = await discuss({ actionId: 'discussion.create', input: { creationLocalId: randomUUID(), title: 'Older',
+            firstMessage: { localId: randomUUID(), content: text('Older message') } } });
+        discussionId = (created as { discussion: { id: string } }).discussion.id;
+    });
+    const credentials = await rotate(owner);
+    await withMountedAccount(credentials, async () => {
+        await resolveScope();
+        const actor = { credentials, request: requestFor(credentials), serverId: homeId, encryption: getSyncSingleton().encryption };
+        const artifactDataKeys = new Map();
+        const opened = await fetchArtifactWithBodyFromApi({ ...actor, artifactId, artifactDataKeys, fresh: true });
+        if (!opened?.rawHeader || opened.bodyVersion === undefined) throw new Error('The owner could not open the older Artifact');
+        expect(opened.body).toBe('Older content');
+        await updateArtifactWithHeaderViaApi({ ...actor, artifactId, artifactDataKeys, header: opened.rawHeader, body: 'Edited content',
+            expectedRevision: { headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion }, getArtifact: () => opened, updateArtifact: () => {} });
+        const captured = await captureLazyActionAccountContext(homeId, undefined, undefined, { accountId: owner.accountId, serverId: homeId });
+        try { expect(await captured.artifactAccessGrants.set({ artifactId, ...grant })).not.toHaveProperty('preparation'); }
+        finally { captured.dispose(); }
+        expect(await discuss({ actionId: 'discussion.post', input: { discussionId, localId: randomUUID(), content: text('Later message') } }))
+            .toMatchObject({ message: { content: text('Later message') } });
+        expect(await discuss({ actionId: 'discussion.access.grants.set', input: { discussionId, ...grant } })).toMatchObject({ changed: true });
+    });
+    const request = requestFor(newcomer.credentials);
+    const encryption = await createEncryptionFromAuthCredentials(newcomer.credentials);
+    expect((await fetchArtifactWithBodyFromApi({ credentials: newcomer.credentials, request, serverId: homeId, encryption, artifactId,
+        artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false }))?.body).toBe('Edited content');
+    const read = await createDiscussionActionAdapter({ scope: { accountId: newcomer.accountId, serverId: homeId }, serverIdentityId: homeId, request,
+        accountMode: 'e2ee', encryption, availability: 'available' })({ actionId: 'discussion.read', context, input: { discussionId } });
+    expect((read as { messages: { content: unknown }[] }).messages.map(message => message.content)).toEqual(
+        expect.arrayContaining([text('Older message'), text('Later message')]));
 });
 
 it.each(['private update', 'shared conversion'] as const)('reopens a current Saved Secret after %s', async operation => {

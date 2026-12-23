@@ -2241,7 +2241,10 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
         return { ok: false, error: 'artifact_data_key_changed' };
     }
     if (envelopeCommitError === 'invalid_recipient_envelope') return { ok: false, error: 'artifact_invalid_recipient_envelope' };
-    if (!input.recipientKeyEnvelopes.every(envelope => isArtifactProvenanceEnvelopeValid(envelope, !!row.provenanceDataEncryptionKey))) {
+    // An owner's two copies move together, or the author's metadata would stay sealed to the earlier key.
+    if (!input.recipientKeyEnvelopes.every(envelope => isArtifactProvenanceEnvelopeValid(envelope, !!row.provenanceDataEncryptionKey)
+        && (envelope.recipientAccountId !== access.ownerAccountId
+            || (envelope.encryptedProvenanceDataKey !== undefined) === !!row.provenanceDataEncryptionKey))) {
         return { ok: false, error: 'artifact_invalid_recipient_envelope' };
     }
     if (teamOwned) {
@@ -2260,12 +2263,15 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
 export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Readonly<{
     artifactId: string;
     recipientKeyEnvelopes: readonly ArtifactRecipientKeyEnvelopeInputV1[];
+    /** Only the owner may replace their own copy; every other caller leaves it out. */
+    actorAccountId?: string;
 }>, admittedFacts?: ReturnType<typeof artifactGrantFacts>,
     teamAudience?: ReadonlySet<string>): Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1> {
     const newlyReadable = new Set<string>();
     const adapter: typeof artifactRecipientEnvelopeStorageAdapter = { ...artifactRecipientEnvelopeStorageAdapter,
         ...(admittedFacts ? { readAccessFactsInTx: async () => admittedFacts } : {}),
         async writeRecipientEnvelopeInTx(tx, artifactId, envelope) {
+            if (admittedFacts?.ownerAccountId === envelope.recipientAccountId) return replaceArtifactOwnerKeyCopyInTx(tx, artifactId, envelope);
             if (await writeArtifactRecipientEnvelopeInTx(tx, artifactId, envelope)) newlyReadable.add(envelope.recipientAccountId);
         },
         async publishRecipientsChangedInTx(tx, artifactId, accountIds) {
@@ -2279,7 +2285,16 @@ export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Read
         resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes, admittedRecipientAccountIds: teamAudience,
     });
     return applyResourceRecipientKeyEnvelopesInTx(tx, adapter,
-        { resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes });
+        { resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId: input.actorAccountId });
+}
+
+/** The owner's copy lives on the Artifact itself. Resealing it changes no content, so the item keeps its last-changed time. */
+async function replaceArtifactOwnerKeyCopyInTx(tx: Tx, artifactId: string, envelope: ArtifactRecipientKeyEnvelopeInputV1): Promise<void> {
+    const { updatedAt } = await tx.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { updatedAt: true } });
+    await tx.artifact.update({ where: { id: artifactId }, data: { updatedAt,
+        dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+        ...(envelope.encryptedProvenanceDataKey === undefined ? {}
+            : { provenanceDataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedProvenanceDataKey) }) } });
 }
 
 async function writeArtifactRecipientEnvelopeInTx(tx: Tx, artifactId: string,

@@ -681,11 +681,18 @@ export async function commitDiscussionRecipientKeyEnvelopesInTx(tx: Tx, input: D
     if (taskRowIdForDiscussion(input.discussionId) !== null) return discussionFailure('data_key_not_required');
     if (context.storageMode === "plain") return discussionFailure("data_key_not_required");
     if (!context.keyReadiness) return discussionFailure("recipient_key_unavailable");
-    const row = await tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } });
+    const row = await tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true, updatedAt: true } });
     const error = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: row.dataEncryptionKey, ...input.request });
     if (error) return discussionFailure(`discussion_${error}`);
-    return discussionSuccess(await applyResourceRecipientKeyEnvelopesInTx(tx, discussionRecipientEnvelopeStorageAdapter,
-        { resourceId: input.discussionId, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes }));
+    return discussionSuccess(await applyResourceRecipientKeyEnvelopesInTx(tx, { ...discussionRecipientEnvelopeStorageAdapter,
+        async writeRecipientEnvelopeInTx(tx, discussionId, envelope) {
+            if (envelope.recipientAccountId !== context.ownerAccountId) {
+                return discussionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(tx, discussionId, envelope);
+            }
+            // The owner's copy lives on the Discussion itself.
+            await tx.discussion.update({ where: { id: discussionId }, data: { updatedAt: row.updatedAt,
+                dataEncryptionKey: privacyKit.decodeBase64(envelope.encryptedDataKey) } });
+        } }, { resourceId: input.discussionId, recipientKeyEnvelopes: input.request.recipientKeyEnvelopes, actorAccountId: input.actorAccountId }));
 }
 
 async function readDiscussionGrantAudienceRowsForTeamsInTx(tx: Tx, teamIds: readonly string[]) {

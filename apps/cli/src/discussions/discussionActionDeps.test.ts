@@ -2024,6 +2024,87 @@ describe('Home Discussion resource transport', () => {
     expect(changed).toBe(true);
   });
 
+  it('refreshes the owner\'s key copy on the first post or share after a recovery-key replacement', async () => {
+    const homeId = 'srv_discussion_refresh';
+    const accountId = 'account-1';
+    const serverUrl = 'https://discussion-refresh.test';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const caller = { token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot,
+      recoveryLocator: account.locator } } as const satisfies Credentials;
+    const oldRecipient = await resolveVerifiedResourceRecipientV1({ ...account.originalCurrentness, homeId, accountId });
+    if (!oldRecipient) throw new Error('Expected the signed owner from before the replacements');
+    const sealOld = async (dataKey: Uint8Array) => (await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: oldRecipient },
+      purpose: 'discussion', dataKey, randomBytes: tweetnacl.randomBytes })).encryptedDataKey;
+    const dataKey = new Uint8Array(32).fill(61);
+    const crypto = { mode: 'e2ee', ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' } } as const;
+    const invitedRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(8));
+    const invited = await enrolledDiscussionReader(homeId, 'invited', invitedRoot);
+    const stored = { envelope: await sealOld(dataKey), invited: null as string | null, granted: false, writes: [] as string[] };
+
+    const getBefore = axiosGet.getMockImplementation();
+    const postBefore = axiosPost.getMockImplementation();
+    onTestFinished(() => {
+      if (getBefore) axiosGet.mockImplementation(getBefore); else axiosGet.mockReset();
+      if (postBefore) axiosPost.mockImplementation(postBefore); else axiosPost.mockReset();
+    });
+    axiosGet.mockImplementation(async () => ({ status: 200, data: account.currentness }));
+    axiosPost.mockImplementation(async (url) => {
+      expect(url).toBe(serverUrl + ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+      return { status: 200, data: account.history };
+    });
+    const authenticatedHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+    onTestFinished(() => authenticatedHome.mockRestore());
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      const path = new URL(request.url).pathname;
+      if (request.method !== 'GET') stored.writes.push(`${request.method} ${path}`);
+      const body = request.data === undefined ? undefined : JSON.parse(request.data);
+      if (path.endsWith('/data-key/recipients')) return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: accountId,
+        encryptionMode: 'e2ee', access: 'owner', dataEncryptionKey: stored.envelope, callerDataEncryptionKey: stored.envelope,
+        recipients: stored.granted ? [{ ...invited.row, encryptedDataKey: stored.invited, recipientContentPublicKeyFingerprint: null }] : [] } };
+      if (path.endsWith('/data-key/envelopes')) {
+        // The Home's rule: a copy is only replaced while the stored one is still the copy that was opened.
+        if (body.expectedDataEncryptionKey !== stored.envelope) return { status: 409, data: { error: 'discussion_data_key_changed' } };
+        for (const envelope of body.recipientKeyEnvelopes) {
+          if (envelope.recipientAccountId === accountId) stored.envelope = envelope.encryptedDataKey;
+          else stored.invited = envelope.encryptedDataKey;
+        }
+        return { status: 200, data: { appliedRecipientAccountIds: body.recipientKeyEnvelopes.map((row: { recipientAccountId: string }) => row.recipientAccountId),
+          skippedRecipientAccountIds: [] } };
+      }
+      if (path.endsWith('/access/grants')) {
+        stored.granted = true;
+        return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: accountId, access: 'owner', changed: true, grants: [] } };
+      }
+      if (request.method === 'POST') return { status: 200, data: { message: { ...wireMessage(crypto), localId: body.localId, content: body.content }, messageSeq: 2 } };
+      return { status: 200, data: { discussion: wireSummary(crypto, stored.envelope) } };
+    });
+    const run = action({ credentials: caller, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl });
+    const before = stored.envelope;
+
+    // Reading changes nothing.
+    expect(await run({ actionId: 'discussion.get', input: { discussionId: 'discussion-1' }, context })).toMatchObject({ discussion: { title: 'Title' } });
+    expect(stored.envelope === before).toBe(true);
+    expect(stored.writes).toEqual([]);
+
+    expect(await run({ actionId: 'discussion.post', input: { discussionId: 'discussion-1', localId: 'post-1', content }, context }))
+      .toMatchObject({ message: { content } });
+    expect(stored.envelope === before).toBe(false);
+    const currentKey = await openResourceDataKeyEnvelope({ credentials: caller, dataEncryptionKey: stored.envelope, purpose: 'discussion' });
+    expect(currentKey !== null && Buffer.from(currentKey).equals(dataKey)).toBe(true);
+
+    const grant = { actionId: 'discussion.access.grants.set' as const, context, input: { discussionId: 'discussion-1',
+      principal: { kind: 'account' as const, accountId: 'invited' }, accessLevel: 'edit' as const } };
+    // Sharing alone refreshes too.
+    stored.envelope = await sealOld(dataKey);
+    expect(await run(grant)).toMatchObject({ changed: true });
+    const invitedKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'rotatedContent', contentRoot: invitedRoot, recoveryLocator: account.locator } },
+      dataEncryptionKey: stored.invited!, purpose: 'discussion' });
+    expect(invitedKey !== null && Buffer.from(invitedKey).equals(dataKey)).toBe(true);
+
+  });
+
   it('rejects another Home before reading or writing', async () => {
     expect(await action()({ actionId: 'discussion.create', input: createInput, context: { ...context, serverId: 'other-home' } }))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });

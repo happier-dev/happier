@@ -767,13 +767,16 @@ export interface ResourceRecipientEnvelopeStorageAdapter<Envelope extends Resour
 /** Fenced commits and Account transitions share the same live recipient admission. */
 export async function applyResourceRecipientKeyEnvelopesInTx<Envelope extends ResourceRecipientKeyEnvelopeInputV1>(
     tx: Tx, adapter: ResourceRecipientEnvelopeStorageAdapter<Envelope>,
-    input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[] }>,
+    input: Readonly<{ resourceId: string; recipientKeyEnvelopes: readonly Envelope[];
+        /** Only the owner may replace their own wrap; every other caller leaves it out. */
+        actorAccountId?: string }>,
 ): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
     const facts = input.recipientKeyEnvelopes.length ? await adapter.readAccessFactsInTx(tx, input.resourceId) : null;
     return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
         ...input,
         admittedRecipientAccountIds: new Set(input.recipientKeyEnvelopes.flatMap(({ recipientAccountId }) =>
-            facts?.encryptionMode === 'e2ee' && facts.ownerAccountId !== recipientAccountId
+            facts?.encryptionMode === 'e2ee'
+                && (facts.ownerAccountId !== recipientAccountId || facts.ownerAccountId === input.actorAccountId)
                 && resolveResourceGrantAccessFromFacts(facts, recipientAccountId) !== null ? [recipientAccountId] : [])),
     });
 }
