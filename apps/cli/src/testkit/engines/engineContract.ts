@@ -34,6 +34,12 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Claude, background Run: says why the vendor refused': 'A6: the person reads "Provider stream failed"',
   'Codex, background Run: says why the vendor refused': 'A6, N18: the person reads "Provider session failed"',
   'Codex, Session: says why the vendor refused': 'N18: the person reads "Agent startup was rejected by its native API"',
+  'Claude, Session: shows no effort': 'B1c: the App names the catalog\'s "Medium" although nobody chose or reported it',
+  'Pi, background Run: asks only once': 'A5: the lasting answer reaches Pi as a refusal',
+  'Pi, background Run: adds a message': 'A11: the message waits although Pi can take it now',
+  'Pi, Session: shows the model and effort': 'B1c: the host withholds Pi\'s unverified model list and with it the effort Pi reports',
+  ...Object.fromEntries(['Gemini', 'Kilo', 'Qwen', 'Kiro', 'Auggie', 'CodeBuddy', 'FX', 'Antigravity', 'Cursor', 'Droid'].map(agent =>
+    [`${agent}, background Run: shows the model and effort`, 'B1c: a Run names only an effort whose option is called "reasoning_effort"'])),
 };
 
 /** Every scenario against one engine, as a Session and as a background Run. */
@@ -64,6 +70,27 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine) =
       expect(await conversation.outcome()).toEqual(COMPLETED);
       expect(conversation.shown()).toContain('Hello from the vendor');
       expect(vendor.prompts).toEqual([{ text: expect.stringContaining('First message'), model, effort, conversation: expect.any(String), resumed: null }]);
+    });
+
+    scenario('shows the model and effort the vendor really ran with', async ({ vendor }, conversation) => {
+      await vendor.say('Hello');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      const { model, effort } = vendor.prompts[0]!;
+      await vi.waitFor(() => expect(conversation.shownChoice()).toEqual({ model, effort }));
+    });
+
+    check('shows no effort that neither the person chose nor the vendor named', async engine => {
+      const conversation = await start({ ...engine, effort: null }, 'First message');
+      try {
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        await engine.vendor.say('Hello');
+        await engine.vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual(COMPLETED);
+        expect([null, engine.vendor.prompts[0]!.effort]).toContain(conversation.shownChoice().effort);
+      } finally {
+        await conversation.dispose();
+      }
     });
 
     scenario('runs a tool the person allows and refuses one the person denies', async ({ vendor, refusalEndsTurn }, conversation) => {

@@ -6,6 +6,7 @@ import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/regist
 export type VendorPrompt = Readonly<{
   text: string;
   model: string | null;
+  /** The effort it ran with; null when nobody named one, not even the vendor. */
   effort: string | null;
   /** The vendor's own conversation it ran in. */
   conversation: string;
@@ -43,14 +44,15 @@ export type SimulatedEngine = Readonly<{
   agentId: string;
   runtime: AgentRuntime;
   /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
-  services: Partial<PluginServices>;
+  services: { readonly [Service in keyof PluginServices]?: object };
   /** Host owners of a Session that the simulated vendor calls back into. */
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
   cwd: string;
   env?: Readonly<Record<string, string>>;
   launchSecret?: Readonly<{ name: string; value: string }>;
   model: string;
-  effort: string;
+  /** The person's choice; null when they made none. */
+  effort: string | null;
   /** The option in which this Agent offers its effort. */
   effortOption: string;
   /** The tool a person can allow for longer than once, where it matters which; null when the Agent offers none. */

@@ -87,7 +87,7 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
     grantableTool: null, vendor: {
     prompts, steers, get stops() { return stops; },
     say: text => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
-      message: { id: randomUUID(), role: 'assistant', type: 'message', content: [{ type: 'text', text }] } }),
+      message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }] } }),
     finishTurn: () => result({}),
     async askForTool({ name, input }) {
       const id = randomUUID();

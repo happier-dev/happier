@@ -5,6 +5,7 @@ import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/s
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
 const MODEL = 'gpt-6.2-sol';
+const DEFAULT_EFFORT = 'medium';
 const readText = (input: unknown) => (Array.isArray(input) ? input : [])
   .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
 
@@ -30,7 +31,7 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
             if (method === 'thread/resume') resumed = String(params.threadId);
             return method !== 'turn/start' ? [] : [{ text: readText(params.input), model: params.model as string ?? null,
-              effort: params.effort as string ?? null, conversation: String(params.threadId), resumed }];
+              effort: params.effort as string ?? DEFAULT_EFFORT, conversation: String(params.threadId), resumed }];
           });
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
@@ -67,7 +68,7 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
       } });
   }, {
     threadStartModel: MODEL, threadResumeModel: MODEL,
-    modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: 'medium',
+    modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
     get threadStartFailure() { return refusal === null ? undefined : { code: -32000, message: refusal }; },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
