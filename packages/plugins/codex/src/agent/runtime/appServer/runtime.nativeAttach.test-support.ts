@@ -561,7 +561,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     for (const socket of ws.clients) socket.terminate();
     await new Promise<void>((resolve) => ws.close(() => resolve()));
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     if (priorTmpdir === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = priorTmpdir;
   }

@@ -12,7 +12,8 @@ export function createTempDirSync(prefix: string, baseDir = tmpdir()): string {
 }
 
 export async function removeTempDir(dirPath: string): Promise<void> {
-  await rm(dirPath, { recursive: true, force: true })
+  // Windows holds a folder for a moment after the process that worked in it has ended; a process that stays still fails here.
+  await rm(dirPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 
 export function removeTempDirSync(dirPath: string): void {
