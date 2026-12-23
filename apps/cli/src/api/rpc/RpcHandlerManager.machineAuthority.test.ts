@@ -39,6 +39,8 @@ it.each([
     const channel = await createRequesterCurrentnessSocketHarness();
     try {
       const h = await createDeploymentChildRequesterHarness({ encryptionMode: mode,
+        // An encrypted Account reaches another person's computer only sealed to it.
+        ...(mode === 'e2ee' ? { switchedRoot: true as const } : {}),
         rootInput: { serverId: 'srv_archive_home', environmentId: 'environment', deploymentId: 'retained' },
         job: DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.rollback',
           machineId: 'receiver', installationId: 'receiver-installation', phase: 'activate', deploymentId: 'recovery',
@@ -68,7 +70,7 @@ it.each([
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',
           installationId: 'receiver-installation', role: 'use' as const, encryptionMode: mode } };
       const run = async (packet: typeof request) => {
-        const response = await rpc.handleRequest(packet);
+        const response = await rpc.handleRequest(packet, undefined, 'authenticated_home_socket');
         return typeof response === 'string' ? socketRpcCodec.decodeResult(h.receiverContent,
           { ok: true, result: response }, '71'.repeat(16)) : response;
       };
@@ -491,6 +493,8 @@ it.each(['plain', 'e2ee'] as const)(
     try {
       const requestKey = `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:failed`;
       const h = await createDeploymentChildRequesterHarness({ encryptionMode: mode,
+        // An encrypted Account reaches another person's computer only sealed to it.
+        ...(mode === 'e2ee' ? { switchedRoot: true as const } : {}),
         rootActionId: 'deployments.deploy',
         rootInput: { serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link',
           expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'deploy-1',
@@ -514,8 +518,20 @@ it.each(['plain', 'e2ee'] as const)(
       const logs: string[] = [];
       const rpc = new RpcHandlerManager({ scopePrefix: 'receiver', localMachineId: 'receiver', ...h.receiverEncryption,
         logger: (...entry: unknown[]) => { logs.push(JSON.stringify(entry)); },
-        // Home verified the controller signature and Use on this Machine; local child routing, custody and derivation stay real.
-        authorizeRequest: async () => ({ ok: true }), prepareRequesterAccountContext: () => h.prepare() });
+        // Home's database lookup is substituted. An encrypted root stays closed here, so its reviewed proof
+        // holds by the controller's signature; a plain root is compared again by the receiver itself.
+        authorizeRequest: async ({ workspaceSyncSourceExecution }) => {
+          const packet = workspaceSyncSourceExecution as typeof h.packet | undefined;
+          if (mode === 'plain') return { ok: true };
+          const execution = packet?.externalActionExecution;
+          return packet && execution && verifyExternalActionMachineRpcRequestV1({
+            authorizationToken: execution.authorization.token, requesterAccountContext: execution.authorization.requesterAccountContext,
+            target: execution.target, effectActionId: execution.effectActionId, installationId: execution.installationId,
+            deploymentChildRouting: execution.deploymentChildRouting, reviewedChild: execution.reviewedChild,
+            event: SOCKET_RPC_EVENTS.CALL, method: packet.method, requestId: packet.requestId, params: packet.params,
+            publicKey: h.controller.publicKey, signature: execution.machineSignature })
+            ? { ok: true } : { ok: false, error: 'forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN };
+        }, prepareRequesterAccountContext: () => h.prepare() });
       rpc.registerHandler(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, input => {
         effects += 1;
         return { selectedDeploymentId: DeploymentChildRpcV1Schema.parse(input).kind === 'member' ? 'predecessor' : null };
@@ -526,7 +542,7 @@ it.each(['plain', 'e2ee'] as const)(
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'receiver-owner', machineId: 'receiver',
           installationId: 'receiver-installation', role: 'use' as const, encryptionMode: mode } };
       const run = async (packet: typeof request) => {
-        const response = await rpc.handleRequest(packet);
+        const response = await rpc.handleRequest(packet, undefined, 'authenticated_home_socket');
         return typeof response === 'string' ? socketRpcCodec.decodeResult(h.receiverContent,
           { ok: true, result: response }, '71'.repeat(16)) : response;
       };
