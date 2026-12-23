@@ -10656,7 +10656,7 @@ describe('createOpenCodeServerRuntime', () => {
     const client = createFakeClient();
     const olderStatus = createDeferred<{ ses_1: { type: string } }>();
     client.sessionStatusList.mockReturnValueOnce(olderStatus.promise);
-    const pausedHistory = createDeferred<unknown>();
+    const pausedHistory = createDeferred<unknown[]>();
     const historyReadStarted = createDeferred<void>();
     const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
       client,
