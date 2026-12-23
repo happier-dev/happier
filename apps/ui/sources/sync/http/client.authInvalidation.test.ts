@@ -1,3 +1,4 @@
+import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
@@ -379,6 +380,69 @@ describe('serverFetch auth invalidation', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(released);
         // A sign-in the Home revoked is never exchanged for a new one.
         expect(requests.every(request => request.path === '/v1/machines')).toBe(true);
+        expect(events).toEqual([]);
+    });
+
+    it.each(['a carried-over 0.2 sign-in', 'a paired device', 'a device given a changed key'] as const)(
+        'keeps the key of %s after a refused sign-in, for the same Account only', async (device) => {
+        const pair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
+        const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+        const signIn = { token: createAccountTokenForTests('auth-account', { currentAccount: true, signInId: 'refused-sign-in' }),
+            refreshCredential: 'hpr1.refused-sign-in.secret' };
+        const held: AuthCredentials = device === 'a carried-over 0.2 sign-in'
+            ? { token: rejectedToken, secret: Buffer.alloc(32, 7).toString('base64url') }
+            : device === 'a paired device'
+                ? { ...signIn, encryption: { publicKey: base64(pair.publicKey), machineKey: base64(pair.secretKey) } }
+                : { ...signIn, rotatedContent: { contentRoot: base64(new Uint8Array(32).fill(7)), recoveryLocator: base64(new Uint8Array(32).fill(6)) } };
+        const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
+        const { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const material = (credentials: AuthCredentials) => resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true);
+        const ciphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', material: material(held), payload: { note: 'before the refusal' },
+            randomBytes: length => new Uint8Array(length).fill(5),
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: device === 'a device given a changed key' ? 1 : null }) });
+        const read = (credentials: AuthCredentials) => openAccountScopedBlobCiphertext({ kind: 'account_settings', material: material(credentials), ciphertext })?.value;
+
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        const stored = () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+        const signInAgain = (accountId: string) => {
+            const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'next-sign-in' }), refreshCredential: 'hpr1.next-sign-in.secret' };
+            return TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId, preserveHistoricalEncryption: true }, credentials).then(() => credentials);
+        };
+        // The Home refuses the sign-in and its renewal.
+        const requests = installRejectedBearerBoundary();
+        const { serverFetch } = await import('./client');
+        const refuse = async () => {
+            expect(await TokenStorage.setCredentials(held)).toBe(true);
+            requests.length = 0;
+            expect((await serverFetch('/v1/machines', undefined, { retry: 'none' })).status).toBe(401);
+            expect(requests.map(request => request.path)).toEqual(['/v1/machines',
+                ...(held.refreshCredential ? [ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1] : [])]);
+            expect(await stored()).toEqual(held);
+        };
+
+        await refuse();
+        const next = await signInAgain('auth-account');
+        const reopened = await stored();
+        expect(reopened).toEqual({ ...held, ...next });
+        expect(read(reopened!)).toEqual({ note: 'before the refusal' });
+
+        await refuse();
+        const other = await signInAgain('other-account');
+        expect(await stored()).toEqual(other);
+        expect(() => read(other)).toThrow();
+    });
+
+    it('keeps a held key when the refused request does not know which Home it belongs to', async () => {
+        const pair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
+        const held = { token: rejectedToken, encryption: { publicKey: Buffer.from(pair.publicKey).toString('base64'),
+            machineKey: Buffer.from(pair.secretKey).toString('base64') } };
+        await TokenStorage.setCredentials(held);
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        installRejectedBearerBoundary();
+        const { createServerFetchAtEndpoint } = await import('./client');
+        const request = createServerFetchAtEndpoint({ endpointUrl: serverUrl, credentials: held, recoverStoredCredentials: true });
+        expect((await request('/v1/machines', undefined, { retry: 'none' })).status).toBe(401);
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(held);
         expect(events).toEqual([]);
     });
 

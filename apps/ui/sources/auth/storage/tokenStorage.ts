@@ -1,5 +1,6 @@
 import type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials } from './authCredentials';
 export type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
+import { isSameAuthBearerSignIn } from './resolveAuthCredentialsScopeKey';
 import { Platform } from 'react-native';
 import tweetnacl from 'tweetnacl';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -3231,7 +3232,11 @@ function credentialsForAuthenticationRefresh(
     if (!retainPrevious && retainedRoot && isDataKeyAuthCredentials(incoming)) {
         return { ...incoming, encryption: { ...incoming.encryption, contentRoot: retainedRoot } };
     }
-    const retained = { ...previous, token: incoming.token };
+    // The key moves to the new sign-in. A refresh credential belongs to the sign-in it was issued for.
+    const { refreshCredential: previousRefresh, ...material } = previous;
+    const refreshCredential = incoming.refreshCredential
+        ?? (isSameAuthBearerSignIn(previous.token, incoming.token) ? previousRefresh : undefined);
+    const retained = { ...material, token: incoming.token, ...(refreshCredential ? { refreshCredential } : {}) };
     return verifiedPlainAccount && retainPrevious && holdsAccountE2eeMaterial(retained)
         ? withAccountE2eeCustody(retained, 'historical') : retained;
 }
@@ -3866,6 +3871,11 @@ export const TokenStorage = {
         );
     },
 
+    /**
+     * Remove a sign-in its Home refused. A record that also holds the Account's key stays, whatever the caller
+     * knows about it: this may be the only copy, and only the confirmed Forget removes a key. The same Account's
+     * next sign-in takes the key over. Resolves true only when the sign-in was removed.
+     */
     async invalidateCredentialsTokenForServerUrl(
         serverUrl: string,
         token: string,
@@ -3882,6 +3892,7 @@ export const TokenStorage = {
             if (Platform.OS === 'android' && !clearAndroidPreviewCredential(homeAccountCredentialScope(serverId, token))) {
                 return 'slot_unavailable';
             }
+            if (holdsAccountE2eeMaterial(parsed)) return false;
             const removed = await removeCredentialByKey(key);
             credentialsCacheByKey.delete(key);
             return removed;

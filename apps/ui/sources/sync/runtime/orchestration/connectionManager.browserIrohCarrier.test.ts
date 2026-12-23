@@ -114,7 +114,7 @@ function mockEnvironment(options: Readonly<{
     }));
     const syncSwitchServer = vi.fn(async () => {});
     const retryNow = vi.fn();
-    vi.doMock('@/sync/sync', () => ({ syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null }, syncRestore: vi.fn() }));
+    vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null }, syncRestore: vi.fn() }));
     vi.doMock('@/sync/http/client', async (importOriginal) => ({
         ...(await importOriginal<typeof import('@/sync/http/client')>()),
         abortServerFetches: vi.fn(),

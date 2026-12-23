@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import tweetnacl from 'tweetnacl';
 import { expect, vi } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createDeferred, findAllHostTestInstances, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -67,9 +68,9 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'refused-paired' | 'refused-0.2' | RefusalFixture = 'blocked',
 ) {
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key') {
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'refused-paired' || connection === 'refused-0.2') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -143,9 +144,14 @@ export async function expectColdHomeLaunch(
         ? await (await import('@/dev/testkit/fixtures/accountEncryptionFirstKey')).createAccountEncryptionFirstKeyFixture({ accountId }) : null;
     const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || connection === 'second-tab-key' || (typeof connection === 'object' && connection.tokenOnly)
         ? { token }
+        : connection === 'refused-paired' ? {
+            token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'paired-device' }), refreshCredential: 'hpr1.paired-device.secret',
+            encryption: { publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7)).publicKey).toString('base64'),
+                machineKey: Buffer.alloc(32, 7).toString('base64') }, custody: 'historical' as const }
         : { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
+    const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2';
     let identityReadStarted = false;
     const carrierAcquisitionStarted = createDeferred<void>();
     const carrierVerification = createDeferred<void>();
@@ -226,7 +232,7 @@ export async function expectColdHomeLaunch(
                 navigation={{ push() {}, replace() {}, back() {} }}>
                 <WorkspaceDestinationBody target={target} pathname={route.pathname}
                     renderSession={renderSession} renderSessionDetails={() => null} />
-                {connection === 'second-tab-key' ? <Editor /> : null}
+                {connection === 'second-tab-key' || refusedSignIn ? <Editor /> : null}
             </DestinationInstanceHost>
         </>;
     }
@@ -237,7 +243,7 @@ export async function expectColdHomeLaunch(
                     <AppShellPluginUiProjectionProvider>
                         <WorkspaceAppShellProvider>
                             <MainAppTabStateProvider>
-                                {machineBoundary ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
+                                {machineBoundary || refusedSignIn ? <InboxSummaryBoundary><Destination /></InboxSummaryBoundary> : <Destination />}
                             </MainAppTabStateProvider>
                         </WorkspaceAppShellProvider>
                     </AppShellPluginUiProjectionProvider>
@@ -280,6 +286,8 @@ export async function expectColdHomeLaunch(
     let activeSocket: Parameters<typeof configureConnectedServerSocketBoundary>[0] | undefined;
     // What the Home answers after opt-in, the same as the change it announces.
     let encryptedCurrentness: Record<string, unknown> | null = null;
+    let socketDials = 0;
+    let liveAnswer: ((path: string) => Response) | null = null;
     if (firstKey) {
         const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
         encryptedCurrentness = { ...createAccountEncryptionCurrentnessFixtureForCredentials(firstKey.proposedCredentials),
@@ -316,11 +324,12 @@ export async function expectColdHomeLaunch(
             });
         } } : {}),
         configureSocket: connection === 'blocked' || (typeof connection === 'object' && !connection.tokenOnly)
-            ? socket => { socket.connect = vi.fn<typeof socket.connect>(() => socket); }
+            ? socket => { socket.connect = vi.fn<typeof socket.connect>(() => { socketDials += 1; return socket; }); }
             : socket => { configureConnectedServerSocketBoundary(socket); activeSocket = socket; },
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
+            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential')) return liveAnswer(path);
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
             if (typeof connection === 'object' && connection.keepsSignIn && path === '/v1/auth/challenge') {
                 return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -505,6 +514,28 @@ export async function expectColdHomeLaunch(
                     expect((await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId }))?.token)
                         .toBe(credentials.token);
                     expect(screen.findHostByTestId('home-admission-restore')).not.toBeNull();
+                    // The Home refused this sign-in. The launch settles, and then nothing keeps sending it.
+                    const signed = () => authenticatedRequests.map(url => new URL(url).pathname);
+                    const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 3000)); });
+                    await settle();
+                    const launch = signed();
+                    const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+                    await settle();
+                    expect(signed(), 'while it waits').toEqual(launch);
+                    await act(async () => {
+                        window.dispatchEvent(new Event('online'));
+                        await invalidateAllServerReachabilitySupervisors();
+                    });
+                    await settle();
+                    expect(signed(), 'when the network returns').toEqual(launch);
+                    // Another launch asks again, and no more than the first one did.
+                    await screen.update(<App boot={false} key="relaunched" />);
+                    await settle();
+                    expect(screen.findHostByTestId('home-admission-restore')).not.toBeNull();
+                    const relaunch = signed().slice(launch.length);
+                    expect(relaunch.length, relaunch.join(' ')).toBeGreaterThan(0);
+                    expect(relaunch.length, relaunch.join(' ')).toBeLessThanOrEqual(launch.length);
+                    expect(socketDials).toBe(0);
                 }
                 if (connection.retire === 'replace') {
                     // The retired attempt's late failure must not replace the new attempt's answer.
@@ -678,6 +709,76 @@ export async function expectColdHomeLaunch(
         }
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         expect(retry()).toBeNull();
+        if (refusedSignIn) {
+            const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+            const { registerMountedTabUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
+            const { loadMachineDisplayWarmCacheEntries, saveMachineDisplayWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const phase = () => peekServerReachabilityState(serverUrl, credentials.token)?.phase;
+            const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+            const recheck = async (answer: typeof liveAnswer) => {
+                liveAnswer = answer;
+                await act(async () => { await invalidateAllServerReachabilitySupervisors(); });
+            };
+            const card = () => screen.findHostByTestId('home-admission-restore');
+            const stored = () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId });
+            const cached = () => Object.keys(loadMachineDisplayWarmCacheEntries(restore.serverId, accountId));
+            saveMachineDisplayWarmCacheEntries(restore.serverId, accountId, { 'machine-seen-before': {
+                id: 'machine-seen-before', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, revokedAt: null, metadataVersion: 1,
+                metadata: { displayName: 'Seen before', host: 'seen-before', homeDir: '/home/seen' } } });
+            const asked = vi.spyOn(Modal, 'alert').mockImplementation(() => 'unsaved');
+            const draft = { saved: 0 };
+            const releaseDraft = registerMountedTabUnsavedChangesGuard('cold', { isDirtyRef: { current: true }, tag: 'draft',
+                requestDecision: async () => 'keepEditing', preparePresentationTransfer: () => { draft.saved += 1; return true; } });
+            await act(async () => { screen.root.findByType('Editor').props.onChangeText('unsaved'); });
+            const staysOpen = async (why: string) => {
+                await settle();
+                expect(card(), why).toBeNull();
+                expect(admit(), why).toBe(1);
+                expect(screen.root.findByType('Editor').props.text, why).toBe('unsaved');
+            };
+            try {
+                await recheck(() => { throw new TypeError('Failed to fetch'); });
+                await vi.waitFor(() => expect(phase()).toBe('offline'), { timeout: 8000 });
+                await staysOpen('an unreachable Home');
+                await recheck(() => new Response(null, { status: 503 }));
+                await staysOpen('a failing Home');
+                if (connection === 'refused-paired') {
+                    // The bearer is refused, but its renewal only failed: the Home hasn't ended this sign-in.
+                    await recheck(path => path === '/v1/auth/refresh-credential' ? new Response(null, { status: 503 })
+                        : Response.json({ error: 'unauthorized' }, { status: 401 }));
+                    await staysOpen('a renewal that failed');
+                    await recheck(() => Response.json({ ok: true }));
+                }
+                // Another device revoked this one: the bearer and its renewal are both refused.
+                await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
+                await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
+                expect(admit()).toBe(0);
+                expect(screen.root.findAllByType('Editor')).toHaveLength(0);
+                expect(asked).not.toHaveBeenCalled();
+                expect(draft.saved).toBeGreaterThan(0);
+                expect(await stored()).toEqual(credentials);
+                expect(cached()).toEqual([]);
+                const sent = authenticatedRequests.length;
+                const sinceRefused = () => authenticatedRequests.slice(sent).map(url => new URL(url).pathname);
+                await settle();
+                expect(sinceRefused(), 'nothing keeps sending it').toEqual([]);
+                await act(async () => { window.dispatchEvent(new Event('online')); });
+                await settle();
+                expect(sinceRefused(), 'a returning network asks once').toEqual(['/v1/auth/ping']);
+                // The next launch goes to the card. The workspace never shows on the way.
+                let shown = 0;
+                const watch = setInterval(() => { shown += admit(); }, 5);
+                try {
+                    await screen.update(<App boot={false} key="relaunched" />);
+                    await settle();
+                } finally { clearInterval(watch); }
+                expect(card()).not.toBeNull();
+                expect(admit() + shown).toBe(0);
+                expect(await stored()).toEqual(credentials);
+            } finally { releaseDraft(); asked.mockRestore(); }
+            return;
+        }
         if (connection === 'second-tab-key') {
             const secret = Buffer.alloc(32, 7).toString('base64url');
             const answers = vi.spyOn(Modal, 'alert').mockImplementation(() => 'unsaved');

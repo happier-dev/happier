@@ -127,7 +127,7 @@ function mockSyncInfra(): {
     ) => {});
     const retryNow = vi.fn();
     const abortServerFetches = vi.fn();
-    vi.doMock('@/sync/sync', () => ({ syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null } }));
+    vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null } }));
     vi.doMock('@/sync/http/client', async (importOriginal) => ({
         ...(await importOriginal<typeof import('@/sync/http/client')>()),
         abortServerFetches,
@@ -287,7 +287,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         const { syncSwitchServer } = mockSyncInfra();
         const syncRestore = vi.fn(async () => undefined);
         const syncHydrateLocalState = vi.fn();
-        vi.doMock('@/sync/sync', () => ({ syncSwitchServer, syncRestore, syncHydrateLocalState }));
+        vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, syncRestore, syncHydrateLocalState }));
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));
@@ -345,7 +345,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         const { syncSwitchServer } = mockSyncInfra();
         const syncRestore = vi.fn(async () => undefined);
         const syncHydrateLocalState = vi.fn();
-        vi.doMock('@/sync/sync', () => ({ syncSwitchServer, syncRestore, syncHydrateLocalState }));
+        vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, syncRestore, syncHydrateLocalState }));
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));
@@ -396,7 +396,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         const { syncSwitchServer } = mockSyncInfra();
         const syncRestore = vi.fn(async () => undefined);
         const syncHydrateLocalState = vi.fn();
-        vi.doMock('@/sync/sync', () => ({ syncSwitchServer, syncRestore, syncHydrateLocalState }));
+        vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, syncRestore, syncHydrateLocalState }));
         vi.doMock('@/sync/runtime/nativeIrohTunnels/runtime', () => ({
             getIrohHomeTunnelRuntime: () => irohRuntimeMock,
         }));

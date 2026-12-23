@@ -23,15 +23,16 @@ import {
     subscribeHomeCredentialChange,
     type HomeCredentialChange,
 } from './homeAccountChange';
-import { retireRefusedHomeRequests, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
+import { HappyError } from '@/utils/errors/errors';
+import { retireRefusedHomeRequests, subscribeFocusedConnection, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
-import { prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
+import { flushMountedWindowDrafts, prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecoverySignInRequiredError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
-import { isRetryOfKnownFailure } from '@happier-dev/connection-supervisor';
+import { isRetryOfKnownFailure, type ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { clearHomeAdmission, hasPendingHomeAdmission, publishHomeAdmission, readHomeAdmission, readHomeOpenFailure, homeAdmissionCarrierVerdict, type HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import {
     invalidateAllServerReachabilitySupervisors,
@@ -238,6 +239,69 @@ export function isAppliedActiveServerCredentialAdmitted(serverId: string, creden
         && appliedCredentialScopeKey === readCredentialScopeKey(credentials);
 }
 
+/** Withdraw the open Account once its Home settles that this sign-in cannot continue. */
+async function requireSignInAgain(
+    snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>, credentials: AuthCredentials,
+    verdict: HomeAdmissionVerdict, stillApplies: () => Promise<boolean>, leave: () => Promise<boolean>,
+): Promise<void> {
+    const applies = async () => await stillApplies() && capturePublicationTargetForSnapshot(snapshot) !== null
+        && isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials);
+    if (!await applies() || !await leave() || !await applies()) return;
+    const accountId = homeAccountCredentialScope(snapshot.serverId, credentials.token)?.accountId;
+    publishAppliedActiveServerRuntimeAvailability(false);
+    retireRefusedHomeRequests();
+    abortServerFetches();
+    publishHomeAdmission(snapshot, verdict, accountId);
+}
+
+let focusedConnection: ManagedConnectionState | null = null;
+let observesFocusedConnection = false;
+
+/** An open page learns that its sign-in was revoked from the focused connection, which has already tried a renewed bearer. */
+function observeAppliedSignInRefusal(): void {
+    if (!observesFocusedConnection) {
+        observesFocusedConnection = true;
+        subscribeFocusedConnection(state => {
+            const previous = focusedConnection?.phase;
+            focusedConnection = state;
+            if (state.phase !== previous) checkAppliedSignInRefusal();
+        });
+        return;
+    }
+    checkAppliedSignInRefusal();
+}
+
+/** Whether the Home refuses this sign-in for good: it refused the renewal as well. An outage is not an answer. */
+async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>, credentials: AuthCredentials): Promise<boolean> {
+    const target = capturePreparedSyncTarget(snapshot);
+    if (!target) return false;
+    try {
+        const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+        const renewed = await refreshStoredCredentialsForServer({
+            serverUrl: target.serverUrl, serverId: target.serverId, credentials: { token: credentials.token }, force: true,
+            ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
+            ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
+        });
+        return renewed?.token === credentials.token;
+    } catch (error) {
+        return error instanceof HappyError && error.status === 401;
+    }
+}
+
+function checkAppliedSignInRefusal(): void {
+    if (focusedConnection?.phase !== 'auth_failed' || !isAppliedActiveServerRuntimeAvailable()) return;
+    const snapshot = getActiveServerSnapshot();
+    fireAndForget((async () => {
+        const refused = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, { serverId: snapshot.serverId });
+        if (!refused || !await isSignInRefused(snapshot, refused)) return;
+        await requireSignInAgain(snapshot, refused, { kind: 'auth_failed', status: 401, code: 'unauthorized', retryable: false },
+            async () => focusedConnection?.phase === 'auth_failed',
+            // A revoked device stops showing its Account at once. An unsaved editor can't hold the page open.
+            async () => { await flushMountedWindowDrafts(); return true; });
+    })(), { tag: 'connectionManager.appliedSignInRefused' });
+}
+
 /** The sign-in this page applied while its first-key setup was already interrupted. A setup running on this page is not. */
 let interruptedFirstKeySetup: string | null = null;
 
@@ -264,15 +328,11 @@ function checkAppliedAccountEncryption(credentials: AuthCredentials | null, obse
             await resumeInterruptedFirstKeySetup(snapshot, credentials);
             return;
         }
-        const mustSignInAgain = async () => (await guardAccountEncryptionFirstKeyCredentialMutation(snapshot)).kind === 'allowed' && stillApplies();
-        // Signing in replaces the open page: its drafts flush locally, and any other unsaved editor asks first.
-        // Keep editing leaves the page open, where the Home already refuses its Plain writes.
-        if (!await mustSignInAgain() || !await prepareMountedWindowPresentationTransfer() || !await mustSignInAgain()) return;
-        const accountId = homeAccountCredentialScope(snapshot.serverId, credentials.token)?.accountId;
-        publishAppliedActiveServerRuntimeAvailability(false);
-        retireRefusedHomeRequests();
-        abortServerFetches();
-        publishHomeAdmission(snapshot, readHomeOpenFailure(new AccountRecoverySignInRequiredError()), accountId);
+        await requireSignInAgain(snapshot, credentials, readHomeOpenFailure(new AccountRecoverySignInRequiredError()), async () =>
+            (await guardAccountEncryptionFirstKeyCredentialMutation(snapshot)).kind === 'allowed' && stillApplies(),
+            // Signing in replaces the open page: its drafts flush locally, and any other unsaved editor asks first.
+            // Keep editing leaves the page open, where the Home already refuses its Plain writes.
+            prepareMountedWindowPresentationTransfer);
     })(), { tag: 'connectionManager.checkAppliedAccountEncryption' });
 }
 
@@ -877,6 +937,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         retireLocalAccountPresentation(snapshot);
         if (credentials) clearHomeAdmission();
         checkAppliedAccountEncryption(admission?.readCredentials() ?? credentials);
+        observeAppliedSignInRefusal();
         stopFailedApplyRecovery?.();
         bootstrapAppliedCredentials(admission?.readCredentials() ?? credentials, syncTarget);
     }
@@ -1161,6 +1222,7 @@ async function restoreTransportToActiveServer(
     retireLocalAccountPresentation(snapshot);
     clearHomeAdmission();
     checkAppliedAccountEncryption(admission.readCredentials());
+    observeAppliedSignInRefusal();
     stopFailedApplyRecovery?.();
     bootstrapAppliedCredentials(admission.readCredentials(), syncTarget);
 }

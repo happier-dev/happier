@@ -17434,6 +17434,7 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
 
 registerSyncRuntime({
     sync, syncCreate, syncHydrateLocalState, syncRestore, syncSwitchServer,
+    subscribeFocusedConnection: listener => apiSocket.onConnectionStateChange(listener),
     retireRefusedHomeRequests: () => apiSocket.invalidateRequests('transport-refused'),
     retainArtifactBodies: (ids, lifetime) => Sync.retainArtifactBodies(sync, ids, lifetime),
 });

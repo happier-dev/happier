@@ -320,22 +320,38 @@ export function saveArtifactInventoryWarmCache(serverId: string, accountId: stri
     saveScopedRecord(key, entry === admitted ? entry : ArtifactInventoryWarmCacheSchema.parse(entry));
 }
 
+function forgetSessionListQueryWarmCache(serverId: string, accountId: string): void {
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key) return;
+    forgetScopedRecord(key);
+    if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+        void updateBrowserRecords([], () => ({
+            deletePrefix: browserFollowCoverageAccountPrefix(key),
+            values: new Map([[key, undefined]]), result: undefined,
+        })).catch(() => warnBrowserFollowCoverageFailure('delete'));
+    }
+}
+
+/** Its Home refused this Account's sign-in: nothing it showed may paint before the Home answers again. All of it is refetched. */
+export function forgetAccountWarmCache(serverId: string, accountId: string): void {
+    retireHomeHubLayoutWarmCache(serverId, accountId);
+    forgetSessionListQueryWarmCache(serverId, accountId);
+    pendingMachineDisplayWarmCacheSaves.delete(`${normalizeScopePart(serverId)}\u0000${normalizeScopePart(accountId)}`);
+    for (const prefix of [SESSION_LIST_WARM_CACHE_PREFIX, MACHINE_DISPLAY_WARM_CACHE_PREFIX, PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX,
+        ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, USAGE_SUMMARY_WARM_CACHE_PREFIX, HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX,
+        WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX]) {
+        const key = buildScopedKey(prefix, serverId, accountId);
+        if (key) forgetScopedRecord(key);
+    }
+}
+
 subscribeHomeCredentialMutations(event => {
     if (event.kind === 'credentials_set') {
         const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);
         const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
         if (previous && next && previous.accountId !== next.accountId) {
             retireHomeHubLayoutWarmCache(previous.serverId, previous.accountId);
-            const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
-            if (key) {
-                forgetScopedRecord(key);
-                if (isWebRuntime() && !usesVolatileBrowserStorage()) {
-                    void updateBrowserRecords([], () => ({
-                        deletePrefix: browserFollowCoverageAccountPrefix(key),
-                        values: new Map([[key, undefined]]), result: undefined,
-                    })).catch(() => warnBrowserFollowCoverageFailure('delete'));
-                }
-            }
+            forgetSessionListQueryWarmCache(previous.serverId, previous.accountId);
         }
         return;
     }
