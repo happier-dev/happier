@@ -1346,7 +1346,10 @@ function OAuthProviderReturnBody() {
                             if (home) {
                                 const retry = { profileRef: home.id, providerId,
                                     returnTo: admitOpaqueInternalReturnPath(pendingAuth.returnTo) ?? '/' };
-                                authenticationReturnTo = buildHomeRecoveryHref(retry);
+                                // Welcome already offers every way in to the Home it shows, so a person who only cancelled goes back there.
+                                const startedOnWelcome = failure === 'cancelled' && retry.returnTo === '/'
+                                    && !auth.credentials && getServerProfileById(getActiveServerSnapshot().serverId)?.id === home.id;
+                                authenticationReturnTo = startedOnWelcome ? '/' : buildHomeRecoveryHref(retry);
                                 if (failure !== 'cancelled') homeRetry = retry;
                             }
                         }

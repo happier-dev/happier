@@ -251,6 +251,24 @@ it('returns canceled fresh Team authentication to its stored Team continuation',
 });
 
 it.each([
+    ['a new person', undefined, '/'],
+    ['a person who opened a link first', '/session/shared-1', expect.objectContaining({ pathname: '/server' })],
+])('returns %s to where sign-in started after a cancel', async (_label, returnTo, destination) => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'proof', ...(returnTo ? { returnTo } : {}),
+        serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId,
+    }, { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId });
+    boundary.params.flow = 'auth';
+    boundary.params.error = 'access_denied';
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
+    expect(router.replace).toHaveBeenCalledWith(destination);
+});
+
+it.each([
     ['an altered', 'returned-admission-reference'],
     ['a missing', undefined],
     ['an empty', ''],
