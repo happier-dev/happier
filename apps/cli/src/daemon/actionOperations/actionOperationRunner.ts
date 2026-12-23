@@ -451,9 +451,11 @@ export function createActionOperationRunner(deps: Readonly<{
             deps.store.retainSetupRestart(operationId, executionResult.result, setupRestartJournalAccess);
             cancellation = 'unsupported';
             const restartOutcome = await restartUserServices();
-            if (restartOutcome === 'not_applied') {
-              const failure = { ok: false as const, errorCode: 'action_outcome_unknown', effectAttempted: true,
-                error: 'The Machine could not restart its user services to finish Setup' };
+            if (restartOutcome === 'not_applied' || restartOutcome === 'needs_attendance') {
+              const failure = { ok: false, effectAttempted: true,
+                errorCode: restartOutcome === 'needs_attendance' ? 'needs_attendance' : 'action_outcome_unknown',
+                error: 'The Machine could not restart its user services to finish Setup',
+              } satisfies Extract<ActionExecuteResult, { ok: false }>;
               deps.store.fail(operationId, failure);
               return failure;
             }

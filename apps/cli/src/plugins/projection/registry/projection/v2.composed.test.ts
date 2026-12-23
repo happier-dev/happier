@@ -1846,14 +1846,15 @@ describe('buildPluginProjectionV2', () => {
             .toThrow(/qualified identity/i);
     });
 
-    it('projects admitted Provider declarations with exact identity and source authority', () => {
+    const providerSourceKinds: ['path', 'git'] = ['path', 'git'];
+    it.each(providerSourceKinds)('projects admitted Provider declarations from %s sources without losing their identity', sourceKind => {
         const occurrenceId = createPluginRuntimeOccurrenceId('acme.gateway');
         const registry = {
             ...createEmptyResolvedContributionRegistry(),
             occurrenceIdsByPluginId: { 'acme.gateway': occurrenceId },
             providers: [{
                 provenance: 'external' as const,
-                source: { kind: 'path' as const },
+                source: { kind: sourceKind },
                 pluginId: 'acme.gateway',
                 manifestPath: '/plugins/acme.gateway/plugin.json',
                 daemonEntryPath: null,
@@ -1889,7 +1890,7 @@ describe('buildPluginProjectionV2', () => {
             occurrenceId,
             definition: registry.providers[0].definition,
             provenance: 'external',
-            sourceKind: 'path',
+            ...(sourceKind === 'path' ? { sourceKind } : {}),
         });
         expect(PluginProjectionV2Schema.parse(projection).familiesById.providers?.entriesById['acme.gateway/main'])
             .toEqual(projection.familiesById.providers?.entriesById['acme.gateway/main']);

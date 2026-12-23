@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 
 import { readEffectiveSystemJournalAccess } from '@/daemon/service/userManagerGroups';
@@ -12,6 +12,29 @@ import { prepareProjectOpenReceiptPersistence } from './projectOpenReceiptPersis
 const scope = { accountId: 'account', machineId: 'machine' };
 
 describe('Machine Setup user-service restart', () => {
+  it('settles when the restart requires attendance before a replacement can start', async () => {
+    const operationId = 'setup-restart-needs-attendance';
+    const directory = await mkdtemp(join(tmpdir(), 'setup-user-restart-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const runtime = createHostActionOperationRuntime({ machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId, generateOperationId: () => operationId,
+      projectOpenReceiptPersistence: await prepareProjectOpenReceiptPersistence({ ...scope,
+        directory: join(directory, 'receipts'), keyPath: join(directory, 'key.json') }) });
+    const dispatched = Promise.withResolvers<void>();
+    await runtime.observeExecution({ actionId: 'machines.setup.apply', input: {}, response: 'admission',
+      execute: async context => {
+        context.restartUserServices?.(async () => {
+          dispatched.resolve();
+          return 'needs_attendance';
+        });
+        return { ok: true, result: { operationId } };
+      } });
+    await dispatched.promise;
+    await expect.poll(() => runtime.store.get(scope, operationId)).toMatchObject({
+      state: 'failed', error: { errorCode: 'needs_attendance' },
+    });
+  });
+
   it.each([
     { groupsRefreshed: true, succeeded: true },
     { groupsRefreshed: false, succeeded: false },

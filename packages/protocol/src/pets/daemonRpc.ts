@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { AccountPetCreateResponseV1Schema, PetAssetMediaTypeV1Schema } from './accountLibrary.js';
+import { ACCOUNT_PET_SYNC_UNAVAILABLE_ERROR_CODE_V1, AccountPetCreateResponseV1Schema, PetAssetMediaTypeV1Schema } from './accountLibrary.js';
 import { appendCanonicalPetSpritesheetMediaTypeIssueV1 } from './assetFormats.js';
 import { PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from './constants.js';
 import { PetPackageManifestV1Schema } from './manifest.js';
@@ -270,6 +270,7 @@ export const DaemonPetImportResponseV1Schema = lazyZodSchema(() => z.union([
         'quota_exceeded',
         'custom_pet_sync_requires_plaintext',
         'account_encryption_mode_mismatch',
+        ACCOUNT_PET_SYNC_UNAVAILABLE_ERROR_CODE_V1,
         'rate_limited',
         'internal_error',
       ]),

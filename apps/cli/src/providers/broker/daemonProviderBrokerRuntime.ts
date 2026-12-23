@@ -353,12 +353,12 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
       }
       const acquired = await projectionPromise;
       if (retired || !acquired?.ok || !acquired.projection.isCurrent()) {
-        const failure = !retired && acquired && !acquired.ok
-          ? { ...brokerSourceAcquisitionFailure(acquired), reasonCode: input.borrowedPoolRequest
-            || acquired.reasonCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-            ? acquired.reasonCode : 'resource_unavailable' as const }
-          : null;
+        const failure = !retired && acquired && !acquired.ok ? brokerSourceAcquisitionFailure(acquired) : null;
         await close();
+        if (failure && !input.borrowedPoolRequest
+          && failure.reasonCode !== CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+          return { ...failure, reasonCode: 'resource_unavailable' };
+        }
         return failure;
       }
       selectedResult ??= Object.freeze({

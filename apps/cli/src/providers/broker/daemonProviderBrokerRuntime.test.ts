@@ -1091,6 +1091,27 @@ describe('startDaemonProviderBrokerRuntime', () => {
     await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(2));
   });
 
+  it('keeps the public refusal when a borrowed source names a different Broker Machine', async () => {
+    const sourceOwner = createTeamCredentialBrokerSourceOwner({
+      machineId: 'different-broker-machine',
+      custody: { retire: async () => true },
+      selectConnectedServicesSourceMember: async () => null,
+      openConnectedServicesSource: async () => null,
+      openProviderConnectionSource: async () => null,
+    });
+    const lifetime = createPrivateProviderBrokerStreamLifetime({
+      sourceOwner, application: authority.payload.application, operation: authority.payload.consumer,
+      borrowedPoolRequest: true,
+    });
+    try {
+      await expect(lifetime.acquireSource({
+        source, resourceId: 'resource-1', brokerMachineId: 'broker-machine',
+        operation: authority.payload.consumer, expectedResourceRevision: 7,
+        application: authority.payload.application, modelId: 'gpt-5', sourceRevision: authority.payload.sourceRevision,
+      })).resolves.toMatchObject({ ok: false, reasonCode: 'broker_unavailable' });
+    } finally { await lifetime.close(); }
+  });
+
   it('reuses one exact source projection for the application-stream lifetime', async () => {
     const cleanup = vi.fn(async () => {});
     const openConnectedServicesSource = vi.fn(async () => ({

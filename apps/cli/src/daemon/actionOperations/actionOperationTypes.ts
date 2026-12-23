@@ -7,6 +7,7 @@ import type {
   ActionOperationSnapshotV1,
 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import type { MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { z } from 'zod/mini';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -39,7 +40,7 @@ export type HostActionOperationExecute = (context: Readonly<{
 
 /** Native Setup registers its last effect. The receipt owner controls its dispatch and settlement. */
 export type SetupRestartJournalAccess = 'readable' | 'denied';
-export type RegisterSetupUserServiceRestart = (restart: () => Promise<'applied' | 'not_applied' | 'outcome_unknown'>,
+export type RegisterSetupUserServiceRestart = (restart: () => Promise<MachineElevatedResultV1['outcome']>,
   journalAccess?: SetupRestartJournalAccess) => void;
 
 /** Host-only authority captured from the currently admitted cancellation request. */

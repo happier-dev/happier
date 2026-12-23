@@ -453,6 +453,8 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             while (!continuation.signal.aborted) {
                 const result = await receive(watch, continuation.signal, null);
                 if (result.status === 'idle') return;
+                // Action-read invalidations belong to the polling endpoint.
+                if (result.event.kind === 'readInvalidated') continue;
                 await continuation.onEvent(result.event);
                 if (result.event.kind === 'error') return;
             }

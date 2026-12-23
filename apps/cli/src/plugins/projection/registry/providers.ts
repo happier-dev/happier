@@ -16,7 +16,7 @@ export const providerProjectionFamily = definePluginProjectionFamilyV2({
                         pluginId: provider.pluginId,
                         definition: provider.definition,
                         provenance: provider.provenance,
-                        sourceKind: provider.source.kind,
+                        ...(provider.source.kind === 'git' ? {} : { sourceKind: provider.source.kind }),
                     }),
                 ];
             }),

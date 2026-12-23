@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import type { AccountPetSyncUnavailableResponseV1 } from '@happier-dev/protocol/pets/accountLibrary';
+import { DaemonPetImportResponseV1Schema } from '@happier-dev/protocol/pets/daemonRpc';
 
 import { createTransparentPetSpritesheetPng } from '../testkit/petTestImages';
 
@@ -261,6 +263,23 @@ describe('importPetPackage', () => {
       ok: false,
       errorCode: 'quota_exceeded',
     });
+  });
+
+  it('preserves Account sync refusal through the daemon import response', async () => {
+    const packagePath = join(tempRoot(), 'blink');
+    await writePetPackage(packagePath);
+    const { importPetPackage } = await loadImportModule();
+    const refusal: AccountPetSyncUnavailableResponseV1 = {
+      ok: false, errorCode: 'custom_pet_sync_unavailable', error: 'Account pet sync is unavailable',
+    };
+    const result = await importPetPackage({
+      target: 'account',
+      packagePath,
+      petsSyncEnabled: true,
+      createAccountPet: async () => refusal,
+    });
+
+    expect(DaemonPetImportResponseV1Schema.safeParse(result)).toEqual({ success: true, data: refusal });
   });
 
   it('rejects local imports before copying when the device pet count quota is exhausted', async () => {
