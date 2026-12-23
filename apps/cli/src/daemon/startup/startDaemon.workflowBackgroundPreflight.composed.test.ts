@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import axios from 'axios';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { startInstalledDaemonFixture } from '@/daemon/testkit/installedDaemon.composed.testkit';
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
@@ -109,13 +112,12 @@ it.each(['retained', 'revoked', 'replaced_process'] as const)('generates a repla
       const initial = await readRetainedExecutionRunRecord(detachedRunId);
       expect(initial?.state.status).toBe('cancelled');
     }, { timeout: 60_000 });
-    const readIdentity = processIdentity.readProcessIdentityByPid;
+    const readStartTime = processIdentity.readCurrentProcessStartTimeMs;
     // Persist the departed generation through the real retained-state writer.
     // Restore the OS boundary before resume so later writes see the real host.
-    const boundary = vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockImplementation(async (...args) => {
-      const identity = await readIdentity(...args);
-      return args[0] === process.pid && identity?.processStartTimeMs !== undefined
-        ? { ...identity, processStartTimeMs: identity.processStartTimeMs + 60_000 } : identity;
+    const boundary = vi.spyOn(processIdentity, 'readCurrentProcessStartTimeMs').mockImplementation(async () => {
+      const startTime = await readStartTime();
+      return startTime === undefined ? undefined : startTime + 60_000;
     });
     try {
       const retained = await readRetainedExecutionRunRecord(detachedRunId);
@@ -125,9 +127,9 @@ it.each(['retained', 'revoked', 'replaced_process'] as const)('generates a repla
       boundary.mockRestore();
     }
     const departed = await readRetainedExecutionRunRecord(detachedRunId);
-    const current = await readIdentity(process.pid);
+    const current = await readStartTime();
     expect(departed?.ownerProcessStartTimeMs).toBeDefined();
-    expect(departed?.ownerProcessStartTimeMs).not.toBe(current?.processStartTimeMs);
+    expect(departed?.ownerProcessStartTimeMs).not.toBe(current);
   }
   const generated = await executor.execute('workflow.run.invocations.complete_review', {
     runId, invocation: { recordId: first.index.id }, expectedContentRevision: first.index.contentRevision, mode: 'generate',
@@ -212,7 +214,15 @@ it('finishes an owner background Role and keeps shared requester Run custody in 
     } });
     const guest = f.createActionExecutor(member);
     const guestRunId = randomUUID();
-    const guestStarted = await guest.execute('workflow.run.start', request(guestRunId, true), context);
+    const guestRequest = WorkflowRunStartRequestV1Schema.parse(request(guestRunId, true));
+    // The guest's App tells them once whose computer runs this, and sends their answer with the start. A CLI start has
+    // nobody to ask, so the answer is added where the App adds it; the real Home checks it.
+    const post = axios.post.bind(axios);
+    const app = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => await post(url,
+      url === `${f.home.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start')}` ? { ...body as object,
+        workflowRequesterConfirmation: { runId: guestRunId, inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', guestRequest),
+          requesterDisclosure: { custodianAccountId: f.home.accountId, effectiveAccessClass: 'full' } } } : body, config));
+    const guestStarted = await guest.execute('workflow.run.start', guestRequest, context).finally(() => app.mockRestore());
     expect(guestStarted, JSON.stringify(guestStarted)).toMatchObject({ ok: true });
     const guestRead = await guest.execute('workflow.run.get', { runId: guestRunId, includeUsage: false }, context);
     expect(guestRead, JSON.stringify(guestRead))
