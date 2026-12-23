@@ -3,7 +3,7 @@ import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
-import { ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS, ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
+import { ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS, ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_OPTIONS_SOURCE_IDS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
 import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './externalActionApi.js';
 
 
@@ -2152,6 +2152,9 @@ export function listActionSpecs(): readonly ActionSpec[] {
 }
 
 const REGISTERED_ACTION_OPTIONS_SOURCE_IDS = memoizeActionSpecValue(() => {
+  if (ACTION_SPEC_OPTIONS_SOURCE_IDS.length > 0) {
+    return new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID, ...ACTION_SPEC_OPTIONS_SOURCE_IDS]);
+  }
   const ids = new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID]);
   for (const spec of ACTION_SPECS_WITHOUT_APPROVAL as readonly PreNormalizedActionSpec[]) {
     for (const field of spec.inputHints?.fields ?? []) {
@@ -2161,7 +2164,7 @@ const REGISTERED_ACTION_OPTIONS_SOURCE_IDS = memoizeActionSpecValue(() => {
   return ids;
 });
 
-/** True when any catalog Action declares or derives this options source, without projecting JSON Schemas. */
+/** True when any catalog Action declares or derives this options source, without evaluating Action families. */
 export function hasRegisteredActionOptionsSourceId(optionsSourceId: string): boolean {
   return REGISTERED_ACTION_OPTIONS_SOURCE_IDS().has(optionsSourceId);
 }
