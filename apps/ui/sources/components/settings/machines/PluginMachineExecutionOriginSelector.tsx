@@ -482,7 +482,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
         const valueLabel = rail && current.needsPerson ? attentionLabel : chipName ?? attentionLabel;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
         const showsChip = canvasFit ? pickerOpen : rail ? current.needsPerson || pickerOpen
-            : (!placePending || current.needsPerson || pickerOpen)
+            : (!placePending || pickerOpen)
                 && (chipName !== undefined || hasCandidates || Boolean(storedTarget));
         return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
             {...(canvasFit ? { externalAnchor: canvasFit.anchor } : rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{

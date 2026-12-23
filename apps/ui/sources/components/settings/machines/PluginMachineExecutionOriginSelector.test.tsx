@@ -579,7 +579,7 @@ it('names the unavailable Run-on state on the chip while the body keeps the fail
     await screen.unmount();
 });
 
-it('waits for its place while the page loads, unless a person must choose', async () => {
+it('waits for its place while the page loads, also when a person must choose', async () => {
     const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
     const chosen = selection({ candidates: [machine], state: { kind: 'selected', candidate: machine, selectionSource: 'auto', origin: { serverIdentityId: 'srv_one',
         materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } } } });
@@ -593,6 +593,8 @@ it('waits for its place while the page loads, unless a person must choose', asyn
     await screen.update(page(false, chosen.value));
     expect(chips().length).toBeGreaterThan(0);
     await screen.update(page(true, unavailable.value));
+    expect(chips()).toHaveLength(0);
+    await screen.update(page(false, unavailable.value));
     expect(chips().length).toBeGreaterThan(0);
     await screen.unmount();
 });
