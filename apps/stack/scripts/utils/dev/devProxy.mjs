@@ -1,6 +1,6 @@
 import http from 'node:http';
 
-import { isTcpPortFree, pickNextFreeTcpPort } from '../net/ports.mjs';
+import { isTcpPortFree, pickNextFreeTcpPort, readStackConfiguredPorts } from '../net/ports.mjs';
 import { startTcpForwarder, stopTcpForwarder } from '../net/tcp_forward.mjs';
 
 const DISABLED_ENV_VALUES = new Set(['0', 'false', 'no', 'off']);
@@ -40,6 +40,7 @@ export async function prepareDevProxyStartup({
   targetHost = host ?? '127.0.0.1',
   label = 'server-proxy',
   logger = console,
+  env = process.env,
   pickNextFreeTcpPortImpl = pickNextFreeTcpPort,
   startDevProxyImpl = startDevProxy,
   isTcpPortFreeImpl = isTcpPortFree,
@@ -51,7 +52,7 @@ export async function prepareDevProxyStartup({
 
   const backendPort = await pickNextFreeTcpPortImpl(publicPort + 1, {
     host: targetHost,
-    reservedPorts: new Set([publicPort]),
+    reservedPorts: readStackConfiguredPorts(env, [publicPort]),
   });
 
   try {

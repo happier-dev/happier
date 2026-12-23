@@ -30,6 +30,7 @@ import {
   listListenPidsWithStatus,
   observeTcpPortAvailability,
   pickNextFreeTcpPort,
+  readStackConfiguredPorts,
   waitForTcpPortFree,
 } from '../net/ports.mjs';
 import {
@@ -1593,7 +1594,7 @@ export function createDevServerReloadExecutor({
       });
       const fallbackPort = await pickNextFreeTcpPortImpl(activeBackendPort + 1, {
         host: '127.0.0.1',
-        reservedPorts: new Set([Number(serverPort), activeBackendPort]),
+        reservedPorts: readStackConfiguredPorts(serverEnv, [Number(serverPort), activeBackendPort]),
       });
       const fallback = await spawnServerBackend({
         port: fallbackPort,
@@ -1858,7 +1859,7 @@ export function createDevServerReloadExecutor({
       const nextBackendPort = hasCurrentServer
         ? await pickNextFreeTcpPortImpl(oldBackendPort + 1, {
             host: '127.0.0.1',
-            reservedPorts: new Set([Number(serverPort), oldBackendPort]),
+            reservedPorts: readStackConfiguredPorts(serverEnv, [Number(serverPort), oldBackendPort]),
           })
         : oldBackendPort;
       attemptedReplacementTarget = backendDrainTarget(nextBackendPort);

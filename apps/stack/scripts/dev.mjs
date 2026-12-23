@@ -662,6 +662,7 @@ async function main() {
       targetHost: '127.0.0.1',
       label: `${stackName ?? 'stack'}-server-proxy`,
       logger: console,
+      env: baseEnv,
     });
   }
   const serverBindPort = proxyPlan.backendPort;

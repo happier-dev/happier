@@ -503,6 +503,25 @@ export async function waitForTcpPortFree(
   return lastObservation;
 }
 
+/**
+ * Ports a Stack's env assigns to its services (every `*_PORT` setting).
+ * A moving port such as the Home backend must never take one of them: on
+ * 2026-12-23 repo-dev's Home counted up onto VOICE_BRIDGE_INTERNAL_PORT and
+ * hosted Voice went down. Merge the result into `reservedPorts` at such a pick.
+ */
+export function readStackConfiguredPorts(env = process.env, extraPorts = []) {
+  const ports = new Set();
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!key.endsWith('_PORT')) continue;
+    const port = Number(String(value ?? '').trim());
+    if (Number.isInteger(port) && port >= 1 && port <= 65_535) ports.add(port);
+  }
+  for (const port of extraPorts) {
+    if (Number.isInteger(Number(port))) ports.add(Number(port));
+  }
+  return ports;
+}
+
 export async function pickNextFreeTcpPort(
   startPort,
   {

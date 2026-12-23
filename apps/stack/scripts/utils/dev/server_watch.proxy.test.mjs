@@ -11,7 +11,7 @@ import {
   createDevServerReloadPlan,
 } from './server.mjs';
 import { getSpawnedProcessPlannedExitReason } from '../proc/proc.mjs';
-import { listListenPids } from '../net/ports.mjs';
+import { listListenPids, pickNextFreeTcpPort } from '../net/ports.mjs';
 import { startDevReloadCoordinator } from './devReloadCoordinator.mjs';
 import {
   readStackRuntimeStateFile,
@@ -2010,5 +2010,39 @@ test('failed destructive source replacement restores the admitted prior runtime 
 
     assert.equal(serverProcRef.current, fallback);
     assert.deepEqual(flips, [5102]);
+  });
+});
+
+test('a proxy replacement never lands on a port the Stack configures for another service', async (t) => {
+  await withTempServerDir(t, async (serverDir) => {
+    const options = executorOptions(serverDir);
+    // 2026-12-23: repo-dev's Home counted up onto VOICE_BRIDGE_INTERNAL_PORT and hosted Voice went down.
+    options.serverEnv = { ...options.serverEnv, VOICE_BRIDGE_INTERNAL_PORT: '5102', HAPPIER_STACK_EXPO_DEV_PORT: '5103' };
+    const flips = [];
+    options.proxyController = {
+      pid: process.pid,
+      async enterMaintenance() { return { targetHost: '127.0.0.1', targetPort: 6101 }; },
+      async flipUpstream({ targetPort }) { flips.push(targetPort); },
+      async drainConnections() {},
+    };
+    const executor = createDevServerReloadExecutor(options, {
+      ensureSourceServerWorkspacePackagesBuiltImpl: async () => {},
+      preflightDevServerRestartImpl: async () => {},
+      listListenPidsImpl: async (port) => Number(port) === 5101 ? [101] : [202],
+      getProcessGroupIdImpl: async (pid) => Number(pid),
+      killProcessGroupOwnedByStackImpl: async () => ({ killed: true }),
+      waitForTcpPortFreeImpl: async () => ({ status: 'free' }),
+      pickNextFreeTcpPortImpl: (startPort, pickOptions) => pickNextFreeTcpPort(startPort, {
+        ...pickOptions,
+        observeTcpPortAvailabilityImpl: async () => ({ status: 'free' }),
+      }),
+      pmSpawnScriptImpl: async () => ({ pid: 202, exitCode: null }),
+      waitForServerReadyImpl: async () => {},
+      recordStackRuntimeServerActivationImpl: async () => {},
+      logger: { log() {}, warn() {}, error() {} },
+    });
+
+    assert.deepEqual(await executor.restart({ generation: 1, changedDescriptors: ['server:app'] }), { restarted: true });
+    assert.deepEqual(flips, [5104]);
   });
 });

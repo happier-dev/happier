@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { pickNextFreeTcpPort } from '../net/ports.mjs';
 import { runCanonicalBundledPluginArtifactPublisher } from '../../../../cli/scripts/buildSharedDeps.mjs';
 import {
   prepareDevProxyStartup,
@@ -318,4 +319,19 @@ test('terminal maintenance is distinguishable from transient retry maintenance',
   } finally {
     await upstream.stop();
   }
+});
+
+test('prepareDevProxyStartup skips ports the Stack configures for other services', async () => {
+  const plan = await prepareDevProxyStartup({
+    enabled: true,
+    stablePort: 4101,
+    env: { VOICE_BRIDGE_INTERNAL_PORT: '4102', S3_PORT: '4103', HAPPIER_STACK_SERVER_PORT: '4101' },
+    pickNextFreeTcpPortImpl: (startPort, options) => pickNextFreeTcpPort(startPort, {
+      ...options,
+      observeTcpPortAvailabilityImpl: async () => ({ status: 'free' }),
+    }),
+    startDevProxyImpl: async (options) => ({ pid: 123, port: options.stablePort }),
+  });
+
+  assert.equal(plan.backendPort, 4104);
 });
