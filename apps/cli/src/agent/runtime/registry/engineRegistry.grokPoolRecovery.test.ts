@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -223,18 +224,20 @@ it.each(['session', 'run'] as const)('uses the backup Grok account in the origin
             const plan = await engine.createSessionRuntime({ credentials: base.opts.credentials,
               directory: cwd, environmentVariables: launch, agentCliLaunch, ...(resume ? { resume } : {}) });
             if (!isHostSessionRuntimePlan(plan) || !plan.config.createSessionRuntime) throw new Error('Missing Grok Session plan');
-            const { operations: runtime } = await plan.config.createSessionRuntime({
+            const permissionHandler = new ProviderEnforcedPermissionHandler(base.session, { logPrefix: '[Grok pool]' });
+            const { operations: runtime, nativeRuntime } = await plan.config.createSessionRuntime({
               directory: cwd, metadata, session: base.session, transcriptSession: base.session,
               machineId: base.machineId, agentTargetKey: 'agent:happier.agent.grok/grok', messageBuffer: base.messageBuffer,
               currentSessionPresentation: createCurrentSessionPresentationHost({
                 session: base.session, signal: new AbortController().signal,
               }).bindCurrentSession,
-              mcpServers: {}, getPermissionMode: () => 'default', permissionHandler: base.permissionHandler,
+              mcpServers: {}, getPermissionMode: () => 'default', permissionHandler,
               memoryRecallGuidanceEnabled: false, strictNativeResumeIdentity: resume !== undefined,
             });
             try {
+              if (!nativeRuntime) throw new Error('Missing Grok native Session hooks');
               await runSessionLoopLifecycle({
-                ...base, runtime, hookRuntime: runtime, runtimeDirectory: cwd, runtimeMetadata: metadata,
+                ...base, runtime, hookRuntime: nativeRuntime, permissionHandler, runtimeDirectory: cwd, runtimeMetadata: metadata,
                 ...(resume ? { initialResumeId: resume } : {}),
                 deps: { ...base.deps, registerRunnerTerminationHandlersFn: registration => {
                   const handlers = registerRunnerTerminationHandlers({ ...registration, processLifecycleOwnership: 'caller' });
