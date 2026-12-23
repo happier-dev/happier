@@ -14,7 +14,7 @@
  * reducer returns structured clones, so every node is compared by value; DOM work is O(changed layers).
  */
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
-import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
+import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import {

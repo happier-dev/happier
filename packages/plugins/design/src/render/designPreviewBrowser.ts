@@ -6,7 +6,7 @@ import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js
 import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import { readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { designLayerName, designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
-import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
+import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
 import { attachDesignFrameRenderer, DESIGN_FRAME_PAPER } from './renderDesignFrame.js';

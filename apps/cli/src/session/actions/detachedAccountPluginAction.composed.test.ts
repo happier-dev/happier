@@ -152,7 +152,7 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
             expect(await complete(rawText)).toMatchObject({ status: 'failed',
                 toolResultOutput: { error: { code: 'invalid_output', reason: 'not_json' } } });
         }
-        const answer = { title: 'Independent hero', html: '<h1>Independent hero</h1>' };
+        const answer = { title: 'Independent hero', hypothesis: 'One clear headline is enough.', html: '<h1>Independent hero</h1>' };
         expect(await complete(JSON.stringify(answer))).toMatchObject({ status: 'succeeded', toolResultOutput: answer });
         expect(await complete(JSON.stringify({ variant: { ...ref, revision: output.revision }, frameIds: [primaryFrame] })))
             .toMatchObject({ status: 'failed', toolResultOutput: { error: { code: 'invalid_output' } } });
