@@ -255,6 +255,8 @@ function readSdkAssistantUsage(message: SDKMessage): ClaudeTokenUsage | null {
     const outputTokens = readNonnegativeInteger(usage.output_tokens);
     const cacheCreationTokens = readNonnegativeInteger(usage.cache_creation_input_tokens);
     const cacheReadTokens = readNonnegativeInteger(usage.cache_read_input_tokens);
+    const outputDetails = isRecord(usage.output_tokens_details) ? usage.output_tokens_details : null;
+    const thinkingTokens = readNonnegativeInteger(outputDetails?.thinking_tokens);
     const creation = isRecord(usage.cache_creation) ? usage.cache_creation : null;
     const longWrite = readNonnegativeInteger(creation?.ephemeral_1h_input_tokens);
     const shortWrite = readNonnegativeInteger(creation?.ephemeral_5m_input_tokens);
@@ -271,6 +273,7 @@ function readSdkAssistantUsage(message: SDKMessage): ClaudeTokenUsage | null {
             ? { cache_creation_input_tokens: cacheCreationTokens }
             : {}),
         ...(cacheReadTokens !== null ? { cache_read_input_tokens: cacheReadTokens } : {}),
+        ...(thinkingTokens !== null ? { output_tokens_details: { thinking_tokens: thinkingTokens } } : {}),
         ...(longWrite !== null || shortWrite !== null ? { cache_creation: {
             ...(longWrite !== null ? { ephemeral_1h_input_tokens: longWrite } : {}),
             ...(shortWrite !== null ? { ephemeral_5m_input_tokens: shortWrite } : {}),

@@ -1,7 +1,7 @@
 import { computeCanonicalDomainSeparatedHexDigest, computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import type { UsageObservationTokens, UsagePricingPopulation } from './usageAnalyticsContracts.js';
+import type { UsageTokenCategories, UsagePricingPopulation } from './usageAnalyticsContracts.js';
 import type { UsageModelCostEstimate } from './usageCost.js';
 import type { UsageCostMode, UsageSelectedCostBasis } from './usageCostFacts.js';
 import { isRetainedUsageModelPriceCatalog, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from './usageModelPriceSchemas.js';
@@ -59,7 +59,7 @@ export interface UsagePricingReuse {
     readonly reusesPreviousPriceInputs: boolean;
     readonly stats: Readonly<{ tariffCalculations: number; tariffReuses: number;
         calendarTargetCalculations: number; calendarTargetReuses: number }>;
-    estimate(modelId: string | null | undefined, categories: UsageObservationTokens | null,
+    estimate(modelId: string | null | undefined, categories: UsageTokenCategories | null,
         calculate: () => UsageModelCostEstimate | null): UsageModelCostEstimate | null;
     calendarTarget(key: string, inputs: readonly Readonly<{ key: string; population: UsagePricingPopulation }>[],
         calculate: () => UsageSelectedCostBasis | null): UsageSelectedCostBasis | null;
@@ -67,10 +67,10 @@ export interface UsagePricingReuse {
 }
 
 /** Public token numbers alone can hide admitted decimal precision. */
-export function usageModelCostOperandKey(modelId: string | null | undefined, categories: UsageObservationTokens | null): string {
+export function usageModelCostOperandKey(modelId: string | null | undefined, categories: UsageTokenCategories | null): string {
     return JSON.stringify([modelId ?? null, categories && [categories.input, categories.output,
         categories.reasoning, categories.cacheRead, categories.cacheWrite, categories.total,
-        serializeUsageMoneyProvenance(categories)]]);
+        serializeUsageMoneyProvenance(categories), ...(categories.longCacheWrite ? [categories.longCacheWrite] : [])]]);
 }
 
 function restoreEstimate(saved: SavedEstimate): UsageModelCostEstimate | null {

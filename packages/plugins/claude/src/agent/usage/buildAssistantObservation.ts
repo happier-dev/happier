@@ -7,6 +7,18 @@ import type {
 
 export const CLAUDE_ASSISTANT_USAGE_SOURCE = 'claude-assistant-usage';
 
+/**
+ * How Claude counts, for live and imported records alike. Cache tokens stand beside the input, and
+ * `output_tokens` is the billed total that already includes thinking
+ * (https://platform.claude.com/docs/en/build-with-claude/thinking/pricing).
+ */
+const CLAUDE_USAGE_ACCOUNTING = { inputIncludesCache: false, outputIncludesReasoning: true } as const;
+
+/** The shared declaration, with the hour-long part of this record's cache writes when it reports one. */
+export function readClaudeUsageAccounting({ longCacheWriteTokens }: Pick<ClaudeUsageObservation, 'longCacheWriteTokens'>) {
+    return { ...CLAUDE_USAGE_ACCOUNTING, ...(longCacheWriteTokens ? { longCacheWriteTokens } : {}) };
+}
+
 function asFiniteNonNegativeNumber(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
@@ -27,6 +39,8 @@ export function buildClaudeAssistantUsageObservation(params: Readonly<{
     const cacheCreationTokens = asFiniteNonNegativeNumber(params.usage.cache_creation_input_tokens);
     const cacheReadTokens = asFiniteNonNegativeNumber(params.usage.cache_read_input_tokens);
 
+    const longCacheWriteTokens = asFiniteNonNegativeNumber(params.usage.cache_creation?.ephemeral_1h_input_tokens);
+
     const anyPresent =
         inputTokens != null ||
         outputTokens != null ||
@@ -43,7 +57,8 @@ export function buildClaudeAssistantUsageObservation(params: Readonly<{
         total,
         input: inputTokens,
         output: outputTokens,
-        reasoning: null,
+        // Older Claude Code versions don't report the thinking part. It is unknown then, never zero.
+        reasoning: asFiniteNonNegativeNumber(params.usage.output_tokens_details?.thinking_tokens),
         cacheWrite: cacheCreationTokens,
         cacheRead: cacheReadTokens,
     };
@@ -60,12 +75,13 @@ export function buildClaudeAssistantUsageObservation(params: Readonly<{
         ...(params.observedAtMs === undefined ? {} : { observedAtMs: params.observedAtMs }),
         ...(params.requestStartedAtMs === undefined ? {} : { promptCache: {
             lastUseAtMs: params.requestStartedAtMs,
-            ...((asFiniteNonNegativeNumber(params.usage.cache_creation?.ephemeral_1h_input_tokens) ?? 0) > 0
+            ...(longCacheWriteTokens
                 ? { ttlMs: PROMPT_CACHE_DURATIONS.anthropic.longTtlMs } : {}),
         } }),
+        ...(longCacheWriteTokens ? { longCacheWriteTokens } : {}),
         modelId: typeof params.modelId === 'string' && params.modelId.trim().length > 0 ? params.modelId.trim() : null,
         tokens,
-        // Claude does not report the separate reasoning category required by tariff pricing.
+        // Claude reports no amount. The Home prices these tokens when they are read.
         cost: null,
         contextUsedTokens: null,
         contextWindowTokens: null,

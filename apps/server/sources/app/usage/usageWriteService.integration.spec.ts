@@ -301,9 +301,11 @@ describe("usageWriteService", () => {
         expect(rows[0]?.metadata).toMatchObject({ accountingSubject: input.subject, captureOrigin: 'native', usageAccounting: { path: 'native', status: 'partial', historyComplete: false, inferenceId: 'shared-opaque-inference', inputIncludesCache: true, outputIncludesReasoning: true } });
         const settled = await recordUsageEvent(account.id, UsageEventIngestRequestSchema.parse({
             ...input, tokens: { ...input.tokens, input: 20, total: 20 }, cost: { ...input.cost, reportedUsd: 0.5 },
-            accounting: { ...input.accounting, status: 'available' },
+            accounting: { ...input.accounting, status: 'available', longCacheWriteTokens: 7 },
         }));
         expect(settled).toEqual(first);
+        expect((await db.usageEvent.findMany({ where: { accountId: account.id, totalTokens: 20 } })).map(row => row.metadata))
+            .toMatchObject([{ usageAccounting: { longCacheWriteTokens: 7 } }]);
         expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(3);
         expect(await db.usageEvent.findUnique({ where: { id: first.ok ? first.event.id : '' } })).toMatchObject({
             totalTokens: 20, reportedCostUsd: 0.5, metadata: { captureOrigin: 'native', usageAccounting: { status: 'available' } },

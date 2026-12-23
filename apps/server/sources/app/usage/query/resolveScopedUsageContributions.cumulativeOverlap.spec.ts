@@ -65,10 +65,14 @@ describe('cumulative overlap accounting', () => {
         ['no turn reports a total', [false, false, false]],
         ['only the first turn lacks a total', [false, true, true]],
         ['only the last turn lacks a total', [true, true, false]],
-    ] as const)('counts each turn once beside a running total when %s', (_name, reportsTotal) => {
+    ].flatMap(([name, reportsTotal]) => [undefined, false, true].map(outputIncludesReasoning =>
+        [name, outputIncludesReasoning, reportsTotal])) as [string, boolean | undefined, boolean[]][],
+    )('counts each turn once beside a running total when %s (output includes thinking: %s)', (_name, outputIncludesReasoning, reportsTotal) => {
         const runtime = (id: string, time: number, scope: string, tokens: Partial<ScopedUsageEventRow['tokens']>): ScopedUsageEventRow => ({
             ...checkpoint(id, time, 0, null, 'same'), source: scope === 'turn_delta' ? 'claude-assistant-usage' : 'claude-sdk-result',
-            scope, isCumulative: scope !== 'turn_delta', metadata: null, turnId: scope === 'turn_delta' ? id : null,
+            scope, isCumulative: scope !== 'turn_delta', turnId: scope === 'turn_delta' ? id : null,
+            metadata: outputIncludesReasoning === undefined ? null
+                : { usageAccounting: { inputIncludesCache: false, outputIncludesReasoning } },
             tokens: { ...createEmptyUsageTokens(), ...tokens },
         });
         const rows = reportsTotal.flatMap((complete, index) => {

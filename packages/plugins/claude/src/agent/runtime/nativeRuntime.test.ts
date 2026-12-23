@@ -2431,7 +2431,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(observedTimes[2]).toBe(100);
     expect(observedTimes[4]).toBe(100);
     expect(observedTimes[6]).toBe(100);
-    const accountingBase = { nativeSessionId: 'native-message-session', inferenceId: 'shared-request-message', inputIncludesCache: false, outputIncludesReasoning: false };
+    const accountingBase = { nativeSessionId: 'native-message-session', inferenceId: 'shared-request-message', inputIncludesCache: false, outputIncludesReasoning: true };
     expect(accounting).toEqual([
       { ...accountingBase, replayObservationId: ids[0] },
       { ...accountingBase, replayObservationId: ids[1] },
@@ -2451,7 +2451,7 @@ describe('createClaudeNativeRuntime', () => {
       if (event.kind === 'usage-observed') unknownAccounting.push(event.accounting);
     });
     unidentified.publishUsage({ ...observation, nativeRecordId: 'known-record' });
-    expect(unknownAccounting).toEqual([{ inputIncludesCache: false, outputIncludesReasoning: false }]);
+    expect(unknownAccounting).toEqual([{ inputIncludesCache: false, outputIncludesReasoning: true }]);
     await unknownNativeSession.dispose();
   });
 

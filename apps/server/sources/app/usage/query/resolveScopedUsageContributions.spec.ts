@@ -740,6 +740,21 @@ describe("resolveScopedUsageContributions", () => {
             .toEqual([["native", 10, 0.1]]);
     });
 
+    it.each([["live", "imported"], ["imported", "live"]] as const)("counts a Claude turn once when its %s record arrives before its %s one", (first, second) => {
+        const subject = { kind: "native", machineId: "machine", agent: { pluginId: "happier.agent.claude", localId: "claude" },
+            sourceRootKey: "root", nativeSessionKey: "native" };
+        // One of the two can predate the corrected declaration.
+        for (const older of ["live", "imported", null]) {
+            const arrive = (kind: "live" | "imported", createdAt: number) => ({ ...row(kind, 100, "turn_delta", 80), createdAt: new Date(createdAt),
+                modelId: "claude-sonnet-4-5", source: "claude-assistant-usage", ...(kind === "imported" ? { sessionId: null } : {}),
+                tokens: { input: 20, output: 50, reasoning: older === kind ? null : 30, cacheRead: 5, cacheWrite: 5, total: 80 },
+                metadata: { accountingSubject: subject, usageAccounting: { inferenceId: "message", path: kind === "live" ? "runtime" : "native",
+                    inputIncludesCache: false, outputIncludesReasoning: older !== kind } } });
+            const { totalContributions } = resolveScopedUsageContributions([arrive(first, 101), arrive(second, 102)]);
+            expect(totalContributions.map(({ modelId, tokens }) => [modelId, tokens.total, tokens.output])).toEqual([["claude-sonnet-4-5", 80, 50]]);
+        }
+    });
+
     it("keeps model and inference attribution and assigns only final residual to unknown model", () => {
         const result = resolveScopedUsageContributions([
             { ...row("a", 100, "turn_delta", 30), modelId: "A", turnId: "a" },

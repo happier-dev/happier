@@ -36,6 +36,13 @@ export const UsageObservationTokensSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type UsageObservationTokens = z.infer<typeof UsageObservationTokensSchema>;
 
+/** Disjoint token parts as a tariff prices them. `longCacheWrite` is the hour-long part of `cacheWrite`, when any is reported. */
+export const UsageTokenCategoriesSchema = lazyZodSchema(() => z.strictObject({
+  ...UsageObservationTokensSchema.shape,
+  longCacheWrite: z.optional(NonNegativeNumberSchema),
+}));
+export type UsageTokenCategories = z.infer<typeof UsageTokenCategoriesSchema>;
+
 /** Additive measured presentation; the six observation fields remain raw reported facts. */
 export const UsageAnalyticsTokensSchema = lazyZodSchema(() => z.strictObject({
   ...UsageObservationTokensSchema.shape,
@@ -105,7 +112,7 @@ export type UsageNativeAccountingSubject = z.infer<typeof UsageNativeAccountingS
 
 /** Explicit native evidence; lineage and correlation authority remain server-owned. */
 export const UsageNativeAccountingEvidenceSchema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.extend(z.pick(UsageAccountingMetadataSchema, {
-  historyComplete: true, asOfMs: true, counterEpoch: true, inputIncludesCache: true, outputIncludesReasoning: true,
+  historyComplete: true, asOfMs: true, counterEpoch: true, inputIncludesCache: true, outputIncludesReasoning: true, longCacheWriteTokens: true,
   nativeSessionKey: true, responseKey: true,
 }), {
   status: z.enum(['available', 'partial']),
@@ -514,6 +521,8 @@ export const UsageAccountingMetadataSchema = lazyZodSchema(() => z.strictObject(
   })),
   inputIncludesCache: z.optional(z.boolean()),
   outputIncludesReasoning: z.optional(z.boolean()),
+  /** The part of `cacheWrite` kept for an hour, which costs more than a five-minute write. */
+  longCacheWriteTokens: z.optional(NonNegativeNumberSchema),
 }));
 export type UsageAccountingMetadata = z.infer<typeof UsageAccountingMetadataSchema>;
 
@@ -650,7 +659,7 @@ export const UsageAnalyticsContributionSchema = lazyZodSchema(() => z.strictObje
   source: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   sourceContext: z.optional(UsageAnalyticsSourceContextSchema),
   tokens: UsageAnalyticsTokensSchema,
-  tokenCategories: z.optional(UsageObservationTokensSchema),
+  tokenCategories: z.optional(UsageTokenCategoriesSchema),
   cost: UsageObservationCostSchema,
 }));
 export type UsageAnalyticsContribution = z.infer<typeof UsageAnalyticsContributionSchema>;
@@ -660,7 +669,7 @@ const UsageExactDecimalSchema = lazyZodSchema(() => z.strictObject({ units: z.st
 const UsagePricingSelectionStateSchema = lazyZodSchema(() => z.enum(['plain', 'covered', 'unavailable', 'total']));
 /** Tariff-linear sufficient statistics, never observation or Session identities. */
 export const UsagePricingPopulationSchema = lazyZodSchema(() => z.strictObject({ groups: z.array(z.strictObject({
-  modelId: z.nullable(z.string()), categories: z.nullable(UsageObservationTokensSchema),
+  modelId: z.nullable(z.string()), categories: z.nullable(UsageTokenCategoriesSchema),
   categoryUnits: z.record(z.string(), UsageExactDecimalSchema), cost: UsageObservationCostSchema,
   costUnits: z.record(z.string(), UsageExactDecimalSchema),
   tokens: UsageAnalyticsTokensSchema,
@@ -728,7 +737,7 @@ export const UsageAnalyticsQueryResponseSchema = lazyZodSchema(() => z.strictObj
   /** Historical turn membership for private projections, without per-event accounting or prices. */
   sessionMembership: z.optional(UsageAccountingSessionMembershipSchema),
   summary: z.optional(UsageAnalyticsSummarySchema),
-  tokenCategories: z.optional(UsageObservationTokensSchema),
+  tokenCategories: z.optional(UsageTokenCategoriesSchema),
 }));
 export type UsageAnalyticsQueryResponse = z.infer<typeof UsageAnalyticsQueryResponseSchema>;
 

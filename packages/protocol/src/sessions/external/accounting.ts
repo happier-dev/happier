@@ -44,6 +44,8 @@ export const AgentExternalSessionAccountingObservationSchema = lazyZodSchema(() 
     accounting: z.optional(z.strictObject({
         inputIncludesCache: z.optional(z.boolean()),
         outputIncludesReasoning: z.optional(z.boolean()),
+        /** The part of `cacheWrite` kept for an hour, which costs more than a five-minute write. */
+        longCacheWriteTokens: z.optional(z.number().check(z.nonnegative())),
     })),
     observation: z.strictObject({
         provider: z.string().check(z.minLength(1)),

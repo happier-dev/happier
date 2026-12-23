@@ -23,7 +23,7 @@ export type AgentAccountingJsonlState = Record<string, string>;
 type RecordWitness = { start: number; end: number; hash: string };
 type Frontier = { identity: string; size: number; mtime: number; offset: number; state: AgentAccountingJsonlState; lastRecord?: RecordWitness;
   view?: { physicalSize: number; decodedSize: number } };
-type Cursor = { v: 1; source: string; files: Record<string, Frontier>; incomplete: boolean; incompleteReason?: string };
+type Cursor = { v: 1; source: string; projection?: string; files: Record<string, Frontier>; incomplete: boolean; incompleteReason?: string };
 type LogicalFilePath = (physicalPath: string) => string | null;
 type AccountingJsonlFileFormat = Readonly<{
   /** The logical path is also the preferred physical path when both forms exist. */
@@ -73,7 +73,7 @@ function decode(raw: string): Cursor | null {
       files[key] = { identity: entry.identity, size: Number(entry.size), mtime: Number(entry.mtime), offset: Number(entry.offset), state: entry.state as AgentAccountingJsonlState,
         ...(lastRecord ? { lastRecord } : {}), ...(view ? { view } : {}) };
     }
-    return { v: 1, source: value.source, files, incomplete: value.incomplete,
+    return { v: 1, source: value.source, ...(typeof value.projection === 'string' ? { projection: value.projection } : {}), files, incomplete: value.incomplete,
       ...(typeof value.incompleteReason === 'string' ? { incompleteReason: value.incompleteReason } : {}) };
   } catch { return null; }
 }
@@ -126,6 +126,12 @@ function sameJsonlState(a: AgentAccountingJsonlState, b: AgentAccountingJsonlSta
 }
 
 const SHA256_B64URL_PLACEHOLDER = 'A'.repeat(43);
+
+/** Reread every file from its start. The files stay listed, so one that has since gone still counts as lost history. */
+function restartFrontiers(files: Record<string, Frontier>): Record<string, Frontier> {
+  return Object.fromEntries(Object.entries(files).map(([key, { identity, mtime, view }]) =>
+    [key, { identity, size: 0, mtime, offset: 0, state: {}, ...(view ? { view } : {}) }]));
+}
 
 async function* completeRecords(path: string, startOffset: number, size: number, signal: AbortSignal,
   onPartial?: () => void): AsyncGenerator<Readonly<{ value: unknown; malformed: boolean; offset: number; endOffset: number; rawLine?: Buffer }>> {
@@ -191,6 +197,8 @@ async function matchesRecordWitness(path: string, witness: RecordWitness, signal
 export async function readAgentAccountingJsonlSource(params: Readonly<{
   roots: readonly string[];
   sourceKey: string;
+  /** What `projectRecord` declares about each record. When it changes, the source is reread once and its records are corrected. */
+  projection?: string;
   cursor?: string;
   invocation: AgentExternalSessionsInvocation & Pick<AgentExternalSessionsReadAccountingRequest, 'changedFiles'>;
   fileFormat?: AccountingJsonlFileFormat;
@@ -201,12 +209,20 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   const stopped = getAgentExternalSessionsInvocationFailure(params.invocation);
   if (stopped) return stopped;
   const source = hash(params.sourceKey);
-  const previous = params.cursor ? decode(params.cursor) : null;
+  let previous = params.cursor ? decode(params.cursor) : null;
   const ok = (value: AgentExternalSessionsReadAccountingResult): AgentExternalSessionsResult<AgentExternalSessionsReadAccountingResult> => ({ ok: true, value });
   if (params.cursor && (!previous || previous.source !== source)) return ok({ outcome: 'gap_or_cursor_expired' });
-  const cursor: Cursor = previous ? { ...previous, files: { ...previous.files } } : { v: 1, source, files: {}, incomplete: false };
+  const reprojects = previous !== null && previous.projection !== params.projection;
+  if (previous && reprojects) {
+    const historyLost = previous.incompleteReason === 'native_source_history_unavailable';
+    previous = { v: 1, source, files: restartFrontiers(previous.files), incomplete: historyLost,
+      ...(historyLost ? { incompleteReason: previous.incompleteReason } : {}) };
+  }
+  const cursor: Cursor = { v: 1, source, files: {}, incomplete: false, ...previous,
+    ...(params.projection === undefined ? {} : { projection: params.projection }) };
+  cursor.files = { ...cursor.files };
   const observations: AgentExternalSessionAccountingObservation[] = [];
-  let changed = !previous;
+  let changed = !previous || reprojects;
   const budget = params.invocation.maxSerializedBytes;
   const recordIssue = () => cursor.incomplete ? cursor.incompleteReason ?? 'unrecognized_accounting_record' : undefined;
   const advanced = (nextCursor: string, rows: readonly AgentExternalSessionAccountingObservation[], reason: string | undefined) =>
@@ -222,7 +238,7 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
     const logicalFilePath = fileFormat?.logicalFilePath ?? plainJsonlPath;
     type File = { path: string; logical: string; key: string; info?: Stats };
     let files: File[] | undefined;
-    if (previous && params.invocation.changedFiles?.length) {
+    if (previous && !reprojects && params.invocation.changedFiles?.length) {
       const hints = [...new Set(params.invocation.changedFiles)].sort();
       const realpathIfPresent = (path: string) => realpath(path).catch((error: unknown) => {
         if (record(error) && error.code === 'ENOENT') return null;

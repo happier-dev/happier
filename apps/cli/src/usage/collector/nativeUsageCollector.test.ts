@@ -844,7 +844,7 @@ describe('consented native accounting collector', () => {
         });
         const refusals = scenario === 'many refusals' ? Array.from({ length: NATIVE_USAGE_UPLOAD_WINDOW_ROWS - 1 }, (_, index) => row(100 + index)) : [];
         await store.seed({ v: 1, authority, sources: [{
-            ...descriptor, sourceId, consented: true, error: 'invalid-params',
+            ...descriptor, sourceId, consented: true, error: 'event-storage-rejected',
             cursor: 'saved-frontier',
             pending: [row(10), row(20), row(30, scenario === 'independent subjects' ? 'independent' : 'ready'), ...refusals],
             ...(codex ? { threadLinks: { [identity('ready').nativeSessionKey!]: null } } : {}),
@@ -897,10 +897,10 @@ describe('consented native accounting collector', () => {
                         const event = UsageEventIngestRequestSchema.parse(raw);
                         if (refusing && (event.observedAt === 10 || event.observedAt >= 100)) {
                             if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) return { ok: true, data: {
-                                acknowledgedCount, failure: { status: 400, error: 'Invalid parameters' },
+                                acknowledgedCount, failure: { status: 400, error: 'Usage event could not be stored' },
                             } };
                             throw new AxiosError('Refused', undefined, undefined, undefined, {
-                                status: 400, statusText: 'Refused', data: { error: 'Invalid parameters' },
+                                status: 400, statusText: 'Refused', data: { error: 'Usage event could not be stored' },
                                 headers: {}, config: { headers: new AxiosHeaders() },
                             });
                         }
@@ -943,7 +943,7 @@ describe('consented native accounting collector', () => {
                 return;
             }
             expect((await store.read()).sources[0]).toMatchObject({
-                cursor: 'saved-frontier', error: 'invalid-params', pending: [expect.objectContaining({ observedAt: 10 })],
+                cursor: 'saved-frontier', error: 'event-storage-rejected', pending: [expect.objectContaining({ observedAt: 10 })],
             });
             if (replacement) {
                 changedFile = true;
@@ -968,7 +968,7 @@ describe('consented native accounting collector', () => {
                 await settle();
                 expect([...accepted.keys()]).toEqual([20, 30, 40]);
                 expect((await store.read()).sources[0]).toMatchObject({
-                    cursor: 'next', error: 'invalid-params', pending: [expect.objectContaining({ observedAt: 10 })],
+                    cursor: 'next', error: 'event-storage-rejected', pending: [expect.objectContaining({ observedAt: 10 })],
                 });
                 return;
             }
@@ -982,6 +982,87 @@ describe('consented native accounting collector', () => {
             expect((await collector.get(sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
             expect((await store.read()).sources[0].pending).toEqual([]);
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
+
+    it('stops a source whose record shape the Home does not know until the next connection, and delivers the others', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-older-home-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const descriptor = (name: string) => ({ agent: { pluginId: `qa.${name}`, localId: name }, source: { kind: 'usage-author-fixture', name },
+            sourceKey: join(directory, name), root: join(directory, name), supported: true });
+        let rows = 3;
+        const wakes: Array<() => void> = [];
+        let homeKnowsField = false;
+        const offered: string[][] = [];
+        const accepted: string[] = [];
+        const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [descriptor('newer'), descriptor('plain')], resolveRoot: async () => { throw new Error('Not used'); },
+            readAccounting: async source => {
+                const newer = source.agent.localId === 'newer';
+                const count = newer ? rows : 2;
+                if (source.cursor === String(count)) return { ok: true, value: { outcome: 'unchanged' } };
+                return { ok: true, value: { outcome: 'advanced', nextCursor: String(count), coverage: { complete: true },
+                    observations: Array.from({ length: count }, (_, index) => ({ nativeSessionId: 'native', inferenceId: `${source.agent.localId}-${index}`, observedAt: index + 1,
+                        // The first record has no hour-long write, so the older Home still takes it.
+                        accounting: { inputIncludesCache: false, ...(newer && index > 0 ? { longCacheWriteTokens: 1 } : {}) },
+                        observation: { provider: source.agent.localId, source: 'native', scope: 'turn_delta' as const, key: `${source.agent.localId}-${index}`,
+                            modelId: 'model', tokens: { input: 7, output: 5, total: 13, cacheRead: 0, cacheWrite: 1, reasoning: null },
+                            cost: null, contextUsedTokens: null, contextWindowTokens: null } })) } };
+            },
+            subscribeSource: async (_source, onChange) => { wakes.push(onChange); return { dispose() {} }; },
+            publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid', emitUsageEvent: () => null,
+                postJson: async ({ body }) => {
+                    const events = UsageNativeEventIngestBatchRequestSchema.parse(body).events.map(event => UsageEventIngestRequestSchema.parse(event));
+                    const names = events.map(event => `${event.subject?.kind === 'native' ? event.subject.agent.localId : ''}-${event.observedAt}`);
+                    if (names.length) offered.push(names);
+                    // The source's file changes while its refused request is still open.
+                    if (names[0]?.startsWith('newer') && rows === 3) {
+                        rows = 4;
+                        wakes.forEach(wake => wake());
+                        await new Promise<void>(resolve => setImmediate(resolve));
+                    }
+                    const refusedAt = homeKnowsField ? -1 : events.findIndex(event => event.accounting?.longCacheWriteTokens !== undefined);
+                    const kept = refusedAt < 0 ? names : names.slice(0, refusedAt);
+                    accepted.push(...kept);
+                    return { ok: true, data: { acknowledgedCount: kept.length,
+                        ...(refusedAt < 0 ? {} : { failure: { status: 400, error: 'Invalid parameters' } }) } };
+                },
+            }).publishNativeBatch,
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            const sources = await collector.discover();
+            for (const source of sources) await collector.setConsent(source.sourceId, true);
+            await collector.flushPending();
+            const newer = sources.find(source => source.agent.localId === 'newer')!.sourceId;
+            const toNewer = () => offered.filter(names => names[0]!.startsWith('newer'));
+            expect(toNewer()).toEqual([['newer-1', 'newer-2', 'newer-3']]);
+            expect([...accepted].sort()).toEqual(['newer-1', 'plain-1', 'plain-2']);
+            expect((await collector.get(newer))[0]).toMatchObject({ status: 'error', errorCode: 'invalid-params' });
+
+            // Another file change on the same connection adds to the queue without offering it again.
+            rows = 5;
+            wakes.forEach(wake => wake());
+            await collector.flushPending();
+            expect(toNewer()).toHaveLength(1);
+            const { pendingCount } = (await collector.get(newer))[0]!;
+            expect(pendingCount).toBeGreaterThanOrEqual(3);
+
+            // Still the older Home after a reconnect: one more try. Then the updated Home takes everything once.
+            await collector.retryPendingPublication();
+            await collector.flushPending();
+            expect(toNewer()).toHaveLength(2);
+            homeKnowsField = true;
+            await collector.retryPendingPublication();
+            await collector.flushPending();
+            expect((await collector.get(newer))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+            expect([...new Set(accepted)].sort()).toEqual(['newer-1', 'newer-2', 'newer-3', 'newer-4', 'newer-5', 'plain-1', 'plain-2']);
+            for (const name of ['newer-2', 'newer-3', 'newer-4', 'newer-5']) expect(accepted.filter(entry => entry === name)).toHaveLength(1);
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('wakes mounted readers once after a disabled source root changes durably', async () => {
@@ -1095,6 +1176,72 @@ describe('consented native accounting collector', () => {
             expect(reads).toBe(2);
             expect((await collector.get(source.sourceId))[0].consent).toBe('enabled');
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
+    it('corrects imported Claude history once after its declaration changes and keeps the source complete', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-declaration-'));
+        const projectDir = join(directory, 'projects', 'project');
+        await mkdir(projectDir, { recursive: true });
+        await writeFile(join(projectDir, 'native-session.jsonl'), ['first', 'second'].map(id => `${JSON.stringify({ type: 'assistant',
+            sessionId: 'native-session', uuid: `record-${id}`, timestamp: '2026-01-01T00:00:00.000Z', message: { id, model: 'claude-sonnet-4-5',
+                usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 30,
+                    cache_creation: { ephemeral_1h_input_tokens: 20, ephemeral_5m_input_tokens: 10 } } } })}\n`).join(''));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const contribution = createClaudeExternalSessionsContribution({ env: { NODE_ENV: 'test', CLAUDE_CONFIG_DIR: directory } });
+        let published: UsageEventIngestRequest[] = [];
+        let coverage: string[] = [];
+        const start = (predecessor: boolean) => createNativeUsageCollector({ store, storage, authority, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [{ agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                source: { kind: 'claudeConfig', configDir: directory }, sourceKey: directory, root: directory, supported: true }],
+            resolveRoot: async () => { throw new Error('Not used'); },
+            readAccounting: async (source, signal) => {
+                const result = await contribution.readAccounting!({ source: source.source, cursor: source.cursor, ...createExternalSessionsInvocationFixture(signal) });
+                if (!predecessor || !result.ok || result.value.outcome !== 'advanced') return result;
+                // The previous reader saved the same cursor without naming a declaration.
+                const { projection: _projection, ...cursor } = JSON.parse(Buffer.from(result.value.nextCursor, 'base64url').toString());
+                return { ...result, value: { ...result.value, nextCursor: Buffer.from(JSON.stringify(cursor)).toString('base64url') } };
+            },
+            // Only the OS watcher and HTTP transport boundaries are replaced.
+            subscribeSource: async () => ({ dispose() {} }),
+            publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
+                postJson: async request => {
+                    const batch = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
+                    published.push(...batch.events.map(event => UsageEventIngestRequestSchema.parse(event)));
+                    if (batch.sourceCoverage) coverage.push(batch.sourceCoverage.status);
+                    return { ok: true, data: { acknowledgedCount: batch.events.length } };
+                },
+            }).publishNativeBatch,
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        let collector = start(true);
+        try {
+            const [source] = await collector.discover();
+            await collector.setConsent(source.sourceId, true);
+            await collector.flushPending();
+            const keys = published.map(event => event.externalKey);
+            expect(coverage.at(-1)).toBe('complete');
+            await collector.dispose();
+
+            published = [];
+            coverage = [];
+            collector = start(false);
+            await collector.flushPending();
+            expect(published.map(event => event.externalKey)).toEqual(keys);
+            for (const { accounting } of published) {
+                expect(accounting).toMatchObject({ status: 'available', historyComplete: true, outputIncludesReasoning: true, longCacheWriteTokens: 20 });
+            }
+            expect(coverage.at(-1)).toBe('complete');
+            expect((await store.read()).sources[0].coverage).toEqual({ complete: true });
+
+            published = [];
+            await collector.discover();
+            await collector.flushPending();
+            expect(published).toEqual([]);
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
     it('keeps Claude record replay identity separate from witnessed inference correlation', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-correlation-'));

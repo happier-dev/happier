@@ -1,6 +1,6 @@
 import type { UsageAnalyticsContribution, UsageObservationCost, UsageObservationTokens, UsagePricingPopulation } from './usageAnalyticsContracts.js';
-import { addUsageCost, aggregateUsageContributionCosts, addUsageMeasuredTokens, createUsageCostAccumulator, createUsageCostPartitionAccumulator, addUsageTokens, createEmptyUsageCost, resolveUsageContributionCostsByMode, selectResolvedUsageCost, usageCostAggregationBasis, type AggregatedUsageCost } from './usageAggregation.js';
-import { createUsageCacheSavingsAccumulator, createUsageModelCostEstimator, priceUsageObservation } from './usageCostProjection.js';
+import { addUsageCost, aggregateUsageContributionCosts, addUsageMeasuredTokens, addUsageTokenCategories, createUsageCostAccumulator, createUsageCostPartitionAccumulator, createEmptyUsageCost, resolveUsageContributionCostsByMode, selectResolvedUsageCost, usageCostAggregationBasis, type AggregatedUsageCost } from './usageAggregation.js';
+import { createUsageCacheSavingsAccumulator, createUsageModelCostEstimator, priceUsageObservation, readUsageUnpricedSource } from './usageCostProjection.js';
 import type { UsagePricingReuse } from './usagePricingReuse.js';
 import { hasUnresolvedUsageReportedTotalScope, resolveUsageCostBasis, resolveUsageCostFacts, serializeUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
@@ -186,7 +186,7 @@ function* prepareUsagePricingPopulationSteps(rows: readonly UsagePricingOperand[
             partition.costs.add(raw);
             const group = partition.group;
             group.tokens = addUsageMeasuredTokens(group.tokens, row.tokens);
-            group.categories = categories && group.categories ? addUsageTokens(group.categories, categories) : categories;
+            group.categories = categories && group.categories ? addUsageTokenCategories(group.categories, categories) : categories;
             group.contributionCount++;
             group.eventCount += row.eventCount ?? 1;
             group.asOfMs = Math.min(group.asOfMs, row.observedAtMs);
@@ -232,7 +232,7 @@ export function mergeUsagePricingPopulations(populations: readonly UsagePricingP
         if (!previous) { grouped.set(key, group); continue; }
         const cost = addUsageCost(restoreCost(previous.cost, previous.costUnits), restoreCost(group.cost, group.costUnits));
         const categories = previous.categories && group.categories
-            ? addUsageTokens(restore(previous.categories, previous.categoryUnits), restore(group.categories, group.categoryUnits)) : null;
+            ? addUsageTokenCategories(restore(previous.categories, previous.categoryUnits), restore(group.categories, group.categoryUnits)) : null;
         grouped.set(key, { ...previous, cost, costUnits: costUnits(cost), categories,
             categoryUnits: categories ? units(categories, tokenFields) : {}, tokens: addUsageMeasuredTokens(previous.tokens, group.tokens),
             contributionCount: previous.contributionCount + group.contributionCount, eventCount: previous.eventCount + group.eventCount,
@@ -266,7 +266,7 @@ export function priceUsagePricingPopulation(population: UsagePricingPopulation, 
             asOfMs: group.asOfMs, complete: group.complete };
         for (const fact of resolveUsageCostFacts(cost)) facts.add({ ...base, ...fact }, group.contributionCount);
         if (!estimate && cost.apiEquivalentUsd === undefined) facts.add({ ...base, kind: 'unpriced', currency: 'USD', amountUsd: null,
-            source: categories ? 'model_price_unknown' : 'token_categories_unknown', complete: false }, group.contributionCount);
+            source: readUsageUnpricedSource(estimateCost.readTariff(group.modelId), categories), complete: false }, group.contributionCount);
         // The group retains report scope admission after stripping the member IDs.
         const state = mode === 'api_equivalent' ? 'plain' : group.selection[mode];
         costs.add(cost, state === 'plain' ? undefined : { available: true,

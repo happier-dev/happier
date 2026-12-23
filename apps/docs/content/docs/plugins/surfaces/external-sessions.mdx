@@ -309,6 +309,13 @@ a new cursor and observations when there are new records. Return `unchanged`
 when there is nothing new, `gap_or_cursor_expired` when you cannot resume
 from that cursor, or `source_replaced` when the source itself has changed.
 
+`accounting` says how the source counts. Set `outputIncludesReasoning: true` when
+its output number already contains the reasoning tokens, and leave
+`tokens.reasoning` as `null` when a record does not give that part. Happier can
+then estimate the cost as long as the model has no separate reasoning price. If
+you leave the field out, a record with an unknown reasoning part keeps its
+tokens but stays without a price. Never report an unknown part as `0`.
+
 A source observer can supply a native Session ID and the optional
 `accountingInferenceId` when its event names a changed paid record. The
 collector batches those hints into `changedNativeSessionIds` and

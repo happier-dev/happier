@@ -23,6 +23,7 @@ describe('buildClaudeAssistantUsageObservation', () => {
         });
         expect(observation?.promptCache).toEqual({ lastUseAtMs: 100, ...(ttlMs === undefined ? {} : { ttlMs }) });
         expect(observation?.tokens.cacheWrite).toBe(30);
+        expect(observation?.longCacheWriteTokens).toBe(ttlMs === undefined ? undefined : 20);
     });
 
     it('never turns receipt time or a long-write total without a request clock into cache evidence', () => {

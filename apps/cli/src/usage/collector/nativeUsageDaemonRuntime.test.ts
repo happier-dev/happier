@@ -111,7 +111,7 @@ describe('native usage daemon lifetime', () => {
                 const firstEvent = UsageEventIngestRequestSchema.parse(events[0]);
                 if (firstEvent.observedAt === 10) {
                     refusals++;
-                    return { status: 200, data: { acknowledgedCount: 0, failure: { status: 400, error: 'Invalid parameters' } } };
+                    return { status: 200, data: { acknowledgedCount: 0, failure: { status: 400, error: 'Usage event could not be stored' } } };
                 }
                 throw Object.assign(new Error('Batch ingest unavailable'), { response: { status: 404 } });
             }
@@ -141,7 +141,7 @@ describe('native usage daemon lifetime', () => {
             await vi.waitFor(async () => {
                 const [settled] = (await store.read()).sources;
                 expect(settled.pending.map(row => row.observation.key)).toEqual(['paid-0']);
-                expect(settled.error).toBe('invalid-params');
+                expect(settled.error).toBe('event-storage-rejected');
             });
             expect(refusals).toBe(1);
         } finally {

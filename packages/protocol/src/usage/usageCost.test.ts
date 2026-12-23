@@ -11,7 +11,8 @@ import { projectUsageContributionTotals, projectUsageRecordedActivity } from './
 import { buildUsagePricedPartition, buildUsagePricedProjectionSteps, buildUsagePricingPopulation, priceUsagePricingPopulation,
   resolveUsagePricingPopulationStates, type UsagePricingOperand } from './usagePricingPopulation.js';
 
-import { createUsageModelCostEstimator } from './usageCostProjection.js';
+import { createUsageModelCostEstimator, estimateUsageModelCost } from './usageCostProjection.js';
+import { resolveObservedUsageTokenCategories } from './usageTokenCategories.js';
 
 function finishProjection<T>(steps: Generator<void, T, void>): T {
   let next = steps.next();
@@ -70,7 +71,7 @@ it('admits shared coverage once for all individual price facts', () => {
 });
 
 it('preserves partial request categories while omitting them from tariff operands and classifying the missing evidence', () => {
-  const tokens = { input: 119, output: 7, reasoning: null, cacheRead: 45, cacheWrite: 3, total: 174 };
+  const tokens = { input: 119, output: null, reasoning: null, cacheRead: 45, cacheWrite: 3, total: 174 };
   const cost = createEmptyUsageCost();
   const input = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1, tokens, cost },
     contributions: [{ id: 'claude-request', observedAtMs: 100, eventCount: 1, tokens, tokenCategories: tokens, cost,
@@ -888,4 +889,50 @@ it('projects known API-equivalent money for a partly unpriced bucket', () => {
   const page = projectUsagePageCost(response, 'api_equivalent');
   expect(page.amountUsd).toBe(9);
   expect(resolveUsageCostBasis(page.accounting.series![0]!.cost, 'api_equivalent')).toMatchObject({ amountUsd: 9 });
+});
+
+it('prices a Claude request from its whole output, with or without the thinking split, and never charges thinking twice', () => {
+  const day = 86_400_000;
+  // Public list price for Claude Sonnet 4.5, USD per million: input 3, output 15, cache read 0.30, cache write 3.75.
+  const byHand = 1 * 3 + 0.1 * 15 + 2 * 0.3 + 0.4 * 3.75;
+  // An hour-long cache write costs twice the input price: 6.
+  const byHandLong = 7.275; // 3 + 1.5 + 0.6 + 0.1 * 3.75 + 0.3 * 6
+  const request = (id: string, observedAtMs: number, modelId: string, thinking: number | null, longCacheWriteTokens?: number) => {
+    const tokens = { input: 1_000_000, output: 100_000, reasoning: thinking, cacheRead: 2_000_000, cacheWrite: 400_000, total: 3_500_000 };
+    const tokenCategories = resolveObservedUsageTokenCategories(tokens, { inputIncludesCache: false, outputIncludesReasoning: true,
+      ...(longCacheWriteTokens === undefined ? {} : { longCacheWriteTokens }) });
+    if (!tokenCategories) throw new Error('A declared request keeps its categories');
+    return { id, observedAtMs, eventCount: 1, tokens, tokenCategories, cost: createEmptyUsageCost(), modelId, sessionId: 'session', turnId: id,
+      agentId: 'claude', machineId: null, projectKey: null, workspaceId: null, source: 'claude-assistant-usage' };
+  };
+  const rows = [request('old', day, 'claude-sonnet-4-5', null), request('new', 2 * day, 'claude-sonnet-4-5', 30_000)];
+  const price = (contributions: typeof rows, catalog = bundledUsageModelPriceCatalog) => repriceUsageAnalyticsResponse(
+    UsageAnalyticsQueryResponseSchema.parse({ v: 1, contributions,
+      totals: { eventCount: contributions.length, tokens: createEmptyUsageTokens(), cost: createEmptyUsageCost() } }), catalog);
+  const { contributions, totals, costFacts } = price(rows);
+  expect(contributions?.map(row => row.cost.apiEquivalentUsd)).toEqual([byHand, byHand]);
+  expect(contributions?.[1]?.tokenCategories).toMatchObject({ output: 70_000, reasoning: 30_000 });
+  expect(totals.cost).toMatchObject({ reportedUsd: null, apiEquivalentUsd: 2 * byHand });
+  expect(costFacts?.map(fact => fact.kind)).toEqual(['api_equivalent']);
+
+  // Records of both durations share a model and still add up to the hand calculation, alone and as one priced group.
+  const mixed = [...rows, request('hour', 2 * day, 'claude-sonnet-4-5', null, 300_000)];
+  expect(price(mixed).contributions?.map(row => row.cost.apiEquivalentUsd)).toEqual([byHand, byHand, byHandLong]);
+  expect(priceUsagePricingPopulation(buildUsagePricingPopulation(mixed), bundledUsageModelPriceCatalog, {}, 'auto').apiEquivalentUsd)
+    .toBe(20.475); // 6.6 + 6.6 + 7.275
+  // A write price the person entered covers every write.
+  const ownPrice = { kind: 'rates' as const, inputUsdPerMillion: 3, outputUsdPerMillion: 15, cacheReadUsdPerMillion: 0.3, cacheWriteUsdPerMillion: 3.75 };
+  expect(estimateUsageModelCost('claude-sonnet-4-5', mixed[2]!.tokenCategories, bundledUsageModelPriceCatalog, { 'claude-sonnet-4-5': ownPrice })?.estimatedUsd)
+    .toBe(byHand);
+
+  // A tariff that charges thinking at another rate needs the split.
+  const rates = bundledUsageModelPriceCatalog.models['claude-sonnet-4-5'];
+  if (!rates) throw new Error('The bundled catalog lists this model');
+  const separate = { ...bundledUsageModelPriceCatalog, models: { ...bundledUsageModelPriceCatalog.models,
+    'claude-sonnet-4-5': { ...rates, reasoningUsdPerMillion: 20 } } };
+  const split = price(rows, separate);
+  expect(split.contributions?.map(row => row.cost.apiEquivalentUsd)).toEqual([undefined, byHand + 0.03 * (20 - 15)]);
+  const same = { ...separate, models: { ...separate.models, 'claude-sonnet-4-5': { ...rates, reasoningUsdPerMillion: rates.outputUsdPerMillion } } };
+  expect(price(rows, same).contributions?.map(row => row.cost.apiEquivalentUsd)).toEqual([byHand, byHand]);
+  expect(split.costFacts).toContainEqual(expect.objectContaining({ kind: 'unpriced', source: 'token_categories_unknown' }));
 });

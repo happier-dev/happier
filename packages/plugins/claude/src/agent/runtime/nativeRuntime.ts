@@ -82,6 +82,7 @@ import type {
   ClaudeRuntimeUsageObservation,
   ClaudeUsageObservationSubscription,
 } from '../usage/types.js';
+import { readClaudeUsageAccounting } from '../usage/buildAssistantObservation.js';
 import {
   isClaudeEffortSupportedForProviderModel,
   isClaudeUltracodeSupportedModelId,
@@ -731,8 +732,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ...(nativeSessionId ? { nativeSessionId } : {}),
           ...(nativeSessionId && observation.nativeRecordId ? { replayObservationId: observationId } : {}),
           ...(observation.inferenceId ? { inferenceId: observation.inferenceId } : {}),
-          inputIncludesCache: false,
-          outputIncludesReasoning: false,
+          ...readClaudeUsageAccounting(observation),
         },
         source: observation.source,
         scope: observation.scope,

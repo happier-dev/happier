@@ -4,13 +4,16 @@ import { readAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions
 import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { resolveClaudeConfigDir, type ClaudeExternalSessionSource } from '../surfaces/sessions/external/source.js';
 import { readClaudeProjectTranscriptPath } from '../surfaces/sessions/external/files.js';
-import { buildClaudeAssistantUsageObservation } from './buildAssistantObservation.js';
+import { buildClaudeAssistantUsageObservation, readClaudeUsageAccounting } from './buildAssistantObservation.js';
 import { buildClaudeSdkResultUsageObservation, isClaudeSdkUsageResult } from './buildSdkResultObservation.js';
 import { readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
 
+/** Rename this when a record's declaration changes: each saved source is then reread once and its records are corrected in place. */
+const CLAUDE_ACCOUNTING_PROJECTION = 'reasoning-in-output,hour-long-cache-writes';
+
 export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAccountingRequest, source: ClaudeExternalSessionSource, env: NodeJS.ProcessEnv) {
   const root = join(resolveClaudeConfigDir({ source, env }), 'projects');
-  return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root, invocation: request,
+  return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root, projection: CLAUDE_ACCOUNTING_PROJECTION, invocation: request,
     ...(request.cursor ? { cursor: request.cursor } : {}),
     projectRecord(record, state, filePath) {
       if (!isRecord(record)) return { state, observations: [], incomplete: true };
@@ -37,7 +40,7 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
       return { state: nextState, observations: [{ nativeSessionId, observedAt, ...(observation.inferenceId ? { inferenceId: observation.inferenceId } : {}),
         ...(sessionSourceFields ? { sessionSourceFields } : {}),
         ...(cwd ? { project: { rootPath: cwd } } : {}),
-        accounting: { inputIncludesCache: false, outputIncludesReasoning: false },
+        accounting: readClaudeUsageAccounting(observation),
         observation: { provider: observation.provider, source: observation.source, scope: observation.scope,
           key: observation.inferenceId ? observation.key : nativeRecordId,
           modelId, tokens: observation.tokens, cost: observation.cost,

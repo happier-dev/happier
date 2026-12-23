@@ -527,6 +527,7 @@ function accountingMetadataForWrite(
         ...(request.accounting.counterEpoch !== undefined ? { counterEpoch: request.accounting.counterEpoch } : {}),
         ...(request.accounting.inputIncludesCache !== undefined ? { inputIncludesCache: request.accounting.inputIncludesCache } : {}),
         ...(request.accounting.outputIncludesReasoning !== undefined ? { outputIncludesReasoning: request.accounting.outputIncludesReasoning } : {}),
+        ...(request.accounting.longCacheWriteTokens !== undefined ? { longCacheWriteTokens: request.accounting.longCacheWriteTokens } : {}),
     } : undefined) : runtime ? runtimeEvidence : undefined;
     return {
         ...(request.subject ? {} : metadata),
@@ -577,7 +578,7 @@ async function reconcileRuntimeUsageReplayInTx(tx: Tx, existing: UsageEvent, req
     const order = accounting?.path === 'runtime' ? accounting.runtimeEventOrder : undefined;
     if (!previous || !order || previous.runtimeIncarnationId !== order.runtimeIncarnationId
         || order.sequence >= previous.sequence || request.observedAt > existing.observedAt.getTime()) return false;
-    if ((['nativeSessionKey', 'inferenceId', 'counterEpoch', 'inputIncludesCache', 'outputIncludesReasoning'] as const)
+    if ((['nativeSessionKey', 'inferenceId', 'counterEpoch', 'inputIncludesCache', 'outputIncludesReasoning', 'longCacheWriteTokens'] as const)
         .some(key => !isDeepStrictEqual(previousAccounting?.[key], accounting?.[key]))
         || (!overlap && previousAccounting?.nativeSessionId !== accounting?.nativeSessionId)) return false;
     const next = toUsageEventCreateInput(existing.accountId, request, attribution, existing.idempotencyKey);
