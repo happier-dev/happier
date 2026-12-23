@@ -40,7 +40,8 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerModelsV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
+import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
+  executionRunChildSelectionNeedsAppliedParent, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SessionRunPromptContextV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
@@ -3059,7 +3060,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       try {
         if (params.intent === 'scm_diff_summary' && params.sessionId !== null && !params.workflowRunId) {
           const input = ExecutionRunScmDiffSummaryInputV1Schema.parse(params.intentInput ?? {});
-          const lifecycle = params.startedCrewRow ? 'independent' : 'attached';
+          const lifecycle = crewRowNamesOwnSelection(params) ? 'independent' : 'attached';
           const needsAppliedParent = executionRunChildSelectionNeedsAppliedParent({ ...params, lifecycle });
           const parent = needsAppliedParent
             ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({
@@ -3298,7 +3299,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         resolveAccountSettingsSnapshot: accountSnapshotResolver,
         childSelectionContext: {
           lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId
-            || preparedParams.startedCrewRow || usesBackgroundTaskRunner ? 'independent' : 'attached',
+            || crewRowNamesOwnSelection(preparedParams) || usesBackgroundTaskRunner ? 'independent' : 'attached',
           readAppliedParentSelection: this.sessionInteractionHost?.readAppliedChildSelection,
           ...(summarySelection ? { resolvedSelection: summarySelection } : {}),
         },

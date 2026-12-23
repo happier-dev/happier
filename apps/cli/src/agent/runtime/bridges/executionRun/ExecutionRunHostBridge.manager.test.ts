@@ -3593,6 +3593,33 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
+  it('runs a Crew row without its own choice on the Session model, and names the Run after the row', async () => {
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
+      createRuntime: () => createPromptRuntime(() => {}), sendAcp: async () => {},
+      sessionInteractionHost: createManagerParentHost('parent_session_1', {
+        status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        modelId: 'session-model', connectedServices: null,
+      }),
+    });
+    const launch = {
+      sessionId: 'parent_session_1', intent: 'delegate', instructions: 'Read README.md',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+      startedCrewRow: { rowId: 'reader', title: 'Reader', job: 'Read one file' },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    } as const;
+    try {
+      const inheriting = await manager.start(launch);
+      expect(manager.get(inheriting.runId)).toMatchObject({
+        launch: { selectionSource: 'inherited', modelId: 'session-model' }, display: { title: 'Reader' },
+      });
+      const choosing = await manager.start({ ...launch, modelId: 'row-model' });
+      expect(manager.get(choosing.runId)).toMatchObject({ launch: { selectionSource: 'independent', modelId: 'row-model' } });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('projects idle Voice Follow currentness without accepting an intent substitution', async () => {
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,

@@ -140,6 +140,15 @@ export type ExecutionRunChildSelectionInput = Readonly<{
     agentDefaultSelection?: ProviderBoundModelRef | null;
 }>;
 
+/** A Crew row that names a model or accounts keeps them; one that names none runs on its Session's, like any attached Run. */
+export function crewRowNamesOwnSelection(input: Pick<ExecutionRunChildSelectionInput,
+    'modelId' | 'modelSelection' | 'teamCredentialModel' | 'connectedServices' | 'connectedServicesDefaultServiceIds'>
+    & Readonly<{ startedCrewRow?: unknown }>): boolean {
+    return input.startedCrewRow !== undefined && (input.modelId !== undefined || input.modelSelection !== undefined
+        || input.teamCredentialModel !== undefined || input.connectedServices !== undefined
+        || input.connectedServicesDefaultServiceIds !== undefined);
+}
+
 /** Only omissions that inherit parent custody need to join its startup. */
 export function executionRunChildSelectionNeedsAppliedParent(input: Pick<ExecutionRunChildSelectionInput,
     'lifecycle' | 'childSelection' | 'modelSelection' | 'modelId' | 'teamCredentialModel' | 'connectedServices'

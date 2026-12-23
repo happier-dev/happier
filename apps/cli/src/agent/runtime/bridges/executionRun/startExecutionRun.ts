@@ -911,7 +911,7 @@ async function startAdmittedExecutionRunInWorkspace(
       backendId,
       instructions: args.params.instructions ?? '',
       ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
-      ...(args.params.display ? { display: args.params.display } : {}),
+      ...(args.params.display ? { display: args.params.display } : startedCrewRow ? { display: { title: startedCrewRow.title } } : {}),
       permissionMode: args.params.permissionMode,
       approvalProfileId: args.params.approvalProfileId ?? null,
       approvalProfileTeamOrGroupDerived: args.params.approvalProfileTeamOrGroupDerived === true,
