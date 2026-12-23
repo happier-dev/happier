@@ -1921,8 +1921,19 @@ type PluginSurfaceHostEphemeralInput = Readonly<{
  * nothing (`PluginSurfaceNestingBoundary`), whichever region asked for the surface.
  */
 export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactElement | null {
-    if (useIsBeneathPluginSurfaceNestingBoundary()) return null;
-    return <PluginSurfaceHostMount {...props} />;
+    const nested = useIsBeneathPluginSurfaceNestingBoundary();
+    const enclosingSize = useSurfaceStateCardSize();
+    const insideWidgetFrame = useIsWidgetFrameBody();
+    const composerRole = props.composerMount?.mount.mount.role;
+    const compactComposerSlot = composerRole === 'region'
+        || composerRole === 'controlCompact'
+        || composerRole === 'attachmentDisplay';
+    const inlineContent = props.inlineMount?.presentation === 'content' && !insideWidgetFrame;
+    const unsizedEmbeddedContent = enclosingSize === undefined
+        && props.targetedMount?.request.mount.mount.presentation === 'content';
+    const size = inlineContent || compactComposerSlot || unsizedEmbeddedContent ? 'line' : enclosingSize;
+    if (nested) return null;
+    return <SurfaceStateSizeProvider size={size}><PluginSurfaceHostMount {...props} /></SurfaceStateSizeProvider>;
 }
 
 type PluginSurfaceHostProps = React.ComponentProps<typeof PluginSurfaceHostMount>;
@@ -3625,12 +3636,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         : null;
     const stateSize = useSurfaceStateCardSize();
     const composerRole = composerBinding?.mount.role;
-    const compactSurface = (stateSize === 'line' && !insideWidgetFrame)
-        || composerRole === 'region'
-        || composerRole === 'controlCompact'
-        || composerRole === 'attachmentDisplay'
-        || (stateSize === undefined
-            && (props.inlineMount?.presentation === 'content' || targetedBinding?.mount.presentation === 'content'));
+    const compactSurface = stateSize === 'line' && !insideWidgetFrame;
     const accountModeHomeEndpoint = useScopedHomeEndpointStatus(
         !compactSurface && accountEncryptionMode === null ? accountLifetime?.scope.serverId ?? serverId : null,
     );

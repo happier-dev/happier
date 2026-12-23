@@ -12349,6 +12349,47 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         });
     }
 
+
+    it.each(['inline pull request', 'app page'] as const)('fits unavailable React Native content in an %s slot', async (slot) => {
+        const { PluginInlineSurfaceHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        reactNativeSurfaceRuntime.enabled = true;
+        await primeGeneratedArtifact();
+        const fixture = primeExactTargetedContributions({ pluginId: 'acme.browser', occurrenceId: 'surface-state-size' });
+        const projection = withMountedTargetPackage(createGeneratedProjection(), fixture, {
+            displayName: 'Pull requests', version: '3.2.1', declaresContributionPoints: false,
+        });
+        const { occurrenceId } = fixture.mountedTarget;
+        const unavailableBackend = { backendId: 'commonJs' as const, available: false };
+        const mountProps = {
+            pluginUiProjection: projection, platform: 'web' as const, serverId: 'server_1', machineId: 'machine_1',
+            reactNativeLoaderBackend: unavailableBackend,
+        };
+        const isPage = slot === 'app page';
+        const placement = { ...surfacePlacementFixture({
+            binding: { pluginId: 'acme.browser', destinationId: 'native-panel', rendererId: 'native-panel',
+                container: 'appPage', target: { kind: 'app' } },
+            renderer: { kind: 'reactNative', contributionId: 'native-panel' },
+            occurrenceId,
+        }), generatedV2: true };
+        const surface = isPage
+            ? <PluginSurfacePlacementHost {...mountProps} placement={placement} />
+            : <PluginInlineSurfaceHost {...mountProps} sessionId="session_1"
+                placement={reactNativeInlineSurfacePlacementFixture({
+                    pluginId: 'acme.browser', surfaceId: 'scm', rendererId: 'native-panel',
+                    role: 'scmPullRequest', target: { kind: 'session' },
+                }, occurrenceId)}
+                inlineMount={{ role: 'scmPullRequest', presentation: 'content' }} />;
+        const screen = await renderScreen(<SurfaceStateSizeProvider size="page">{surface}</SurfaceStateSizeProvider>);
+        try {
+            const unavailable = 'plugin-rn-ui-unavailable';
+            await vi.waitFor(() => expect(screen.findByTestId(unavailable), surfaceFixtureDiagnostics(screen, 'acme.browser')).toBeTruthy());
+            expect(Boolean(screen.findByTestId(`${unavailable}-scene`))).toBe(isPage);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     function readMountedSurface(): SurfaceContext {
         const props = reactNativeSurfaceProps.at(-1) as { renderContext?: { surface: SurfaceContext } };
         expect(props.renderContext, 'the generated placement must mount a canonical render context').toBeTruthy();
@@ -16927,7 +16968,12 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             />,
         );
 
-        expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-inline_surface_binding_unavailable')).toBeTruthy();
+        if (inlineMount.presentation === 'content') {
+            await screen.pressByTestIdAsync('plugin-surface-unavailable-details-toggle');
+            expect(screen.getTextContent()).toContain('inline_surface_binding_unavailable');
+        } else {
+            expect(screen.findByTestId('plugin-surface-unavailable-diagnostic-inline_surface_binding_unavailable')).toBeTruthy();
+        }
         expect(reactNativeSurfaceProps).toHaveLength(0);
         await screen.unmount();
     });
@@ -16958,12 +17004,9 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             />,
         );
 
-        expect(screen.findByTestId(
-            'plugin-surface-unavailable-diagnostic-inline_surface_binding_unavailable',
-        )).toBeTruthy();
-        expect(screen.findByTestId(
-            'plugin-surface-unavailable-diagnostic-destination_binding_unavailable',
-        )).toBeNull();
+        await screen.pressByTestIdAsync('plugin-surface-unavailable-details-toggle');
+        expect(screen.getTextContent()).toContain('inline_surface_binding_unavailable');
+        expect(screen.getTextContent()).not.toContain('destination_binding_unavailable');
         await screen.unmount();
     });
 
