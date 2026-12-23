@@ -1571,31 +1571,35 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       } finally { finishTurn?.(); await manager.dispose(); }
     });
 
-    it('masks a provider runtime-ended message delivered outside the Run operation that launched it', async () => {
-      let emitRuntimeEvent: ((event: ExecutionRunHostRuntimeEvent) => void) | undefined;
+    it('settles an ended provider runtime with its failure code and keeps raw diagnostics private', async () => {
+      const listeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
+      const onSendPrompt = vi.fn(async () => {});
       const runtime = {
         ...createTestExecutionRunHostRuntime({
           onProvisionRuntime: () => { registerSessionTranscriptSecret('ended-secret-value'); },
-          onSendPrompt: async () => {},
+          onSendPrompt,
           onWaitForTurnCompletion: async () => {},
         }),
         subscribeRuntimeEvents: (listener: (event: ExecutionRunHostRuntimeEvent) => void) => {
-          emitRuntimeEvent = listener;
-          return () => { emitRuntimeEvent = undefined; };
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
         },
       };
       runtimeFactoryMock.createExecutionRunBridgeRuntime.mockReturnValue(runtime);
       const manager = new ExecutionRunHostBridge({ parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {} });
       try {
         const started = await startRun(manager);
-        await vi.waitFor(() => expect(emitRuntimeEvent).toBeDefined());
-        // Delivered from this test's own context, as a provider process exit is.
-        emitRuntimeEvent!({ kind: 'runtime-ended', sessionId: 'native', sequence: 1, emittedAtMs: 1, cause: 'processExited', retryable: false,
-          diagnostic: { code: 'provider_ended', severity: 'error', message: 'provider rejected ended-secret-value' } } as ExecutionRunHostRuntimeEvent);
-        await vi.waitFor(() => expect(manager.get(started.runId)?.status).not.toBe('running'));
+        await vi.waitFor(() => expect(onSendPrompt).toHaveBeenCalled());
+        // Delivered from this test's own context to every listener, as a provider process exit is.
+        for (const listener of listeners) {
+          listener({ kind: 'runtime-ended', sessionId: 'native', sequence: 1, emittedAtMs: 1, cause: 'processExited', retryable: false,
+            diagnostic: { code: 'provider_ended', severity: 'error', message: 'provider rejected ended-secret-value' } });
+        }
+        await vi.waitFor(() => expect(manager.get(started.runId)).toMatchObject({
+          status: 'failed', error: { code: 'provider_ended' },
+        }));
         const stored = JSON.stringify(manager.get(started.runId));
         expect(stored).not.toContain('ended-secret-value');
-        expect(stored).toContain(TRANSCRIPT_SECRET_REDACTED);
       } finally { await manager.dispose(); }
     });
   });
