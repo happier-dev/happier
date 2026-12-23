@@ -4566,6 +4566,25 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.materialReadPaths[0]).toContain('resourceId=');
     });
 
+    it('recovers a lost reply when a plain Account saves Home cloud permission', async () => {
+        const account = await openAccount('plain');
+        const source = { kind: 'qualified-connected-account', ref: {
+            service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'work',
+        } } as const;
+        const hostedWorkerConsents = [{ service: 'always_on', purpose: 'cloud_session' }] as const;
+        account.setEffect((path, body) => {
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']);
+            const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            account.resources.set(input.resourceId, account.materialRow(input.resourceId, 'plain', input.storedContent, 1));
+            throw new TypeError('Connection lost after the Home saved permission');
+        });
+        const result = await createSavedSecretResource({ scope: account.scope, name: 'Cloud Sessions', kind: 'token',
+            source, accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents });
+        expect(result).toMatchObject({ ok: true, revision: 1 });
+        expect(account.writes).toHaveLength(1);
+        expect(account.materialReadPaths).toHaveLength(1);
+    });
+
     it('promotes through one Settings/resource/Profile composite and keeps unrelated source bytes', async () => {
         const secret = { id: 'personal-a', name: 'Key', kind: 'token' as const, createdAt: 1, updatedAt: 4,
             encryptedValue: { _isSecretValue: true as const, value: 'private-value' } };

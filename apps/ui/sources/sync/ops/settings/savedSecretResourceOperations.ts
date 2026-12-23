@@ -554,7 +554,8 @@ export async function prepareSavedSecretResourceCreateInContext(
         const kind = input.kind;
         const source = input.source;
         const content = SavedSecretResourceContentV1Schema.parse(source?.kind === 'qualified-connected-account'
-            ? { v: 3, name, kind, source, hostedWorkerConsents, cloudSessionCredential: input.cloudSessionCredential }
+            ? { v: 3, name, kind, source, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}),
+                ...(input.cloudSessionCredential ? { cloudSessionCredential: input.cloudSessionCredential } : {}) }
             : source
                 ? { v: 2, name, kind, source }
                 : { v: 1, name, kind, value: input.value, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) });
