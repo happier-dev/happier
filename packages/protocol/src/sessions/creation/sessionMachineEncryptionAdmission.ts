@@ -100,6 +100,16 @@ export function createAccountUpgradeRequiredFailure(): ActionExecuteFailure & Re
     failureCause: { ...failure.failureCause!, nativeErrorReason: ACCOUNT_UPGRADE_REQUIRED_REASON } };
 }
 
+export const TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE = "This Team’s cloud computers can’t be started from an encrypted account yet. Choose one of your own computers, or a computer someone shared with you.";
+export const TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON = 'team_preset_encrypted_account';
+
+/** A Team Preset's start on another person's controller has no encrypted form yet. */
+export function createTeamPresetEncryptedAccountFailure() {
+  const failure = createPqAccountForeignMachineFailure();
+  return { ...failure, error: TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE,
+    failureCause: { ...failure.failureCause!, nativeErrorReason: TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } };
+}
+
 export const OWN_MACHINE_ACCOUNT_KEYS_PHASE = 'requester.own_machine_keys';
 export const OWN_MACHINE_ACCOUNT_KEYS_MESSAGE = "This Machine doesn’t have your Account’s current encryption key. To continue, pair this Machine again.";
 

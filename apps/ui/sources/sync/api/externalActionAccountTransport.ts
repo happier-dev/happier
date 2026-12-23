@@ -27,7 +27,7 @@ import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/e
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
@@ -938,7 +938,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (!providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
         selectedProviderConnection = providerSelection.selectedProviderConnection;
     }
-    if ((recipientTransport || selectedProviderConnection || encryptedForeignReview) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
+    // Captures this person's own Action settings for the receiving Machine to decide by.
+    const attachRequesterPolicy = async (): Promise<ActionExecuteFailure | null> => {
+        if (!('authentication' in binding) || params.invocation?.requesterPolicy) return null;
         try {
             // The receiver checks this decision against the Home's Settings version, so read both
             // from the Home: held Settings can be older, or carry a change the Home has not saved.
@@ -965,6 +967,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
         }
+        return null;
+    };
+    if (recipientTransport || selectedProviderConnection || encryptedForeignReview) {
+        const refused = await attachRequesterPolicy();
+        if (refused) return refused;
     }
 
     if (selectedProviderConnection) {
@@ -1170,13 +1177,22 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || (workflowDisclosure || deploymentReadCarrier) && params.invocation?.authority === 'account_automation')) {
             return failure('requester_account_material_unavailable');
         }
-        const managedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true || foreignGuest && isManagedControllerCodecActionV1(root);
-        if (managedControllerCodec !== Boolean(codecMaterial)) return failure('admission_unavailable');
-        if (managedControllerCodec && codecMaterial) {
+        // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
+        // settings, captured Session defaults and references to secrets. Only the signed admission names one.
+        const controllerCodecMaterial = codecMaterial
+            ?? (isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
+        const managedControllerCodec = encryptedRestrictedSpawn || encryptedForeignReview || root.telemetryCollectorCodec === true
+            || foreignGuest && (isManagedControllerCodecActionV1(root) || isDelegatedPresetStartV1(root));
+        if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
+        if (managedControllerCodec && controllerCodecMaterial) {
             const telemetryKey = telemetryRead ? telemetryReadInstallationPublicKey : undefined;
             const installationPublicKey = restrictedInstallationPublicKey
                 ?? (telemetryKey ? decodeBase64(telemetryKey, 'base64url') : custody?.installationPublicKey);
             if (!installationPublicKey || wake) return failure('admission_unavailable');
+            if (isDelegatedPresetStartV1(root)) {
+                const refused = await attachRequesterPolicy();
+                if (refused) return refused;
+            }
             try {
                 // The sealing owner refuses a Home-delivered key its Environment content does not pin.
                 const requiresPin = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root);
@@ -1189,7 +1205,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     : undefined;
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
-                    material: codecMaterial, installationPublicKey, randomBytes: getRandomBytes,
+                    material: controllerCodecMaterial, installationPublicKey, randomBytes: getRandomBytes,
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId)
                         ?? (encryptedForeignReview ? null : undefined),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),

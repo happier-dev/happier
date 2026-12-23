@@ -126,7 +126,7 @@ import { prepareManagedCredentialDeliveryForAction, readManagedCredentialDeliver
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ExternalActionSubmittedUnknownCauseV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -1234,6 +1234,13 @@ export function registerExternalActionRoutes(
                     ? machine.installationPublicKey : undefined;
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
+                if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && requesterMode?.mode === 'e2ee'
+                    && principal.accountId !== admission.custodianAccountId
+                    && admission.sessionPresetAcquisition?.admission?.delegated === true) {
+                    const refusal = createTeamPresetEncryptedAccountFailure();
+                    return sendExternalActionHttpError(reply, refusal.errorCode, body.data.envelope.requestId,
+                        undefined, undefined, undefined, undefined, refusal.failureCause);
+                }
                 const scopedPersonStart = requesterStart?.kind === 'session' && requesterStart.signIn === 'account'
                     && !admission.sessionPresetAcquisition;
                 const fullRequesterStart = admission.requesterStart?.placement === 'full';

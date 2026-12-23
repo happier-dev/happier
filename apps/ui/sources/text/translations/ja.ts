@@ -9084,6 +9084,8 @@ localTailscale: {
     savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `先にこのデバイスの更新を完了してください。 ${recovery}`,
     apiTokenEncryptedContentRefusal: "このAPIトークンでは暗号化されたコンテンツを読めないため、サインイン済みのHappierアプリで開いてください。",
     accountUpgradeRequired: "他の人のマシンで作業を開始する前に、アカウントの暗号化のアップグレードを完了してください。",
+    teamPresetEncryptedAccount: "このチームのクラウドコンピューターは、暗号化されたアカウントからはまだ起動できません。自分のコンピューターか、共有されているコンピューターを選んでください。",
+    teamPresetWithoutOwnComputer: "このプリセットは、あなたに共有されていないコンピューターで動作します。専用のクラウドコンピューターを使うプリセットを選ぶか、そのコンピューターへのアクセスを依頼してください。",
     ownMachineKeysOutdated: "このマシンにはアカウントの現在の暗号化キーがありません。続行するには、このマシンをもう一度ペアリングしてください。",
     accountKeyProofRequired: "このリクエストがあなたの端末から送られたものだと確認できなかったため、何も実行していません。使用したアプリまたはCLIを更新してから、もう一度お試しください。",
     pqAccountForeignMachine: "このマシンは別の人のもので、このアカウントの暗号化データを読めません。自分のマシンで開始してください。",

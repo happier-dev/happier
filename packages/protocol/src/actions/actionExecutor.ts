@@ -4819,6 +4819,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const rpcCode = readRpcErrorCode(error);
         const preparationFailure = !ctx.signal?.aborted && projectSessionCreationTargetPreparationRpcFailureV1(error);
         if (preparationFailure) return completeSpawnActionResult(preparationFailure);
+        const refusal = !ctx.signal?.aborted && parseActionExecuteFailure(error);
+        if (refusal) return refusal;
         if (!ctx.signal?.aborted && (rpcCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || rpcCode === RPC_ERROR_CODES.METHOD_NOT_FOUND)) {
           return completeSpawnActionResult({ type: 'error', code: 'incompatible_target', retryable: false,
             incompatibleTarget: { reason: 'target_preparation_rpc_unavailable' } });

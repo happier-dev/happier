@@ -1738,6 +1738,11 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     restrictedMachineSpawnPhysical?: true;
     /** This request presented the exact Home-signed relay envelope. */
     admittedRootRelay?: true;
+    /**
+     * The controller of a start admitted with a Team's delegated Preset acts on that Preset's computer: it acquires it
+     * through the managed controller routes, sets it up and hands the start over to it.
+     */
+    admittedPresetCreation?: true;
     sessionCollectorSource?: ExternalActionDaemonDispatchRequest['sessionCollectorSource'];
 }>;
 
@@ -7072,6 +7077,10 @@ export async function verifyExternalActionDomainExecutionRequest(
     const ownedPrivateCredentialPromotionAdmitted = verified.signedChildPurpose.sibling.connectedCredentialPromotion
         && 'grant' in verified.binding && isRequesterOwnMachineRequest(verified);
     const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+        ...(verified.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            && verified.binding.sessionPresetAcquisition?.admission?.delegated === true
+            && (verified.effectActionId === MANAGED_ACQUIRE_ACTION_ID_V1 || isManagedCreationChildHttpPurpose(verified, proof))
+            ? { admittedPresetCreation: true as const } : {}),
         ...(sessionCollectorSource ? { sessionCollectorSource: { ...sessionCollectorSource, requestId: verified.binding.requestId,
             requestEnvelopeDigest: verified.binding.requestEnvelopeDigest } } : {}),
         ...(ownedPrivateCredentialPromotionAdmitted ? { ownedPrivateCredentialPromotionAdmitted: true as const } : {}),

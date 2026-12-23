@@ -2080,6 +2080,48 @@ describe('captured Account Action response decoding', () => {
             expect(readPresentationNotice()).toBeNull();
         } finally { stopNotices(); }
     });
+    it("sends a Team Preset's start with the member's own Action settings and no sign-in", async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+        const actionId = 'session.spawn_new';
+        const actionPath = `/v1/actions/${actionId}`;
+        const homeId = binding.serverIdentityId;
+        const controller = { machineId: 'team-controller', installationId: 'controller-installation' };
+        const acquisition = { selection: { kind: 'preset' as const, homeId, id: 'team-preset', revision: 1 }, controller };
+        const launch = { provider: { pluginId: 'acme.cloud', localId: 'computer' }, schemaVersion: 1, name: 'Team computer', choices: {} };
+        const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const presetContent = sealManagedMachinePresetContentV1({ presetId: 'team-preset', mode: 'plain', content: { v: 1, name: launch.name, launch } });
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 5, content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } } } } } });
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-preset-proof', binding: { ...binding, actionId,
+                target: request.envelope.target, ...controller, custodianAccountId: 'custodian', accountEncryptionMode: 'plain', restrictedTarget: true,
+                sessionPresetAcquisition: { ...acquisition, admission: { delegated: true, presetContent, preset: { id: 'team-preset', homeId, revision: 1,
+                    owner: { kind: 'team', teamId: 'team' }, controller, teamAcquireDelegated: true, contentEncryptionMode: 'plain',
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } },
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } }) };
+        } });
+        homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId: binding.requestId,
+            execution: { ok: true, result: { type: 'success', sessionId: 'member-session' } } } });
+        const result = await executeOriginalAccountMachineAction({ account, actionId, requestId: binding.requestId, authority: 'present_user',
+            machineId: controller.machineId, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {}, managedPresetAcquisition: acquisition,
+                    managedPresetControllerAccess: { installationPublicKey: encodeBase64(controllerKeys.publicKey, 'base64url'),
+                        custodian: { accountId: 'custodian' } } } },
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-start',
+                executionTarget: { serverId, machineId: controller.machineId }, directory: { kind: 'managed' }, permissionMode: 'default',
+                sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } })) });
+        const effect = homes.requestsFor(actionPath)[0];
+        const { executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(effect?.input);
+        if (!authorization) throw new Error(`Expected the admitted start: ${JSON.stringify(result)}`);
+        const opened = openManagedControllerActionCodecV1({ authorization, serverIdentityId: homeId, ...controller,
+            installationPrivateKey: controllerKeys.secretKey, includeInvocation: true });
+        expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: binding.requestId, approvalRequired: true });
+        expect(JSON.stringify([effect?.input, opened?.invocation])).not.toContain(account.credentials.token);
+        expect(result).toMatchObject({ ok: true, result: { sessionId: 'member-session' } });
+    });
     it.each(['legacy named Machine', 'legacy missing Machine', 'new pending row'] as const)('shows an Agent-originated first use on app startup and records it for other clients (%s)', async scenario => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = scenario === 'legacy missing Machine' ? 'missing-destination' : 'agent-destination';

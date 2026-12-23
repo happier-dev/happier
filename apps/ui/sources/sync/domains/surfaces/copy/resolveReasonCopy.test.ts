@@ -4,6 +4,9 @@ import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account
 
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
+import { refuseTeamPresetWithoutOwnComputerV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { resolveSessionSpawnNewActionFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 
@@ -26,6 +29,16 @@ describe('a Machine waiting for its encryption change to be confirmed', () => {
     });
     expect(resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED }).body)
       .toBe(t('pluginSurfaces.originReason.account_mode_downgrade_unverified'));
+  });
+});
+
+describe('a Team Preset a person cannot start', () => {
+  it.each([
+    ['from an encrypted Account', createTeamPresetEncryptedAccountFailure(), 'errors.teamPresetEncryptedAccount'],
+    ["on a computer that isn't shared with them", refuseTeamPresetWithoutOwnComputerV1(), 'errors.teamPresetWithoutOwnComputer'],
+  ] as const)('says what to choose instead %s', (_case, failure, key) => {
+    expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(t(key));
+    expect(t(key)).not.toBe(key);
   });
 });
 

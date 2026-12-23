@@ -1,5 +1,6 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -54,6 +55,34 @@ export function isSessionWithoutRequesterSignInCauseV1(cause: ActionExecuteFailu
     && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1);
 }
 
+/**
+ * A plain Account starts from a Team's Preset on a controller that runs without its sign-in. The Preset
+ * admission decides the start, so that Machine gets no sign-in: only the invocation with the person's Action
+ * settings, captured Session defaults and references to secrets.
+ */
+export function isDelegatedPresetStartV1(binding: Readonly<{
+  actionId?: string; accountId?: string; custodianAccountId?: string; accountEncryptionMode?: string; restrictedTarget?: true;
+  sessionPresetAcquisition?: Readonly<{ admission?: Readonly<{ delegated: boolean }> }>;
+}>): boolean {
+  return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.accountEncryptionMode === 'plain' && binding.restrictedTarget === true
+    && 'authentication' in binding && binding.accountId !== binding.custodianAccountId
+    && binding.sessionPresetAcquisition?.admission?.delegated === true;
+}
+
+/** Why a Team Preset that runs on the Team's own Machine can't be started without a share of that Machine. */
+export const TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 = 'team_preset_without_own_computer';
+const TEAM_PRESET_WITHOUT_OWN_COMPUTER_MESSAGE_V1 =
+  "This Preset runs on a computer that isn't shared with you. Choose a Preset with its own cloud computer, or ask for access to that computer.";
+
+/** Decided before anything is created: only a Preset with its own computer takes a start that brings no sign-in. */
+export function refuseTeamPresetWithoutOwnComputerV1() {
+  const errorCode = 'requester_account_material_unavailable';
+  return { ok: false, errorCode, error: TEAM_PRESET_WITHOUT_OWN_COMPUTER_MESSAGE_V1, effectAttempted: false, failureCause: {
+    phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
+    nativeErrorReason: TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1,
+  } } as const satisfies ActionExecuteFailure;
+}
+
 /** Signed scoped codecs carry only installation-specific Action material. */
 export function readRestrictedRequesterAccountRefusalV1(
   binding: Readonly<{
@@ -66,7 +95,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     actionId?: string;
     accountId?: string;
     custodianAccountId?: string;
-  }>,
+  }> & Parameters<typeof isDelegatedPresetStartV1>[0],
   carrier: 'account_credentials' | 'forwarded_context',
 ) {
   // Home derives delegation from the preset. An Account or terminal root sent
@@ -75,7 +104,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     && 'authentication' in binding && binding.accountId !== binding.custodianAccountId;
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire;
+    || delegatedAcquire || isDelegatedPresetStartV1(binding);
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();
 }

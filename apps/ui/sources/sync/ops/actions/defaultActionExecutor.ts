@@ -1204,9 +1204,13 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       // A scoped start carries no sign-in, so the owner's Machine can't run the person's Before rules. The core
       // executor runs them here and calls back without a press; any other start still meets them at its receiver.
-      const scoped = startsScoped && await accountContext.resolveAccountMode(signal) === 'e2ee';
+      const teamPresetController = scopedController && scopedController.custodian.accountId !== accountContext.accountId;
+      const accountMode = startsScoped || teamPresetController ? await accountContext.resolveAccountMode(signal) : undefined;
+      const scoped = startsScoped && accountMode === 'e2ee';
+      // A plain Account's start with a Team Preset carries no sign-in to the Preset's controller either.
+      const ownRulesHere = scoped || teamPresetController && accountMode === 'plain';
       accountContext.assertCurrent();
-      if (press && scoped) {
+      if (press && ownRulesHere) {
         const admitted: ActionExecuteResult = await executor.execute('session.spawn_new', input, confirmInFlow
           ? bindPresentUserActionConfirmation('session.spawn_new', input, context) : context);
         return admitted.ok ? readForwardedSpawnResult(admitted.result) : admitted;
@@ -1220,7 +1224,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: executionTarget.machineId })
           : wireInput;
         // The core executor recorded the person's approval over its local operand; the Machine compares the Home's.
-        const approvedHere = scoped && context.presentUserApproval?.actionId === 'session.spawn_new';
+        const approvedHere = ownRulesHere && context.presentUserApproval?.actionId === 'session.spawn_new';
         const confirmedContext = confirmInFlow || approvedHere
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)

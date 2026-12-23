@@ -15,9 +15,9 @@ import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailure
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, readExternalActionEnvelopeRefusalStepV1, type ExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 
@@ -1059,6 +1059,7 @@ export function resolveRequesterAccountMaterialCauseCopy(
 ): string | null {
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
         if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON) return t('errors.accountUpgradeRequired');
+        if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON) return t('errors.teamPresetEncryptedAccount');
         return t('errors.pqAccountForeignMachine');
     }
     // The person's own Machine holds no key for this Account, or an older one.
@@ -1078,6 +1079,7 @@ export function resolveRequesterAccountMaterialCauseCopy(
         return t(code === 'requester_session_custody_unavailable' ? 'errors.stoppedSessionOnOthersMachine' : 'errors.sessionOnOthersMachineUnavailable');
     }
     if (code !== 'requester_account_material_unavailable') return null;
+    if (cause.nativeErrorReason === TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1) return t('errors.teamPresetWithoutOwnComputer');
     if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');
     // A foreign Session spawn requires Home to affirm the requester's effective Machine class.
     if (cause.nativeErrorReason !== 'effective_machine_access_class_unavailable') return null;

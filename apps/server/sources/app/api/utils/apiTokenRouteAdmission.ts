@@ -87,7 +87,7 @@ const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMe
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
 export async function admitRestrictedMachineActionRoute(
     installation: Pick<VerifiedRequestPrincipal, "kind" | "accountId" | "signIn" | "restrictedMachine"> | undefined,
-    action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "restrictedMachineSpawnPhysical" | "admittedRootRelay"
+    action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "restrictedMachineSpawnPhysical" | "admittedRootRelay" | "admittedPresetCreation"
         | "boundMachineSigned" | "currentnessResponse" | "effectActionId" | "target">,
     request: AuthenticatedRouteRequest,
     sessionRoute: RestrictedMachineSessionRoute | undefined,
@@ -108,6 +108,8 @@ export async function admitRestrictedMachineActionRoute(
     } else if (installation && (!isMachineCliSignIn({ authTokenKind: installation.kind, authMachineId: installation.signIn?.machineId })
         || installation.signIn?.machineId !== machineId
         || installation.accountId !== binding.custodianAccountId)) return false;
+    // The verifier bound this child to the admitted Preset, controller and request; its own route decides the rest.
+    if (action.admittedPresetCreation === true) return true;
     if (binding.accountEncryptionMode === "e2ee"
         && (binding.restrictedSessionSpawnCodec !== true || binding.restrictedSpawnBeforeActionSelection === undefined)) return false;
     if (action.admittedRootRelay === true) return true;

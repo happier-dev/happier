@@ -9189,6 +9189,8 @@ const enErrors = {
   savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `Finish updating this device first. ${recovery}`,
   apiTokenEncryptedContentRefusal: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
   accountUpgradeRequired: "Finish upgrading your Account’s encryption before starting on another person’s Machine.",
+  teamPresetEncryptedAccount: "This Team’s cloud computers can’t be started from an encrypted account yet. Choose one of your own computers, or a computer someone shared with you.",
+  teamPresetWithoutOwnComputer: "This preset runs on a computer that isn’t shared with you. Choose a preset with its own cloud computer, or ask for access to that computer.",
   ownMachineKeysOutdated: "This Machine doesn’t have your Account’s current encryption key. To continue, pair this Machine again.",
   accountKeyProofRequired: "Happier couldn’t confirm that this request came from one of your devices, so nothing ran. Update the App or CLI you used, then try again.",
   pqAccountForeignMachine: "This Machine belongs to another person and can’t read this Account’s encrypted data. Start on one of your own Machines.",

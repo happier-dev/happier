@@ -8494,6 +8494,8 @@ export const zhHans: TranslationStructure = {
     savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `请先完成此设备的更新。 ${recovery}`,
     apiTokenEncryptedContentRefusal: "此 API 令牌无法读取加密内容，请在已登录的 Happier 应用中打开。",
     accountUpgradeRequired: "请先完成账户加密升级，再在他人的机器上开始工作。",
+    teamPresetEncryptedAccount: "目前还不能从加密账户启动此团队的云端电脑。请选择你自己的电脑，或他人共享给你的电脑。",
+    teamPresetWithoutOwnComputer: "此预设在一台未与你共享的电脑上运行。请选择自带云端电脑的预设，或申请访问那台电脑。",
     ownMachineKeysOutdated: "这台机器没有你账户当前的加密密钥。请重新配对这台机器以继续。",
     accountKeyProofRequired: "Happier 无法确认此请求来自你的设备，因此没有执行任何操作。请更新你使用的应用或 CLI，然后重试。",
     pqAccountForeignMachine: "这台机器属于其他人，无法读取此账户的加密数据。请在你自己的机器上启动。",

@@ -23,7 +23,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
-import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -1848,34 +1848,41 @@ async function prepareOriginalAccountAction(
     }
   }
   const readLocalProviderDescribe = savedProviderDescribe && !input.invocation?.requesterPolicy;
-  if ((transportMaterial || encryptedForeignReview) && !input.invocation?.requesterPolicy) {
+  // Captures this person's own Action settings for the receiving Machine to decide by.
+  const projectRequesterPolicy = async (
+    invocation: ExternalActionRequesterInvocationV1 | undefined,
+  ): Promise<ActionExecuteFailure | ExternalActionRequesterInvocationV1> => {
     try {
       const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
       const snapshot = await phase('requester_policy', () => runWithServerHttpBaseUrl(homeUrl, () =>
         bootstrapAccountSettingsContext({ credentials: input.credentials, refresh: 'force', publication: 'invocation',
-          mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: 'e2ee',
+          mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: mode.mode,
           honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
       if (snapshot.source !== 'network') return fail('requester_account_material_unavailable');
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
-      const invocation = projectExternalActionRequesterInvocationV1({ actionId,
+      const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,
         context: input.installedWorkflow?.context ?? {
-          actionCaller: input.invocation?.caller ?? { kind: 'host' },
-          surface: input.invocation?.surface ?? 'cli',
-          authority: input.invocation?.authority ?? (pendingSessionResume && (kind !== 'account' || input.authority !== 'present_user')
+          actionCaller: invocation?.caller ?? { kind: 'host' },
+          surface: invocation?.surface ?? 'cli',
+          authority: invocation?.authority ?? (pendingSessionResume && (kind !== 'account' || input.authority !== 'present_user')
             ? 'account_automation' : 'present_user'),
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
           settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,
-          invocation: input.invocation },
+          invocation },
       });
-      if (!invocation) return fail('admission_unavailable', 'dispatch.requester_policy');
-      if ('ok' in invocation) return invocation;
-      input = { ...input, invocation };
+      if (!projected) return fail('admission_unavailable', 'dispatch.requester_policy');
+      return projected;
     } catch (error) {
       input.signal?.throwIfAborted();
       return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.requester_policy');
     }
+  };
+  if ((transportMaterial || encryptedForeignReview) && !input.invocation?.requesterPolicy) {
+    const invocation = await projectRequesterPolicy(input.invocation);
+    if ('ok' in invocation) return invocation;
+    input = { ...input, invocation };
   }
   const savedDescribeMaterial = transportMaterial;
   const sealSavedDescribe = savedProviderDescribe && savedDescribeMaterial ? async (
@@ -2210,7 +2217,16 @@ async function prepareOriginalAccountAction(
       let authorization = signedAuthorization;
       let admittedBody: ExternalActionExecutionAuthorizationRequestV1;
       try {
-        if (controllerMaterial) {
+        // A Team Preset's start on such a controller sends no sign-in: its invocation carries this person's Action
+        // settings, captured Session defaults and references to secrets. Only the signed admission names one.
+        if (isDelegatedPresetStartV1(root) && !invocation?.requesterPolicy) {
+          const projected = await projectRequesterPolicy(invocation);
+          if ('ok' in projected) return projected;
+          invocation = projected;
+        }
+        const controllerCodecMaterial = controllerMaterial
+          ?? (isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
+        if (controllerCodecMaterial) {
           const key = telemetryRead ? telemetryReadInstallationPublicKey : installed?.installationPublicKey;
           const installationPublicKey = restrictedInstallationKey
             ?? (key ? decodeBase64(key, telemetryRead || scopedController ? 'base64url' : 'base64') : undefined);
@@ -2226,7 +2242,7 @@ async function prepareOriginalAccountAction(
               }, createTelemetryCollectorKeyPinPorts({ homeUrl, headers, credentials: input.credentials,
                 serverIdentityId, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
             if (requiresPin && !await isCurrent()) return fail('target_unavailable', 'dispatch.collector_key_pin.currentness');
-            authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerMaterial,
+            authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerCodecMaterial,
               ...(encryptedForeignReview ? { executorKeyPin: installedPublication && typeof installedPublication.metadata === 'string'
                 ? await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode) : null } : {}),
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
@@ -2317,7 +2333,7 @@ async function prepareOriginalAccountAction(
           ...(surface ? { onIssued: () => {
             const notice = { credentials: input.credentials, serverBaseUrl: homeUrl, surface } as const;
             const wake = authorization.managedFiniteWake;
-            if (foreign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe) {
+            if (foreign && authorization.requesterAccountContext && !controllerMaterial && !sealSavedDescribe && !isDelegatedPresetStartV1(root)) {
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {

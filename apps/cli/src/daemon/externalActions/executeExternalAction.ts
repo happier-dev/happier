@@ -1,3 +1,4 @@
+import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -492,6 +493,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(current.executionFailure.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) }
       : refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+    // Without the member's own decision this Machine's owner would decide the start instead.
+    if (isDelegatedPresetStartV1(authorization.binding) && !controllerInvocation?.requesterPolicy) {
+      return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
+    }
     if (authorization.providerDescribeCodec) {
       const policy = await runExternalActionPhase('requester_prepare', input.currentMachineId, () => {
         assertCurrentRequesterActionPolicy(controllerInvocation?.requesterPolicy, authorization.binding, providerDescribeSettingsVersion);
@@ -1411,6 +1416,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   } : input.operationOwnerUpdate;
   const restrictedReviewStart = admittedAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
     && (restrictedReviewBirth !== undefined || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
+  const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
     ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag } : {}),
@@ -1429,7 +1435,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // The verified Workflow receipt continues the coordinator's Automation admission.
     // A scoped start was decided on the person's own device: its Before rules ran there, and this
     // Machine's owner supplies neither rules nor Action settings.
-    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart ? { externalActionContinuation: true } : {}),
+    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart || delegatedPresetStart ? { externalActionContinuation: true } : {}),
     ...(admittedAuthorization && (restrictedSessionStart || restrictedReviewStart) ? { externalRequesterPolicy: {
       actionId: actionId.data, requestId: admittedAuthorization.binding.requestId, approvalRequired: false } } : {}),
     ...(approvedNativeLifetimeEffect || approvedDelegatedAcquire || approvedCreationRecovery || approvedManagedPower
@@ -1487,7 +1493,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
-      : (savedDescribeCodec || restrictedReviewBirth || requesterContext?.recipientTransport) && invocation?.requesterPolicy
+      : (savedDescribeCodec || restrictedReviewBirth || delegatedPresetStart || requesterContext?.recipientTransport) && invocation?.requesterPolicy
         ? { externalRequesterPolicy: invocation.requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
     ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),

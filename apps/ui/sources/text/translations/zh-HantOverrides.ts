@@ -7523,6 +7523,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `請先完成此裝置的更新。 ${recovery}`,
         apiTokenEncryptedContentRefusal: "此 API 權杖無法讀取加密內容，請在已登入的 Happier 應用程式中開啟。",
         accountUpgradeRequired: "請先完成帳戶加密升級，再在他人的機器上開始工作。",
+        teamPresetEncryptedAccount: "目前還不能從加密帳戶啟動此團隊的雲端電腦。請選擇你自己的電腦，或他人分享給你的電腦。",
+        teamPresetWithoutOwnComputer: "此預設組合在一台未與你分享的電腦上執行。請選擇自帶雲端電腦的預設組合，或申請存取那台電腦。",
         ownMachineKeysOutdated: "這台機器沒有你帳戶目前的加密金鑰。請重新配對這台機器以繼續。",
         accountKeyProofRequired: "Happier 無法確認這項要求來自你的裝置，因此沒有執行任何操作。請更新你使用的應用程式或 CLI，然後再試一次。",
         pqAccountForeignMachine: "這台機器屬於其他人，無法讀取此帳戶的加密資料。請在你自己的機器上啟動。",

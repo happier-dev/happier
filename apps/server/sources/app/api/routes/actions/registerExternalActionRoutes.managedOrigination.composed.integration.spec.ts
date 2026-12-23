@@ -40,7 +40,8 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionE
     prepareExternalActionResponseEnvelopeV1, prepareExternalActionResponseV2, openExternalActionRequestV2, openExternalActionResponseV2, sealExternalActionRequestV2,
     computeActionInputApprovalDigestV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { openManagedControllerActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -1439,6 +1440,7 @@ describe('composed CLI managed Action origination', () => {
         { mode: 'plain', mutation: 'archive', presetMode: 'plain' }, { mode: 'e2ee', mutation: 'archive', presetMode: 'plain' },
         { mode: 'plain', mutation: 'edit', presetMode: 'plain' }, { mode: 'e2ee', mutation: 'edit', presetMode: 'plain' },
         { mode: 'e2ee', mutation: 'archive', presetMode: 'e2ee' },
+        { mode: 'plain', mutation: 'leave', presetMode: 'plain' },
         { mode: 'plain', mutation: 'archive', presetMode: 'plain', enrolled: true }] as const)(
       'admits a $mode Session through its exact shared preset without controller Use after $mutation ($presetMode preset, enrolled: $enrolled)', async fixtureOptions => {
         const { mode, mutation, presetMode } = fixtureOptions;
@@ -1499,8 +1501,36 @@ describe('composed CLI managed Action origination', () => {
             expect(control.response.statusCode).toBe(200);
             const projection = projectApiTokenSessionSpawnAdmissionV1(spawn, { managedPresetAcquisition: acquisition });
             const issued = await issue(spawn, projection);
+            if (mode === 'e2ee') {
+                // An encrypted Account can't start on somebody else's cloud controller in 0.3.
+                expect(issued.response.statusCode, issued.response.body).toBe(400);
+                // The App and CLI explain this code in the person's language.
+                expect(issued.response.json()).toMatchObject({ code: 'pq_account_foreign_machine',
+                    failureCause: { nativeErrorReason: 'team_preset_encrypted_account' } });
+                expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+                return;
+            }
             expect(issued.response.statusCode).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.response.json());
+            if (enrolled) {
+                // The controller runs without this person's sign-in, so the start brings only its invocation.
+                const invocation = { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
+                    sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {}, managedPresetAcquisition: acquisition } };
+                const recipient = { invocation, installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes };
+                expect(() => sealExternalActionRequesterAccountContextV1({ ...recipient, authorization, purpose: { kind: 'external_action' },
+                    credentials: { token: requester.token, encryption: null } })).toThrow('requester_account_material_unavailable');
+                const sealed = sealManagedControllerActionCodecV1({ ...recipient, authorization,
+                    material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) } });
+                const path = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`;
+                await instance.inject({ method: 'POST', url: path, headers: { authorization: `Bearer ${requester.token}` },
+                    payload: { v: 1, machineId: selected.controller.machineId, envelope: issued.envelope, executionAuthorization: sealed } });
+                const received = ExternalActionDaemonDispatchRequestSchema.parse(relayedToGuest).executionAuthorization!;
+                const opened = openManagedControllerActionCodecV1({ authorization: received, includeInvocation: true,
+                    machineId: selected.controller.machineId, installationId: selected.controller.installationId,
+                    serverIdentityId: homeId, installationPrivateKey: selected.keys.secretKey });
+                expect(opened?.invocation).toEqual(invocation);
+                relayedToGuest = undefined;
+            }
             expect(authorization.binding).toMatchObject({ accountId: requester.account.id, custodianAccountId: selected.account.id,
                 machineId: selected.controller.machineId, installationId: selected.controller.installationId,
                 sessionPresetAcquisition: acquisition });
@@ -1572,17 +1602,19 @@ describe('composed CLI managed Action origination', () => {
                 ...acquisition, selection: { ...acquisition.selection, revision: 1 },
             } })).rejects.toMatchObject({ code: 'invalid_request' });
             const child = async (input: typeof childInput, root = authorization, envelope = issued.envelope,
-                requestId = root.binding.requestId) => {
+                requestId = root.binding.requestId, privateKey = selected.keys.secretKey) => {
                 const body = { requestId, input, ...(enrolled ? {} : { acquisitionMode: 'resource-bound' }),
                     continuationPresent: enrolled, originalActionEnvelope: envelope };
                 const path = '/v1/machines/managed/controller/admit';
                 return instance.inject({ method: 'POST', url: path, payload: body,
                     headers: createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: 'machines.managed.acquire',
                         target: root.binding.target, installationId: selected.controller.installationId,
-                        privateKey: selected.keys.secretKey, method: 'POST', path, body,
+                        privateKey, method: 'POST', path, body,
                         reviewedChild: { actionId: 'machines.managed.acquire', role: 'acquire-session-sandbox',
                             inputDigest: computeActionInputApprovalDigestV1('machines.managed.acquire', input) } }) });
             };
+            // Only the admitted controller's own installation acts on this start.
+            expect((await child(childInput, authorization, issued.envelope, undefined, requester.keys.secretKey)).statusCode).toBe(401);
             const substitutedChild = await child(ManagedAcquireInputV1Schema.parse({ ...childInput,
                 selection: { ...acquisition.selection, revision: 1 } }));
             expect(substitutedChild.statusCode).toBe(401);
@@ -1607,6 +1639,15 @@ describe('composed CLI managed Action origination', () => {
             // The admitted Session retains its exact snapshot through its first allocation.
             const change = { accountId: selected.account.id, authentication: { authenticationAuthority: 'present_user' as const },
                 input: { homeId, id: presetId, expectedRevision: 0 } };
+            if (mutation === 'leave') {
+                // The person left the Team between asking and the approver's Allow: Home creates nothing.
+                await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: requester.account.id } } });
+                const refused = await child(childInput);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toMatchObject({ code: 'preset_not_found' });
+                expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+                return;
+            }
             if (mutation !== 'none') expect(mutation === 'archive' ? await archiveMachinePreset(change) : await updateMachinePreset({ ...change,
                 input: { ...change.input, patch: { wakeOnAcceptedMessage: true } } })).toMatchObject({ kind: 'saved' });
             const admittedChild = await child(childInput);
@@ -1672,6 +1713,19 @@ describe('composed CLI managed Action origination', () => {
             }
             const absent = await issue(spawn, projectApiTokenSessionSpawnAdmissionV1(spawn));
             expect(absent.response.statusCode).toBe(409);
+            if (mutation === 'none') {
+                // A Preset the Team shares without letting members start with it gives no way in.
+                const closedId = crypto.randomUUID();
+                expect(await createMachinePreset({ accountId: selected.account.id, authentication: { authenticationAuthority: 'present_user' },
+                    input: { id: closedId, homeId, contentEncryptionMode: 'plain',
+                        ...sealManagedMachinePresetContentV1({ presetId: closedId, mode: 'plain', content: authoredContent }),
+                        owner: { kind: 'team', teamId: team.id }, controller: selected.controller, teamAcquireDelegated: false,
+                        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } })).toMatchObject({ kind: 'saved' });
+                const closedSpawn = { ...spawn, sessionPlacement: { ...spawn.sessionPlacement, presetId: closedId } };
+                const closed = await issue(closedSpawn, projectApiTokenSessionSpawnAdmissionV1(closedSpawn, { managedPresetAcquisition: {
+                    ...acquisition, selection: { ...acquisition.selection, id: closedId } } }));
+                expect(closed.response.statusCode, closed.response.body).not.toBe(200);
+            }
             for (const altered of [
                 { ...acquisition, selection: { ...acquisition.selection, id: crypto.randomUUID() } },
                 { ...acquisition, selection: { ...acquisition.selection, revision: acquisition.selection.revision + 2 } },

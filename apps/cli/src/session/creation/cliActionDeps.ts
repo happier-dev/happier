@@ -44,6 +44,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import type { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { configuration } from '@/configuration';
+import { isDelegatedPresetStartV1, refuseTeamPresetWithoutOwnComputerV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { logger } from '@/ui/logger';
 import type { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
@@ -325,10 +326,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     const acquisition = context?.sessionCreationDefaults?.managedPresetAcquisition;
     if (binding?.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !binding.sessionPresetAcquisition?.admission
       || !acquisition || !isManagedPresetAcquireInputV1(acquisition)) return undefined;
-    return await params.acquireSessionIsolationSandbox?.preparePresetPlacement?.({
+    const prepared = await params.acquireSessionIsolationSandbox?.preparePresetPlacement?.({
       acquisition, binding, requireAccountAuthorship: context?.authority !== 'present_user',
       ...(context?.signal ? { signal: context.signal } : {}),
     });
+    if (prepared?.placement.kind !== 'remote' && isDelegatedPresetStartV1(binding)) {
+      throw createActionExecuteFailureError(refuseTeamPresetWithoutOwnComputerV1());
+    }
+    return prepared;
   };
   return {
     prepareSessionSpawnProjectFilesReview: async (input, context) => {
