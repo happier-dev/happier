@@ -47,14 +47,19 @@ export function registerCloudScheduledSocialPostRoutes(app: Fastify): void {
         schema: { body: SocialScheduledPostCreateWireV1Schema, response: {
             201: SocialScheduledPostRowWireV1Schema, 400: SocialScheduledPostErrorWireV1Schema,
             403: SocialScheduledPostErrorWireV1Schema, 409: SocialScheduledPostErrorWireV1Schema,
+            503: SocialScheduledPostErrorWireV1Schema,
         } },
     }, async (request, reply) => {
         const value = parsePost(request.body.value);
         if (!value?.siteId) return reply.code(400).send({ error: 'invalid_input' });
         const store = createHostedGrowthStore(request.userId);
         const created = await store.createScheduledSocialPost(value);
-        if (!created.ok) return reply.code(created.error === 'team_forbidden' ? 403
-            : created.error === 'scheduled_occurrence_mismatch' ? 400 : 409).send({ error: created.error });
+        if (!created.ok) {
+            const status = created.error === 'team_forbidden' || created.error === 'growth_social_plan_required' ? 403
+                : created.error === 'plan_config_unavailable' ? 503
+                : created.error === 'scheduled_occurrence_mismatch' ? 400 : 409;
+            return reply.code(status).send({ error: created.error });
+        }
         return reply.code(201).send({ value, revision: created.revision });
     });
 

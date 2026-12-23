@@ -214,6 +214,7 @@
   "plugins.social.compose.cloud.disclosure": "Permet que Home llegeixi aquesta publicació programada, els seus fitxers multimèdia i la credencial de publicació consentida",
   "plugins.social.compose.cloud.credentialMissing": "Permet una credencial de publicació de Home a Ajustos per a {account}.",
   "plugins.social.compose.cloud.credential": "Credencial de Home per a {account}",
+  "plugins.social.compose.cloud.planRequired": "Programar des de Home requereix un pla que inclogui publicacions de Social al núvol. Encara pots programar des d’una màquina.",
   "plugins.social.compose.project.prepare": "Prepara des de",
   "plugins.social.compose.project": "Envia des de",
   "plugins.social.compose.project.cloudDescription": "Aquest projecte prepara la publicació. Home la publica a l’hora programada.",

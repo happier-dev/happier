@@ -229,6 +229,13 @@ it('requires authenticated disclosure, returns only requester rows, and maps CAS
         const base = '/v1/growth/social/scheduled-posts';
         expect((await app.inject({ method: 'POST', url: base, payload: { value, serverReadableApproved: true } })).statusCode).toBe(401);
         expect((await app.inject({ method: 'POST', url: base, headers: bearer(ownerToken), payload: { value } })).statusCode).toBe(400);
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
+        const denied = await app.inject({ method: 'POST', url: base, headers: bearer(ownerToken),
+            payload: { value, serverReadableApproved: true } });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toEqual({ error: 'growth_social_plan_required' });
+        expect(await createHostedGrowthStore(ownerId).readScheduledSocialPost(postId)).toBeNull();
+        await db.account.update({ where: { id: ownerId }, data: { plan: 'pro', planSource: 'manual' } });
         const created = await app.inject({ method: 'POST', url: base, headers: bearer(ownerToken),
             payload: { value, serverReadableApproved: true } });
         expect(created.statusCode).toBe(201);
@@ -361,6 +368,7 @@ it('keeps active Cloud Social receipts worker-owned while allowing terminal manu
         expect((await post({ value: cancellable, serverReadableApproved: true })).statusCode).toBe(201);
         const cancelAutomation = await db.automation.create({ data: {
             accountId: owner.id, name: 'Another scheduled post', templateCiphertext: 'sealed',
+            cloudJobKind: 'social_publish', cloudSiteId: value.siteId, cloudScheduledPostId: cancelId,
         } });
         const cancelLinked = { ...cancellable, automationId: cancelAutomation.id };
         const cancelUrl = `${base}/${cancelId}`;

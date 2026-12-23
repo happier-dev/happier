@@ -214,6 +214,7 @@
   "plugins.social.compose.cloud.disclosure": "ホームがこの予約投稿、そのメディア、および同意済みの公開用認証情報を読み取ることを許可する",
   "plugins.social.compose.cloud.credentialMissing": "{account} について、設定でホームの公開用認証情報を許可してください。",
   "plugins.social.compose.cloud.credential": "{account} のホーム認証情報",
+  "plugins.social.compose.cloud.planRequired": "ホームから予約するには、クラウドの Social 投稿を含むプランが必要です。マシンからは引き続き予約できます。",
   "plugins.social.compose.project.prepare": "準備元",
   "plugins.social.compose.project": "送信元",
   "plugins.social.compose.project.cloudDescription": "このプロジェクトが投稿を準備します。予約した時刻にホームが公開します。",

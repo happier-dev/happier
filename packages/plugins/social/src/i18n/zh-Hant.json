@@ -214,6 +214,7 @@
   "plugins.social.compose.cloud.disclosure": "允許 Home 讀取這則排程貼文、其媒體，以及已同意使用的發佈憑證",
   "plugins.social.compose.cloud.credentialMissing": "請在設定中為 {account} 允許一組 Home 發佈憑證。",
   "plugins.social.compose.cloud.credential": "{account} 的 Home 憑證",
+  "plugins.social.compose.cloud.planRequired": "從 Home 排程需要包含雲端 Social 貼文的方案。你仍然可以從機器排程。",
   "plugins.social.compose.project.prepare": "準備來源",
   "plugins.social.compose.project": "傳送來源",
   "plugins.social.compose.project.cloudDescription": "由此專案準備貼文，Home 會在排定的時間發佈。",

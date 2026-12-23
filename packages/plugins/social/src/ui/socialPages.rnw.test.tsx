@@ -2361,6 +2361,20 @@ describe('Growth → Social → New post', () => {
     expect(await page.findByRole('menuitemradio', { name: 'Site second' })).toBeDefined();
   });
 
+  it('says that Home delivery needs a plan with Cloud Social posts', async () => {
+    const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
+    const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {
+      [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
+        parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
+        nextCursor: null }),
+      [SOCIAL_ACTIONS.schedule]: () => { throw new PluginError({ code: 'growth_social_plan_required' }); },
+    });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Schedule 2 posts'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('needs a plan that includes Cloud Social posts'));
+    expect(byTestId('social.compose')).not.toBeNull();
+  });
+
   it.each([
     ['disabled', 'denied', 'plugin_action_disabled'],
     ['not installed', 'unavailable', 'plugin_surface_action_projection_unavailable'],

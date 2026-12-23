@@ -442,8 +442,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
-      {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution,
-        composerSchedule.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
+      {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
+        ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
+          'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />
+        : <Action.Failure execution={composerSchedule.execution} />}
+      {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
       {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
         ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
       {resolvedHandoff?.refused.map(({ position, reason }) => {

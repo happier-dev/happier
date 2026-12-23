@@ -214,6 +214,7 @@
   "plugins.social.compose.cloud.disclosure": "Autoriser Home à lire cette publication programmée, ses médias et l’identifiant de publication consenti",
   "plugins.social.compose.cloud.credentialMissing": "Autorise un identifiant de publication Home dans Réglages pour {account}.",
   "plugins.social.compose.cloud.credential": "Identifiant Home pour {account}",
+  "plugins.social.compose.cloud.planRequired": "Programmer depuis Home nécessite un forfait qui inclut les publications Social dans le cloud. Tu peux toujours programmer depuis une Machine.",
   "plugins.social.compose.project.prepare": "Préparer depuis",
   "plugins.social.compose.project": "Envoyer depuis",
   "plugins.social.compose.project.cloudDescription": "Ce projet prépare la publication. Home la publie à l’heure programmée.",
