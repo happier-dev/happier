@@ -1731,6 +1731,29 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(commit).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['owner', 'legacy_owner'] as const)('ends an ambiguous %s write when its replay is rejected too', async mode => {
+    // A Home that still answers reads can refuse every write: a full disk, a proxy that drops PATCH.
+    const ambiguous = new Error('Home could not store the write');
+    const initial = mode === 'owner' ? ownerSnapshot() : legacyOwnerSnapshot({
+      metadata: { path: '/workspace', host: 'local' }, metadataVersion: 2, metadataCiphertext: 'legacy-source',
+      agentStateVersion: 4, agentStateCiphertext: 'agent-source' });
+    let commits = 0;
+    await expect(updateSessionMetadataTupleWithRetry({
+      initialSnapshot: initial,
+      mutation: { kind: 'metadata', update: metadata => ({ ...metadata, summary: { text: 'after', updatedAt: 2 } }) },
+      crypto: cryptoAdapter(),
+      commit: async () => {
+        commits += 1;
+        if (commits < 5) throw ambiguous;
+        return { result: 'success' as const, metadataVersion: 3, agentStateVersion: 5 };
+      },
+      ownerMigrationCurrentness: { expectedAccountEncryptionMode: 'plain', expectedAccountContentPublicKeyFingerprint: null },
+      refreshAfterConflict: async () => initial,
+      isAmbiguousCommitError: error => error === ambiguous,
+    })).rejects.toMatchObject({ code: 'metadata_tuple_ambiguous' });
+    expect(commits).toBe(2);
+  });
+
   it('fails typed when an ambiguous rejection refreshes a changed non-target tuple', async () => {
     const ambiguous = Object.assign(new Error('timeout after write'), {
       code: 'transport_timeout',

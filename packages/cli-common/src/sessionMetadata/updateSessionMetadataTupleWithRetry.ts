@@ -902,6 +902,9 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
 ): Promise<SessionMetadataTupleMutationSnapshotV1<M, A>> {
   let current = params.initialSnapshot;
   let completedOwnerMigration = false;
+  // A lost answer earns one replay. A Home that still answers reads but refuses
+  // the write again leaves the source unchanged forever, so that is the result.
+  let replayedAmbiguousCommit = false;
   assertReviewedMetadataRevision(current, params.mutation);
   if ((params.projectKey !== undefined || params.workspaceId !== undefined) && current.mode !== 'owner') {
     throw createTupleMutationError('Session routing metadata requires a layout-one owner tuple', 'metadata_privacy_upgrade_required');
@@ -982,9 +985,11 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
           break;
         }
         if (
-          refreshed?.mode === 'legacy_owner'
+          !replayedAmbiguousCommit
+          && refreshed?.mode === 'legacy_owner'
           && tupleSourceIsExact(source, refreshed)
         ) {
+          replayedAmbiguousCommit = true;
           current = refreshed;
           params.assertCurrent?.();
           continue;
@@ -1183,9 +1188,11 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
         return refreshed;
       }
       if (
-        refreshed
+        !replayedAmbiguousCommit
+        && refreshed
         && tupleSourceIsExact(current, refreshed)
       ) {
+        replayedAmbiguousCommit = true;
         current = refreshed;
         params.assertCurrent?.();
         continue;
