@@ -85,60 +85,71 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
           environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
         )?.conversationId).toBe('conv-auth-refresh-repeated'));
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const backoffMs = VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect.baseBackoffMs;
+        type Backoff = { handle: ReturnType<typeof setTimeout>; hasElapsed: () => boolean };
+        let nextBackoff = createDeferred<Backoff>();
+        const schedule = globalThis.setTimeout;
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
+          if (delay !== backoffMs) return schedule(callback, delay, ...args);
+          let elapsed = false;
+          const handle = schedule(() => {
+            elapsed = true;
+            callback(...args);
+          }, delay);
+          nextBackoff.resolve({ handle, hasElapsed: () => elapsed });
+          return handle;
+        });
+        const cancel = vi.spyOn(globalThis, 'clearTimeout');
+        const waitForBackoff = async (socketCount: number) => {
+          // Auth and WebSocket cleanup run on the real event loop before the
+          // reconnect clock starts. Observe the actual timer at that boundary.
+          const backoff = await nextBackoff.promise;
+          nextBackoff = createDeferred<Backoff>();
+          expect(FakeWebSocket.instances).toHaveLength(socketCount);
+          expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+            presentationState: 'reconnecting', reconnectRetryAvailable: true, canStop: true,
+          });
+          return backoff;
+        };
+        const waitForReplacement = async (socketCount: number) => {
+          const backoff = await waitForBackoff(socketCount);
+          await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(socketCount + 1));
+          expect(backoff.hasElapsed()).toBe(true);
+        };
         first.emit('message', { data: JSON.stringify({
           type: 'error', event_id: 'auth-expiration-first', error: { code: 'client_secret_expired' },
         }) });
-        await vi.advanceTimersByTimeAsync(backoffMs);
-        expect(FakeWebSocket.instances).toHaveLength(2);
+        await waitForReplacement(1);
         const second = FakeWebSocket.instances[1]!;
-        // The WebSocket boundary dispatches open/message in later tasks,
-        // after the reconnect slot constructs the replacement socket.
-        await vi.advanceTimersByTimeAsync(1);
         if (timing === 'after_reconnect_settles') {
           await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot().status).toBe('connected'));
           emitSecondExpiration(second);
         }
-        await vi.advanceTimersByTimeAsync(1);
-        expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
-          presentationState: 'reconnecting', reconnectRetryAvailable: true, canStop: true,
-        });
-        // A newly issued credential rejected again waits on the same visible
-        // scheduler; successful refresh must not create a hot reconnect loop.
-        await vi.advanceTimersByTimeAsync(backoffMs - 2);
-        expect(FakeWebSocket.instances).toHaveLength(2);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(FakeWebSocket.instances).toHaveLength(3);
+        await waitForReplacement(2);
         const third = FakeWebSocket.instances[2]!;
         expect(new URL(third.url).searchParams.get('conversation_id')).toBe('conv-auth-refresh-repeated');
-        await vi.advanceTimersByTimeAsync(1);
         await waitForTestEvent(composed.runtime.adapter.subscribe!, () => expect(composed.runtime.adapter.getSnapshot().status).toBe('connected'));
         expect(composed.getController().getOwnedAttemptId()).toBe(attemptId);
         emitSecondExpiration(third);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(composed.runtime.adapter.getSnapshot().reconnectRetryAvailable).toBe(true);
+        const replacedBackoff = await waitForBackoff(3);
         // A deliberate Start replaces the retrying attempt without awaiting
         // its backoff. Fresh admission uses the real Account/transport owners.
-        vi.useRealTimers();
         await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+        expect(cancel).toHaveBeenCalledWith(replacedBackoff.handle);
+        expect(replacedBackoff.hasElapsed()).toBe(false);
         expect(composed.getController().getOwnedAttemptId()).not.toBe(attemptId);
         expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
         const fresh = FakeWebSocket.instances.at(-1)!;
         expect(fresh).not.toBe(third);
         const openedAfterStart = FakeWebSocket.instances.length;
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         emitSecondExpiration(fresh);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
-          presentationState: 'reconnecting', reconnectRetryAvailable: true, canStop: true,
-        });
+        const stoppedBackoff = await waitForBackoff(openedAfterStart);
         await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
-        await vi.advanceTimersByTimeAsync(backoffMs);
+        expect(cancel).toHaveBeenCalledWith(stoppedBackoff.handle);
+        expect(stoppedBackoff.hasElapsed()).toBe(false);
         expect(FakeWebSocket.instances).toHaveLength(openedAfterStart);
         expect(composed.getController().getOwnedAttemptId()).toBeNull();
       } finally {
-        vi.useRealTimers();
         await composed.runtime.dispose();
         composed.hostLease.revoke();
       }
