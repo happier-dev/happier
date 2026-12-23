@@ -116,12 +116,13 @@ describe('plugin-ui MarkdownEditor renders through the app Markdown editor', () 
       await vi.waitFor(async () => {
         await flushHookEffects();
         expect(slashMenus().length, 'the rich document keeps its slash menu').toBeGreaterThan(0);
-      });
+        // The editor offers its mode choice once it has read the document; the toggle follows it.
+        expect(screen.tree.root.findAllByType(MarkdownEditModeMenu), 'the one mode choice is where the author placed it').toHaveLength(1);
+      }, { timeout: 10_000 });
       expect(screen.tree.root.findAllByType(MarkdownEditorToolbar), 'a document has no formatting toolbar').toHaveLength(0);
       const field = screen.tree.root.findByType(MarkdownCodeEditorField);
       expect(field.findAllByType(MarkdownEditModeMenu), 'the mode choice is not drawn above the text').toHaveLength(0);
       const toggles = screen.tree.root.findAllByType(MarkdownEditModeMenu);
-      expect(toggles, 'the one mode choice is where the author placed it').toHaveLength(1);
       expect(toggles[0]!.props.mode, 'it shows the editor\'s own mode').toBe('rich');
     } finally {
       await screen.unmount();
