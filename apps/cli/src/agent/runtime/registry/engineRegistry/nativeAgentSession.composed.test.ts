@@ -181,7 +181,7 @@ import {
 import { createNativeAgentSessionServices } from './nativeAgentSessionInteractions';
 import type { UsageObservation } from '@/usage/usageObservation';
 import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
-import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { nativePendingVerifiedPresentOwner, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -12221,7 +12221,8 @@ describe('native Agent session host adapter', () => {
             });
             let admitted = read();
             expect(admitted).toMatchObject({ inputId: 'initial', turnId, agentStartCaller: caller, causalPermissionAuthority: ceiling });
-            await runtime.steerInFlightTurn('owner steer without a profile', { localId: 'owner-first' });
+            await runtime.steerInFlightTurn('owner steer without a profile', { localId: 'owner-first', [nativePendingVerifiedPresentOwner]: true });
+            expect(deliveredSteer?.verifiedPresentOwner).toBe(true);
             acceptSteer();
             await lifecycle.drainAcceptedLifecycle();
             expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
@@ -12232,6 +12233,7 @@ describe('native Agent session host adapter', () => {
                 localId: 'narrow', userMessageSeq: 8, userMessageSeqs: [8],
                 causalPermissionAuthority: narrowed, actionRequestAttributionV1: { ...attribution, requestRef: 'narrow' },
             });
+            expect(deliveredSteer?.verifiedPresentOwner).toBeUndefined();
             expect(read()).toEqual(admitted);
             await lifecycle.drainAcceptedLifecycle();
             expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(0);

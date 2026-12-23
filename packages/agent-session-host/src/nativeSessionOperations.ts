@@ -2120,7 +2120,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }));
             let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
             try {
-                result = await session.send(createNativeAgentInputRequest(
+                const request = createNativeAgentInputRequest(
                     correlation,
                     {
                         text: message,
@@ -2129,7 +2129,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     },
                     { kind: 'steer', turnId: activeTurnId },
                     authority ? copyCausalPermissionAuthorityForNativeRuntime(authority) : undefined,
-                ));
+                );
+                result = await session.send(meta?.[nativePendingVerifiedPresentOwner] === true
+                    ? { ...request, verifiedPresentOwner: true }
+                    : request);
             } catch (error) {
                 if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
                     uncertainInputIds.add(correlation.inputId);

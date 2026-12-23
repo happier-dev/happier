@@ -844,6 +844,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             const steerSend = steer.steerText(dispatchText, {
               localId,
               ...queuedPromptIdentityFields,
+              ...(queuedPrompt[nativePendingVerifiedPresentOwner] === true
+                ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
               ...(preparedDispatch.structuredInput ? { structuredInput: preparedDispatch.structuredInput } : {}),

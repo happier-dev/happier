@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
+import { nativePendingVerifiedPresentOwner } from '@/api/types';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { createUnsettledReplaySeedRetirement } from '../replaySeed/unsettledReplaySeedRetirement';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -692,6 +693,27 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
       { localId: null },
     );
     expect(spyPush).not.toHaveBeenCalled();
+  });
+
+  it('hands the present owner proof on with the owner\'s own steer and with no other', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentOwner]?: true }>) => {});
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
+        registerProviderAcceptedEffect: () => undefined,
+        readStructuredInputDispatchServices: () => ({ reconcileSessionInputForProviderDispatch: async () => 'admitted' }) },
+    } as any);
+    const meta = { happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' },
+      permission: { admittedPermissionCeiling: 'default' } } };
+
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentOwner]: true });
+    emitUserMessage({ content: { text: 'theirs' }, localId: 'guest', meta });
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledTimes(2));
+
+    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentOwner]]))
+      .toEqual([['owner', true], ['guest', undefined]]);
   });
 
   it('steers a completion-only structured message as its tagged notification text', async () => {
