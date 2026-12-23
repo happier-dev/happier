@@ -2026,7 +2026,7 @@ describe('createPublicAcpSession', () => {
         try {
           if (!runtime.sessions) throw new Error('ACP runtime has no Session surface');
           const opening = kind === 'executionRun'
-            ? runtime.sessions.executionRunContextV1!.openConversation({ kind: 'create', runId: 'member-run', cwd: dir,
+            ? runtime.sessions.open({ kind: 'create', runId: 'member-run', cwd: dir,
               profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Run once' }, providerBinding }, context)
             : runtime.sessions.open({ ...(kind === 'resume' ? { kind: 'resume', providerSessionId: 'native' } as const : { kind: 'create' } as const),
               sessionId: 'member-session', cwd: dir, providerBinding }, context);
@@ -2536,7 +2536,7 @@ describe('createPublicAcpSession', () => {
         const request = { kind: 'create' as const, cwd: dir, runId: 'cursor-run', profile: { pluginId, localId: agent.id }, launchEnvironment };
         const detached = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: agent.id,
           executionRunId: request.runId, directory: dir, signal, services, protocols });
-        const openConversation = (input: string) => sessions.executionRunContextV1!.openConversation({ ...request, input: { text: input } }, detached.context);
+        const openConversation = (input: string) => sessions.open({ ...request, input: { text: input } }, detached.context);
         try {
           if (scope === 'finite') {
             for (const [input, expected] of [

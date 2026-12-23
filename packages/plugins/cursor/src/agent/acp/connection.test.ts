@@ -1,5 +1,7 @@
 import type {
   AgentAcpRuntimeOptions,
+  AgentExecutionRunOpenRequest,
+  AgentExecutionRunRuntimeContextV1,
   AgentPreflightSessionControlsContributionV1,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
@@ -7,7 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildCursorAcpArgs, openCursorAcpSession } from './connection.js';
+import { buildCursorAcpArgs, openCursorConversation } from './connection.js';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../preflight/models.js';
 
 it('selects the Cursor sandbox independently of its approval arguments', () => {
@@ -48,7 +50,7 @@ function createFixture(request: AgentSessionOpenRequest) {
   return { composedSession, context, daemonSettings, settings, open };
 }
 
-describe('openCursorAcpSession', () => {
+describe('openCursorConversation', () => {
   it('lets a selected API key authenticate the vendor process without requesting stored CLI login', async () => {
     const request: AgentSessionOpenRequest = {
       kind: 'create',
@@ -63,7 +65,7 @@ describe('openCursorAcpSession', () => {
       return composedSession;
     });
 
-    await expect(openCursorAcpSession(request, context)).resolves.toBeDefined();
+    await expect(openCursorConversation(request, context)).resolves.toBeDefined();
   });
 
   it('uses canonical Cursor settings and preserves provider resume identity', async () => {
@@ -87,7 +89,7 @@ describe('openCursorAcpSession', () => {
       return null;
     });
 
-    await openCursorAcpSession(request, context);
+    await openCursorConversation(request, context);
 
     expect(settings.forScope).toHaveBeenCalledWith({ kind: 'daemon' });
 
@@ -110,7 +112,7 @@ describe('openCursorAcpSession', () => {
     };
     const { composedSession, context, open } = createFixture(request);
 
-    const session = await openCursorAcpSession(request, context);
+    const session = await openCursorConversation(request, context);
     const options = open.mock.calls[0]?.[1];
 
     expect(session).toBe(composedSession);
@@ -129,6 +131,39 @@ describe('openCursorAcpSession', () => {
       content: [{ type: 'diff', oldText: '--- a/file.ts\nold', newText: '+++ b/file.ts\nnew' }],
     })).toEqual({ content: [{ type: 'diff', oldText: 'old', newText: 'new' }] });
   });
+});
+
+it('asks the questions of a background Run and publishes nothing into a Session', async () => {
+  const askQuestions = vi.fn(async () => ({ requestId: 'ask', kind: 'questions' as const, status: 'answered' as const,
+    answers: { colour: { kind: 'multipleChoice' as const, answers: [{ kind: 'choice' as const, choiceId: 'blue' }] } } }));
+  const publish = vi.fn();
+  const registerSourceRoot = vi.fn();
+  const openRun = vi.fn(async (_request: AgentExecutionRunOpenRequest, _options: AgentAcpRuntimeOptions) => ({
+    send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose() {},
+  }));
+  // Host services stop at the host's own boundary.
+  const context = {
+    protocols: { acp: { openExecutionRunConversationV1: openRun } },
+    workState: { publisher: () => ({ publish }) },
+    services: {
+      logger: { debug: vi.fn() }, settings: { forScope: () => ({ get: async () => null }) },
+      interactions: { askQuestions }, sessions: { current: { media: { registerSourceRoot } } },
+    },
+  } as unknown as AgentExecutionRunRuntimeContextV1;
+  await openCursorConversation({ kind: 'create', runId: 'run', cwd: '/tmp/cursor', input: { text: 'Work.' },
+    profile: { pluginId: 'happier.agent.cursor', localId: 'cursor' },
+    launchEnvironment: { values: { HOME: '/tmp/cursor-home', USERPROFILE: '/tmp/cursor-home' }, unset: [] } }, context);
+  const requests = openRun.mock.calls[0]![1].extensions?.requests;
+  const signal = new AbortController().signal;
+  const call = (method: string, params: unknown) => requests?.[method]?.(params, { method, requestId: method, signal });
+
+  await expect(call('cursor/ask_question', { questions: [{ id: 'colour', prompt: 'Which?', options: [{ id: 'blue', label: 'Blue' }], allowMultiple: true }] }))
+    .resolves.toEqual({ outcome: { outcome: 'answered', answers: [{ questionId: 'colour', selectedOptionIds: ['blue'] }] } });
+  await call('cursor/update_todos', { todos: [{ id: '1', content: 'Look', status: 'pending' }], merge: false });
+  await call('cursor/task', { toolCallId: 'task', agentId: 'child', description: 'Look' });
+  await call('cursor/generate_image', { toolCallId: 'image', filePath: '/tmp/cursor-home/picture.png' });
+  expect(publish).not.toHaveBeenCalled();
+  expect(registerSourceRoot).not.toHaveBeenCalled();
 });
 
 it('uses the same credential choice when opening Cursor model and Session controls', () => {

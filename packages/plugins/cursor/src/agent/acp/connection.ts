@@ -1,18 +1,16 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentAcpRuntimeDefinition,
   AgentAcpRuntimeOptions,
-  AgentExecutionRunOpenRequest,
-  AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunRuntimeContextV1,
   AgentPermissionIntent,
   AgentSessionOpenRequest,
-  AgentSessionRuntime,
   AgentSessionRuntimeContext,
   AgentSessionSkillDelivery,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
+import { openCursorCloudSession } from '../runtime/cloud.js';
 import { projectCursorAccountOutputFailure, selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { prepareOpenedCursorTranscriptSource } from '../externalSessions/source.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
@@ -87,10 +85,6 @@ async function resolveCursorAcpOptions(
 ): Promise<AgentAcpRuntimeOptions> {
   const settings = await readCursorRuntimeSettings(context.services.settings);
   const auth = selectCursorAcpAuthentication(Boolean(request.launchEnvironment?.values[CURSOR_API_KEY_ENV]?.trim()));
-  const sessionExtensions = context.session ? createCursorAcpRuntimeExtensions({
-    context,
-    mediaSourceRoot: resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} }) ?? undefined,
-  }) : undefined;
   return {
     transport: Object.freeze({
       kind: 'stdio',
@@ -107,31 +101,14 @@ async function resolveCursorAcpOptions(
     definition: { ...CURSOR_ACP_RUNTIME_DEFINITION, ...(auth ? { auth } : {}) },
     skillsPluginDirectoryFlag: SKILLS_PLUGIN_DIRECTORY_FLAG,
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCursorTranscriptSource(environment),
-    extensions: sessionExtensions,
+    extensions: createCursorAcpRuntimeExtensions({
+      context,
+      mediaSourceRoot: resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} }) ?? undefined,
+    }),
   };
 }
 
-async function withCursorWorkspaceTrustRefusal<T>(open: () => Promise<T>): Promise<T> {
-  try {
-    return await open();
-  } catch (error) {
-    throw isCursorWorkspaceTrustRefusal(error) ? cursorWorkspaceTrustRequiredError() : error;
-  }
-}
-
-export async function openCursorAcpSession(
-  request: AgentSessionOpenRequest,
-  context: AgentSessionRuntimeContext,
-): Promise<AgentSessionRuntime> {
-  const options = await resolveCursorAcpOptions(request, context);
-  return await withCursorWorkspaceTrustRefusal(() => context.protocols.acp.open(request, options));
-}
-
-export async function openCursorAcpExecutionRunConversation(
-  request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunConversationRuntimeV1> {
-  const open = requireAcpExecutionRunConversation(context.protocols.acp);
-  const options = await resolveCursorAcpOptions(request, context);
-  return await withCursorWorkspaceTrustRefusal(() => open(request, options));
-}
+export const openCursorConversation = createAcpConversationOpener(async (request, context) => ({
+  options: await resolveCursorAcpOptions(request, context),
+  projectOpenError: error => isCursorWorkspaceTrustRefusal(error) ? cursorWorkspaceTrustRequiredError() : error,
+}), { openCloudSession: openCursorCloudSession });

@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -138,7 +139,7 @@ describe('OhMyPi plugin activation', () => {
       executionRun: { id: 'ohmypi-run-1', services: {} },
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
-    const opened = await runtime.sessions.executionRunContextV1?.openConversation({
+    const opened = await readAgentConversationOpener(runtime.sessions)!({
       kind: 'create',
       runId: 'ohmypi-run-1',
       cwd: '/workspace',

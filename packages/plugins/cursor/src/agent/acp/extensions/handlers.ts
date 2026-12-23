@@ -4,6 +4,7 @@ import type {
   AgentAcpExtensionContext,
   AgentAcpNotificationExtension,
   AgentAcpRequestExtension,
+  AgentExecutionRunRuntimeContextV1,
   AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -107,10 +108,12 @@ function readPlanTitle(name: string | undefined): string {
 }
 
 export function createCursorAcpExtensionHandlers(params: Readonly<{
-  context: AgentSessionRuntimeContext;
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1;
   mediaSourceRoot?: string;
 }>) {
-  const updateCursorTodoWorkState = createCursorTodoWorkStateUpdater(params.context);
+  // Todos, tasks and pictures are shown by a Session; a Run answers Cursor without publishing them.
+  const updateCursorTodoWorkState = params.context.session
+    ? createCursorTodoWorkStateUpdater(params.context) : async () => undefined;
   const generatedMediaPublications = new Map<string, GeneratedMediaPublication>();
   let generatedMediaAdmission = Promise.resolve();
 
@@ -245,7 +248,7 @@ export function createCursorAcpExtensionHandlers(params: Readonly<{
       return;
     }
     const observationId = cursorNativeTaskObservationId({ toolCallId, agentId });
-    await params.context.session.services.subagents.observe({
+    await params.context.session?.services.subagents.observe({
       observationId,
       status: 'completed',
       detail: {
@@ -275,7 +278,7 @@ export function createCursorAcpExtensionHandlers(params: Readonly<{
     const mediaSourceRoot = params.mediaSourceRoot;
     const filePath = parsed.data.filePath;
     if (!mediaSourceRoot || !filePath) return;
-    const currentSession = params.context.services.sessions.current;
+    const currentSession = params.context.session ? params.context.services.sessions.current : null;
     if (!currentSession) return;
     const localId = parsed.data.toolCallId
       ?? `cursor-generated-${createHash('sha256').update(filePath).digest('hex').slice(0, 32)}`;

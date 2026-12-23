@@ -22,10 +22,10 @@ beforeAll(async () => {
     resource.kind === 'asset' ? [readFile(join(import.meta.dirname, '../../../../../../packages/plugins/fx', resource.path)).then(contents => [resource.path, contents] as const)] : [])));
   runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     plugins: [{ manifest: FX_PLUGIN.manifest, replaceExisting: true,
-      files: { '.happier-plugin/daemon.js': 'export function activate() {}',
+      files: { '.happier-plugin-build/daemon.js': 'export function activate() {}',
         // Admission resolves the registered runner locator even though this test
         // supplies the real imported callback module at the loading boundary.
-        '.happier-plugin/agent/runtime/factory.js': 'export function createFxAgentRuntime() {}', ...assets },
+        '.happier-plugin-build/agent/runtime/factory.js': 'export function createFxAgentRuntime() {}', ...assets },
       // The public registration is real; physical plugin loading is the fixture boundary.
       instantiateCommittedModule: () => FX_PLUGIN,
     }],

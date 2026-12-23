@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,8 +98,8 @@ runAgentSkillDeliveryContract({
 
 describe('Cursor detached Run skills declaration', () => {
   it('K10 delivers skills through the actual registered Run leaf', async () => {
-    const openRun = agentRuntime.sessions?.executionRunContextV1?.openConversation;
-    if (!openRun) throw new Error('Cursor detached Run facet is missing.');
+    const open = readAgentConversationOpener(agentRuntime.sessions);
+    if (!open) throw new Error('Cursor does not open background Runs.');
     const request: AgentExecutionRunOpenRequest = {
       kind: 'create', runId: 'cursor-run', cwd: home,
       profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'cursor' },
@@ -106,9 +107,9 @@ describe('Cursor detached Run skills declaration', () => {
       skills: { pluginRoot: join(home, 'session'), skillsRoot: join(home, 'session', 'skills'), items: [], nativeDisables: [] },
     };
     (observer.boundaries as AgentLaunchObserverBoundaries).reset();
-    const runtime = await openRun(request, context as unknown as AgentExecutionRunRuntimeContextV1);
+    const runtime = await open(request, context as unknown as AgentExecutionRunRuntimeContextV1);
     try {
-      expect(observedRequest).toBe(request);
+      expect(observedRequest).toEqual(request);
       expect(observer.observeLaunch().argv).toEqual(['--plugin-dir', request.skills!.pluginRoot, 'acp']);
       expect(observer.observeLaunch().filesWritten).toEqual([]);
     } finally { await runtime.dispose(); }

@@ -2,12 +2,12 @@ import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
-import type { AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 import { createAuggieAgentRuntime } from '../../../../../../../packages/plugins/auggie/src/agent/runtime/factory';
 import { createAuggieExternalSessionsContribution } from '../../../../../../../packages/plugins/auggie/src/agent/surfaces/sessions/external/contribution';
 import { buildAuggieNativeSession } from '../../../../../../../packages/plugins/auggie/src/agent/surfaces/sessions/external/__fixtures__/nativeSession.test-support';
-import { openCursorAcpSession } from '../../../../../../../packages/plugins/cursor/src/agent/acp/connection';
+import { openCursorConversation } from '../../../../../../../packages/plugins/cursor/src/agent/acp/connection';
 import { cursorExternalSessionsContribution } from '../../../../../../../packages/plugins/cursor/src/agent/externalSessions/contribution';
 import { writeCursorCliStore } from '../../../../../../../packages/plugins/cursor/src/agent/externalSessions/__fixtures__/cliStore.test-support';
 import { createDroidAgentRuntime } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
@@ -28,13 +28,13 @@ const configuration: AgentSessionConfigurationSnapshot = {
   options: {},
 };
 const fromFactory = (create: AgentRuntimeFactory, id: string) => async (
-  request: Parameters<typeof openCursorAcpSession>[0], context: AgentSessionRuntimeContext, signal: AbortSignal,
+  request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext, signal: AbortSignal,
 ) => (await create({ plugin: { id, version: '0.0.0' }, agent: { id }, signal })).sessions!.open(request, context);
 
 type StoreCase = Readonly<{
   id: string;
   providerSessionId: string;
-  open: (request: Parameters<typeof openCursorAcpSession>[0], context: AgentSessionRuntimeContext, signal: AbortSignal) => Promise<AgentSessionRuntime>;
+  open: (request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext, signal: AbortSignal) => Promise<AgentSessionRuntime>;
   /** The Machine reader runs in the daemon's environment, which can differ from the Session's. */
   reader: (home: string, ambient: string) => AgentExternalSessionsContribution;
   /** Write the native conversation and return the address expected on the Session. */
@@ -54,7 +54,7 @@ const cases: readonly StoreCase[] = [{
   },
 }, {
   id: 'cursor', providerSessionId: '6c1f0f0e-7d0b-4d59-9d0a-4f1f5e6a7b8c',
-  open: (request, context) => openCursorAcpSession(request, context),
+  open: (request, context) => openCursorConversation(request, context),
   reader: () => cursorExternalSessionsContribution,
   async write(home) {
     const dir = join(home, '.cursor', 'acp-sessions', '6c1f0f0e-7d0b-4d59-9d0a-4f1f5e6a7b8c');

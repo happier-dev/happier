@@ -117,7 +117,7 @@ describe('activate', () => {
     expect(settings.forScope).toHaveBeenCalledWith({ kind: 'daemon' });
 
     const [composedRequest, options] = open.mock.calls[0] ?? [];
-    expect(composedRequest).toBe(request);
+    expect(composedRequest).toEqual(request);
     expect(options?.definition?.auth).toBeUndefined();
     expect(options).toMatchObject({
       transport: {

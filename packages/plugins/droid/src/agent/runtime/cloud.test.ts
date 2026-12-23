@@ -57,7 +57,7 @@ function fixture() {
       artifacts: pending ? [] : [{ kind: 'pull_request', id: 'review-one', url: 'https://github.com/example/project/pull/42' }] });
   });
   const runtime = createDroidAgentRuntime({ plugin: { id: 'happier.agent.droid', version: '0.0.0' }, agent: { id: 'droid' }, signal });
-  const context = { signal, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
+  const context = { signal, session: { id: 'session' }, services: { http: { request }, connectedAccounts: { materialize } } } as unknown as AgentSessionRuntimeContext;
   return { runtime, context, request, started, messagesStarted: messagesStarted.promise,
     holdMessages(until: Promise<void>) { messagesGate = until; },
     finishVendorQuestion() { awaitingInput = false; }, setRunning() { status = 'running'; },

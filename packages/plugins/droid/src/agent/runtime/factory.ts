@@ -1,6 +1,6 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpConversationLaunch, AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createDroidChildTaskUpdates } from '../acp/childTasks.js';
 import { DROID_ACP_HISTORY } from '../acp/fork.js';
@@ -68,42 +68,19 @@ function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpen
   };
 }
 
-type DisposeReason = Parameters<AgentSessionRuntime['dispose']>[0];
-
-async function openDroid<Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest, Runtime extends { dispose(reason?: DisposeReason): void | Promise<void> }>(
-  request: Request,
+async function prepareDroid(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
-  open: (prepared: ReturnType<typeof launch<Request>>) => Promise<Runtime> | Runtime,
-): Promise<Runtime> {
+): Promise<AgentAcpConversationLaunch> {
   const account = await prepareDroidConnectedAccount(request, context, request.configuration?.model.value);
   try {
-    const runtime = await open(launch(account.request, account.customModel));
-    if (!account.customModel) return runtime;
-    // Canonical ACP handles use closure methods and live getters on frozen
-    // objects. Preserve descriptors without snapshotting negotiated capabilities.
-    return Object.create(Object.getPrototypeOf(runtime), {
-      ...Object.getOwnPropertyDescriptors(runtime),
-      dispose: { enumerable: true, async value(reason?: DisposeReason) {
-        try { await runtime.dispose(reason); } finally { account.dispose(); }
-      } },
-    });
-  } catch (error) {
-    account.dispose();
-    throw error;
-  }
+    const { request: { launchEnvironment, configuration }, options } = launch(account.request, account.customModel);
+    return { options, request: { launchEnvironment, configuration }, dispose: account.dispose };
+  } catch (error) { account.dispose(); throw error; }
 }
 
-export const createDroidAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { terminal: DROID_TERMINAL_CONTRIBUTION }, sessions: {
+export const createDroidAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: DROID_TERMINAL_CONTRIBUTION }, sessions: {
   cloudCredentialPurpose: FACTORY_CLOUD_QUALIFIED_PURPOSE,
   resolveCloudSourceDescriptor: resolveFactoryCloudDescriptor,
-  open(request, context) {
-    if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openFactoryCloudSession(request, context, request.runtimeDescriptorV1);
-    return openDroid(request, context, prepared => context.protocols.acp.open(prepared.request, prepared.options));
-  },
-  executionRunContextV1: {
-    openConversation(request, context) {
-      const open = requireAcpExecutionRunConversation(context.protocols.acp);
-      return openDroid(request, context, prepared => open(prepared.request, prepared.options));
-    },
-  },
-} });
+  open: createAcpConversationOpener(prepareDroid, { openCloudSession: openFactoryCloudSession }),
+} })) satisfies AgentRuntimeFactory;

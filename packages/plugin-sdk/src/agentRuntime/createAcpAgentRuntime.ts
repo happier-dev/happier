@@ -35,9 +35,17 @@ export type AgentAcpConversationLaunch = Readonly<{
   request?: Partial<Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'configuration' | 'mcpServers'>>;
   /** Members of the opened conversation the Agent answers itself. */
   overrides?(conversation: AcpConversationRuntime): Partial<AgentSessionRuntime> | Partial<AgentExecutionRunConversationRuntimeV1>;
+  /** The Agent's own error for an open its process refused; return the given error to keep it. */
+  projectOpenError?(error: unknown): unknown;
   /** Releases what the launch prepared, once the process is closed or did not open. */
   dispose?(): void | Promise<void>;
 }>;
+
+type OpenCloudSession = (
+  request: AgentSessionOpenRequest,
+  context: AgentSessionRuntimeContext,
+  descriptor: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>,
+) => AgentSessionRuntime | Promise<AgentSessionRuntime>;
 
 /** ACP handles are frozen and answer through live getters, so members are added without reading the others. */
 function composeLaunched<Runtime extends AcpConversationRuntime>(runtime: Runtime, launch: AgentAcpConversationLaunch): Runtime {
@@ -58,6 +66,7 @@ export function createAcpConversationOpener(
     request: AcpConversationRequest,
     context: AcpConversationContext,
   ) => AgentAcpConversationLaunch | Promise<AgentAcpConversationLaunch>,
+  options: Readonly<{ openCloudSession?: OpenCloudSession }> = {},
 ): AgentConversationOpener {
   async function launched<Request extends AcpConversationRequest, Runtime extends AcpConversationRuntime>(
     request: Request,
@@ -69,13 +78,16 @@ export function createAcpConversationOpener(
       return composeLaunched(await open({ ...request, ...launch.request }, launch.options), launch);
     } catch (error) {
       try { await launch.dispose?.(); } catch { context.services.logger.warn('Could not release what the refused start had prepared'); }
-      throw error;
+      throw launch.projectOpenError ? launch.projectOpenError(error) : error;
     }
   }
   function open(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): Promise<AgentSessionRuntime>;
   function open(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1>;
   async function open(request: AcpConversationRequest, context: AcpConversationContext): Promise<AcpConversationRuntime> {
     if ('runId' in request) return await launched(request, context, requireAcpExecutionRunConversation(context.protocols.acp));
+    if (options.openCloudSession && context.session && request.runtimeDescriptorV1?.agent.source === 'cloud') {
+      return await options.openCloudSession(request, context, request.runtimeDescriptorV1);
+    }
     return await launched(request, context, (prepared, runtimeOptions) => context.protocols.acp.open(prepared, runtimeOptions));
   }
   return Object.assign(open, { acceptsExecutionRunContextV1: true as const });

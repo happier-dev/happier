@@ -1,12 +1,13 @@
 import type {
   AgentAcpRuntimeExtensions,
+  AgentExecutionRunRuntimeContextV1,
   AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createCursorAcpExtensionHandlers } from './handlers.js';
 
 export function createCursorAcpRuntimeExtensions(params: Readonly<{
-  context: AgentSessionRuntimeContext;
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1;
   mediaSourceRoot?: string;
 }>): AgentAcpRuntimeExtensions {
   const handlers = createCursorAcpExtensionHandlers(params);

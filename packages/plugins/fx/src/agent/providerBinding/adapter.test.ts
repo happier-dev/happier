@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -138,7 +139,7 @@ describe('registered FX Provider binding', () => {
       const common = { signal: controller.signal, services: { exec }, protocols: { acp: { open, openExecutionRunConversationV1: open } } };
       if (lane === 'session') await runtime.sessions!.open({ kind: 'create', sessionId: 'bound-fx', cwd: process.cwd(), providerBinding: binding },
         { ...common, session: { id: 'bound-fx', services: { nativeLaunch } } } as unknown as AgentSessionRuntimeContext);
-      else await runtime.sessions!.executionRunContextV1!.openConversation({ kind: 'create', runId: 'bound-fx', cwd: process.cwd(), providerBinding: binding, profile: { pluginId: FX_PLUGIN.manifest.id, localId: 'default' }, input: { text: 'Reply OK' } },
+      else await readAgentConversationOpener(runtime.sessions)!({ kind: 'create', runId: 'bound-fx', cwd: process.cwd(), providerBinding: binding, profile: { pluginId: FX_PLUGIN.manifest.id, localId: 'default' }, input: { text: 'Reply OK' } },
         { ...common, executionRun: { services: { nativeLaunch } } } as unknown as AgentExecutionRunRuntimeContextV1);
       expect(opened).toBe(true);
     } finally { controller.abort(); cleanup?.(); await activation.dispose(); }
@@ -365,8 +366,8 @@ describe('registered FX Provider binding', () => {
         probes += 1;
         return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } }, stdout: new TextEncoder().encode(JSON.stringify({ kind: 'status', auth: 'AI_GATEWAY_API_KEY', auth_refreshable: false, model: request.providerBinding!.model.id })), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
       } } }, protocols: { acp: { openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1;
-      await runtime.sessions!.executionRunContextV1!.openConversation(request, context);
-      await runtime.sessions!.executionRunContextV1!.openConversation!(request, context);
+      await readAgentConversationOpener(runtime.sessions)!(request, context);
+      await readAgentConversationOpener(runtime.sessions)!(request, context);
       expect(opened).toBe(2);
       expect(probes).toBe(2);
     } finally { await activation.dispose(); }

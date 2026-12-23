@@ -1,16 +1,12 @@
 import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentExecutionRunOpenRequest,
-  AgentExecutionRunConversationRuntimeV1,
   AgentRuntimeContext,
-  AgentSessionDisposeReason,
   AgentSessionOpenRequest,
-  AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES, ohMyPiPurposeEnvironmentKeys, ohMyPiPurposeOwnedEnvironmentKeys } from './accountPurposes.js';
 import { writeOhMyPiNativeAccountOverrides } from '../../providerBinding.js';
-import { AGENT_DEFINITION } from '../../definition.js';
 
 type OhMyPiOpenRequest = AgentSessionOpenRequest | AgentExecutionRunOpenRequest;
 type OhMyPiAccountPreparationRequest = Pick<OhMyPiOpenRequest, 'launchEnvironment'>
@@ -22,8 +18,6 @@ type PreparedOhMyPiConnectedAccounts<Request extends OhMyPiAccountPreparationReq
   /** The service each materialized oh-my-pi provider runs with in this launch, for failure attribution. */
   servicesByNativeProvider: ReadonlyMap<string, Readonly<{ pluginId: string; localId: string }>>;
   isInvalidated(): boolean;
-  bind(session: AgentSessionRuntime): AgentSessionRuntime;
-  bindExecutionRun(run: AgentExecutionRunConversationRuntimeV1): AgentExecutionRunConversationRuntimeV1;
   cleanup(): void;
 }>;
 
@@ -205,38 +199,6 @@ export async function prepareOhMyPiQualifiedAccounts<Request extends OhMyPiAccou
       servicesByNativeProvider: new Map(materializedEnvironment.flatMap(entry => entry.route
         ? [[entry.route.nativeProvider, entry.declaration.service] as const] : [])),
       isInvalidated: () => invalidated,
-      bind(session) {
-        // The host owns account-change recovery at the Session turn boundary.
-        let disposed = false;
-        const dispose = async (reason?: AgentSessionDisposeReason): Promise<void> => {
-          if (disposed) return;
-          disposed = true;
-          cleanup();
-          await session.dispose(reason);
-        };
-        // Startup already passed admission; account changes govern the next open.
-        return {
-          ...session,
-          runtimeCapabilities: {
-            sessionCapabilities: {
-              ...AGENT_DEFINITION.core.sessionCapabilities,
-            },
-          },
-          dispose,
-        };
-      },
-      bindExecutionRun(run) {
-        // A detached Run owns its admitted credential snapshot until explicit disposal.
-        cleanup();
-        let disposed = false;
-        const dispose = async (): Promise<void> => {
-          if (disposed) return;
-          disposed = true;
-          cleanup();
-          await run.dispose();
-        };
-        return { ...run, dispose };
-      },
       cleanup,
     };
   } catch (error) {

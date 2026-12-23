@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { expect, it, vi } from 'vitest';
 import type { AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -77,7 +78,7 @@ it('keeps admitted finite native work alive across account resync until explicit
     plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' },
     agent: { id: 'ohmypi' }, signal: context.signal,
   });
-  const run = await agent.sessions.executionRunContextV1!.openConversation({
+  const run = await readAgentConversationOpener(agent.sessions)!({
     kind: 'create', runId: 'omp-account-continuity', cwd: '/workspace',
     profile: { pluginId: 'happier.agent.ohmypi', localId: 'default' }, input: { text: 'Keep working.' },
   }, context);

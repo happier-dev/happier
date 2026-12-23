@@ -55,13 +55,14 @@ describe('the conversation opener of an ACP Agent', () => {
     expect(conversation).toMatchObject({ skillsDelivered: true, inFlightSteerSupported: true });
   });
 
-  it('releases the preparation and keeps the refusal when its process does not open', async () => {
+  it('releases the preparation and reports the refusal in the words of the Agent when its process does not open', async () => {
     const host = createHost(new Error('exit 1'));
     const open = createAcpConversationOpener(() => ({
       options, dispose: () => { host.seen.doors.push('released'); },
+      projectOpenError: error => new Error('Sign in first', { cause: error }),
     }));
 
-    await expect(open(run, host.run)).rejects.toThrow('exit 1');
+    await expect(open(run, host.run)).rejects.toThrow('Sign in first');
     expect(host.seen.doors).toEqual(['run', 'released']);
   });
 

@@ -1,6 +1,6 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/plugin-sdk/providers';
 
 import { FX_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
@@ -48,16 +48,6 @@ function withFxEffortOptionId<T extends Pick<AgentSessionConfigurationSnapshot, 
   return effort === undefined ? configuration : { ...configuration, options: { ...options, [FX_EFFORT_CONFIG_OPTION_ID]: effort } };
 }
 
-function withFxEffortRequest<T extends Pick<AgentSessionOpenRequest, 'configuration'>>(request: T): T {
-  return request.configuration ? { ...request, configuration: withFxEffortOptionId(request.configuration) } : request;
-}
-
-function withFxEffortUpdates(runtime: AgentSessionRuntime): AgentSessionRuntime {
-  if (!runtime.updateConfiguration) return runtime;
-  const updateConfiguration = runtime.updateConfiguration.bind(runtime);
-  return { ...runtime, updateConfiguration: (request, options) => updateConfiguration(withFxEffortOptionId(request), options) };
-}
-
 async function verifyProviderBinding(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
@@ -99,20 +89,22 @@ async function verifyProviderBinding(
   if (facts.model !== binding.model.id) throw refuse('model_mismatch');
 }
 
-export const createFxAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { terminal: FX_TERMINAL_CONTRIBUTION }, sessions: {
-  async open(request, context) {
+export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: FX_TERMINAL_CONTRIBUTION }, sessions: {
+  open: createAcpConversationOpener(async (request, context) => {
     await verifyProviderBinding(request, context);
-    const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
-    return withFxEffortUpdates(await context.protocols.acp.open(
-      { ...withFxEffortRequest(request), ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request),
-    ));
-  },
-  executionRunContextV1: {
-    async openConversation(request, context) {
-      const open = requireAcpExecutionRunConversation(context.protocols.acp);
-      await verifyProviderBinding(request, context);
-      const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
-      return open({ ...withFxEffortRequest(request), ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
-    },
-  },
-} });
+    const { configuration } = request;
+    const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, configuration?.model.value);
+    return {
+      options: createFxAcpOptions(request),
+      request: {
+        ...(configuration ? { configuration: withFxEffortOptionId(configuration) } : {}),
+        ...(launchEnvironment ? { launchEnvironment } : {}),
+      },
+      overrides(conversation) {
+        const updateConfiguration = 'updateConfiguration' in conversation ? conversation.updateConfiguration?.bind(conversation) : undefined;
+        return updateConfiguration
+          ? { updateConfiguration: (update, options) => updateConfiguration(withFxEffortOptionId(update), options) } : {};
+      },
+    };
+  }),
+} })) satisfies AgentRuntimeFactory;

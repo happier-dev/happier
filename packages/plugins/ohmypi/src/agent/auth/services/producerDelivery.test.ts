@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,7 +118,7 @@ describe('Oh My Pi service producer to native launch', () => {
         }, launchEnvironment: { values: { ...Object.fromEntries(ownedEnvironmentKeys.map(key => [key, 'fake-ambient'])),
           PI_CODING_AGENT_DIR: home, OMP_PROFILE: 'ambient-omp', PI_PROFILE: 'ambient-pi' }, unset: [] } };
         const opened = finite
-          ? await runtime.sessions.executionRunContextV1!.openConversation({ ...common, runId: 'fake-run', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Work' } }, context as unknown as AgentExecutionRunRuntimeContextV1)
+          ? await readAgentConversationOpener(runtime.sessions)!({ ...common, runId: 'fake-run', profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'default' }, input: { text: 'Work' } }, context as unknown as AgentExecutionRunRuntimeContextV1)
           : await runtime.sessions.open({ ...common, sessionId: 'fake-session' }, context as unknown as AgentSessionRuntimeContext);
         try {
           const launchEnvironment = open.mock.calls[0]?.[0].launchEnvironment;

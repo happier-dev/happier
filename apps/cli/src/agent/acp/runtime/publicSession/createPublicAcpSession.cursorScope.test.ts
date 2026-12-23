@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
-import { openCursorAcpSession } from '../../../../../../../packages/plugins/cursor/src/agent/acp/connection';
+import { openCursorConversation } from '../../../../../../../packages/plugins/cursor/src/agent/acp/connection';
 import { resolveCursorGeneratedMediaRoot } from '../../../../../../../packages/plugins/cursor/src/agent/acp/mediaRoot';
 import { createNativeAgentSessionWorkStateService } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -71,7 +71,7 @@ it('publishes Cursor native generated media from each admitted Session home', as
         logger: { debug() {} },
       },
     } as unknown as AgentSessionRuntimeContext;
-    const runtime = await openCursorAcpSession({ kind: 'create', sessionId, cwd,
+    const runtime = await openCursorConversation({ kind: 'create', sessionId, cwd,
       launchEnvironment: { values: { HOME: home, USERPROFILE: home }, unset: [] } }, context);
     try {
       await vi.waitFor(() => expect(publish).toHaveBeenCalledWith('cursor', expect.objectContaining({
@@ -132,7 +132,7 @@ it.each([
       },
     } as unknown as AgentSessionRuntimeContext;
     const base = { sessionId: 'session-trust', cwd, launchEnvironment: { values: { HOME: cwd, USERPROFILE: cwd }, unset: [] } };
-    const failure: unknown = await openCursorAcpSession(request === 'resume'
+    const failure: unknown = await openCursorConversation(request === 'resume'
       ? { ...base, kind: 'resume', providerSessionId: 'cursor-native' } : { ...base, kind: 'create' }, context)
       .then(() => { throw new Error('Expected Cursor to refuse'); }, reason => reason);
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure, provider: 'cursor', startupPhase: 'client_start' });
