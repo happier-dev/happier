@@ -1,5 +1,5 @@
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1,
-  BackupOutcomeEventV1Schema, MachinePressureEventV1Schema } from './machineServiceObservationV1.js';
+  PROJECT_SCRIPT_FAILED_HOST_EVENT_V1, BackupOutcomeEventV1Schema, MachinePressureEventV1Schema } from './machineServiceObservationV1.js';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
@@ -101,6 +101,7 @@ describe('Host Events V1 catalog', () => {
 
     expect(HOST_EVENT_CATALOG_V1.map((entry) => entry.id)).toEqual([
       MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1,
+      PROJECT_SCRIPT_FAILED_HOST_EVENT_V1,
       MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1,
       ...expected,
       HAPPIER_AUTOMATION_RUN_STATE_CHANGED_HOST_EVENT_ID_V1,
@@ -110,8 +111,8 @@ describe('Host Events V1 catalog', () => {
       '@happier/deployment/receipt-invalidated',
       '@happier/account/entities-invalidated',
     ]);
-    expect(new Set(HOST_EVENT_CATALOG_V1.map((entry) => entry.id)).size).toBe(expected.length + 8);
-    expect(HOST_EVENT_CATALOG_V1).toHaveLength(AGENT_SESSION_RUNTIME_EVENT_KINDS_V1.length + 8);
+    expect(new Set(HOST_EVENT_CATALOG_V1.map((entry) => entry.id)).size).toBe(expected.length + 9);
+    expect(HOST_EVENT_CATALOG_V1).toHaveLength(AGENT_SESSION_RUNTIME_EVENT_KINDS_V1.length + 9);
     const runtimeEntries = HOST_EVENT_CATALOG_V1.filter((entry) => entry.id.startsWith('@happier/runtime/'));
     expect(runtimeEntries.every((entry) => (
       entry.canonicalProducer === 'centralized-host-session-runtime'

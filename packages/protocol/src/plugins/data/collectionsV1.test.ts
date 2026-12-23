@@ -1986,7 +1986,7 @@ describe('Plugin Account Collection contracts', () => {
     });
   });
 
-  it('parses and measures candidate-stage rows once across a thousand-row preparation', () => {
+  it('parses candidate-stage rows once across a thousand-row preparation', () => {
     const binding = {
       source: { pluginId: 'example.tasks', collectionId: 'tasks', schemaVersion: 1, contractDigest: 'a'.repeat(43) },
       target: { pluginId: 'example.tasks', collectionId: 'tasks', schemaVersion: 2, contractDigest: 'b'.repeat(43) },
@@ -1996,29 +1996,22 @@ describe('Plugin Account Collection contracts', () => {
       source: { rowId: `cost-row-${index}`, revision: index + 1 },
       target: { content: { t: 'encrypted' as const, c: 'ciphertext' }, projection: { title: '🦊\\\n"' } },
     }));
-    // Observe the real row-id admission and JSON string encoding without
-    // replacing either schema logic or the strict-JSON measurement walker.
+    // Observe the real row-id admission without replacing schema logic. The
+    // strict-JSON byte count walks strings itself and encodes nothing.
     const encode = vi.spyOn(TextEncoder.prototype, 'encode');
-    const { requests, parsedRowVisits, encodedRowVisits } = (() => {
-      try {
-        const requests = splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1({
-          binding,
-          items,
-          limits: { maxBatchRows: 50, maxBatchBytes: PLUGIN_COLLECTION_LIMITS_V1.maximumMutationBatchEncodedBytes },
-        });
-        return {
-          requests,
-          parsedRowVisits: encode.mock.calls.filter(([value]) => /^cost-row-\d+$/u.test(value ?? '')).length,
-          encodedRowVisits: encode.mock.calls.filter(([value]) => /^"cost-row-\d+"$/u.test(value ?? '')).length,
-        };
-      } finally {
-        encode.mockRestore();
-      }
-    })();
-    expect({ parsedRowVisits, encodedRowVisits }).toEqual({
-      parsedRowVisits: items.length,
-      encodedRowVisits: items.length,
-    });
+    let requests: ReturnType<typeof splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1>;
+    let encoded: (string | undefined)[];
+    try {
+      requests = splitPluginCollectionCandidatePreparationStageRequestsForKnownLimitsV1({
+        binding,
+        items,
+        limits: { maxBatchRows: 50, maxBatchBytes: PLUGIN_COLLECTION_LIMITS_V1.maximumMutationBatchEncodedBytes },
+      });
+      encoded = encode.mock.calls.map(([value]) => value);
+    } finally {
+      encode.mockRestore();
+    }
+    expect(encoded.filter((value) => value?.includes('cost-row-'))).toHaveLength(items.length);
     expect(requests).toHaveLength(20);
     expect(requests.flatMap((request) => request.items)).toEqual(items);
     expect(requests.every((request) => request.items.length === 50)).toBe(true);

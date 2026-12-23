@@ -118,7 +118,7 @@ describe('portable hosted-web artifact declarations', () => {
       requiredHostMethods: ['context', 'readResource'],
       service: { kind: 'staticAssets', assetRootId: 'hosted-web/panel' },
       entry: { routeMode: 'pathFallback', path: '/' },
-      bridge: { allowedMessages: ['ready', 'hostApi', PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1] },
+      bridge: { allowedMessages: ['ready', 'hostApi', 'heightChanged', PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1] },
       sandbox: { scripts: true, sameOrigin: false, popups: false, topNavigation: false, mixedContent: false },
       runtime: {
         state: 'fallback', artifactReadIdentity: { artifactDigest: artifact.digest },
