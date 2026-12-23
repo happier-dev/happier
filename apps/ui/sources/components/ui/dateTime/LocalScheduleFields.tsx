@@ -15,7 +15,7 @@ export function LocalTimeField(props: Readonly<{
     title: string; value: string; testID: string; disabled: boolean; invalid: boolean; onChange: (value: string) => void;
 }>) {
     const [open, setOpen] = React.useState(false);
-    const anchor = React.useRef<View | null>(null);
+    const anchor = React.useRef<React.ElementRef<typeof View> | null>(null);
     const picker = resolveAppLocalDateTimePicker();
     const parsed = AttentionQuietHoursWindowInputSchema.shape.startLocalTime.safeParse(props.value);
     const [hour, minute] = parsed.success ? parsed.data.split(':').map(Number) : [0, 0];
