@@ -373,7 +373,7 @@ describe('default Action original Home selection', () => {
                 initialGoal: richOptions.initialGoal, environmentVariables: richOptions.environmentVariables,
             } });
             else expect(relayedInput).toEqual(actionId === 'session.spawn_new' ? projectSessionSpawnNewApiRequest({
-                ...input, codingPromptBehaviorOverrides: {}, sessionPlacement: { kind: 'machine', target: input.executionTarget },
+                ...input, sessionPlacement: { kind: 'machine', target: input.executionTarget },
             }).input : resumeInput);
             // One receiving Action per invocation; preparation must not admit locally.
             expect(httpPaths.filter(path => path === `/v1/actions/${actionId}`)).toHaveLength(operation === 'spawn confirmation' ? 2 : 1);

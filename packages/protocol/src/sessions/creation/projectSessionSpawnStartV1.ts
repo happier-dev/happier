@@ -120,7 +120,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       } : {}),
       initialToolCalls: input.initialToolCalls ?? fields.initialToolCalls,
       ...(fields.initialTriggers !== undefined ? { initialTriggers: fields.initialTriggers } : {}),
-      codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? fields.codingPromptBehaviorOverrides ?? {},
+      codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? fields.codingPromptBehaviorOverrides,
       ...(connected.bindings ? { connectedServices: connected.bindings } : {}),
       ...(connected.intents.length ? { teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
         explicit: input.teamCredentialBindings, admitted: connected.intents,

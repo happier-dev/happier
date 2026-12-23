@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import {
   createSessionAgentTitleWriteGuard,
@@ -106,6 +107,31 @@ describe('shouldDenyAgentSessionTitleToolCall', () => {
 
 describe('Session-agent title writes', () => {
   const echoedTitle = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+
+  it('keeps the birth title rule when the Profile is edited after a Start without overrides', () => {
+    const sessionId = 'session-1';
+    const sessionCreationCorrespondenceV1 = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'account', creationKey: 'work' },
+      recipe: {
+        execution: { machineId: 'machine', directory: { kind: 'path', path: '/work' } },
+        organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        profileId: 'focused',
+      },
+    });
+    let settings = settingsWithProfile({});
+    const guard = createSessionAgentTitleWriteGuard({
+      actionId: 'session.title.set', fieldId: 'display.title', value: 'New title', sessionId, serverId: null,
+      context: { surface: 'agent', actionCaller: AgentStartSessionCallerV1Schema.parse({
+        kind: 'session', sessionId, starterDepth: 0, turnDepth: 0,
+      }) },
+    }, () => settings);
+    if (!guard) throw new Error('Expected the authenticated Session-agent title guard');
+    const metadata = { profileId: 'focused', sessionCreationCorrespondenceV1 };
+    expect(() => guard(metadata)).not.toThrow();
+    settings = settingsWithProfile({ sessionTitleUpdates: 'disabled' });
+    expect(() => guard(metadata)).not.toThrow();
+  });
 
   it.each([
     ['initial', { summary: { text: '  ' } }, true],

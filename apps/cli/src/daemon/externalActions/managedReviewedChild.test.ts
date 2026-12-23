@@ -291,10 +291,10 @@ describe('sealed preset creation child admission', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('restores machines.setup.apply for a sealed preset acquire continuation and refuses one-off or unrelated actions', async () => {
+  it('restores Setup and the exact reviewed Start for a sealed preset acquire continuation and refuses anything else', async () => {
     const controller = { machineId: 'controller', installationId: 'controller-installation' };
     const target = { kind: 'machine' as const, machineId: 'guest' };
-    const makeContext = async (actionId: 'machines.setup.apply' | 'machines.managed.delete'): Promise<ActionExecutorContext> => {
+    const makeContext = async (actionId: 'machines.setup.apply' | 'machines.managed.delete' | 'session.spawn_new'): Promise<ActionExecutorContext> => {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
         v: 1, token: 'preset-setup-child', binding: {
           actionId, accountId: 'owner', custodianAccountId: 'owner', requestId: 'acquire-1',
@@ -353,5 +353,43 @@ describe('sealed preset creation child admission', () => {
       actionInput: { homeId: 'home', managedId: 'managed' }, context: await makeContext('machines.managed.delete'), execute,
     })).toBeNull();
     expect(execute).toHaveBeenCalledTimes(1);
+
+    // One reviewed Start per creation: only the enrolled Machine and the Preset's own files are filled in later.
+    const agentStart = { directory: { kind: 'managed' as const }, creationKey: 'one-start', permissionMode: 'default' as const,
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      initialInput: { text: 'Reviewed instructions' }, organizationPlacement: { folderId: null, tagIds: [] },
+      sessionPlacement: { kind: 'preset' as const, homeId: 'home', presetId: 'preset' } };
+    const start = { ...agentStart, organizationPlacement: { sectionId: null, tagIds: [] }, sessionPlacement: { kind: 'managed' as const },
+      executionTarget: { serverId: 'home', machineId: 'guest' },
+      managedCreation: { homeId: 'home', managedId: 'managed', controller } };
+    const startThrough = async (reviewed: Record<string, unknown>, actionInput: unknown) => await invokeAdmittedReviewedChild({
+      parent: { ...presetParent, input: { ...presetParent.input, ...reviewed } }, requesterOwnedReview: true,
+      actionId: 'session.spawn_new', actionInput, context: await makeContext('session.spawn_new'), execute });
+    const admitted = { ok: true, result: { parent: 'machines.managed.acquire' } };
+    const noFiles = { kind: 'none' as const };
+    expect(await startThrough({ agentStart }, start)).toEqual(admitted);
+    expect(await startThrough({ agentStart }, { ...start, sessionPlacement: { kind: 'managed', projectFiles: noFiles } })).toEqual(admitted);
+    const { sessionPlacement: _named, ...unplaced } = agentStart;
+    expect(await startThrough({ agentStart: unplaced }, start)).toEqual(admitted);
+    // The author may name no creation key; the sender then stamps the signed request's own one.
+    const { creationKey: _reviewedKey, ...unkeyed } = agentStart;
+    const requestId = (await makeContext('session.spawn_new')).externalActionExecutionAuthorization!.binding.requestId;
+    expect(await startThrough({ agentStart: unkeyed }, { ...start, creationKey: `action-request:${requestId}` })).toEqual(admitted);
+    execute.mockClear();
+    expect(await startThrough({ agentStart: unkeyed }, start)).toBeNull();
+    for (const changed of [
+      { initialInput: { text: 'Other instructions' } }, { directory: { kind: 'path', path: '/other' } },
+      { permissionMode: 'yolo' }, { creationKey: 'another-start' }, { codingPromptBehaviorOverrides: {} },
+      { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      { organizationPlacement: { sectionId: 'other', tagIds: [] } },
+      { executionTarget: { serverId: 'home', machineId: 'other-guest' } },
+      { managedCreation: { homeId: 'home', managedId: 'other', controller } },
+      { sessionPlacement: { kind: 'machine', target: { serverId: 'home', machineId: 'guest' } } },
+    ]) expect(await startThrough({ agentStart }, { ...start, ...changed }), JSON.stringify(changed)).toBeNull();
+    // A Start that named its own files keeps them; a creation without a Start reviewed none.
+    expect(await startThrough({ agentStart: { ...agentStart, sessionPlacement: { ...agentStart.sessionPlacement, projectFiles: noFiles } } },
+      start)).toBeNull();
+    expect(await startThrough({}, start)).toBeNull();
+    expect(execute).not.toHaveBeenCalled();
   });
 });

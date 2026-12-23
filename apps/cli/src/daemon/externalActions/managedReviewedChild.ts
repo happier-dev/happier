@@ -4,7 +4,7 @@ import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/cr
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecuteResult, HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
@@ -13,6 +13,9 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANA
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { bindManagedAgentStartV1, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { projectSessionSpawnNewActionAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readManagedWorkflowProjectFilesPlacementV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 
 /** Restore signed native child consent through the single reviewed-child issuer. */
@@ -103,6 +106,9 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
     || (!continuation.controller && (!input.requesterOwnedReview || controller !== undefined))
     || (continuation.controller !== undefined && controller !== undefined && !sameStrictJsonValue(controller, continuation.controller))) return null;
   if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return null;
+  // The person reviewed one Start inside this creation. Any other Start keeps its own ordinary review.
+  if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !(acquired.data.agentStart
+    && isReviewedAgentStart(acquired.data.agentStart, input.actionInput, binding, continuation))) return null;
   // Home admitted this creation's exact controller and guest; the opened codec
   // binds their signed continuation and original requester. Controller custody
   // may belong to a Team while the enrolled guest belongs to that requester.
@@ -127,6 +133,23 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   const children = presetPrivateChild && !declared.some(child => child.action === presetPrivateChild)
     ? [...declared, { action: presetPrivateChild, role: presetPrivateChild }] : declared;
   return invokeReviewedChild({ input, parent, parentInput: acquired.data, children, role: input.actionId });
+}
+
+/** Preset files are private to the controller; every other operand must equal the reviewed Start. */
+function isReviewedAgentStart(reviewed: ManagedAcquireAgentStartV1, actionInput: unknown,
+  binding: ExternalActionExecutionAuthorizationBindingV1,
+  continuation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['managedContinuation']>): boolean {
+  const received = SessionSpawnNewMachineActionInputV2Schema.safeParse(actionInput);
+  if (!received.success) return false;
+  const placement = received.data.sessionPlacement;
+  const expected = projectSessionSpawnNewActionAuthoringInputV2(bindManagedAgentStartV1(reviewed, {
+    executionTarget: { serverId: binding.serverIdentityId, machineId: binding.machineId },
+    managedCreation: { homeId: binding.serverIdentityId, managedId: continuation.managedId, controller: continuation.controller },
+    ...(placement?.kind === 'managed' && placement.projectFiles ? { projectFiles: placement.projectFiles } : {}),
+  }));
+  // A Start whose author named no creation key takes this signed request's own key on either side of the wire.
+  const keyed = (start: unknown) => materializeSessionCreationActionInput(SESSION_SPAWN_NEW_ACTION_ID_V1, start, { actionRequestId: binding.requestId });
+  return sameStrictJsonValue(keyed(received.data), keyed(expected), { omitUndefinedObjectMembers: true });
 }
 
 /** Prepare only the enrolled Workflow's captured source before its ordinary workspace admission. */

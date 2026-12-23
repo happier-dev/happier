@@ -228,6 +228,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
         const normalizer: UiManagedAccountMachineNormalizer = {
             normalize,
             presetCredentialBroker: prepared.opened.credentialBroker,
+            presetProjectFiles: prepared.opened.projectFiles,
             structural: local => local.id === params.carrier.machine.id
                 && local.homeId === params.carrier.machine.homeId
                 && local.custodianAccountId === params.carrier.machine.custodianAccountId

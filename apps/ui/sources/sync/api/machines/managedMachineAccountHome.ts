@@ -18,6 +18,7 @@ export type UiManagedAccountMachineNormalizer = Readonly<{
     normalize(machine: ManagedMachineV1): ManagedMachineFullV1 | null;
     structural(machine: ManagedMachineV1): ManagedMachineV1 | null;
     presetCredentialBroker?: ManagedMachinePresetContentV1['credentialBroker'];
+    presetProjectFiles?: ManagedMachinePresetContentV1['projectFiles'];
     /** Opaque keyholders reseal private report values before the Home request. */
     prepareHomeRequest?(path: string, body: unknown): Promise<unknown>;
 }>;

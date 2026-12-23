@@ -1,7 +1,9 @@
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { refineCloudSessionSpawn, SessionSpawnNewInputV2BaseSchema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { refineCloudSessionSpawn, SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewTargetedAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import type { SessionExecutionTargetV1 } from '../../sessions/creation/sessionExecutionTargetV1.js';
+import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../sessions/creation/sessionDirectoryIntentV1.js';
 
 /**
@@ -14,3 +16,29 @@ export const ManagedAcquireAgentStartV1Schema = lazyZodSchema(() => (<T extends 
 })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineCloudSessionSpawn)));
 
 export type ManagedAcquireAgentStartV1 = z.infer<typeof ManagedAcquireAgentStartV1Schema>;
+
+type EnrolledManagedAgentStartV1 = Readonly<{
+  executionTarget: SessionExecutionTargetV1;
+  managedCreation: NonNullable<SessionSpawnNewTargetedAuthoringInputV2['managedCreation']>;
+  /** Files the admitted Preset supplies when the Start names none itself. */
+  projectFiles?: SessionProjectFilesV1;
+}>;
+
+/**
+ * The one Start an enrolled Machine receives for its reviewed creation. The
+ * controller sends this projection and the guest compares against it, so only
+ * the enrolled Machine and the Preset's own files can differ from the review.
+ */
+export function bindManagedAgentStartV1(agentStart: ManagedAcquireAgentStartV1,
+  enrolled: EnrolledManagedAgentStartV1): SessionSpawnNewTargetedAuthoringInputV2 {
+  const authored = agentStart.sessionPlacement;
+  const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(authored, enrolled.projectFiles);
+  // Acquisition consumed the preset selector. The guest keeps the authored file source.
+  // A Start that names no placement still belongs to this creation, so every controller sends the same one.
+  const placement = authored === undefined || authored.kind === 'preset'
+    ? { kind: 'managed' as const, ...(projectFilesSource ? { projectFilesSource } : {}) }
+    : authored;
+  const sessionPlacement = projectFiles && placement.kind !== 'in_place' ? { ...placement, projectFiles } : placement;
+  return { ...agentStart, sessionPlacement,
+    executionTarget: enrolled.executionTarget, managedCreation: enrolled.managedCreation };
+}

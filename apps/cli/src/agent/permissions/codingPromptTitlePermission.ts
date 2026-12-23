@@ -65,10 +65,11 @@ export function createSessionAgentTitleWriteGuard(
   return (metadata) => {
     const profileId = metadata && typeof metadata === 'object' && 'profileId' in metadata
       && typeof metadata.profileId === 'string' ? metadata.profileId : null;
+    const correspondence = readSessionCreationCorrespondence(metadata);
     const { sessionTitleUpdates } = resolveEffectiveCodingPromptBehaviorV1({
       settings: readSettings(),
       profileId,
-      admittedOverrides: readSessionCreationCorrespondence(metadata)?.recipe.codingPromptBehaviorOverrides,
+      admittedOverrides: correspondence ? correspondence.recipe.codingPromptBehaviorOverrides ?? {} : undefined,
     });
     if (sessionTitleUpdates === 'disabled'
       || (sessionTitleUpdates === 'initial' && hasSessionTitleInMetadata(metadata))) {

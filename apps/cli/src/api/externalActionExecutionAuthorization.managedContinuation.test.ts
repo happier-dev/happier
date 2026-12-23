@@ -26,6 +26,7 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ManagedAcquireInputV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, readMachineSetupPlanChildInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -50,14 +51,30 @@ import { openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1 } fr
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { HostReviewedParentV1Schema } from '@happier-dev/protocol/actions/actionExecutor';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
+import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { fixture as createNativeProvisioner } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
+import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
+    replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import * as installationStore from '@/daemon/identity/store';
 import { createMachineSetupPlanAction } from '@/machines/setup/machineSetupAction';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
@@ -90,6 +107,37 @@ const input = { executionTarget: { serverId: 'home-profile', machineId: 'guest' 
     agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } },
     initialInput: { text: 'private instructions' } };
 const continuation = { managedId: 'managed', creationRequestId: 'creation', expectedIntentRevision: 3 };
+
+function prepareEnrolledPresetFixture() {
+    const presetId = 'docker-preset';
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} };
+    const retention = { kind: 'until-delete' as const };
+    const enrollmentIdentity = { kind: 'existingUser', role: 'adopted' } as const;
+    const projectFiles = { kind: 'none' } as const;
+    const authored = sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: { v: 1, name: 'guest', launch, projectFiles } });
+    const reviewedFacts = ManagedConfigurationFactsV1Schema.parse({ launch, optionStatus: 'current', prerequisites: [],
+        billing: { location: 'cloud', stoppedBilling: 'unknown' }, retentionCapabilities: { supportedIntents: ['delete'] }, retention,
+        wakeOnAcceptedMessage: false });
+    const content = replaceManagedMachinePresetLaunchNameV1({ presetId, mode: 'plain', content: authored.content,
+        launchName: launch.name, reviewedFacts, nativeResult: { kind: 'bound', resource: {
+            contributionRef: launch.provider, schemaVersion: 1, value: {},
+        } } });
+    if (!content) throw new Error('Expected the enrolled Preset snapshot');
+    const presetContent = { ...authored, content };
+    const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'plain', enrollmentIdentity,
+        projection: projectManagedMachinePresetForRecipientV1({ content, recipients: authored.recipients, recipientAccountId: 'account' }) });
+    if (!presetContentOverride) throw new Error('Expected the enrolled Preset projection');
+    const machine = { id: continuation.managedId, homeId: 'srv_home', custodianAccountId: 'account',
+        preset: { id: presetId, revision: 1, contentEncryptionMode: 'plain' }, controller, allocation: 'bound',
+        creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: continuation.expectedIntentRevision,
+        enrolledMachineId: 'guest', retention, wakeOnAcceptedMessage: false };
+    const acquisition = { selection: { kind: 'preset', homeId: machine.homeId, id: presetId, revision: 1 }, controller,
+        retention, wakeOnAcceptedMessage: false, presetContentOverride };
+    const publicRead = { machine, presetContent: projectManagedMachinePresetForRecipientV1({
+        content, recipients: authored.recipients, recipientAccountId: 'account' }) };
+    return { acquisition, publicRead, admission: { machine, presetContent, presetContentOverride, replayed: true } };
+}
 
 describe('managed continuation through the ordinary public Action transport', () => {
     beforeEach(async () => {
@@ -208,18 +256,43 @@ describe('managed continuation through the ordinary public Action transport', ()
     it.each([
         { actionId: 'machines.setup.plan', mode: 'e2ee', foreign: true },
         { actionId: 'session.spawn_new', mode: 'e2ee', foreign: true },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'ui' },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'ui', missingAgent: true },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'ui', noPlacement: true },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'ui', changedStart: true },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'cli' },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'mcp' },
+        { actionId: 'session.spawn_new', mode: 'plain', foreign: false, presetSurface: 'agent' },
         { actionId: 'machines.setup.plan', mode: 'e2ee', foreign: false },
         { actionId: 'machines.setup.plan', mode: 'plain', foreign: false },
         { actionId: 'machines.setup.plan', mode: 'e2ee', foreign: false, workflowRoot: true },
         { actionId: 'machines.setup.plan', mode: 'plain', foreign: false, workflowRoot: true },
-    ] as const)('decrypts a fresh $actionId child on the guest with $mode Account custody (foreign=$foreign, Workflow=$workflowRoot)', async testCase => {
+    ] as const)('receives a $actionId child with $mode custody (foreign=$foreign, Workflow=$workflowRoot, Preset=$presetSurface, missing Agent=$missingAgent, changed Start=$changedStart, no placement=$noPlacement)', async testCase => {
         const { actionId, mode, foreign } = testCase;
+        const presetSurface = 'presetSurface' in testCase ? testCase.presetSurface : undefined;
+        const unreviewedHost = presetSurface === 'cli' || presetSurface === 'mcp';
+        const unreviewed = unreviewedHost || presetSurface === 'agent';
+        const missingAgent = 'missingAgent' in testCase;
+        const changedStart = 'changedStart' in testCase;
+        const installReviewed = missingAgent && presetSurface === 'ui';
+        const fixture = presetSurface ? prepareEnrolledPresetFixture() : null;
+        const installAction = SESSION_AGENT_READINESS_CHILDREN_V1.acquire.action;
+        const sessionActionOrigin = presetSurface === 'agent' ? SessionActionRpcOriginV1Schema.parse({
+            v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'agent-turn', callerPermissionMode: 'yolo',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+            agentStartAdmission: { workDepth: 1 }, requestId: 'creation',
+        }) : undefined;
+        const authentication = { kind: unreviewedHost ? 'terminal' as const : 'account' as const, tokenEpoch: 2 };
+        const authority = presetSurface && presetSurface !== 'ui' ? 'account_automation' as const : 'present_user' as const;
         const currentness = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => currentness.close());
         const secret = new Uint8Array(32).fill(61);
         const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
-        const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding, custodianAccountId: foreign ? 'company' : 'account', accountEncryptionMode: mode,
+        const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding, authentication,
+            custodianAccountId: foreign ? 'company' : 'account', accountEncryptionMode: mode,
+            ...(sessionActionOrigin ? { sessionActionOrigin, sessionActionSource: { machineId: 'agent-host', installationId: 'agent-installation' } } : {}),
             ...('workflowRoot' in testCase ? { actionId: 'workflow.run.start', requestId: 'workflow-request',
                 target: { kind: 'machine', machineId: 'controller', project: { machineId: 'controller', directory: '/repo' } } } : {}) } });
         const ownMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
@@ -241,16 +314,59 @@ describe('managed continuation through the ordinary public Action transport', ()
         const setupExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             machineSetupPlan: createMachineSetupPlanAction({ homeId: 'srv_home', machineId: 'guest', apiMachine: guest }) });
         const preparedDirectories: unknown[] = [];
+        const asks: string[] = [];
+        const installs: string[] = [];
         const spawnExecutor = createCliActionExecutorHarness({ token: credentials.token, credentials,
+            ...(presetSurface ? { actionsSettingsProvider: createActionSettingsProvider({
+                allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({
+                    actionsSettingsV1: { v: 1,
+                        actions: missingAgent
+                            ? { [installAction]: { approvalRequiredSurfaces: ['ui'] } }
+                            : { 'session.spawn_new': { approvalRequiredSurfaces: ['ui', 'cli', 'mcp', 'agent'] } },
+                    },
+                }),
+            }) } : {}),
             ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null }
                 : { mode: 'e2ee' as const, ctx: { encryptionVariant: 'legacy' as const, encryptionKey: secret } }), sessionId: '', serverId: 'home-profile', serverIdentityId: 'srv_home',
             serverHttpBaseUrl: 'https://home.example', sessionSpawnDirectTargetTransport: { machineId: 'guest',
                 readMachineMetadataSnapshot: () => guest.getMachineMetadataSnapshot(),
                 // The actual directory/Agent process boundary is unavailable in
                 // this test; all Session authoring and Action admission is real.
-                prepare: async request => { preparedDirectories.push(request.directory); return { ok: false, code: 'invalid_directory' }; },
-                spawnedSession: { spawn: async () => { throw new Error('Unexpected native spawn'); },
-                    resolveSpawnSessionByNonce: async () => { throw new Error('Unexpected native spawn lookup'); } } } }).executor;
+                prepare: async request => {
+                    preparedDirectories.push(request.directory);
+                    return missingAgent
+                        ? { ok: true, directory: '/managed/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }
+                        : { ok: false, code: 'invalid_directory' };
+                },
+                spawnedSession: { spawn: async () => {
+                    if (!installReviewed) throw new Error('Unexpected native spawn');
+                    return { type: 'success', sessionId: 'created', sessionCreationOutcome: {
+                        disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+                    } };
+                },
+                    resolveSpawnSessionByNonce: async () => { throw new Error('Unexpected native spawn lookup'); } } } }, {
+            // The asking Session's own record is Home storage; it names no approval profile.
+            ...(sessionActionOrigin ? { readActionApprovalProfileId: async () => undefined,
+                resolveAgentStartContext: async () => ({ caller: AgentStartSessionCallerV1Schema.parse(sessionActionOrigin.caller),
+                    baseline: { machineId: 'agent-host', directory: '/workspace' }, ledSubtreeSessionIds: [], roles: {},
+                    workDepthLimit: 4, callerPermissionCeiling: 'yolo' as const }) } : {}),
+            ...(missingAgent ? {
+                // A missing executable comes from the Machine's inventory transport.
+                machinesAgentsList: async () => ({ items: [{
+                    agentId: 'codex', title: 'Codex', installed: false, version: null, latestVersion: null,
+                    update: { supported: false, command: null },
+                    signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
+                    install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+                }] }),
+                machineAgentInstallStart: async ({ agentId, consent }) => {
+                    expect(consent).toEqual({ vendorRecipe: true });
+                    installs.push(agentId);
+                    return { ok: true, jobId: 'install-job' };
+                },
+                machineAgentInstallRead: async () => ({ ok: true, events: [], steps: [], progress: [], nextCursor: 0,
+                    done: true, outcome: { kind: 'succeeded', version: '1.0.0' } }),
+            } : {}),
+        }).executor;
         const executor = actionId === 'machines.setup.plan' ? setupExecutor : spawnExecutor;
         const homeDefaultsRequest = bindHomeDomainActionHttpRequestV1('home.governance.get', { projection: 'session_defaults' });
         const accountRequests = vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -263,6 +379,13 @@ describe('managed continuation through the ordinary public Action transport', ()
             return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
         });
         const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (fixture && url.endsWith('/v1/machines/controller')) return { status: 200, data: { machine: {
+                id: 'controller', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                access: { custodian: { accountId: 'account', displayName: 'Controller' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
+            } } };
+            if (sessionActionOrigin && url.includes('/v2/sessions/agent-session')) return { status: 404, data: { error: 'not_found' } };
+            if (sessionActionOrigin && url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
+            if (sessionActionOrigin && /\/v2\/sessions(?:\/archived)?\?/u.test(url)) return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
             if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'account' } };
             if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
             if (url.endsWith('/v1/account/entity-rows/connected-accounts/purposes')) return { status: 200,
@@ -278,36 +401,52 @@ describe('managed continuation through the ordinary public Action transport', ()
         let boundaryFailure: string | undefined;
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (url.endsWith('/verify')) return { status: 200, data: { ok: true } };
+            // Home storage records the Ask and then refuses it, so no answer can start anything.
+            if (fixture && url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+            if (fixture && url.endsWith('/v1/artifacts/read')) return artifactReadResponse(body, () => null);
+            if (fixture && url.endsWith('/v1/artifacts')) {
+                const stored = JSON.stringify(decodePlainArtifactStoredContent(String(readCarrierMutation(body).body))).replaceAll('\\', '');
+                asks.push(/"actionId":"([^"]+)"/u.exec(stored)?.[1] ?? 'unreadable');
+                return { status: 503, data: { error: 'unavailable' } };
+            }
+            if (fixture && url.endsWith('/controller/admit')) return { status: 200, data: fixture.admission };
+            if (fixture && url.endsWith('/v1/machines/managed/actions/get')) return { status: 200, data: fixture.publicRead };
+            if (fixture && url.endsWith('/controller/current')) return { status: 200, data: { machine: fixture.admission.machine } };
             if (url.endsWith('/controller/context')) return { status: 200, data: { requestId: 'creation',
                 enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation',
                     installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64url') } } };
             expect(url).toBe(`https://home.example/v1/actions/${actionId}`);
             try {
             const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, token: 'home-child-root', binding: {
-                ...root.binding, accountEncryptionMode: mode, actionId, machineId: 'guest', installationId: 'guest-installation', target: carrier.envelope.target,
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, token: 'home-child-root', binding: {
+                ...parent.binding, custodianAccountId: 'account', accountEncryptionMode: mode, actionId, machineId: 'guest', installationId: 'guest-installation', target: carrier.envelope.target,
                 requestId: carrier.envelope.requestId,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),
                 managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
                     acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest } } });
             const codec = openManagedCreationActionCodecV1({ authorization, envelope: carrier.envelope, machineId: 'guest',
                 installationId: 'guest-installation', serverIdentityId: 'srv_home', installationPrivateKey: keyPair.secretKey, includeInvocation: true });
-            expect(codec).not.toBeNull();
-            if (!codec) throw new Error('Child codec did not open');
+            if (carrier.envelope.managedCreationCodec || !presetSurface) expect(codec).not.toBeNull();
+            if (presetSurface) {
+                expect(codec?.reviewedParent?.actionId).toBe(presetSurface === 'ui' ? 'machines.managed.acquire' : undefined);
+                expect(codec?.sessionCreationTag).toBeUndefined();
+            }
             if (foreign) {
-                expect(codec.material).not.toBeNull();
-                if (!codec.material) throw new Error('Foreign child requires its established codec material');
+                expect(codec?.material).not.toBeNull();
+                if (!codec?.material) throw new Error('Foreign child requires its established codec material');
                 keys.push(codec.material.machineKey);
                 expect(codec.material.machineKey).not.toEqual(ownMaterial.machineKey);
                 expect(codec.material.machineKey).not.toEqual(material.machineKey);
-            } else expect(codec.material).toBeNull();
+            } else if (codec) expect(codec.material).toBeNull();
             receivedInputs.push(carrier.envelope.v === 1 ? carrier.envelope.input : openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: carrier.envelope,
-                binding: authorization.binding, material: codec.material ?? ownMaterial })?.input);
+                binding: authorization.binding, material: codec?.material ?? ownMaterial })?.input);
             const result = await executeExternalAction({ actionId, envelope: carrier.envelope,
-                principal: { accountId: 'account', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 2 } },
+                principal: { accountId: 'account', authority, authentication, ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
+                ...(unreviewedHost ? { surface: presetSurface } : {}),
                 currentMachineId: 'guest', currentAccountId: 'account', currentServerId: 'home-profile',
                 currentServerHttpBaseUrl: 'https://home.example', currentInstallationId: 'guest-installation', executionAuthorization: authorization,
                 externalActionMachineRequestPrivateKey: keyPair.secretKey, verifyExecutionAuthorization: async () => true,
+                ...(sessionActionOrigin ? { resolveEncryption: async () => ({ serverIdentityId: 'srv_home', material: ownMaterial }) } : {}),
                 resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
                 prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
                     purpose: { kind: 'external_action' }, machineId: 'guest', installationId: 'guest-installation',
@@ -336,6 +475,104 @@ describe('managed continuation through the ordinary public Action transport', ()
         const expected = actionId === 'machines.setup.plan' ? { ok: true, result: { desiredRevision: 3 } }
             : { ok: false, errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: false,
                 launchError: { code: 'invalid_directory' } } };
+        if (presetSurface && fixture) {
+            const acquire = ManagedAcquireInputV1Schema.parse({
+                ...fixture.acquisition,
+                agentStart: { directory: { kind: 'managed' }, agentTarget: sessionInput.agentTarget,
+                    // Delivering a reviewed first message needs the daemon's live transport, which this fixture lacks.
+                    ...(presetSurface === 'ui' ? {} : { initialInput: { text: 'Start in the enrolled guest' } }), creationKey: 'manual-creation',
+                    ...(!sessionActionOrigin ? { agentInstallConsent: { vendorRecipe: true } } : {}),
+                    ...('noPlacement' in testCase ? {} : { sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'docker-preset', projectFiles: { kind: 'none' } } }) },
+            });
+            await updateSettings(settings => ({ ...settings, servers: { ...settings.servers,
+                [configuration.activeServerId]: { ...settings.servers['home-profile']!, id: configuration.activeServerId },
+            } }));
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+                expect(String(url)).toBe('https://home.example/v1/features');
+                return Response.json({ features: {}, capabilities: {
+                    serverIdentity: { serverIdentityId: 'srv_home' },
+                    guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' },
+                } });
+            });
+            let started: Awaited<ReturnType<typeof dispatchManagedSessionStart>> | undefined;
+            const unavailable = async (): Promise<never> => { throw new Error('Unexpected provider credential operation'); };
+            const native = createNativeProvisioner({ privateNative: true, credentialPurposes: [] });
+            const managedMachineAction = createDaemonManagedMachineActionAdapter({
+                credentials, machineId: 'controller', serverId: 'home-profile', serverBaseUrl: 'https://home.example',
+                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'controller', serverIdentityId: 'srv_home' }),
+                installationIdentity: { installationId: 'installation', privateKey: keyPair.secretKey },
+                acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
+                managedProviderOperationAuthority: createManagedProviderOperationAuthority({
+                    materializationBaseDir: tmpdir(),
+                    purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
+                        store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+                        selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
+                        projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+                    }),
+                    requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 0,
+                    createRedactionLease: () => ({ add() {}, close() {} }),
+                }),
+                preflightSessionStart: async () => true,
+                observeRecordedApprovalExecution: unavailable,
+                executeSessionStart: async (start, context, machine) => {
+                    started = await dispatchManagedSessionStart({ ...dispatch, context,
+                        signal: context.signal,
+                        continuation: { managedId: machine.id, creationRequestId: 'creation', expectedIntentRevision: machine.intentRevision },
+                        input: changedStart ? { ...start, initialInput: { text: 'Different instructions after review' } } : start,
+                    });
+                    return started;
+                },
+            });
+            const controllerExecutor = createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                actionAutomations: createEmptyActionAutomationPort('account'),
+                readActionsSettings: () => createActionSettingsProvider({
+                    allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse(presetSurface === 'ui' ? {} : {
+                        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
+                            'machines.managed.acquire': ['cli', 'mcp', 'agent'], 'session.spawn_new': ['cli', 'mcp', 'agent'],
+                        } },
+                    }),
+                }).getActionsSettings(),
+                managedMachineAction,
+            });
+            const startContext = {
+                surface: presetSurface, authority, actionCaller: sessionActionOrigin?.caller ?? dispatch.invocation.caller,
+                ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
+                serverId: 'home-profile', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+                actionRequestId: 'creation', externalActionTarget: parent.binding.target,
+            };
+            const admission = { externalActionExecutionAuthorization: sessionActionOrigin ? { ...parent, requesterHttpProjection: {
+                    accountId: 'account', serverIdentityId: 'srv_home', accountEncryptionMode: mode,
+                    createRequestHeaders: async () => ({ Authorization: 'Bearer requester' }),
+                } } : parent,
+            };
+            const context = presetSurface === 'ui'
+                // The App binds the person's Confirm before Home signs the admission.
+                ? { ...bindPresentUserActionConfirmationV1('machines.managed.acquire', acquire, startContext), ...admission }
+                : { ...startContext, ...admission };
+            const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
+                generateOperationId: () => 'acquire' });
+            const acquired = await operations.observeExecution({ actionId: 'machines.managed.acquire', input: acquire, actionRequestId: 'creation',
+                execute: operation => controllerExecutor.execute('machines.managed.acquire', acquire, { ...context, ...operation }) });
+            expect(acquired, JSON.stringify(acquired)).toMatchObject({ ok: true, result: { managedId: continuation.managedId } });
+            const terminal = await operations.handlers.getV2({ operationId: 'acquire', waitForTerminal: true });
+            const evidence = JSON.stringify({ started, terminal, receiverResult, preparedAccount, boundaryFailure });
+            if (unreviewed) {
+                // Nobody reviewed this Start: the guest asks for it and prepares nothing.
+                expect(started, evidence).not.toMatchObject({ ok: true, result: { type: 'success' } });
+                expect(asks, evidence).toEqual(['session.spawn_new']);
+            } else {
+                expect(started, evidence).toMatchObject(changedStart
+                    ? { ok: false, errorCode: 'action_interactive_review_required', details: {
+                        review: { actionArgs: { initialInput: { text: 'Different instructions after review' } } }, reviewDigest: expect.any(String),
+                    } }
+                    : installReviewed ? { ok: true, result: { type: 'success', sessionId: 'created' } } : expected);
+                expect(asks).toEqual([]);
+            }
+            expect(installs).toEqual(installReviewed ? ['codex'] : []);
+            expect(preparedDirectories).toEqual((unreviewed || changedStart) && !missingAgent ? [] : [{ kind: 'managed' }]);
+            return;
+        }
         const first = await invoke();
         expect(first, JSON.stringify({ first, receiverResult, preparedAccount, boundaryFailure,
             accountReads: read.mock.calls.map(([url]) => url),

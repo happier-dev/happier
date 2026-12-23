@@ -27,6 +27,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { bindManagedAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -119,6 +122,7 @@ const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machin
     ['native authored failure', false, null, false, false, false, false],
 ] : [
     ['browser', true, null, false, false, false, false],
+    ['browser opaque Plain preset', true, null, false, false, true, false],
     ['browser Home payload export', true, null, false, false, false, false],
     ['browser Home payload export opaque Plain preset', true, null, false, false, true, false],
     ['browser bootstrap failure recovery', true, null, false, false, false, false],
@@ -213,6 +217,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     let approvals = 0;
     let joinAttempts = 0;
     let guestDispatches = 0;
+    let guestStart: unknown;
+    let guestStartRequestId: string | undefined;
     let roleDispatches = 0;
     let guestContinuation: unknown;
     let acquireDigest = '';
@@ -248,7 +254,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         const privateLaunch = { ...launch, name: privateLaunchName };
         const sealContent = { presetId: 'opaque-preset',
             content: { v: 1 as const, name: privatePresetName, launch: privateLaunch,
-                ...(brokerPreset ? { credentialBroker: true } : {}) },
+                ...(brokerPreset ? { credentialBroker: true } : {}),
+                ...(startAgent ? { projectFiles: { kind: 'none' as const } } : {}) },
             randomBytes: (length: number) => new Uint8Array(length).fill(7) };
         const sealed = encryption ? sealManagedMachinePresetContentV1({ ...sealContent, mode: 'e2ee',
             recipientCensus: [e2eeRecipient(accountId, encryption.contentDataKey)] })
@@ -287,8 +294,9 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         accountId, machineId: guest.id,
         actionId: 'session.spawn_new', tokenEpoch: 0,
         ...(encryption ? { encryption } : {}), requesterInvocation: 'optional',
-        execute: () => {
+        execute: received => {
             guestDispatches++;
+            guestStart = received;
             return SessionSpawnNewActionResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'managed-session',
                 executionTarget: { serverId: homeId, machineId: guest.id }, organizationPlacement: { sectionId: null, tagIds: [] },
                 initialInput: { status: 'notRequested' } });
@@ -447,6 +455,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 const actionId = path === '/v1/actions/machines.roles.set/execution-authorization' ? 'machines.roles.set' : 'session.spawn_new';
                 const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(await new Response(init?.body).json());
                 guestContinuation = body.managedContinuation;
+                if (actionId === 'session.spawn_new') guestStartRequestId = body.envelope.requestId;
                 if (refusedRoles && actionId === 'machines.roles.set') {
                     return Response.json({ code: 'permission_denied' }, { status: 403 });
                 }
@@ -625,10 +634,10 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         const mode = await content.resolveAccountMode();
         credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: selected, authenticationModeId: 'token',
             revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'selected-config',
-            content: content.seal('credential', mode, { v: 1, values: { token: secret } }), metadata: { scopes: [] } });
+            content: await content.seal('credential', mode, { v: 1, values: { token: secret } }), metadata: { scopes: [] } });
         configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({ target: { kind: 'account', ref: selected },
             authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-            configurationRevision: 'selected-config', configurationContent: content.seal('configuration', mode, {
+            configurationRevision: 'selected-config', configurationContent: await content.seal('configuration', mode, {
                 values: { teamId: 'team_one', projectId: 'prj_one' }, secretRefs: {},
             }) });
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -813,6 +822,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             readNavigationBinding: () => null,
         })));
         let running = false;
+        let serviceInstalled = false;
         const commands = new Map<string, string>();
         let enrollmentRoles: unknown;
         const session = { id: 'sbx_one', sourceSandboxName: 'happier-managed-1', projectId: 'prj_one', createdAt: 919,
@@ -851,7 +861,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             if (path.endsWith('/cmd') && init?.method === 'POST') {
                 const body = await new Response(init.body).json();
                 const id = `command-${commands.size}`;
-                commands.set(id, [body.command, ...(body.args ?? [])].join(' '));
+                const command = [body.command, ...(body.args ?? [])].join(' ');
+                commands.set(id, command);
+                // A guest runs a command when it's sent; the App reads no output of the service commands.
+                if (command.includes("'service' 'install'")) serviceInstalled = true;
+                if ((command.includes('daemon') || command.includes("'service'")) && command.includes('start')) running = true;
                 return Response.json({ command: { id, sessionId: session.id, exitCode: null } });
             }
             const id = path.split('/cmd/')[1]?.split('/')[0];
@@ -893,9 +907,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 else if (command.includes("'auth' 'wait'")) stdout = JSON.stringify({ kind: 'remote_home_enrollment_result', protocolVersion: 1,
                     success: true, homeServerIdentityId: homeId, machineId: 'joined', encryptionType: 'tokenOnly', pairingAuthentication: 'v3', remoteProfileId: 'guest-home' });
                 else {
-                    if (command.includes('daemon') && command.includes('start')) running = true;
                     const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
-                        services: [], service: { installed: false }, daemon: { running, healthy: running }, auth: { needsAuth: false, machineId: 'joined' }, server: { activeServerId: 'guest-home' } };
+                        services: [], service: { installed: serviceInstalled }, daemon: { running, healthy: running }, auth: { needsAuth: false, machineId: 'joined' }, server: { activeServerId: 'guest-home' } };
                     stdout = JSON.stringify({ ...status, v: 1, ok: true, kind: 'auth_status', data: status });
                 }
                 return new Response(JSON.stringify({ stream: 'stdout', data: stdout }) + '\n');
@@ -1205,6 +1218,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             admissions: missingPolicy && !plainPreset ? 2 : 1, allocations: 1, approvals: 1, machineRpcs: 0, guestDispatches: startAgent ? 1 : 0,
         });
         expect(roleDispatches).toBe(0);
+        // The guest admits only the reviewed Start bound to this creation, so any other input asks the person again.
+        expect(guestStart).toEqual(input.agentStart ? materializeSessionCreationActionInput('session.spawn_new', projectSessionSpawnNewActionAuthoringInputV2(
+            bindManagedAgentStartV1(input.agentStart, { executionTarget: { serverId: homeId, machineId: guest.id },
+                managedCreation: { homeId, managedId: 'managed-1' },
+                ...(opaquePreset ? { projectFiles: { kind: 'none' } } : {}) })), { actionRequestId: guestStartRequestId }) : undefined);
         expect(guestContinuation).toEqual(startAgent
             ? { managedId: 'managed-1', creationRequestId: 'native-managed-create', expectedIntentRevision: 0 }
             : undefined);
