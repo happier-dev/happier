@@ -954,6 +954,8 @@ type RequesterAccountActionAdmissionInput = Readonly<{
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   purpose?: ExternalActionRequesterAccountContextPurposeV1;
   invocation?: ExternalActionRequesterInvocationV1;
+  /** The person's Allow settled this stored Ask; its replay consumes that decision and carries no device policy. */
+  approvedAskReplay?: Readonly<{ actionId: string; requestId: string }>;
   credentials: StoredCredentials;
   serverId: string;
   serverIdentityId: string;
@@ -1285,7 +1287,8 @@ async function admitRequesterAccountActionContextForAccount(
     });
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
-      assertCurrentRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot, attestedSettingsVersion);
+      // A stored Ask's replay consumes the person's Allow; only that Ask's own root skips the device-policy check.
+      if (input.approvedAskReplay?.actionId !== invocationRoot.actionId || input.approvedAskReplay.requestId !== invocationRoot.requestId) assertCurrentRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot, attestedSettingsVersion);
       accountSettingsContext = null;
     } else if (foreignCustodySettingsWithheld) {
       accountSettingsContext = null;
@@ -1502,6 +1505,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
   receivingCustodianAccountId?: string;
+  /** A stored Ask the person already allowed: its replay carries no device policy. */
+  approvedAskReplay?: Readonly<{ actionId: string; requestId: string }>;
   resolveCurrentMachineExecutionOriginContext(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
   /** Host facts for the requester's own target resolver; never a credential. */
   targetResolution?: RequesterTargetResolutionHost;
@@ -1618,6 +1623,7 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   receivingCustodianAccountId?: string;
+  approvedAskReplay?: Readonly<{ actionId: string; requestId: string }>;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   ownExternalSessionCloudRead?: true;
   machineId: string;

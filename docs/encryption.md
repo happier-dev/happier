@@ -3725,6 +3725,9 @@ current Settings. Otherwise it uses the admitted decision and verifies its own
 execution requirements. A detached Run can keep that admitted authority for its
 own lifetime. Actions that need the requester's C2 Settings or saved secrets
 return a typed refusal when that material is unavailable.
+Replaying a stored Ask after the person's Allow is the exception: the Allow is itself the newer decision, so that replay
+skips the version comparison for that Ask's own root (matched by Action and request identity), and the
+requester's Settings stay withheld.
 An Agent Session's Machine RPC to that custodian's Machine already carries the
 decision its requester's own host made with their Settings. The custodian's
 Machine withholds the switched requester's Settings for that call, reads none

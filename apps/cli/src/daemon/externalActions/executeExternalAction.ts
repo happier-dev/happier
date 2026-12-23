@@ -186,6 +186,8 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
   receivingCustodianAccountId?: string;
+  /** This replays a stored Ask the person already allowed; no device policy travels with it. */
+  approvedAskReplay?: Readonly<{ actionId: string; requestId: string }>;
   signal?: AbortSignal;
 }>) => Promise<Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
