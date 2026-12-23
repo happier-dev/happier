@@ -294,7 +294,8 @@ for (const agentId of ['copilot', 'qwen', 'codebuddy', 'devin'] as const) {
   });
   // Qwen's native factory owns its defaults-file knob, which its manifest no longer states. Name it so the
   // contract opens the real file; the launch below still goes through Qwen's own factory.
-  const observedAgent = agentId === 'qwen' ? { ...agent, runtime: declaredAgent(knobs[2]!).runtime } : agent;
+  const observedAgent = agentId === 'qwen'
+    ? PluginAgentContributionV2Schema.parse({ ...agent, runtime: declaredAgent(knobs[2]!).runtime }) : agent;
   runAgentSkillDeliveryContract({ agent: observedAgent, async openSession(request) {
     const boundaries = observer.boundaries as AgentLaunchObserverBoundaries; boundaries.reset();
     const f = fixture(dir, { HOME: join(dir, 'native-home') });
