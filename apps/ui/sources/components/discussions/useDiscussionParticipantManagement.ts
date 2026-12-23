@@ -229,7 +229,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
                 } else outcome = await repository.leave(discussionId, signal);
             } else if (intent.kind === 'invite') {
                 const invited = await repository.inviteExecutableParticipant(intent.input, signal);
-                const start = 'value' in invited ? invited.value?.sessionStart : undefined;
+                const start = invited.kind === 'failed' ? invited.sessionStart : 'value' in invited ? invited.value?.sessionStart : undefined;
                 if (modelAttempt && start) modelAttempt = { ...modelAttempt, sessionStart: start };
                 outcome = invited;
             }

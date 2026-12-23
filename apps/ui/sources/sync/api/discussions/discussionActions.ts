@@ -23,6 +23,7 @@ import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationResponseV
     type MessageReactionChangeV1, type OpenedMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, type DiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
+import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { DiscussionMessageV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -750,11 +751,14 @@ export function createDiscussionStoredContentCodec(key: ResourceDataKey) {
     };
 }
 
+type SessionStartRefusal = Extract<SessionSpawnNewResultV1, { type: 'error' }>;
 type DiscussionClientFailure = Readonly<{
     kind: 'failed';
     errorCode: string;
     requestId?: string;
     failureCause?: ActionFailureCauseV1;
+    /** The Machine's own refusal to start an invited model; its place in the Discussion stays reserved. */
+    sessionStart?: SessionStartRefusal;
 }>;
 
 export type DiscussionClientOutcome<T> =
@@ -762,8 +766,7 @@ export type DiscussionClientOutcome<T> =
     | Readonly<{ kind: 'approval_request_created'; artifactId: string; actionId: string }>
     | DiscussionClientFailure;
 
-export type DiscussionExecutableParticipantInviteOutcome = Exclude<DiscussionClientOutcome<DiscussionActionResult<'discussion.invite'>>, Readonly<{ kind: 'failed' }>>
-    | (DiscussionClientFailure & Readonly<{ value?: DiscussionActionResult<'discussion.invite'> }>)
+export type DiscussionExecutableParticipantInviteOutcome = DiscussionClientOutcome<DiscussionActionResult<'discussion.invite'>>
     | Readonly<{ kind: 'checking'; value?: DiscussionActionResult<'discussion.invite'> }>;
 
 export type DiscussionPostOutcome = Exclude<DiscussionClientOutcome<DiscussionPostResultV1>, Readonly<{ kind: 'failed' }>>
@@ -959,7 +962,9 @@ type DiscussionApprovalCallbacks<T> = Readonly<{
 }>;
 
 function discussionClientFailure(errorCode: string, refusal?: ActionExecuteFailure): DiscussionClientFailure {
+    const start = SessionSpawnNewResultV1Schema.safeParse(refusal?.details);
     return { kind: 'failed', errorCode,
+        ...(start.success && start.data.type === 'error' ? { sessionStart: start.data } : {}),
         ...(refusal?.requestId === undefined ? {} : { requestId: refusal.requestId }),
         ...(refusal?.failureCause === undefined ? {} : { failureCause: refusal.failureCause }) };
 }
@@ -994,7 +999,6 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         if (outcome.kind === 'failed' && outcome.errorCode === 'outcome_unknown') return { kind: 'checking' };
         if (outcome.kind !== 'succeeded') return outcome;
         const start = outcome.value.sessionStart;
-        if (start?.type === 'error') return { kind: 'failed', errorCode: start.code, value: outcome.value };
         if (start?.type !== 'success' || outcome.value.modelParticipant?.sessionId !== start.sessionId) {
             return { kind: 'checking', value: outcome.value };
         }

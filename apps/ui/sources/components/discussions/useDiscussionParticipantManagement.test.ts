@@ -255,8 +255,10 @@ it('projects the latest failed model attempt, retires superseded facts and lets 
     await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'model', launch: first.launch }, { participantSlotId: 'first-slot' }); });
     const firstOperation = f.hook.getCurrent().operation;
     expect(firstOperation.kind).toBe('failed');
+    // Alice may not start anything on that Machine; the same start can't succeed later.
     expect(Reflect.get(f.hook.getCurrent(), 'modelParticipants')).toMatchObject([
-        { participantSlotId: 'first-slot', birth: { kind: 'failed', errorCode: 'errorCode' in firstOperation ? firstOperation.errorCode : null }, canRetry: true },
+        { participantSlotId: 'first-slot', birth: { kind: 'failed', errorCode: 'errorCode' in firstOperation ? firstOperation.errorCode : null,
+            sessionStart: { type: 'error', code: 'permission_denied', retryable: false } }, canRetry: false },
         { participantSlotId: 'second-slot', birth: { kind: 'unknown', reason: 'not_observed' } },
     ]);
     await act(async () => { await f.hook.getCurrent().inviteExecutable({ kind: 'model', launch: second.launch }, { participantSlotId: 'second-slot' }); });

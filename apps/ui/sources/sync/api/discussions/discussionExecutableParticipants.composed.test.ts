@@ -1,11 +1,13 @@
 import * as React from 'react';
+import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
 import type { DiscussionComposerValue } from '@/components/discussions/DiscussionComposer';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -15,15 +17,12 @@ import { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelPartici
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { ProfileRecordV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
-import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -39,6 +38,8 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
     splitStreamingRevealTextParts: (text: string) => [{ text, reveal: false }],
 }));
 
+// The browser's native draft store; its real owner loads it before a composer opens.
+vi.stubGlobal('indexedDB', new IDBFactory());
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 let spawnServerId = '';
@@ -46,10 +47,12 @@ let spawnResultOverride: SessionSpawnNewResultV1 | null = null;
 let spawnResponseGate: Promise<void> | null = null;
 let onSpawnRequest: (() => void) | null = null;
 const spawnRequests: SessionSpawnNewActionInputV2[] = [];
+/** The Home binds a reserved model to its Session as that Session is created. */
+let boundModelSessionId: string | null = null;
 const spawnParseIssues: unknown[] = [];
 let stopAnswer: ((request: SocketRpcRequestPayload) => unknown) | null = null;
 const stopRequests: SocketRpcRequestPayload[] = [];
-// Own-Machine spawn, directory preflight and ordinary Stop use native RPC.
+// Directory preflight and ordinary Stop use native RPC.
 installDisconnectedServerSocketBoundary(socket => {
     vi.mocked(socket.connect).mockImplementation(() => {
         socket.connected = true;
@@ -62,10 +65,6 @@ installDisconnectedServerSocketBoundary(socket => {
         if (request.method === `machine-a:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`) {
             return { ok: true, result: createExistingSessionDirectoryPreflightResult(request.params) };
         }
-        if (request.method === `machine-a:${RPC_METHODS.SESSION_SPAWN_NEW}`) {
-            return { ok: true, result: await answerModelSpawn(projectSessionSpawnNewActionInputV2(
-                SessionSpawnNewInputV2Schema.parse(request.params))) };
-        }
         if (stopAnswer && (request.method === `machine-a:${RPC_METHODS.STOP_SESSION}` || request.method.endsWith(':killSession'))) {
             stopRequests.push(request);
             return { ok: true, result: await stopAnswer(request) };
@@ -73,6 +72,24 @@ installDisconnectedServerSocketBoundary(socket => {
         throw new Error(`Unexpected daemon request: ${request.method}`);
     });
 });
+
+/** Alice's own Machine at her Home, which signs each start and hands it to that Machine. */
+async function installOwnMachine(serverId: string) {
+    const { machine: row, machineProjection } = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine-a', installationId: 'installation-a', actionId: 'session.spawn_new', tokenEpoch: 0,
+        // A start on Alice's own Machine carries her invocation only when it has something to say there.
+        requesterInvocation: 'optional',
+        execute: async input => projectSessionSpawnNewActionResultV1(await answerModelSpawn(input)),
+        failure: value => {
+            const result = SessionSpawnNewResultV1Schema.safeParse(value);
+            return result.success && result.data.type === 'error' ? projectSessionSpawnNewRefusalFailureV1(result.data) : null;
+        },
+    });
+    homes.answer(serverId, '/v1/machines', { body: { machines: [row] } });
+    const machine = { ...machineProjection, access: row.access };
+    getStorage().setState({ machines: { [machine.id]: machine } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
+}
 
 async function answerModelSpawn(input: unknown): Promise<SessionSpawnNewResultV1> {
     const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
@@ -83,8 +100,10 @@ async function answerModelSpawn(input: unknown): Promise<SessionSpawnNewResultV1
     spawnRequests.push(parsed.data);
     onSpawnRequest?.();
     await spawnResponseGate;
-    return spawnResultOverride ?? SessionSpawnNewResultV1Schema.parse({
-        type: 'success', disposition: 'created', sessionId: 'owned-model-session',
+    if (spawnResultOverride) return spawnResultOverride;
+    boundModelSessionId = 'owned-model-session';
+    return SessionSpawnNewResultV1Schema.parse({
+        type: 'success', disposition: 'created', sessionId: boundModelSessionId,
         executionTarget: { serverId: spawnServerId, machineId: 'machine-a' },
         organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
     });
@@ -98,9 +117,11 @@ const { buildExecutableModelParticipantSelectionFromAuthoringDraft, buildExecuta
 const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
 const initial = getStorage().getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
-beforeEach(async () => { await homes.reset(); spawnRequests.length = 0; spawnParseIssues.length = 0; spawnResultOverride = null;
+beforeEach(async () => { await homes.reset(); spawnRequests.length = 0; spawnParseIssues.length = 0; spawnResultOverride = null; boundModelSessionId = null;
     spawnResponseGate = null; onSpawnRequest = null;
-    stopAnswer = null; stopRequests.length = 0; });
+    stopAnswer = null; stopRequests.length = 0;
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage(); });
 afterEach(async () => {
     await connection?.dispose();
     connection = undefined;
@@ -142,12 +163,8 @@ function answerDiscussionRead(serverId: string) {
 it('retains resolved initial Session invitations and the original E2EE key after a lost create response', async () => {
     const secret = new Uint8Array(32).fill(17);
     const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
-    const serverId = await homes.addHome({ name: 'Encrypted review', serverUrl: 'https://encrypted-review.test', accountId: 'alice',
-        currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
-    homes.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'e2ee', version: 1,
-        signingKeyFingerprint: 'a'.repeat(64), contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } } });
+    const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Encrypted review', serverUrl: 'https://encrypted-review.test',
+        serverIdentityId: 'srv_encrypted_review', accountId: 'alice', currentAccount: true, credentials });
     const transport = answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', mode: 'e2ee', loseCreate: true, loseFirstRejoin: false });
     let selected = 'chosen-at-submit';
     homes.answer(serverId, '/v1/discussions/source/participants', { select: () => ({ body: {
@@ -175,7 +192,10 @@ it('retains resolved initial Session invitations and the original E2EE key after
         && 'firstMessage' in request.input).map(request => DiscussionCreateRequestV1Schema.parse(request.input));
     expect(creates).toHaveLength(2);
     expect(creates[1].participants).toEqual(creates[0].participants);
-    expect(creates[1].dataEncryptionKey).toBe(creates[0].dataEncryptionKey);
+    // The Home keeps the first request's key; the retry proves that key and sends no new one.
+    expect(creates[0].dataEncryptionKey).toEqual(expect.any(String));
+    expect(creates[1].creationEqualityEvidenceV1).toEqual(creates[0].creationEqualityEvidenceV1);
+    expect(creates[1]).not.toHaveProperty('dataEncryptionKey');
     expect(creates[1].creationLocalId).toBe('create-selected');
     expect(creates[1].firstMessage.localId).toBe('first-selected');
     expect(homes.requestsFor('/v1/discussions/source/participants')).toHaveLength(1);
@@ -183,7 +203,7 @@ it('retains resolved initial Session invitations and the original E2EE key after
 });
 
 it('does not resurrect a retired create intent when Session resolution finishes late', async () => {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const entered = createDeferred<void>();
     const release = createDeferred<void>();
@@ -212,12 +232,8 @@ it('does not resurrect a retired create intent when Session resolution finishes 
 it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and create custody after a %s readiness refusal', async phase => {
     const secret = new Uint8Array(32).fill(17);
     const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
-    const serverId = await homes.addHome({ name: 'Encrypted review', serverUrl: 'https://encrypted-review.test', accountId: 'alice',
-        currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
-    homes.answer(serverId, '/v1/account/encryption/currentness', { body: { mode: 'e2ee', version: 1,
-        signingKeyFingerprint: 'a'.repeat(64), contentKeyFingerprint, updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } } });
+    const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Encrypted review', serverUrl: 'https://encrypted-review.test',
+        serverIdentityId: 'srv_encrypted_review', accountId: 'alice', currentAccount: true, credentials });
     answerDiscussionThreadForTests(homes, serverId, { accountId: 'alice', mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
     const scope = { serverId, accountId: 'alice' };
     const repository = createDiscussionRepository({ scope, address: { serverId }, client: createDiscussionClient({ scope, availability: 'available' }) });
@@ -243,9 +259,11 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
             return { dispatchThenFail: true };
         } });
     }
+    const refused = { kind: 'failed', errorCode: 'discussion_content_unavailable', requestId: expect.any(String),
+        failureCause: expect.objectContaining({ phase: 'discussion.create', httpStatus: 409 }) };
     const outcome = await repository.create({ ...input, creationLocalId: 'declined-create', messageLocalId: 'declined-first',
         participants: [{ kind: 'session', sessionId: 'foreign-runtime' }] });
-    if (phase === 'create') expect(outcome).toEqual({ kind: 'failed', errorCode: 'discussion_content_unavailable' });
+    if (phase === 'create') expect(outcome).toEqual(refused);
     else {
         expect(outcome).toEqual({ kind: 'checking' });
         await vi.waitFor(() => expect(repository.getSnapshot().mutations['declined-create']?.status).not.toBe('checking'));
@@ -254,27 +272,27 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
     expect(repository.getSnapshot().lists.active.items.map(row => row.id)).toContain('committed-thread');
     expect(repository.getSnapshot().mutations['declined-create']).toMatchObject({ status: phase === 'create' ? 'failed' : 'outcome_unknown',
         errorCode: phase === 'create' ? 'discussion_content_unavailable' : 'outcome_unknown', draftSubmission });
-    expect(await repository.retry('declined-create')).toEqual({ kind: 'failed', errorCode: 'discussion_content_unavailable' });
+    expect(await repository.retry('declined-create')).toEqual(refused);
     expect(repository.getSnapshot().threads['committed-thread']).toBe(unrelated);
 });
 
 it('keeps model Home admission at the canonical Action before any reservation HTTP request', async () => {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
     const launch = { executionTarget: { serverId: 'foreign-home', machineId: 'foreign-machine' },
         directory: { kind: 'path' as const, path: '/workspace' },
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     const client = createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' });
     expect(await client.invite({ discussionId: 'discussion-a', participant: {
         kind: 'model', participantSlotId: 'retained-slot', launch,
-    } })).toEqual({ kind: 'failed', errorCode: 'server_target_mismatch' });
+    } })).toEqual({ kind: 'failed', errorCode: 'server_target_mismatch', requestId: expect.any(String) });
     expect(await client.inviteExecutableParticipant({ discussionId: 'discussion-a',
         selection: { kind: 'model', launch }, participantSlotId: 'retained-slot',
-    })).toEqual({ kind: 'failed', errorCode: 'server_target_mismatch' });
+    })).toEqual({ kind: 'failed', errorCode: 'server_target_mismatch', requestId: expect.any(String) });
     expect(homes.requestsFor('/v1/discussions/discussion-a/participants/invite')).toHaveLength(0);
 });
 
 it.each(['first comment', 'reply'] as const)('admits the selected Session before a Doc %s through the real client and Action owner', async entry => {
-    const serverId = await homes.addHome({ name: 'Doc reader', serverUrl: 'https://doc-reader.test', accountId: 'bob', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Doc reader', serverUrl: 'https://doc-reader.test', accountId: 'bob', currentAccount: true });
     const thread = answerDiscussionThreadForTests(homes, serverId, { accountId: 'bob', loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope: { serverId, accountId: 'bob' }, availability: 'available' });
     const passage = { ref: { kind: 'doc' as const, artifactId: 'alice-doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 },
@@ -313,7 +331,7 @@ it.each(['first comment', 'reply'] as const)('admits the selected Session before
 });
 
 it('retains a Session-addressed draft when its explicit invitation is refused', async () => {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://mention-refused.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://mention-refused.test', accountId: 'alice', currentAccount: true });
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' });
     const passage = { ref: { kind: 'doc' as const, artifactId: 'doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 },
@@ -331,7 +349,7 @@ it('retains a Session-addressed draft when its explicit invitation is refused', 
 });
 
 it('invites an executable Session choice through the real captured-Home Action and HTTP owner', async () => {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
     const path = '/v1/discussions/discussion-a/participants/invite';
     answerDiscussionRead(serverId);
     homes.answer(serverId, `POST ${path}`, { body: {
@@ -351,11 +369,12 @@ it('invites an executable Session choice through the real captured-Home Action a
     homes.answer(serverId, `POST ${path}`, { dispatchThenFail: true });
     expect(await repository.inviteExecutableParticipant({ discussionId: 'discussion-a',
         selection: { kind: 'session', session: { serverId, sessionId: 'another-session' } },
-    })).toEqual({ kind: 'failed', errorCode: 'outcome_unknown' });
+    })).toEqual({ kind: 'failed', errorCode: 'outcome_unknown', requestId: expect.any(String),
+        failureCause: expect.objectContaining({ phase: 'discussion.invite', errorCode: 'outcome_unknown' }) });
 });
 
 it('changes answer policy through the captured-Home client, real Action executor and repository', async () => {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
     const path = '/v1/discussions/discussion-a/participants/policy';
     answerDiscussionRead(serverId);
     homes.answer(serverId, `PUT ${path}`, { body: {
@@ -376,7 +395,7 @@ it('changes answer policy through the captured-Home client, real Action executor
 });
 
 it('reconciles an unknown model reservation with the retained explicit slot before acknowledging a started participant', async () => {
-    const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Review', serverUrl: 'https://review.test', accountId: 'alice', currentAccount: true });
     const path = '/v1/discussions/discussion-a/participants/invite';
     const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Unsent picker draft', directory: '/workspace',
         executionTarget: { kind: 'machine', target: { serverId, machineId: 'unavailable-machine' } },
@@ -422,23 +441,13 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
     'offers a reserved model slot in the actual composer and starts it only on Send before posting a real Session mention (%s)', async scenario => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://model-mention.test';
-    const serverId = await homes.addHome({ name: 'Model mention', serverUrl, serverIdentityId: 'srv_model_mention', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Model mention', serverUrl, serverIdentityId: 'srv_model_mention', accountId: 'alice', currentAccount: true });
     const token = homes.findByServerUrl(serverUrl)?.token;
     if (!token) throw new Error('Missing fixture Account token');
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_model_mention', accountId: 'alice', credentials: { token },
         request: createSessionReadBatchFetchBoundary(homes.request) });
     spawnServerId = serverId;
-    const machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' });
-    const machine = createMachineFixture({ id: 'machine-a', activeAt: machineRow.activeAt,
-        storageMode: 'plain', dataEncryptionKey: machineRow.dataEncryptionKey, access: machineRow.access });
-    getStorage().setState({ machines: { [machine.id]: machine } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
-    homes.answer(serverId, '/v1/machines', { body: { machines: [machineRow] } });
-    homes.answer(serverId, '/v1/machines/machine-a', { body: { machine: machineRow } });
-    homes.answer(serverId, '/v1/machines/machine-a/access', { body: MachineAccessGrantsListResponseV1Schema.parse({
-        machineId: machineRow.id, custodian: machineRow.access!.custodian, access: machineRow.access,
-        canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
-    }) });
+    await installOwnMachine(serverId);
     const scope = { serverId, accountId: 'alice' };
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope, availability: 'available' });
@@ -457,12 +466,13 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
     const roster = DiscussionParticipantsListResponseV1Schema.parse({ discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [model] });
     let currentPolicy: (typeof roster.participants)[number]['answerPolicy'] = model.answerPolicy;
     let loseInvite = false;
-    homes.answer(serverId, `${path}/participants`, { body: roster });
+    const currentModel = () => ({ ...model, sessionId: boundModelSessionId, answerPolicy: currentPolicy });
+    homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: [currentModel()] } }) });
     homes.answer(serverId, `POST ${path}/participants/invite`, { select: input => {
         expect(DiscussionInviteRequestV1Schema.parse(input)).toEqual({ participant: { ...model.participant, launch }, answerPolicy: currentPolicy });
         if (loseInvite) { loseInvite = false; return { dispatchThenFail: true }; }
         return { body: { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], changed: false,
-            modelParticipant: { ...model, answerPolicy: currentPolicy } } };
+            modelParticipant: currentModel() } };
     } });
     const repository = createDiscussionRepository({ scope, address: { serverId }, client });
     await repository.refreshDiscussion(discussionId);
@@ -484,7 +494,7 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         if (!accountLifetime) return null;
         return React.createElement(DiscussionComposer, { scope, accountLifetime, address: { serverId }, discussionId: currentDiscussionId,
             draftAddress: { kind: 'discussion', discussionId: scenario === 'superseded' ? discussionId : currentDiscussionId },
-            roster: management.roster, onRefreshParticipants: management.refresh,
+            roster: management.roster, onRefreshParticipants: management.refresh, ensureParticipantRoster: management.ensureRoster,
             availability: available ? 'available' : 'unavailable', value: { text: draft.text, mentions: draft.mentions }, onChange: draft.setComposer,
             disabled,
             prepareParticipantMentions: async (document: DiscussionComposerValue, isCurrent: () => boolean) => {
@@ -525,10 +535,10 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
         const selected = suggestions.find((item: { structuredInput?: { ref?: string } }) => item.structuredInput?.ref?.includes('saved-mention-slot'));
         expect(selected, JSON.stringify(suggestions)).toBeDefined();
         expect(selected.label).toContain('gpt-6-luna');
-        homes.answer(serverId, `${path}/participants`, { body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster,
+        homes.answer(serverId, `${path}/participants`, { select: () => ({ body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster,
             participants: [...Array.from({ length: 24 }, (_, index) => ({ participant: { kind: 'session', sessionId: `unrelated-session-${index}` },
-                answerPolicy: 'when_addressed', createdAt: 1 })), model],
-        }) });
+                answerPolicy: 'when_addressed', createdAt: 1 })), currentModel()],
+        }) }) });
         const narrowed = await input().props.autocompleteSuggestions('@gpt-6-luna', new AbortController().signal);
         expect(narrowed).toMatchObject([{ structuredInput: { ref: selected.structuredInput.ref } }]);
         expect(await input().props.autocompleteSuggestions('@file:gpt-6-luna', new AbortController().signal)).toEqual([]);
@@ -566,6 +576,8 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
             spawnResponseGate = release.promise;
             onSpawnRequest = () => entered.resolve();
         }
+        const { Modal } = await import('@/modal');
+        const confirmsBefore = vi.mocked(Modal.confirm).mock.calls.length;
         let sending: Promise<unknown> | undefined;
         await act(async () => { sending = input().props.onSend(); });
         if (['edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded'].includes(scenario)) {
@@ -599,22 +611,23 @@ it.each(['success', 'repeated', 'failed', 'pending', 'unknown', 'approval', 'rem
             release.resolve();
         }
         await act(async () => { await sending; });
-        if (!['success', 'repeated', 'bound'].includes(scenario)) {
+        // Under Ask, the person's own Send is confirmed in place and then goes on.
+        expect(vi.mocked(Modal.confirm).mock.calls.length - confirmsBefore).toBe(scenario === 'approval' ? 1 : 0);
+        if (!['success', 'repeated', 'bound', 'approval'].includes(scenario)) {
             expect(thread.messages).toHaveLength(1);
             if (scenario !== 'retired' && !unmounted) expect(input().props.value).toBe(scenario === 'edited' || scenario === 'birth_edited' ? `${selected.text} newer question` : selected.text);
             if (throughDetails) {
                 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
                 const { t } = await import('@/text');
                 const notice = screen.root.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'session-discussion-notice');
-                expect(notice?.props.title).toBe(t(scenario === 'approval' ? 'approvals.status.open'
-                    : scenario === 'pending' || scenario === 'unknown' ? 'session.collaboration.discussion.manage.checking'
+                expect(notice?.props.title).toBe(t(scenario === 'pending' || scenario === 'unknown' ? 'session.collaboration.discussion.manage.checking'
                         : scenario === 'removed' ? 'session.collaboration.discussion.invalidMention' : 'session.collaboration.discussion.sendFailed'));
             }
             if (scenario === 'failed' || scenario === 'pending' || scenario === 'unknown') {
                 expect(spawnRequests).toHaveLength(scenario === 'unknown' ? 0 : 1);
                 spawnResultOverride = null;
                 currentPolicy = 'when_addressed';
-                homes.answer(serverId, `${path}/participants`, { body: { ...roster, participants: [{ ...model, answerPolicy: currentPolicy }] } });
+                homes.answer(serverId, `${path}/participants`, { select: () => ({ body: { ...roster, participants: [currentModel()] } }) });
                 await act(async () => { await input().props.onSend(); });
                 await posted;
                 await vi.waitFor(() => expect(thread.messages).toHaveLength(2));
@@ -646,24 +659,15 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     'uses ordinary Stop confirmation for participant removal (%s)', async confirmation => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://model-removal.test';
-    const serverId = await homes.addHome({ name: 'Model removal', serverUrl, serverIdentityId: 'srv_model_removal', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Model removal', serverUrl, serverIdentityId: 'srv_model_removal', accountId: 'alice', currentAccount: true });
     const token = homes.findByServerUrl(serverUrl)?.token;
     if (!token) throw new Error('Missing fixture Account token');
     connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', credentials: { token }, request: createSessionReadBatchFetchBoundary(homes.request) });
-    const machineRow = createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' });
-    homes.answer(serverId, '/v1/machines', { body: { machines: [machineRow] } });
-    homes.answer(serverId, '/v1/machines/machine-a', { body: { machine: machineRow } });
-    homes.answer(serverId, '/v1/machines/machine-a/access', { body: MachineAccessGrantsListResponseV1Schema.parse({
-        machineId: machineRow.id, custodian: machineRow.access!.custodian, access: machineRow.access,
-        canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
-    }) });
+    await installOwnMachine(serverId);
     const sessionId = 'owned-model-session';
     const session = createSessionFixture({ id: sessionId, serverId, active: true,
         metadata: { path: '/workspace', host: 'model-machine', machineId: 'machine-a' } });
-    const machine = createMachineFixture({ id: 'machine-a', activeAt: machineRow.activeAt,
-        storageMode: 'plain', dataEncryptionKey: machineRow.dataEncryptionKey, access: machineRow.access });
-    getStorage().setState({ sessions: { [sessionId]: session }, machines: { [machine.id]: machine } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
+    getStorage().setState({ sessions: { [sessionId]: session } });
     const effects: string[] = [];
     let stopped = false;
     let archivedAt: number | null = null;
@@ -776,37 +780,26 @@ it.each([{ enriched: false, failure: false, pending: false }, { enriched: true, 
     'sends the selected model launch through the daemon boundary and participant projection (Profile/Role: $enriched, startup failure: $failure, pending: $pending)', async ({ enriched, failure, pending }) => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://model-transport.test';
-    const serverId = await homes.addHome({ name: 'Model transport', serverUrl, serverIdentityId: 'srv_model_transport', accountId: 'alice', currentAccount: true });
+    const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Model transport', serverUrl, serverIdentityId: 'srv_model_transport', accountId: 'alice', currentAccount: true });
     const token = homes.findByServerUrl(serverUrl)?.token;
     if (!token) throw new Error('Missing fixture Account token');
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_model_transport', accountId: 'alice', credentials: { token },
         request: createSessionReadBatchFetchBoundary(homes.request) });
     spawnServerId = serverId;
-    const row = createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' });
-    const machine = createMachineFixture({ id: row.id, activeAt: row.activeAt,
-        storageMode: 'plain', dataEncryptionKey: row.dataEncryptionKey, access: row.access });
-    getStorage().setState({ machines: { [machine.id]: machine } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
-    homes.answer(serverId, '/v1/machines', { body: { machines: [row] } });
-    homes.answer(serverId, '/v1/machines/machine-a', { body: { machine: row } });
-    homes.answer(serverId, '/v1/machines/machine-a/access', { body: MachineAccessGrantsListResponseV1Schema.parse({
-        machineId: row.id, custodian: row.access!.custodian, access: row.access,
-        canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
-    }) });
+    await installOwnMachine(serverId);
     if (enriched) {
         const record = ProfileRecordV1Schema.parse({ v: 1, id: 'review-profile', enabled: true,
-            definition: { kind: 'inline', profile: { v: 2, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1 } },
-            promptStack: [], secretBindings: {}, skillSeeds: ['review-seed'] });
+            definition: { kind: 'inline', profile: { v: 3, id: 'review-profile', name: 'Review', createdAt: 1, updatedAt: 1 } },
+            promptStack: [], secretBindings: {} });
         const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: {
             v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory: [],
         } } });
         homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { body: { status: 'ready', revision: 1 } });
         homes.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: transferControl });
-        homes.answer(serverId, PROFILE_ROWS_ROUTE_V1, { body: ProfileRowsListResponseV1Schema.parse({
-            status: 'listed', rows: [{ id: record.id, revision: 1, content: { t: 'plain', v: record } }],
-            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1,
-            transferControl,
-        }) });
+        homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { select: input => {
+            const row = ProfileRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: record } });
+            return { body: ProfileRowReadRequestV1Schema.parse(input).includeTransferControl ? { row, transferControl } : row };
+        } });
     }
     const launch = DiscussionModelParticipantLaunchV1Schema.parse({ executionTarget: { serverId, machineId: 'machine-a' },
         directory: { kind: 'path' as const, path: '/workspace' },
@@ -816,7 +809,7 @@ it.each([{ enriched: false, failure: false, pending: false }, { enriched: true, 
         connectedServices: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
             source: 'connected' as const, selection: 'profile' as const, profileId: 'selected-login',
         } } },
-        ...(enriched ? { profileId: 'review-profile', roleId: 'reviewer' } : {}),
+        ...(enriched ? { profileId: 'review-profile', roleId: 'assistant' } : {}),
     });
     answerDiscussionRead(serverId);
     homes.answer(serverId, 'POST /v1/discussions/discussion-a/participants/invite', { body: {
@@ -847,7 +840,11 @@ it.each([{ enriched: false, failure: false, pending: false }, { enriched: true, 
             return useDiscussionParticipantManagement({ accountLifetime,
                 discussionId: 'discussion-a', repository, enabled: true, summary: repository.getSnapshot().threads['discussion-a']?.summary ?? null });
         });
-        await vi.waitFor(() => expect(hook.getCurrent().roster?.participants).toHaveLength(1));
+        // The list is read when a person opens it.
+        await vi.waitFor(async () => {
+            await act(async () => { await hook.getCurrent().ensureRoster(); });
+            expect(hook.getCurrent().roster?.participants).toHaveLength(1);
+        });
         expect(hook.getCurrent().modelParticipants).toMatchObject([{ birth: { kind: 'unknown' }, canRetry: true }]);
         await act(async () => { outcome = await hook.getCurrent().inviteExecutable(invitation.selection, { participantSlotId: invitation.participantSlotId }); });
         expect(hook.getCurrent().modelParticipants).toMatchObject([{ birth: failure
@@ -860,17 +857,19 @@ it.each([{ enriched: false, failure: false, pending: false }, { enriched: true, 
         await hook.unmount();
     } else outcome = await client.inviteExecutableParticipant(invitation);
     expect(outcome, JSON.stringify({ outcome, spawnParseIssues })).toMatchObject(failure ? {
-        kind: 'failed', errorCode: 'target_unavailable', value: { modelParticipant: { participant: { participantSlotId: 'retained-slot' }, sessionId: null },
-            sessionStart: startFailure },
+        kind: 'failed', errorCode: 'target_unavailable', sessionStart: startFailure,
     } : pending ? { kind: 'checking', value: { sessionStart: spawnResultOverride } } : { kind: 'succeeded', value: {
         modelParticipant: { sessionId: 'owned-model-session' }, sessionStart: { type: 'success', sessionId: 'owned-model-session' },
     } });
     expect(spawnParseIssues).toEqual([]);
     expect(spawnRequests).toHaveLength(1);
     const outgoing = SessionSpawnNewActionInputV2Schema.parse(spawnRequests[0]);
-    expect(projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(outgoing))).toEqual(launch);
+    expect(projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(outgoing)))
+        // The Machine knows its Home by the Home's own identity, not by this App's address for it.
+        .toEqual({ ...launch, executionTarget: { serverId: 'srv_model_transport', machineId: 'machine-a' } });
     expect(outgoing).toMatchObject({ creationKey: 'retained-slot',
         discussionParticipant: { discussionId: 'discussion-a', participantSlotId: 'retained-slot' }, initialTriggers: [] });
     expect(outgoing).not.toHaveProperty('initialInput');
-    if (enriched) expect(homes.requestsFor(PROFILE_ROWS_ROUTE_V1).length).toBeGreaterThan(0);
+    // Only the chosen Preset is opened, not the whole list.
+    if (enriched) expect(homes.requestsFor(PROFILE_RECORD_READ_ROUTE_V1).length).toBeGreaterThan(0);
 });
