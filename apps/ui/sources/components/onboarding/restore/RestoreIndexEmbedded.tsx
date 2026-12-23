@@ -6,6 +6,7 @@ import { isRunningOnMac } from '@/utils/platform/platform';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { isWebMobileLikeQrScannerHost } from '@/utils/platform/webMobileHeuristics';
+import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
 import { StepEntranceBody } from '@/components/ui/motion/stepMotion/StepEntranceBody';
 import { StepMotionLayer, useFirstRunRouteMove, useFirstRunWorkflowMotion } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { StepTransitionFrame, type StepTransitionDirection } from '@/components/ui/motion/StepTransitionFrame';
@@ -80,7 +81,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
         Platform.OS === 'web' && canUseScanner && isWebMobileLikeQrScannerHost(heuristicViewport);
     // Production entry point for the requester-displayed direction: an explicit caller target wins; a requested
     // Approve step is for the active Home; otherwise this device's own unambiguous observed Home.
-    const reverseTargetProfileId = React.useMemo(
+    const offeredTargetProfileId = React.useMemo(
         () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : props.initialView === 'qr' ? resolveRequestedQrTargetProfileId() : resolveReverseQrTargetProfileId()),
         [props.initialView, props.repairAccountId, props.reverseTargetProfileId],
     );
@@ -88,9 +89,10 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
         Boolean(props.initialPairingLink)
         || Boolean(props.initialResult)
         || props.entryIntent === 'add_home'
-        || !reverseTargetProfileId
+        || !offeredTargetProfileId
         || isNativePhone
         || isWebPhoneWithCamera;
+    const offeredView = props.initialView ?? (showScannerFirst ? 'scanner' : 'qr');
     const firstRun = useFirstRunWorkflowMotion();
     const [ways, setWays] = React.useState<Readonly<{ history: readonly RestoreWay[]; direction: StepTransitionDirection; pastedLink?: string }>>({
         history: [], direction: 'replace',
@@ -99,7 +101,11 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     const [scannerHeading, setScannerHeading] = React.useState<'camera' | 'camera_refused' | 'result' | null>(() => (
         props.initialResult ? 'result' : props.initialPairingLink ? null : 'camera'
     ));
-    const defaultView = props.initialView ?? (showScannerFirst ? 'scanner' : 'qr');
+    // Signing in changes what this device could offer; the step stays what was pressed until Home is there.
+    const arriving = useHomeArrivalPhase(phase => phase !== 'none');
+    const pressed = React.useRef({ defaultView: offeredView, reverseTargetProfileId: offeredTargetProfileId });
+    if (!arriving) pressed.current = { defaultView: offeredView, reverseTargetProfileId: offeredTargetProfileId };
+    const { defaultView, reverseTargetProfileId } = pressed.current;
     const activeView = ways.history.at(-1) ?? defaultView;
     const move = (kind: 'step' | 'back', history: readonly RestoreWay[], pastedLink?: string) => {
         const commit = () => setWays({ history, direction: kind === 'step' ? 'forward' : 'backward', pastedLink });

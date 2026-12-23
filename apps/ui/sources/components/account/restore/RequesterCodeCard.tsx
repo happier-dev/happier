@@ -60,6 +60,8 @@ const CHECK_DISC_PX = 64;
 export const RequesterCodeCard = React.memo(function RequesterCodeCard(
   props: Readonly<{
     link: string | null;
+    /** What is awaited while there is no code; by default the code itself. */
+    pendingLabel?: string;
     qrAvailable: boolean;
     /** When the shown code renews; absent once approved. */
     expiresAtMs: number | null;
@@ -174,7 +176,7 @@ export const RequesterCodeCard = React.memo(function RequesterCodeCard(
         ref={focal}
         collapsable={false}
         testID={props.link === null ? 'restore-requester-qr-pending' : 'restore-requester-qr'}
-        accessibilityLabel={props.link === null ? t('common.loading') : undefined}
+        accessibilityLabel={props.link === null ? props.pendingLabel ?? t('common.loading') : undefined}
         style={styles.codeFrame}
       >
         {props.link === null ? <ActivitySpinner size="small" /> : props.qrAvailable ? (
@@ -216,7 +218,7 @@ export const RequesterCodeCard = React.memo(function RequesterCodeCard(
               />
             ) : (
               <Text style={pairingStatusStyles.text}>
-                {t(props.link === null ? 'common.loading' : 'connect.waitingForApproval')}
+                {props.link === null ? props.pendingLabel ?? t('common.loading') : t('connect.waitingForApproval')}
               </Text>
             )}
           </View>

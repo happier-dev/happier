@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { beginHomeArrival, cancelHomeArrival } from '@/components/hub/homeArrival';
 import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 
 import { RestoreIndexEmbedded } from './RestoreIndexEmbedded';
@@ -64,6 +65,21 @@ vi.mock('@/components/account/restore/RestoreQrView', () => ({
 }));
 
 describe('RestoreIndexEmbedded', () => {
+    it('stays on the pressed step while signing in changes what this device could offer', async () => {
+        const step = (initialView: 'qr' | 'paste', target?: string) => (
+            <RestoreIndexEmbedded entryIntent="enter_home" initialView={initialView} reverseTargetProfileId={target} onBack={() => {}} />
+        );
+        try {
+            const screen = await renderScreen(step('qr', 'home-b'));
+            await act(async () => beginHomeArrival({ onButton: true }));
+            await screen.update(step('paste'));
+            expect(screen.findByTestId('restore-pairing-link-input')).toBeNull();
+            expect(lastQrProps.targetProfileId).toBe('home-b');
+            await act(async () => cancelHomeArrival());
+            expect(screen.findByTestId('restore-pairing-link-input')).toBeTruthy();
+        } finally { await act(async () => cancelHomeArrival()); await standardCleanup(); }
+    });
+
     it('returns from the active terminal-link way through the shell Back button', async () => {
         const leaveRestore = vi.fn();
         try {

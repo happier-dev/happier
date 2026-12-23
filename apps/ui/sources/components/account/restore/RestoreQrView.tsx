@@ -4,6 +4,7 @@ import { Platform, View, ScrollView } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -294,6 +295,8 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     // replacement after a successful exact-profile switch.
     const claimOwnsNavigation = presentation.phase === 'verifying'
         || presentation.phase === 'adding';
+    // "New account" on this step: the code it cancelled needs no replacement while the Account is made.
+    const makingAccount = useHomeArrivalPhase(phase => phase === 'waiting' || phase === 'moving') && pairing.phase === 'cancelled';
     const showEmbeddedActions = embedded && (approvalVisible || (!claimOwnsNavigation && pairing.phase !== 'succeeded'));
     const chooseHome = showEmbeddedActions && presentation.phase === 'no_target' && !props.repairAccountId ? {
         testID: 'restore-choose-home',
@@ -312,7 +315,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         }
         : presentation.recoveryAction === 'retry'
             ? { testID: 'restore-requester-retry', title: t('common.retry'), action: reversePairing.start }
-            : presentation.recoveryAction === 'create_new_qr'
+            : presentation.recoveryAction === 'create_new_qr' && !makingAccount
                 ? { testID: 'restore-requester-create-new-qr', title: t('connect.generateNewQrCode'), action: reversePairing.start }
                 : null;
     const scrollViewStyle: StyleProp<ViewStyle> = embedded
@@ -468,6 +471,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                         <View style={[styles.qrBlock, embedded ? styles.embeddedQrBlockInner : null]}>
                             <RequesterCodeCard
                                 link={code?.link ?? null}
+                                pendingLabel={makingAccount ? t('welcome.welcomeMakingKeyTitle') : undefined}
                                 qrAvailable={code?.qrAvailable ?? false}
                                 expiresAtMs={pairing.phase === 'ready' ? pairing.invite.expiresAtMs : null}
                                 approved={approvedCode !== null}

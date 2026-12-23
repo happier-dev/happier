@@ -58,6 +58,7 @@ const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilit
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { parseHomeQrInviteDeepLink } = await import('@/auth/pairing/pairingUrl');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { beginHomeArrival, cancelHomeArrival } = await import('@/components/hub/homeArrival');
 const { RestoreQrView } = await import('./RestoreQrView');
 const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
 const { default: RestoreShowQrRoute } = await import('@/app/(app)/restore/show-qr');
@@ -337,6 +338,19 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(registeredPublicKey).toBeTruthy();
         expect(screen.findHostByTestId('restore-open-lost-access')).toBeNull();
         expect(focusedFeatureReads() - before).toBe(0);
+    });
+
+    it('names the new Account while it is made, and offers a new code only if that ends without one', async () => {
+        let leave = () => {};
+        const screen = await mount({ renderAdditionalSignInWays: (onLeave) => { leave = onLeave ?? leave; return null; } });
+        try {
+            await act(async () => { leave(); beginHomeArrival({ onButton: true }); });
+            await vi.waitFor(() => expect(screen.findHostByTestId('restore-requester-qr-pending')).toBeTruthy());
+            expect(screen.getTextContent()).toContain(t('welcome.welcomeMakingKeyTitle'));
+            expect(screen.findHostByTestId('restore-requester-create-new-qr')).toBeNull();
+            await act(async () => cancelHomeArrival());
+            expect(screen.findHostByTestId('restore-requester-create-new-qr')).toBeTruthy();
+        } finally { await act(async () => cancelHomeArrival()); }
     });
 
     it('keeps the pairing-link way in the row before the invite arrives and cannot open it early', async () => {

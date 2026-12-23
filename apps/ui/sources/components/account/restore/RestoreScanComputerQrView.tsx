@@ -7,6 +7,7 @@ import { Platform, ScrollView, View } from 'react-native';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
+import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { useIsFocused, usePreventRemove } from 'expo-router/build/react-navigation/native/index';
@@ -341,7 +342,12 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     const embedded = props.embedded === true;
     const retainFirstRunStep = useFirstRunWorkflowMotion() && embedded && props.entryIntent === 'enter_home';
     const holdWebArrival = retainFirstRunStep && !props.onAuthenticated && !isDesktopHost();
-    const pairingDecision = useFeatureDecision(DESKTOP_QR_SCAN_FEATURE_ID);
+    const currentPairingDecision = useFeatureDecision(DESKTOP_QR_SCAN_FEATURE_ID);
+    // Signing in on this step reads the Home again; the camera stays as it was until Home is there.
+    const arriving = useHomeArrivalPhase(phase => phase !== 'none');
+    const pressedPairingDecision = React.useRef(currentPairingDecision);
+    if (!arriving) pressedPairingDecision.current = currentPairingDecision;
+    const pairingDecision = pressedPairingDecision.current;
     // The focused Home may decide only its own server capability. Keep its
     // server-axis result out of local scanner admission; after parsing, the
     // exact QR target is probed and decides whether enrollment is supported.
