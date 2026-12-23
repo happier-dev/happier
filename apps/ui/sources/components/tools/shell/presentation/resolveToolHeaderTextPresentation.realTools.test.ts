@@ -38,6 +38,12 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.subtitle).toBeNull();
     });
 
+    it('gives files handed to the person a readable title', () => {
+        const model = resolveToolHeaderTextPresentation({ tool: makeToolCall({ name: 'SendUserFile', input: { files: ['/work/cake.png'] } }), metadata: null });
+        expect(model.normalizedToolName).toBe('SendUserFile');
+        expect(model.title).toBe('Files for you');
+    });
+
     it('names the authenticated answering person using the existing Home-qualified sanitized Account actor', () => {
         const tool = makeToolCall({ name: 'AskUserQuestion', description: 'Worker question', input: {},
             permission: { id: 'question', status: 'approved', answeredBy: { kind: 'person', accountId: 'bob' } } });

@@ -123,6 +123,7 @@ export function createToolTitleCatalog(context: ToolTitleContext = {}) {
         "TodoRead": (opts: ToolTitleOptions) => t('tools.names.todoList'),
         "WebFetch": () => t('tools.names.fetchUrl'),
         "WebSearch": () => t('tools.names.webSearch'),
+        "SendUserFile": () => t('tools.names.filesForYou'),
         "AskUserQuestion": (opts: ToolTitleOptions) => {
             return t('tools.names.question');
         },

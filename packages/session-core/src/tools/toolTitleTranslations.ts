@@ -4,7 +4,7 @@ export type ToolTitleTranslator = (key: string, values?: Record<string, string |
 const titles: Readonly<Record<string, string>> = {
     task: 'Task', subAgent: 'Subagent', terminal: 'Terminal', searchFiles: 'Search Files', search: 'Search',
     searchContent: 'Search Content', listFiles: 'List Files', planProposal: 'Plan proposal', readFile: 'Read File',
-    editFile: 'Edit File', writeFile: 'Write File', fetchUrl: 'Fetch URL', readNotebook: 'Read Notebook',
+    editFile: 'Edit File', writeFile: 'Write File', filesForYou: 'Files for you', fetchUrl: 'Fetch URL', readNotebook: 'Read Notebook',
     editNotebook: 'Edit Notebook', todoList: 'Todo List', webSearch: 'Web Search', reasoning: 'Reasoning',
     applyChanges: 'Update file', viewDiff: 'Diff', turnDiff: 'Turn Diff', question: 'Question', changeTitle: 'Change Title',
 };

@@ -12843,6 +12843,7 @@ localTailscale: {
       readFile: "ファイル読み取り",
       editFile: "ファイル編集",
       writeFile: "ファイル書き込み",
+      filesForYou: "受け取ったファイル",
       fetchUrl: "URL取得",
       readNotebook: "ノートブック読み取り",
       editNotebook: "ノートブック編集",

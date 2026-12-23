@@ -9,7 +9,6 @@ export type ToolViewExpandedDetailLevelSetting = ToolViewExpandedDetailLevel | '
 /**
  * Tools whose body is itself a progressive disclosure: closed they read as one line, opened they read as
  * their summary (which keeps its own disclosures), in every chrome. The details page still opens `full`.
- * Files the agent hands to the person show at once: there the body is the point of the call.
  * Applies only while the person's global setting is `default`; per-tool overrides are read by the caller first.
  */
 const TOOL_DETAIL_DEFAULTS: Readonly<Record<string, Readonly<{ collapsed: ToolViewDetailLevel; expanded: ToolViewExpandedDetailLevel }>>> = {
@@ -22,6 +21,8 @@ export function resolveToolViewDetailLevelDefaultForChromeMode(params: {
     setting: ToolViewDetailLevelSetting;
     toolName?: string;
 }): ToolViewDetailLevel {
+    // Files the agent hands to the person are its reply, so neither the general setting nor Compact density hides them.
+    if (params.toolName === 'SendUserFile') return 'summary';
     if (params.setting === 'default') {
         const toolDefaults = params.toolName ? TOOL_DETAIL_DEFAULTS[params.toolName] : undefined;
         if (toolDefaults) return toolDefaults.collapsed;

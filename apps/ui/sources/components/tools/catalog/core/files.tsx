@@ -3,7 +3,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { resolvePath } from '@/utils/path/pathUtils';
 import { t } from '@/text';
-import { ICON_READ, ICON_EDIT, ICON_DELETE } from '../icons';
+import { ICON_FILES, ICON_READ, ICON_EDIT, ICON_DELETE } from '../icons';
 import type { KnownToolDefinition } from '../_types';
 import {
     DeleteInputV2Schema,
@@ -15,6 +15,10 @@ import {
 } from '@happier-dev/protocol/tools/v2/schemas';
 
 export const coreFileTools = {
+    'SendUserFile': {
+        title: createKnownToolTitle('SendUserFile'),
+        icon: ICON_FILES,
+    },
     'Read': {
         title: createKnownToolTitle("Read"),
         minimal: true,

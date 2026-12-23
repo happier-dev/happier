@@ -12337,6 +12337,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       readFile: "Чтение файла",
       editFile: "Редактирование файла",
       writeFile: "Запись файла",
+      filesForYou: "Файлы для вас",
       fetchUrl: "Получение URL",
       readNotebook: "Чтение блокнота",
       editNotebook: "Редактирование блокнота",

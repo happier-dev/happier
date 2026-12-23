@@ -10277,6 +10277,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             readFile: '讀取檔案',
             editFile: '編輯檔案',
             writeFile: '寫入檔案',
+            filesForYou: '給你的檔案',
             fetchUrl: '取得 URL',
             readNotebook: '讀取 Notebook',
             editNotebook: '編輯 Notebook',

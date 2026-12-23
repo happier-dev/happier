@@ -13438,6 +13438,7 @@ const enTools = {
     readFile: 'Read File',
     editFile: 'Edit File',
     writeFile: 'Write File',
+    filesForYou: 'Files for you',
     fetchUrl: 'Fetch URL',
     readNotebook: 'Read Notebook',
     editNotebook: 'Edit Notebook',

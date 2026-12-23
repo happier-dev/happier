@@ -12145,6 +12145,7 @@ export const zhHans: TranslationStructure = {
       readFile: "读取文件",
       editFile: "编辑文件",
       writeFile: "写入文件",
+      filesForYou: "给你的文件",
       fetchUrl: "获取 URL",
       readNotebook: "读取 Notebook",
       editNotebook: "编辑 Notebook",

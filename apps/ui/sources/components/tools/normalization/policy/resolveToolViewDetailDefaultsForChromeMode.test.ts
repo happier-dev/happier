@@ -26,10 +26,11 @@ describe('resolveToolViewDetailDefaultsForChromeMode', () => {
         expect(resolveToolViewExpandedDetailLevelDefaultForChromeMode({ chromeMode: 'activity_feed', setting: 'full' })).toBe('full');
     });
 
-    it('shows files the agent hands over without a press in every chrome, unless the person chose a level', () => {
+    it('shows files the agent hands over without a press in every chrome, also when tool calls read as titles (Compact density)', () => {
         for (const chromeMode of ['cards', 'activity_feed'] as const) {
             expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'default', toolName: 'SendUserFile' })).toBe('summary');
-            expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'title', toolName: 'SendUserFile' })).toBe('title');
+            expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'title', toolName: 'SendUserFile' })).toBe('summary');
+            expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'title', toolName: 'Read' })).toBe('title');
         }
     });
 });

@@ -13,3 +13,4 @@ export const ICON_EXIT = (size: number, color: string) => <Icon name="sign-out" 
 export const ICON_TODO = (size: number, color: string) => <Icon name="lightbulb" size={size} color={color} />;
 export const ICON_REASONING = (size: number, color: string) => <Icon name="lightbulb" size={size} color={color} />;
 export const ICON_QUESTION = (size: number, color: string) => <Icon name="question" size={size} color={color} />;
+export const ICON_FILES = (size: number, color: string) => <Icon name="paperclip" size={size} color={color} />;
