@@ -6143,10 +6143,13 @@ export function useSessionComposerController({
                 queuedInputDeliverable,
             });
         }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session]);
+        // An announced stop and its Keep running outrank the footer's terminal and external Agent lines, which
+        // return once the stop is withdrawn. Without a composer there is no status line to say it, so they stay.
+        const footerYieldsToGuardStop = shouldShowInput && draftsAdmitted && guardComposerState?.kind === 'warning';
         const composerNotice = resolveSessionComposerNotice({
             blockingQuestionTrayShown: pendingQuestionRequests.length > 0,
             startFailureNoticeShown: startFailureNotice !== null,
-            footerNoticeShown: externalControlFooter !== null || isLocallyAttached,
+            footerNoticeShown: !footerYieldsToGuardStop && (externalControlFooter !== null || isLocallyAttached),
         });
         const sessionStatusBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
             const badges = [...usageLimitRecoveryBadges, ...staleSessionRunnerBadges, ...cliVersionBadges,
@@ -9187,6 +9190,7 @@ export function useSessionComposerController({
         sessionViewCaller,
         executeRecoveryAction,
         externalControlFooter,
+        footerYieldsToGuardStop,
         externalTranscriptSnapshotNotice: hasComposerInput ? null : externalTranscriptSnapshotNotice,
         hasComposerInput,
         startFailureNotice,

@@ -765,6 +765,35 @@ describe('SessionView composer typing', () => {
     await screen.unmount();
   });
 
+  it('gives an announced Guard stop, with Keep running, the place of an attached terminal\'s line until it is withdrawn', async () => {
+    const host: SessionComposerRenderer = composer => React.createElement('SessionComposerHost', null, composer.content);
+    const screen = await renderCanonicalScreen(surfaceElement(host), { wrapper: runtime.Wrapper });
+    const readStatus = () => (screen.tree.findByType(SessionComposerAgentInput)
+      .props as React.ComponentProps<typeof SessionComposerAgentInput>).connectionStatus;
+    const terminalLineShown = () => screen.findByTestId('session-chatFooter-localControl') !== null;
+    try {
+      expect(terminalLineShown()).toBe(true);
+      expect(readStatus()?.action).toBeUndefined();
+
+      await renderer.act(async () => {
+        publishSessionOwnerMetadata(metadata => ({ ...metadata,
+          sessionGuardStateV1: { v: 1, kind: 'stopping', rule: 'idle_sessions', stopAt: Date.now() + 300_000 } }));
+      });
+      expect(readStatus()?.action?.label).toBe('machineGuard.session.keepRunning');
+      expect(terminalLineShown()).toBe(false);
+      await renderer.act(async () => { readStatus()?.action?.onPress(); });
+      await vi.waitFor(() => expect(guardKeepRequests).toHaveLength(1));
+
+      await renderer.act(async () => {
+        publishSessionOwnerMetadata(metadata => ({ ...metadata, sessionGuardStateV1: undefined }));
+      });
+      expect(terminalLineShown()).toBe(true);
+      expect(readStatus()?.action).toBeUndefined();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the first draft-status transition out of transcript layout while text and draft advance', async () => {
     const screen = await renderScreen();
     heldDraftWrite = createDeferred<void>();

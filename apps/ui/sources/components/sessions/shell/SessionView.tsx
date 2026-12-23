@@ -2357,6 +2357,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     executeRecoveryAction,
     isHiddenSystemSessionSession,
     externalControlFooter,
+    footerYieldsToGuardStop,
     externalTranscriptSnapshotNotice,
     hasComposerInput,
     startFailureNotice,
@@ -2692,16 +2693,18 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               <SessionTranscriptLoadIssueNotice sessionId={sessionId} session={session}
                   isEncryptedSessionLocked={isEncryptedSessionLocked} isForkedSessionV1={isForkedSessionV1}
                   isLocallyAttached={isLocallyAttached} pendingMessagesCount={pendingMessages.length} />
-              <SessionChatFooter
-                  sessionId={sessionId}
-                  // With a composer on screen its status line states this cause once; the notice
-                  // speaks only where no composer does (a Session that cannot take input).
-                  bottomNotice={shouldShowInput || (sessionMachineAccessRemoved && inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn') ? null : bottomNotice}
-                  controlledByUserOverride={isLocallyAttached}
-                  controlSwitchTo={controlSwitchTo}
-                  onRequestSwitchToRemote={isHiddenSystemSessionSession || session.historicalContentReadOnly || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
-                  externalControl={externalControlFooter}
-              />
+              {footerYieldsToGuardStop ? null : (
+                  <SessionChatFooter
+                      sessionId={sessionId}
+                      // With a composer on screen its status line states this cause once; the notice
+                      // speaks only where no composer does (a Session that cannot take input).
+                      bottomNotice={shouldShowInput || (sessionMachineAccessRemoved && inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn') ? null : bottomNotice}
+                      controlledByUserOverride={isLocallyAttached}
+                      controlSwitchTo={controlSwitchTo}
+                      onRequestSwitchToRemote={isHiddenSystemSessionSession || session.historicalContentReadOnly || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
+                      externalControl={externalControlFooter}
+                  />
+              )}
               {externalTranscriptSnapshotNotice}
               {sessionRouteServerId ? (
                   <SessionExternalRestrictedBanner
