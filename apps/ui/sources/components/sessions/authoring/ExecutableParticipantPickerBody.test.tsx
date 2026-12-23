@@ -103,7 +103,7 @@ describe('inline executable participant selection', () => {
       ownerMetadataView: { name: 'REPLAY3-ASK-1107', machineId: 'run-host', path: '/work', host: 'run-host' },
       access: createSessionAccessFixture('owner'),
     })]));
-    await screen.changeTextByTestId('executable-participant-picker-search', 'REPLAY3');
+    await screen.changeTextByTestId('contextual-start-who:header:input', 'REPLAY3');
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:renamed-reviewer')).not.toBeNull());
     await screen.pressByTestIdAsync('second-opinion.reviewer:renamed-reviewer');
     await expect(result).resolves.toEqual({ kind: 'session', session: { serverId: home, sessionId: 'renamed-reviewer' } });

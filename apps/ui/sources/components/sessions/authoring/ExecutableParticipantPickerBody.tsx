@@ -5,7 +5,6 @@ import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/prot
 import { executableParticipantOptionId } from '@/components/discussions/useExecutableParticipantSections';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import {
@@ -42,7 +41,6 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
   backRef?: React.ComponentProps<typeof TextLinkButton>['controlRef'];
 }>) {
   const { multiple, onResolve, accountLifetime } = props;
-  const [query, setQuery] = React.useState('');
   const [chosen, setChosen] = React.useState<readonly AuthoredExecutableParticipantSelectionV1[]>(() =>
     props.selected === undefined ? [] : Array.isArray(props.selected)
       ? props.selected : [props.selected as AuthoredExecutableParticipantSelectionV1]);
@@ -54,15 +52,13 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
   const onReplace = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
     setChosen(current => current.map(entry => sameParticipant(entry, previous) ? next : entry));
   }, []);
-  const source = useContextualStartParticipantSource({ accountLifetime, enabled: true, query, onQueryChange: setQuery,
+  const source = useContextualStartParticipantSource({ accountLifetime, enabled: true,
     preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,
     showWhere: false, onProject: noChange });
   const model = useContextualStartComposer({ ...source, question: undefined }, WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">
     <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />
-    <FieldTextInput testID="executable-participant-picker-search" value={query} onChangeText={setQuery}
-      placeholder={t('workflows.start.participantSearch')} accessibilityLabel={t('workflows.start.participantSearch')} />
     <ContextualStartComposerBody model={model} />
     {multiple ? <RoundButton testID="executable-participant-picker-done" size="small"
       title={t('workflows.start.participantDone')} disabled={chosen.length === 0}
