@@ -1003,6 +1003,10 @@ export function startAutomationWorker(params: {
               || !custodySettled || typeof assignment?.nextClaimAt === 'number') {
               await reconcileAssignments([automationId]);
             }
+          } else if (!custodySettled) {
+            // A direct Run has no assignment row to wake it, so its unsettled lease does.
+            // An empty claim then reads the server's own deadline.
+            directRunClaimDeadlines.set(claimed.run.id, claimed.run.leaseExpiresAt);
           }
 
         } catch (error) {
