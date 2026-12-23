@@ -50,6 +50,32 @@ describe('session-bound attachment carrier', () => {
         } finally { completeCleanup?.(); await pending; }
     });
 
+    it.each(['upload', 'download'] as const)('reports a failed %s at once while the Machine does not answer the discard', async direction => {
+        const discarded: string[] = [];
+        const recipientPublicKeyBase64 = Buffer.from(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(7))).toString('base64');
+        const call = async <T>(method: string): Promise<T> => {
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT || method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT) {
+                return { success: true, uploadId: 'upload-a', downloadId: 'download-a', sizeBytes: 1, name: 'notes.txt', chunkSizeBytes: 2, recipientPublicKeyBase64 } as T;
+            }
+            if (method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT || method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT) {
+                discarded.push(method);
+                return await new Promise<T>(() => {});
+            }
+            return { success: false, error: 'Machine connection lost', errorCode: 'RPC_OUTCOME_UNKNOWN' } as T;
+        };
+        const transferContext = { kind: 'sessionBound', sessionId: 'session-a', call } as const;
+        const result = direction === 'upload'
+            ? await uploadDaemonSessionAttachmentFromReader({ sessionId: 'session-a', transferContext,
+                fileReader: { sizeBytes: 1, readBytes: async () => new Uint8Array([1]), close: async () => {} },
+                request: { messageLocalId: 'message-a', fileName: 'notes.txt', sizeBytes: 1, uploadLocation: 'workspace',
+                    workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false } })
+            : await downloadDaemonSessionAttachmentToDestination({ transferContext,
+                attachmentHandle: { v: 1, sessionId: 'session-a', id: 'attachment-a' },
+                destination: { writeBytes: async () => {}, close: async () => {} } });
+        expect(result).toMatchObject({ error: 'Machine connection lost', errorCode: 'RPC_OUTCOME_UNKNOWN' });
+        expect(discarded).toHaveLength(1);
+    });
+
     it.each(['retry_finalize', 'discard_staged'] as const)('cancels a nonreplying recovery %s and keeps the staged upload retryable', async (action) => {
         let finalizeCalls = 0;
         let stallRecovery = true;
