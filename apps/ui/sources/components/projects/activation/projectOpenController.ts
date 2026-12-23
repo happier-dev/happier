@@ -177,7 +177,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                     if (result.kind === 'outcomeUnknown') return; // Observation is not confirmation of an effect.
                     if (result.kind === 'opened' && !matchesOpenDestination(input, result.workspace)) return;
                     write({ uncertainInputs: [], ...(selectionIsOriginal ? { result } : { result: null, retiredAttempt: { input, result } }) });
-                    await repository.flushSessionDraftLocally({ scope });
+                    await repository.flushSessionDraftLocally({ scope, address });
                     if (isCurrent() && selectionIsOriginal && result.kind === 'opened') await options.onOpened(result, isCurrent, lifetime);
                 } catch {
                     // A missing/retired/unavailable observation never authorizes replay or deletion.
@@ -280,7 +280,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                     write({ ...(!unknown ? { uncertainInputs: [] } : {}),
                         ...(isCurrent() ? { result: 'kind' in result ? result : null }
                             : 'kind' in result ? { retiredAttempt: { input, result } } : {}) });
-                    await repository.flushSessionDraftLocally({ scope });
+                    await repository.flushSessionDraftLocally({ scope, address });
                 } catch {
                     if (issued) {
                         result = { kind: 'outcomeUnknown' };

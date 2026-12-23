@@ -1871,10 +1871,13 @@ export class SessionDraftRepository {
         this.applyWrites(params.scope, address, writes, params.materializationIntent ?? 'userEdit');
     }
 
-    /** Effect admission waits for local recovery custody, not a network acknowledgement. */
-    async flushSessionDraftLocally(params: Readonly<{ scope: SessionDraftRepositoryScope }>): Promise<void> {
+    /**
+     * Effect admission waits for local recovery custody, not a network acknowledgement.
+     * With `address`, only that draft has to be saved: another draft's conflict with another tab doesn't refuse.
+     */
+    async flushSessionDraftLocally(params: Readonly<{ scope: SessionDraftRepositoryScope; address?: SessionDraftAddressV2 }>): Promise<void> {
         if (this.storage.prepare) await this.storage.prepare();
-        if (this.storage.flush) await this.flushStorage(params.scope);
+        if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
 
     /**

@@ -72,7 +72,7 @@ export async function seedAndOpenProjectDraft(params: Readonly<{
     }
     if (!params.lifetime.isCurrent()) return false;
     repository.writeProjectOpenDraft({ scope: params.lifetime.scope, draftId, patch: { selection }, materializationIntent: 'seeded' });
-    await repository.flushSessionDraftLocally({ scope: params.lifetime.scope });
+    await repository.flushSessionDraftLocally({ scope: params.lifetime.scope, address: { kind: 'projectOpen', draftId } });
     if (!params.lifetime.isCurrent()) return false;
     if (!params.repository) {
         recordFreshlySeededProjectOpenDraft(params.lifetime.scope, draftId);

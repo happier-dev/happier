@@ -165,7 +165,7 @@ export const ProjectOpenScreen = React.memo(function ProjectOpenScreen(
         await prepareLocalSessionDraftScope(scope);
         return;
       }
-      await flushSessionDraftLocally({ scope });
+      await flushSessionDraftLocally({ scope, address: { kind: 'projectOpen', draftId } });
       // Only this chooser's draft is required, never the Account's unrelated Session contexts.
       // Remote unavailability does not discard or hide locally retained chooser state.
       await ensureSessionDraftAddressesHydrated(scope, [{ kind: 'projectOpen', draftId }]).catch(() => {});

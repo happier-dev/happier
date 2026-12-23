@@ -189,7 +189,9 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
         /** Adopts the committed value of one draft record; other records keep their local edits. */
         refresh: async (key: string) => {
             await prepare();
-            await flush();
+            await flush().catch((error: unknown) => {
+                if (!(error instanceof SessionDraftChangedInAnotherTabError) || error.recordKeys.has(key)) throw error;
+            });
             // Reuse the existing local-storage operation lifetime so a sibling autosave
             // cannot commit its old target baseline while this read adopts the returning draft.
             while (flushing) await flushing;

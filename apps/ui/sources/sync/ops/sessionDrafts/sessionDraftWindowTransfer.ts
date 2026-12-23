@@ -7,7 +7,7 @@ import {
 
 /** The shell releases its mounted composer after this existing local durability barrier. */
 export async function prepareSessionDraftWindowTransfer(target: ExactSessionMachineTargetIdentity): Promise<void> {
-    await flushSessionDraftLocally({ scope: target });
+    await flushSessionDraftLocally({ scope: target, address: { kind: 'session', sessionId: target.sessionId } });
 }
 
 /** Subscribe before reacquiring the previous presenter's persisted replica, then mount the composer. */
