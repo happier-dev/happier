@@ -1,3 +1,6 @@
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     createWorkflowAccountRunActionOwner} from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -121,7 +124,7 @@ describe('Workflow Action relay and resource target', () => {
         const { execute, context, transport } = await createHarness();
         let admittedOrigin: unknown;
         // The remote host and its materializer stay real. Only storage, native
-        // availability, workspace preparation and the plugin schema catalog are boundaries.
+        // availability and workspace preparation are boundaries.
         const owner = createWorkflowAccountRunActionOwner({
             resolveAccountId: async () => 'account-a',
             definitions: { get: async () => { throw new Error('catalog_does_not_read_artifacts'); } },
@@ -138,7 +141,10 @@ describe('Workflow Action relay and resource target', () => {
                         ? { address: { serverId: 'home', sessionId: value }, machineId: 'executor-a' }
                         : value && typeof value === 'object' && 'serverId' in value && value.serverId === 'home' && 'sessionId' in value && typeof value.sessionId === 'string'
                             ? { address: { serverId: value.serverId, sessionId: value.sessionId }, machineId: 'executor-a' } : null,
-                    readActionContract: async () => ({ inputSchema: { type: 'object' }, outputSchema: {} }) },
+                    readActionContract: async id => {
+                        const actionId = ActionIdSchema.safeParse(id);
+                        return actionId.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId.data))) : null;
+                    } },
             }),
             storage: { execute: async (operation) => {
                 if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });

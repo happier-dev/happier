@@ -62,7 +62,8 @@ describe('UI filesystem Action transport', () => {
         expect(await executor.execute(ActionIdSchema.parse('daemon.filesystem.rename'), input, {
             serverId: 'home', runtimeAccountId: 'account', externalActionTarget: { kind: 'machine', machineId: 'machine' },
             ...context,
-        })).toEqual({ ok: true, result: { success: false, error: 'Destination already exists' } });
+        })).toEqual({ ok: false, errorCode: 'action_failed', error: 'Destination already exists',
+            details: { success: false, error: 'Destination already exists' } });
         expect(transport).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'home', accountId: 'account', machineId: 'machine',
             method: 'daemon.filesystem.rename', payload: input }));
     });
