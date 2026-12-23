@@ -5,6 +5,7 @@ import { applySessionMemoryCeilingOverrideToMetadata } from '@happier-dev/protoc
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { updateSessionMetadataForTarget } from './updateSessionMetadataForTarget';
 import { createCliSessionStateMetadataUpdatePort } from '@/agent/runtime/state/metadataUpdatePort';
+import { createCliPermissionActionDeps } from './cliPermissionActionDeps';
 
 // HTTP adapters are the network boundary; resolution, encryption and CAS remain real.
 const http = vi.hoisted(() => ({ fetch: vi.fn(), lookup: vi.fn(), patch: vi.fn(), currentness: vi.fn() }));
@@ -12,7 +13,9 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
   fetchSessionById: http.fetch, fetchSessionByIdCompat: http.fetch,
   lookupSessionsByTags: http.lookup, patchSessionMetadataEnvelopeTuple: http.patch,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({ fetchAccountEncryptionCurrentness: http.currentness }));
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(), fetchAccountEncryptionCurrentness: http.currentness,
+}));
 afterEach(() => vi.resetAllMocks());
 
 describe('exact inactive Session metadata mutation', () => {
@@ -36,6 +39,28 @@ describe('exact inactive Session metadata mutation', () => {
       return { ...metadata, summary: { text: 'Updated', updatedAt: 1 } };
     }, { reason: 'reconciliation' })).resolves.toEqual({ ok: true, version: 2 });
     expect(observedRevision).toBe(1);
+  });
+
+  it('tells a guest that only the owner can change the mode of a shared Session', async () => {
+    const credentials = { token: 'token', encryption: null };
+    http.currentness.mockResolvedValue({ mode: 'plain', version: 1, updatedAt: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null });
+    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
+      storedContentMode: 'plain', metadata: { path: '/repo', host: 'host', machineId: 'machine-1' }, agentState: null });
+    // The Home serves a guest neither the owner's private part nor the full Agent state.
+    http.fetch.mockResolvedValue({ id: 'shared-session', encryptionMode: 'plain', metadataLayoutVersion: 1,
+      metadata: fields.sharedMetadata.ciphertext, ownerMetadata: null,
+      metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+      effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share-1' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } });
+    const unused = () => { throw new Error('not part of this change'); };
+    const deps = createCliPermissionActionDeps({ credentials } as never, {
+      callSessionActionRpc: unused, readSessionActionRpcOrigin: unused, resolveServerRequestHeaders: unused,
+      resolveTransportForSession: unused, resumeInactiveSessionTransport: unused, withProjectHome: unused,
+    });
+    await expect(deps.sessionPermissionModeSet({ sessionId: 'shared-session', permissionMode: 'plan' } as never))
+      .resolves.toMatchObject({ ok: false, errorCode: 'forbidden', error: expect.stringMatching(/owner/) });
+    expect(http.patch).not.toHaveBeenCalled();
   });
 
   it('refuses a prefix-resolved different Session before any metadata mutation', async () => {

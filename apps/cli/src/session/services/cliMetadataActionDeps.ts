@@ -296,7 +296,7 @@ export function createCliMetadataActionDeps(
           throw error;
         });
       if (!res.ok) {
-        return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
+        return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
           ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }

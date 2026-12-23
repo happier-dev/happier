@@ -332,7 +332,7 @@ export function createCliControlActionDeps(
         updatedAt,
       });
       if (!res.ok) {
-        return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}) };
+        return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}) };
       }
       return { ok: true, sessionId: res.sessionId, modeId: normalizedModeId, updatedAt };
     },

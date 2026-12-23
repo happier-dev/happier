@@ -1,4 +1,5 @@
 import type { StoredCredentials } from '@/persistence';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import {
   assertSessionMetadataMutationCurrentness,
   updateSessionMetadataWithRetry,
@@ -10,7 +11,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 
 export type UpdateSessionMetadataForTargetResult =
   | Readonly<{ ok: true; sessionId: string; metadata: Record<string, unknown>; version: number }>
-  | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'encryption_material_unavailable' | 'account_encryption_currentness_unavailable' | 'metadata_privacy_upgrade_required' | 'session_publisher_authority_lost' | 'unsupported' | 'conflict' | 'forbidden' | 'unknown_error'; candidates?: string[]; effectAttempted?: false }>;
+  | Readonly<{ ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'encryption_material_unavailable' | 'account_encryption_currentness_unavailable' | 'metadata_privacy_upgrade_required' | 'session_publisher_authority_lost' | 'unsupported' | 'conflict' | 'forbidden' | 'unknown_error'; candidates?: string[]; effectAttempted?: false; error?: string }>;
 
 export async function updateSessionMetadataForTarget(params: Readonly<{
   credentials: StoredCredentials;
@@ -52,6 +53,11 @@ export async function updateSessionMetadataForTarget(params: Readonly<{
     || sessionTarget.rawSession.id !== params.expectedSessionId
   )) {
     return { ok: false, code: 'session_not_found' };
+  }
+
+  // This writer reseals the owner's private part, which the Home never serves to a guest.
+  if (readSessionAccessProjectionRoleV1(sessionTarget.rawSession) === 'recipient') {
+    return { ok: false, code: 'forbidden', effectAttempted: false, error: 'Only the Session owner can change this here. Ask the Session owner to change it.' };
   }
 
   const result = await updateSessionMetadataWithRetry({

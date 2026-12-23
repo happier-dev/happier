@@ -494,7 +494,7 @@ export function createCliPermissionActionDeps(
             ...('field' in res ? { details: { field: res.field } } : {}),
           };
         }
-        return { ok: false, errorCode: res.code, error: res.code, ...('candidates' in res && res.candidates ? { candidates: res.candidates } : {}) };
+        return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...('candidates' in res && res.candidates ? { candidates: res.candidates } : {}) };
       }
       return { ok: true, sessionId: res.sessionId, permissionMode: parsed, updatedAt };
     },
