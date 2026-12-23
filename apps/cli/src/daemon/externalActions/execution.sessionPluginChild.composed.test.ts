@@ -322,6 +322,23 @@ it.each(['requester', 'guest'])('lends no sign-in to a Machine Action the Agent 
   expect(child.effects).toEqual([]);
 }, 120_000);
 
+it.each(['requester', 'guest'])('ends a longer chain the Agent starts for %s before its last Machine Action', async requester => {
+  const child = await sessionPluginChild({ chain: 'account', requester, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID });
+  const result = await child.start();
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { outcome: { ok: false,
+    errorCode: 'plugin_action_execution_placement_unavailable' } } });
+  expect(child.relayed).toHaveLength(1);
+  expect(child.direct).toEqual([]);
+  expect(child.effects).toEqual([]);
+}, 120_000);
+
+it('completes the same Actions when no Session started them', async () => {
+  const child = await sessionPluginChild({ chain: 'machine' });
+  const result = await child.startWithoutSession();
+  expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: { recorded: true } } } });
+  expect(child.direct).toEqual([RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE]);
+}, 120_000);
+
 it('stops the child on the own Machine when the calling plugin cancels it', async () => {
   const child = await sessionPluginChild({ cancelsChild: true });
   await child.start();

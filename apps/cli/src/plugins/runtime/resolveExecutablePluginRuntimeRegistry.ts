@@ -3745,6 +3745,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         requiredDangerLevel: request.requiredDangerLevel,
                     }));
                 }
+                // Work signed for a Session borrows no sign-in it was not given. Its own host starts a
+                // Machine child through the Session; elsewhere the signed root ends at this Account Action,
+                // the same rule canUseLocalRuntimeAccount applies to an Account Action on a Machine.
+                if (context?.externalActionExecutionAuthorization?.binding.sessionActionOrigin) return {
+                    status: 'unavailable', code: 'plugin_action_execution_placement_unavailable',
+                    message: 'This plugin step can\'t run from a Session', actionHandlerInvocation: 'notStarted',
+                };
                 const invocation = { action: request.action, input: request.input };
                 const issueRead = explicitTarget && !request.readObservation && !request.admittedTargetedOperation
                     && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
