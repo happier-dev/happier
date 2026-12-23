@@ -113,19 +113,20 @@ export async function presentCliActionApproval(
     ? await readPreview?.() : null;
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
+  const decidedInApp = options.appOnly || await needsMachineAccessOwnerApproval(options);
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
     data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
       ...(erasure.success ? { accountErasure: erasure.data } : {}),
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));
   else {
-    if (options.approve !== true) console.error(`Awaiting approval ${artifactId} — approve in the app`);
+    if (decidedInApp || options.approve !== true) console.error(`Awaiting approval ${artifactId} — approve in the app`);
     if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }
-  if (options.appOnly || await needsMachineAccessOwnerApproval(options)) return;
+  if (decidedInApp) return;
   let approve = options.approve === true;
   if (!approve) {
     // Only a person at this terminal decides here. Without one, or when the
