@@ -582,17 +582,13 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         signal?: AbortSignal): Promise<MachineProcessesScopedWatchResultV1> {
         if (!await refreshScopedDiscovery(request.cursor === undefined, request.kind === 'detail', signal)) return unchangedWatch(signal);
         const ids = request.kind === 'detail' ? [request.sessionId] : request.sessionIds;
-        let resolution: { discovery: typeof discovery; scopes: Promise<readonly Scope[]> } | undefined;
+        let resolution: ReturnType<typeof readScopedResolution> | undefined;
         let subscribed: (() => void) | undefined;
         let admitted: readonly Scope[] = [];
         const resolve = async () => {
             while (!disposed) {
                 const indexed = discovery;
-                if (!resolution || resolution.discovery !== indexed) {
-                    const read = latestRead;
-                    resolution = { discovery: indexed, scopes: read?.status === 'ok' && indexed
-                        ? Promise.all(ids.map(id => resolveScope(read, indexed, request, requester, id))) : Promise.resolve([]) };
-                }
+                if (!resolution || resolution.discovery !== indexed) resolution = readScopedResolution(ids, request, requester);
                 const scopes = await resolution.scopes;
                 if (indexed !== discovery) continue;
                 admitted = scopes;
