@@ -70,7 +70,7 @@ beforeAll(async () => {
     expect(prepared).toMatchObject({ pluginFailures: [] });
 });
 
-it('preserves repo failures and admits retained Explore through public Design Actions and CLI JSON', async () => {
+it('preserves repo failures and admits retained Explore and Keep best through public Design Actions and CLI JSON', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-cli-'));
     const app = fastify();
     const serverId = 'srv_design_cli';
@@ -411,6 +411,24 @@ it('preserves repo failures and admits retained Explore through public Design Ac
         ]));
         expect(accountReads.length).toBeGreaterThan(0);
         expect(new Set(accountReads)).toEqual(new Set([requesterId]));
+
+        const bestRef = { serverId, artifactId: 'current-best' };
+        const bestRevision = { headerVersion: 1, bodyVersion: 2 };
+        const keepBest = await invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+            source: { ref: bestRef, revision: bestRevision, frameId: 'frame', rounds: 1 },
+            bestRef,
+            bestRevision,
+            draft,
+            title: 'Keep current best',
+            decision: {
+                value: { decision: 'done', better: false, reason: 'The current result is better.', notes: [] },
+                consumedImageCount: 0,
+            },
+        }, ['--machine-id', machineId]);
+        expect(keepBest, JSON.stringify(keepBest)).toMatchObject({
+            ok: true, data: { decision: 'done', better: false, basis: 'structure', best: { ref: bestRef, revision: bestRevision } },
+        });
+        expect(process.exitCode).toBe(0);
 
         const explore = await invoke(DESIGN_ACTION_IDS.panelStart, {
             runId: randomUUID(),

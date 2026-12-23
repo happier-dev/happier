@@ -169,7 +169,7 @@ export const designPanelResultActions = {
                     ...(typeof header.projectSourceId === 'string' ? { projectSourceId: header.projectSourceId } : {}),
                 });
                 return { variant: { serverId, artifactId, revision }, frameIds: [frameId], ...(hypothesis ? { hypothesis } : {}) };
-            }, { settings: true, surfaces: ['agent'], confirmation: { title: 'Save this design?',
+            }, { settings: true, confirmation: { title: 'Save this design?',
                 body: 'It is saved to your Home and shown on the session’s Board.', confirmLabel: 'Save',
                 inputFields: [{ path: 'title', title: 'Design' }, { path: 'hypothesis', title: 'Idea' }] } }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),
