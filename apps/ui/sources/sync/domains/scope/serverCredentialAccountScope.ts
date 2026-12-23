@@ -13,7 +13,7 @@ import {
 import { parseToken } from '@/utils/auth/parseToken';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
-import { createServerAccountScope, type ServerAccountScope, type ServerAccountScopeLifetime } from './serverAccountScope';
+import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope, type ServerAccountScopeLifetime } from './serverAccountScope';
 
 export type ServerCredentialAccountScopeResolution =
     | Readonly<{ kind: 'resolving' }>
@@ -79,7 +79,10 @@ export function captureServerCredentialAccountScopeLifetime(
     }
     const credentialKey = credentials ? resolveAuthCredentialsScopeKey(credentials) : resolution.credentialKey;
     const previous = accountLifetimes.get(scope.serverId);
-    if (previous && previous.credentialKey === credentialKey && previous.lifetime.isCurrent()) return previous.lifetime;
+    // A caller that brings only a key may still hold the sign-in this Account just exchanged; the credential
+    // subscription below already decided whether the Account stayed.
+    if (previous?.lifetime.isCurrent() && (previous.credentialKey === credentialKey
+        || (!credentials && areServerAccountScopesEqual(previous.lifetime.scope, scope)))) return previous.lifetime;
     previous?.retire();
     const serverUrl = getServerProfileById(scope.serverId)?.serverUrl;
     const callbacks = new Set<() => void>();

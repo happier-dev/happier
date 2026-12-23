@@ -154,6 +154,25 @@ describe('resolveServerCredentialAccountScope', () => {
         expect(readServerCredentialPresentationAccountId(home.id, undefined)).toBeUndefined();
     });
 
+    it('keeps the Account lifetime when a reader still holds the 0.2 sign-in that was just exchanged', async () => {
+        const home = await upsertServerProfile({ name: 'Exchanged sign-in', serverUrl: 'https://exchanged-credential.test' });
+        const legacy = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'upgraded' })).toString('base64url')}.signature`,
+            secret: Buffer.alloc(32, 7).toString('base64url') };
+        await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, legacy);
+        const bound = await resolveServerCredentialAccountScope(home.id);
+        if (bound.kind !== 'bound') throw new Error('Expected the 0.2 credential');
+        const lifetime = captureServerCredentialAccountScopeLifetime(bound);
+
+        const signed = createAccountTokenForTests('upgraded', { currentAccount: true, signInId: 'upgraded-sign-in' });
+        expect(await TokenStorage.commitHomeKeyChallengeRenewal(home.serverUrl, { serverId: home.id }, legacy, signed)).toBe(true);
+        expect(lifetime.isCurrent()).toBe(true);
+
+        // A request prepared before the exchange names the Account by its old credential.
+        const stale = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: bound.scope, credentialKey: bound.credentialKey });
+        expect(stale).toBe(lifetime);
+        expect(lifetime.isCurrent()).toBe(true);
+    });
+
     it('shares the vault read opened by the typed observer of a local credential write', async () => {
         const home = await upsertServerProfile({ name: 'Credential observer', serverUrl: 'https://credential-observer.test' });
         const original = createAccountTokenForTests('original', { currentAccount: true, signInId: 'original' });
