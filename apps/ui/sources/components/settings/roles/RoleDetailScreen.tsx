@@ -726,10 +726,8 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
           autoFocus
         />
       </ItemGroup>
-      <ItemGroup title={t('teams.role.owner')} surface="none">
-        <ArtifactCreateOwnerField testID="settings.roles.draft.owner" serverId={fromTeam?.serverId ?? scope?.serverId ?? null}
-          owner={owner} onChange={setOwner} disabled={saving} />
-      </ItemGroup>
+      <ArtifactCreateOwnerField testID="settings.roles.draft.owner" serverId={fromTeam?.serverId ?? scope?.serverId ?? null}
+        owner={owner} onChange={setOwner} disabled={saving} />
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}
         description={t('roles.settings.instructionsDescription')}

@@ -338,10 +338,8 @@ export function CrewEditor(props: CrewEditorProps) {
                         void model.commit('identity', current => current.icon === icon ? current : { ...current, icon });
                     }} />} /> : mark}
             actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
-        {creating && props.scope && !props.initial.save && !defaultSubagents ? <ItemGroup>
-            <ArtifactCreateOwnerField testID="crew.owner" serverId={props.scope.serverId}
-                owner={owner} onChange={setOwner} disabled={!editable} />
-        </ItemGroup> : null}
+        {creating && props.scope && !props.initial.save && !defaultSubagents ? <ArtifactCreateOwnerField testID="crew.owner"
+            serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable} /> : null}
         {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t('memoryContext.memory.offlineHeld')} /> : null}
         <View style={styles.notice}>

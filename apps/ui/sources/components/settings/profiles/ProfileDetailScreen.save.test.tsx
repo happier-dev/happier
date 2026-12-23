@@ -1183,8 +1183,8 @@ describe('Profile editor acknowledged save', () => {
     it('does not recreate an intentionally discarded draft on a later catalog publication', async () => {
         const save = await setupAcknowledgedSave();
         const draftId = 'discarded-by-an-agent';
-        routeParams.composerProfile = { draftId };
-        onTestFinished(() => { routeParams.composerProfile = undefined; });
+        routeParams.newProfile = { draftId };
+        onTestFinished(() => { routeParams.newProfile = undefined; });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Research'); });
         await act(async () => { expect(await discardMountedProfileDraft(save.scope, draftId)).toEqual({ status: 'discarded', draftId }); });

@@ -475,6 +475,10 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         </ItemGroup>
       ) : null}
 
+      {isNew && editingScope ? (
+        <ArtifactCreateOwnerField serverId={editingScope.serverId} owner={owner} onChange={setOwner}
+          testID="promptDoc.owner" disabled={saving} />
+      ) : null}
       <ItemGroup title={t('promptLibrary.surface.promptSection')} description={t('promptLibrary.surface.promptSectionDescription')}>
         <Item
           title={t('promptLibrary.surface.nameTitle')}
@@ -492,12 +496,6 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
             />
           )}
         />
-        {isNew && editingScope ? (
-          <SectionContentRow>
-            <ArtifactCreateOwnerField serverId={editingScope.serverId} owner={owner} onChange={setOwner}
-              testID="promptDoc.owner" disabled={saving} />
-          </SectionContentRow>
-        ) : null}
         {privateOrganization ? (
           <>
             <Item
