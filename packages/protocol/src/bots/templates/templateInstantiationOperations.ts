@@ -133,7 +133,8 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       identity: { bot: { kind: 'bot' }, createdAsBot: true, ...(selectedFace ? { botFace: selectedFace } : {}) } });
     const children: HostReviewedChildrenPreparationV1['children'] = [
       { action: 'session.spawn_new', role: 'create_bot', ...(!selectedPet ? { input: projectNativeJsonValueForTransport(spawnInput) } : {}) },
-      ...(needsEnrolledSessionProjectFilesOpenV1({ placement: spawnInput.sessionPlacement, executionTarget: spawnInput.executionTarget })
+      ...(spawnInput.executionTarget
+        && needsEnrolledSessionProjectFilesOpenV1({ placement: spawnInput.sessionPlacement, executionTarget: spawnInput.executionTarget })
         ? sessionProjectFilesOpenChildrenV1(spawnInput) : []),
       ...(selectedPet ? [{ action: PET_IMPORT_ACTION_ID_V1, role: 'template_pet', input: projectNativeJsonValueForTransport({ source: selectedPet.source }) }] : []),
       { action: 'roles.create', role: 'template_role', input: projectNativeJsonValueForTransport(roleInput) },
