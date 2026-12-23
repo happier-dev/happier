@@ -250,7 +250,7 @@ const BUILT_IN_APP_TEMPLATE_CATALOGS_V1: readonly Readonly<{
   },
 ];
 
-export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[] = [{
+export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescriptorV1[] = [{
   id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
