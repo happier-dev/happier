@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosError } from 'axios';
 
 import { sendSessionMessage } from './sendSessionMessage';
-import { projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { projectDaemonSpawnUnavailable, projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { buildTrustedHostSessionInputAdmissionV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -150,7 +150,7 @@ describe('a message send after Stop', () => {
       return readSession?.(url);
     });
     const account = Buffer.from(JSON.stringify({ sub: 'member', session: 'paired-terminal' })).toString('base64url');
-    const credentials = { token: `header.${account}.signature`, encryption: null };
+    const credentials = { token: `header.${account}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
     const result = await sendSessionMessage({
       credentials, idOrPrefix: sessionId, message: 'Pick this back up', localId: 'member-after-stop',
       wait: false, timeoutMs: 1000, explicitMessageSend: true, executionAuthority: 'present_user',
@@ -877,6 +877,18 @@ it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried inpu
   });
   expect(machineResumeTransport).toHaveBeenCalledOnce();
   expect(pendingCount).toBe(0);
+});
+
+it.each(['daemon_draining', 'daemon_shutting_down'] as const)('keeps an accepted input waiting when the daemon is replaced before it starts the Session (%s)', async code => {
+  const machineResumeTransport = vi.fn(async () => projectDaemonSpawnUnavailable(code, 'Daemon is being replaced'));
+  // The Home fixture has no discard route: settling this input would fail the send.
+  await expect(sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
+    message: 'continue', localId: 'daemon-replacement-input', wait: false, timeoutMs: 1000, machineResumeTransport,
+  })).resolves.toMatchObject({ ok: true, waited: false,
+    admissionResult: { status: 'accepted', localId: 'daemon-replacement-input' } });
+  expect(machineResumeTransport).toHaveBeenCalledOnce();
+  expect(http.post.mock.calls.map(([url]) => String(url)).filter(url => url.endsWith('/discard'))).toEqual([]);
 });
 
 it('retains the typed Machine refusal through ordinary Send after accepting Pending custody', async () => {

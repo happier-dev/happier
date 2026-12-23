@@ -22,6 +22,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { executePluginSessionMessageAction } from './executePluginSessionMessageAction';
 import { createCliActionExecutorHarness } from '../actions/createCliActionExecutorHarness';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 
 const DEVELOPMENT_SOURCE_CUSTODY = Object.freeze({
   kind: 'development' as const,
@@ -83,7 +84,7 @@ describe('executePluginSessionMessageAction', () => {
       sessionId, mode: 'plain', ctx: null, machineAdmissionTransport: async input => {
         admitted.push(SessionMessageContentSchema.parse(input.content));
         return { status: 'accepted' as const, localId: 'authored-composer-local' };
-      } });
+      } }, { actionAutomations: createEmptyActionAutomationPort('account-1') });
     try {
       const input = { sessionId, message: 'Composer prompt',
         localId: 'authored-composer-local', requestedAction: { v: 1, kind: 'send_now' }, reply: 'none',
