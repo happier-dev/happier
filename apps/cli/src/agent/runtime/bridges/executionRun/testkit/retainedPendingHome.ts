@@ -15,6 +15,17 @@ import {
   SessionPendingExecutionRunAcceptedResponseV2Schema,
   type SessionPendingExecutionRunMaterializeNextRequestV2,
 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import {
+  SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1,
+  SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1,
+  SessionMessageReplyAccountMutationV1Schema,
+  SessionMessageReplyMutationResultV1Schema,
+  SessionMessageReplyMutationV1Schema,
+  SessionMessageReplyReadResultV1Schema,
+  type SessionMessageReplyAdmissionV1,
+  type SessionMessageReplyProgressV1,
+  type SessionMessageReplyReadResultV1,
+} from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 
@@ -22,6 +33,7 @@ type PendingInput = {
   localId: string;
   content: SessionMessageContent;
   requestedAction?: PendingRequestedActionV1;
+  reply?: SessionMessageReplyAdmissionV1;
 };
 type CommittedInput = PendingInput & { id: string; seq: number; createdAt: number; updatedAt: number;
   deliveryResolution?: SessionMessageDeliveryResolutionV1 };
@@ -39,6 +51,8 @@ export function createRetainedPendingHome(options: Readonly<{
   onRejected?(code: string): void;
 }>) {
   const targets = new Map<string, { pending?: PendingInput; claimed?: PendingInput; version: number; claimCount: number }>();
+  /** What a sender that asked for a reply can read about its original message. */
+  const replies = new Map<string, SessionMessageReplyProgressV1>();
   const target = (runId: string) => {
     let current = targets.get(runId);
     if (!current) {
@@ -53,6 +67,7 @@ export function createRetainedPendingHome(options: Readonly<{
   const admit = (runId: string, input: PendingInput) => {
     const state = target(runId);
     state.pending = { localId: input.localId, content: input.content, requestedAction: input.requestedAction };
+    if (input.reply) replies.set(input.localId, { v: 1, ...input.reply, disposition: 'observing' });
     state.version += 1;
     options.onEnqueued(runId, state.version);
     return { didWrite: true, terminal: false };
@@ -61,6 +76,21 @@ export function createRetainedPendingHome(options: Readonly<{
     readPending: (runId: string) => target(runId).pending,
     readClaimed: (runId: string) => target(runId).claimed,
     readClaimCount: (runId: string) => target(runId).claimCount,
+    readReply: (localId: string): SessionMessageReplyReadResultV1 => {
+      const progress = replies.get(localId);
+      return SessionMessageReplyReadResultV1Schema.parse(progress ? { v: 1, status: 'available', progress } : { v: 1, status: 'none' });
+    },
+    /** The waiting sender takes the settled answer inline, or lets go of it. */
+    observeReply(localId: string, raw: unknown) {
+      const { kind } = SessionMessageReplyAccountMutationV1Schema.parse(raw);
+      const reply = replies.get(localId);
+      if (!reply || (kind !== 'inline' && kind !== 'release') || kind === 'inline' && !reply.outcome) {
+        return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: false, error: reply ? 'conflict' : 'unavailable' });
+      }
+      const progress = { ...reply, disposition: kind === 'inline' ? 'inline' as const : 'released' as const };
+      replies.set(localId, progress);
+      return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: true, progress });
+    },
     admit,
     enqueue(runId: string, raw: unknown) {
       const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(raw);
@@ -109,6 +139,8 @@ export function createRetainedPendingHome(options: Readonly<{
           ...(request.acceptedDelivery === undefined ? {} : { deliveryResolution: {
             v: 1, kind: 'provider_accepted', content: request.acceptedDelivery,
           } }) });
+        const reply = replies.get(request.localId);
+        if (reply && request.acceptedTurn) replies.set(request.localId, { ...reply, acceptedTurnId: request.acceptedTurn.turnId });
         state.pending = undefined;
         state.version += 1;
         options.onAccepted?.();
@@ -117,6 +149,20 @@ export function createRetainedPendingHome(options: Readonly<{
           result: { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: state.version,
             message: { ...message, providerAction: 'send', requestedAction: state.claimed.requestedAction ?? { v: 1, kind: 'enqueue' } } } });
       }
+      if (event === SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1) {
+        const request = SessionMessageReplyMutationV1Schema.parse(raw);
+        assertSession(request.requestSessionId);
+        const reply = replies.get(request.requestLocalId);
+        // Only the accepted turn answers, and its first answer stays.
+        if (!reply || request.operation.kind !== 'fulfill' || request.operation.turnId !== reply.acceptedTurnId || reply.outcome) {
+          return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: false, error: reply ? 'conflict' : 'unavailable' });
+        }
+        const progress = { ...reply, outcome: request.operation.outcome };
+        replies.set(request.requestLocalId, progress);
+        options.onAccepted?.();
+        return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: true, progress });
+      }
+      if (event === SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1) return { v: 1, ok: true };
       return null;
     },
   };

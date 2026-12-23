@@ -3,6 +3,8 @@ import { Readable } from 'node:stream'
 import type { FastifyInstance } from 'fastify'
 import type { InjectOptions, Response as LightMyRequestResponse } from 'light-my-request'
 import { vi } from 'vitest'
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1'
 
 /** Existing method-boundary fixtures must also receive generic Axios requests.
  * Keep their one HTTP handler/schema per route; never let a new request entry
@@ -78,7 +80,26 @@ function toInjectMethod(method: string | undefined): NonNullable<InjectOptions['
   }
 }
 
-export function installAxiosFastifyAdapter(params: Readonly<{ app: FastifyInstance; origin: string }>): () => void {
+/** A signed request travels as a POST that carries its proofs in the body. Home restores the original
+ * request before routing; `restoreSignedRequests` gives a fixture's routes that same view. */
+function restoreSignedRequest(options: InjectOptions & { headers: Record<string, string> }): InjectOptions {
+  const headers = new Map(Object.entries(options.headers).map(([key, value]) => [key.toLowerCase(), value]))
+  const marker = headers.get(EXTERNAL_ACTION_HTTP_BODY_HEADER_V1)
+  if (!marker || typeof options.payload !== 'string') return options
+  const frame = decodeExternalActionHttpBodyV1(JSON.parse(options.payload))
+  if (!frame) return options
+  headers.delete(EXTERNAL_ACTION_HTTP_BODY_HEADER_V1)
+  headers.delete('content-length')
+  if (frame.body === undefined) headers.delete('content-type')
+  return {
+    ...options,
+    ...(marker === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 ? { method: 'get' as const } : {}),
+    headers: { ...Object.fromEntries(headers), ...frame.headers },
+    payload: normalizePayload(frame.body),
+  }
+}
+
+export function installAxiosFastifyAdapter(params: Readonly<{ app: FastifyInstance; origin: string; restoreSignedRequests?: boolean }>): () => void {
   const defaults = axios.defaults as typeof axios.defaults & { adapter?: AxiosAdapter | AxiosAdapter[] }
   const originalAdapter = defaults.adapter
 
@@ -91,12 +112,13 @@ export function installAxiosFastifyAdapter(params: Readonly<{ app: FastifyInstan
     }
 
     const method = toInjectMethod(config.method)
-    const injectOptions: InjectOptions = {
+    const sentRequest = {
       method,
       url: `${requestUrl.pathname}${requestUrl.search}`,
       headers: normalizeHeaders(config.headers),
       payload: normalizePayload(config.data),
     }
+    const injectOptions = params.restoreSignedRequests ? restoreSignedRequest(sentRequest) : sentRequest
     const injectResponse = await new Promise<LightMyRequestResponse>((resolve, reject) => {
       params.app.inject(injectOptions, (err, response) => {
         if (err) {
