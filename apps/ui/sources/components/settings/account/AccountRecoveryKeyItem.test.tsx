@@ -20,6 +20,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { AccountRecoveryKeyItem } = await import('./AccountRecoveryKeyItem');
+const { Modal } = await import('@/modal');
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 // A 32-byte recovery secret, as a legacy credential holds it (base64url).
@@ -38,10 +39,6 @@ const modal = vi.hoisted(() => ({
 vi.mock('expo-clipboard', () => ({
     setStringAsync: async (value: string) => { boundary.clipboard.push(value); return true; },
 }));
-vi.mock('@/modal', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/modal')>()),
-    Modal: { alert: modal.alert, confirm: modal.confirm, show: modal.show },
-}));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
@@ -55,6 +52,8 @@ beforeEach(async () => {
     modal.alert.mockReset();
     modal.confirm.mockReset().mockResolvedValue(true);
     modal.show.mockReset().mockReturnValue('modal-id');
+    // Replaced on the real owner: a module mock is skipped by screens the modal package itself loads.
+    Object.assign(Modal, modal);
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); });
 
