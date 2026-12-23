@@ -6335,7 +6335,7 @@ update is decided by the stored document as well as by the kind it names.
 Restoring an earlier version of such a document always asks a person, also when
 the Agent files the approval request itself. A Workflow step counts as an Agent
 here, whoever wrote the Workflow; the documents' own Actions work as steps.
-Voice and API tokens aren't covered. The kind policy (`typedWrite` in
+Voice and API tokens aren't covered. The kind policy (`typedWrite`, without `genericWrites: 'open'`, in
 [`artifactSharingV1.ts`](../packages/protocol/src/artifacts/artifactSharingV1.ts))
 says which kinds these are. A person's own saves and restores, plugins and the
 Store copy are unchanged.
@@ -10009,6 +10009,11 @@ Account owner's own work, work that names nobody, and an Action the owner approv
 Answer `false` for work inside the Session or its Project: commands, files, tasks, documents, boards, and
 creating a Workflow or document. A function answers per input: `session.delete` is `true` for a Session and
 `false` for a detached run, because the run's Machine host deletes it only for the person it ran for.
+Three owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
+makes anything when a child it prepared would be refused. `artifact.update`, `artifact.delete` and
+`artifact.revisions.restore` take the answer of the stored kind's own update Action (`typedWrite` in
+`artifactSharingV1.ts`). Memory writes are refused when their target is the Account's own memory, which
+every Session of the owner reads; Project and Bot memory stay open, and an Account that can't be read refuses.
 
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent
 of transport: a Personal Access Token and a trusted plugin both carry automation authority, while

@@ -26,6 +26,7 @@ type MemoryDocumentActionSpec = {
   }>;
 }[keyof typeof inputs];
 export const MEMORY_DOCUMENT_ACTION_SPECS_V1: readonly MemoryDocumentActionSpec[] = lazyActionSpecArray(() => [
+  // The writes answer `changesAccount: false` because only their target tells: the memory owner refuses Account memory.
   { ...common, id: 'memory.decision.save', approval: { result: 'optional', flow: 'deferred' }, title: 'Save a decision', safety: 'danger', sideEffectClass: 'write', changesAccount: false,
     description: 'Save a decision with an explicit reason and exact committed source-message reference through the same memory target, duplicate review, full-revision CAS and lazy attachment owner as remember. The server admits source read and disclosure to the destination Artifact before writing. Human approval is host-derived; agent or waived saves record no human approval. Expiry is Never or a date. Missing source support returns an explicit unavailable or unsupported failure.',
     inputHints: { ...common.inputHints, description: 'Save a decision with its reason and a link to the conversation that supports it.', },

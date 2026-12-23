@@ -1,8 +1,12 @@
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { getArtifactKindPolicyV1 } from '../../artifacts/artifactSharingV1.js';
+import { isMemoryWriteActionV1 } from '../../prompts/library/memoryActionsV1.js';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
+import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isAgentCaller } from './callerContext.js';
+import { readAccountMemoryRefusalV1 } from './memoryDocumentActions.js';
+import { isUnapprovedWorkForAnotherPersonV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 
 const restoreActionId = 'artifact.revisions.restore';
@@ -11,7 +15,7 @@ const restoreActionId = 'artifact.revisions.restore';
 export function refuseGenericTypedArtifactWriteV1(actionId: string, kind: unknown, ctx: ActionExecutorContext): ActionExecuteFailure | null {
   if (!isAgentCaller(ctx) && ctx.surface !== 'mcp') return null;
   const typedWrite = getArtifactKindPolicyV1(kind).typedWrite;
-  if (!typedWrite) return null;
+  if (!typedWrite || typedWrite.genericWrites === 'open') return null;
   const useActionId = actionId === 'artifact.update' ? typedWrite.update : typedWrite.create;
   // The typed Action can't do this yet, so say who can instead of sending the caller in a circle.
   const limit = useActionId === 'launch_profiles.save' ? ' It saves Presets in the person’s own list; for another person’s shared Preset, ask the person to save it.' : '';
@@ -51,11 +55,35 @@ async function widensRoleV1(actionId: string, input: unknown, context: ActionExe
   } catch { return true; } // The writer refuses a Role it can't open with its own reason.
 }
 
+/** A generic change to a stored document gets the answer of that kind's own Action when another person causes it. */
+async function refuseAccountArtifactChangeV1(artifactId: string, kind: unknown, context: ActionExecutorContext,
+  memoryLibrary: ActionExecutorDeps['memoryLibrary']): Promise<ActionExecuteFailure | null> {
+  const update = getArtifactKindPolicyV1(kind).typedWrite?.update;
+  if (!update) return null;
+  // Whether a memory document is the Account's own is its owner's answer, for its own Actions too.
+  return isMemoryWriteActionV1(update) ? await readAccountMemoryRefusalV1(memoryLibrary, artifactId, context)
+    : readActionAccountChangeRefusalV1(update, undefined, context);
+}
+
 /** Decide before anybody is asked: refuse a generic write by its named kind, and ask a person for a restore or a Role that may do more. */
-export async function prepareTypedArtifactWriteV1({ actionId, input, context, artifactAction, roleActionExecute, reviewAdmitted }: Readonly<{
+export async function prepareTypedArtifactWriteV1({ actionId, input, context, artifactAction, memoryLibrary, roleActionExecute, reviewAdmitted }: Readonly<{
   actionId: string; input: unknown; context: ActionExecutorContext; artifactAction: ActionExecutorDeps['artifactAction'];
+  memoryLibrary: ActionExecutorDeps['memoryLibrary'];
   roleActionExecute: ActionExecutorDeps['roleActionExecute']; reviewAdmitted: boolean;
 }>): Promise<ActionExecuteFailure | Readonly<{ personReviewRequired: boolean }>> {
+  const readCurrent = async (artifactId: string) => {
+    const opened = await artifactAction!({ actionId: 'artifact.get', input: { artifactId },
+      readOnly: true, context, ...(context.signal ? { signal: context.signal } : {}) });
+    return readActionFailureEnvelope(opened) ?? ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened).data?.artifact ?? null;
+  };
+  if (artifactAction && isUnapprovedWorkForAnotherPersonV1(context)
+    && (actionId === 'artifact.update' || actionId === 'artifact.delete' || actionId === restoreActionId)) {
+    const change = ArtifactActionInputSchemasV1[actionId].safeParse(input);
+    const current = change.success ? await readCurrent(change.data.artifactId) : null;
+    if (current && 'ok' in current) return current;
+    const refusal = current && await refuseAccountArtifactChangeV1(current.artifactId, current.header.kind, context, memoryLibrary);
+    if (refusal) return refusal;
+  }
   if (actionId === 'artifact.create' || actionId === 'artifact.update') {
     const write = ArtifactActionInputSchemasV1[actionId].safeParse(input);
     return write.success && refuseGenericTypedArtifactWriteV1(actionId, write.data.header.kind, context) || { personReviewRequired: false };
@@ -70,10 +98,7 @@ export async function prepareTypedArtifactWriteV1({ actionId, input, context, ar
   }
   const restore = ArtifactActionInputSchemasV1[restoreActionId].safeParse(input);
   if (!restore.success) return { personReviewRequired: false };
-  const opened = await artifactAction({ actionId: 'artifact.get', input: { artifactId: restore.data.artifactId },
-    readOnly: true, context, ...(context.signal ? { signal: context.signal } : {}) });
-  const refusal = readActionFailureEnvelope(opened);
-  if (refusal) return refusal;
-  const current = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);
-  return { personReviewRequired: current.success && restoresTypedArtifactV1(actionId, current.data.artifact?.header.kind, context) };
+  const current = await readCurrent(restore.data.artifactId);
+  if (current && 'ok' in current) return current;
+  return { personReviewRequired: restoresTypedArtifactV1(actionId, current?.header.kind, context) };
 }

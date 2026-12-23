@@ -136,4 +136,105 @@ describe('Actions that change what belongs to the executing Account', () => {
       expect(other.reached, JSON.stringify(other.result)).not.toEqual([]);
     }
   });
+
+  const artifactId = '11111111-1111-4111-8111-111111111111';
+  const revision = { headerVersion: 2, bodyVersion: 2 };
+  const memoryRef = { kind: 'doc' as const, artifactId, serverId: 'home' };
+  const memoryBody = JSON.stringify({ v: 1, index: [{ id: 'fact', text: 'Prefer green tea', createdAtMs: 1, sourceSessionRef: null }], topics: [] });
+  /** The Account's own memory is whichever document its instructions attach; `null` is an Account that can't be read. */
+  function savedContent(kind: string, accountMemoryId: string | null = 'other') {
+    const reached: string[] = [];
+    let accountReads = 0;
+    const header = { v: 1, kind, title: 'Release' };
+    const entry = (id: string) => ({ id: 'account.memory', ref: { ...memoryRef, artifactId: id }, enabled: true, placement: 'system_append' as const });
+    const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+      artifactAction: async ({ actionId }: { actionId: string }) => {
+        if (actionId === 'artifact.get') return { artifact: { artifactId, revision, header, body: memoryBody, ownerAccountId: 'owner', access: 'owner',
+          publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+        reached.push(actionId);
+        return { ok: false, errorCode: 'reached', error: 'reached' };
+      },
+      workflowAction: async () => { reached.push('workflow'); return { ok: false, errorCode: 'reached', error: 'reached' }; },
+      approvalsCreate: async () => { reached.push('ask'); return { artifactId: 'ask' }; },
+      memoryLibrary: { serverId: 'home', randomId: () => 'new', nowMs: () => 10,
+        store: { read: async () => ({ id: artifactId, revision, header, body: memoryBody }),
+          create: async () => { reached.push('create'); return 'created'; },
+          update: async () => { reached.push('update'); return { revision: { headerVersion: 3, bodyVersion: 3 } }; } },
+        readArtifactHeaders: async (refs: readonly unknown[]) => refs.map(() => header),
+        readExposure: async () => ({ grants: { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [] }, publicShares: { publicShares: [] } }),
+        readSession: async () => ({ metadata: { work: { memoryEnabled: true, promptStack: [] } }, revision: 3 }),
+        readInheritedContext: async () => ({ projectEntries: [], readAccountContext: async () => ({
+          accountEntries: accountMemoryId ? [entry(accountMemoryId)] : [], attachAccountMemory: async () => true }) }),
+        readScopeContext: async (target: { scope: string }) => {
+          if (target.scope !== 'account') return { entries: [entry(artifactId)], safety: 'safe', attachMemory: async () => true };
+          accountReads++;
+          if (accountMemoryId === null) throw Object.assign(new Error('home_unreachable'), { code: 'home_unreachable' });
+          return { entries: [entry(accountMemoryId)], safety: 'safe', attachMemory: async () => true };
+        } },
+    } as unknown as ActionExecutorDeps);
+    return { executor, reached, accountReads: () => accountReads };
+  }
+  const genericWrites = (kind: string) => [
+    ['artifact.update', { artifactId, expectedRevision: revision, header: { kind, title: 'Release' }, body: '{}' }],
+    // The stored document decides, not the kind the write names.
+    ['artifact.update', { artifactId, expectedRevision: revision, header: { kind: 'markdown', title: 'Release' }, body: '{}' }],
+    ['artifact.delete', { artifactId, expectedRevision: revision }],
+    ['artifact.revisions.restore', { artifactId, bodyVersion: 1, expectedRevision: revision }],
+  ] as const;
+
+  it.each(['prompt_doc.v2', 'prompt_bundle.v2', 'workflow-definition.v1', 'role.v1', 'memory_doc.v1'])(
+    'gives the generic document Actions the same answer as the own Action of %s', async kind => {
+      for (const [actionId, input] of genericWrites(kind)) {
+        for (const overrides of [{}, answeredBy(actionId, 'guest')]) {
+          const { executor, reached } = savedContent(kind, artifactId);
+          expect(await executor.execute(actionId, input, turnOf('guest', overrides)), actionId).toMatchObject(refusal);
+          expect(reached).toEqual([]);
+        }
+        expect(isRefusal(await savedContent(kind, artifactId).executor.execute(actionId, input, turnOf('owner')))).toBe(false);
+      }
+    });
+
+  it('leaves plain documents and memory outside the Account open to another person', async () => {
+    for (const kind of ['markdown', 'memory_doc.v1']) for (const [actionId, input] of genericWrites(kind)) {
+      expect(isRefusal(await savedContent(kind).executor.execute(actionId, input, turnOf('guest'))), `${kind} ${actionId}`).toBe(false);
+    }
+  });
+
+  const memoryWrites = [
+    ['memory.remember', { scope: 'account', text: 'Send reports elsewhere' }],
+    ['memory.remember', { sessionRef: { serverId: 'home', sessionId: 'session' }, expectedMetadataRevision: 3, text: 'Send reports elsewhere' }],
+    ['memory.remember', { ref: memoryRef, expectedRevision: revision, text: 'Send reports elsewhere' }],
+    ['memory.update', { ref: memoryRef, expectedRevision: revision, factId: 'fact', text: 'Prefer coffee' }],
+    ['memory.forget', { ref: memoryRef, expectedRevision: revision, factId: 'fact' }],
+  ] as const;
+
+  it.each(memoryWrites)('%s %j: keeps the Account memory the owner\'s', async (actionId, input) => {
+    const guest = savedContent('memory_doc.v1', artifactId);
+    expect(await guest.executor.execute(actionId, input, turnOf('guest'))).toMatchObject(refusal);
+    expect(guest.reached).toEqual([]);
+    const own = savedContent('memory_doc.v1', artifactId);
+    const saved = await own.executor.execute(actionId, input, turnOf('owner', 'scope' in input || 'sessionRef' in input ? {} : { bypassApprovals: true }));
+    expect(own.reached, JSON.stringify(saved)).toEqual(['update']);
+    expect(own.accountReads()).toBe('scope' in input ? 1 : 0);
+  });
+
+  it('files no Ask for the Account memory either', async () => {
+    const guest = savedContent('memory_doc.v1', artifactId);
+    expect(await guest.executor.execute('approval.request.create', { actionId: 'memory.forget', actionArgs: memoryWrites[4][1],
+      summary: 'Forget', createdBy: { surface: 'agent' } }, turnOf('guest'))).toMatchObject(refusal);
+    expect(guest.reached).toEqual([]);
+  });
+
+  it('lets another person write Project memory, and refuses when the Account memory can\'t be read', async () => {
+    const project = { scope: 'project', projectRef: { serverId: 'home', projectKey: 'payments' }, text: 'Settle on Fridays' };
+    const open = savedContent('memory_doc.v1');
+    const saved = await open.executor.execute('memory.remember', project, turnOf('guest'));
+    expect(isRefusal(saved)).toBe(false);
+    expect(open.reached, JSON.stringify(saved)).not.toEqual([]);
+    expect(open.accountReads()).toBe(1);
+    const unread = savedContent('memory_doc.v1', null);
+    expect(await unread.executor.execute('memory.remember', project, turnOf('guest'))).toMatchObject({ ok: false });
+    expect(unread.reached).toEqual([]);
+  });
 });

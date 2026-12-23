@@ -169,8 +169,9 @@ export type ArtifactKindPolicyV1 = Readonly<{
   /**
    * This content can start or steer work, so its own Actions check what it may allow. An Agent or external MCP
    * client writes it only through them; the generic document Actions refuse and name the one to use.
+   * `genericWrites: 'open'` keeps those Actions for a kind whose own Action still decides whose content it is.
    */
-  typedWrite?: Readonly<{ create: ActionId; update: ActionId }>;
+  typedWrite?: Readonly<{ create: ActionId; update: ActionId; genericWrites?: 'open' }>;
 }> & ArtifactContentDeliveryPolicyV1;
 
 export const workflowDefinitionArtifactSharingAdapterV1 = {
@@ -303,8 +304,10 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
       registryKind: 'launchProfile' as const, storePublishAllowed: true,
       typedWrite: { create: 'launch_profiles.create', update: 'launch_profiles.save' } as const },
     { adapter: promptDocArtifactSharingAdapterV1, useKind: 'prompt_doc' as const,
-      registryKind: 'prompt' as const, storePublishAllowed: true },
-    { adapter: memoryDocArtifactSharingAdapterV1, useKind: 'memory' as const },
+      registryKind: 'prompt' as const, storePublishAllowed: true,
+      typedWrite: { create: 'prompt_doc.create', update: 'prompt_doc.update', genericWrites: 'open' } as const },
+    { adapter: memoryDocArtifactSharingAdapterV1, useKind: 'memory' as const,
+      typedWrite: { create: 'memory.remember', update: 'memory.update', genericWrites: 'open' } as const },
     { adapter: promptBundleArtifactSharingAdapterV1, useKind: 'prompt_bundle' as const,
       registryKind: 'promptBundle' as const, storePublishAllowed: true,
       typedWrite: { create: 'skills.create', update: 'prompt_bundle.update' } as const },

@@ -14,7 +14,9 @@ import { MemoryRememberInputV1Schema, MemoryDecisionSaveInputV1Schema, MemoryUpd
   type MemoryDuplicateChoiceRequiredV1, MemoryAttachmentFailureV1Schema, type MemoryAttachmentFailureV1 } from '../../prompts/library/memoryActionsV1.js';
 import { MemoryDocFailureV1, readMemoryDocVersionInLibrary, readReviewedMemoryDocInLibrary, readRestorableMemoryFactV1, createMemoryDocInLibrary, rememberMemoryFactInLibrary, updateMemoryFactInLibrary, forgetMemoryFactInLibrary,
   type PromptLibraryArtifactStore, type MemoryDocMutationTargetV1, type MemoryDocMutationReadV1 } from '../../prompts/library/promptLibraryActionOperations.js';
-import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
+import { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
+import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 
 export type MemorySessionSnapshotV1 = Readonly<{
   metadata: Readonly<Record<string, unknown>>; revision: number; machineId?: string;
@@ -217,6 +219,24 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
     nowMs: (port.nowMs ?? Date.now)(), duplicateChoice: 'duplicateChoice' in request ? request.duplicateChoice : undefined,
     excludeFactId: 'text' in request && 'factId' in request && typeof request.factId === 'string' ? request.factId : undefined }) : null;
   return { target, read, audienceDigest, safety: scopeSafety === 'danger' || shared ? 'danger' : 'safe', ...(duplicateReview ? { duplicateReview } : {}) };
+}
+
+/**
+ * Account memory enters every Session of its owner, so another person's work never changes it; Project and Bot memory
+ * stay open to it. Only such work pays the extra read, and a memory whose place can't be read is refused.
+ */
+export async function readAccountMemoryRefusalV1(port: MemoryLibraryActionPortV1 | undefined, artifactId: string | null,
+  context: ActionExecutorContext, createScope?: MemoryWriteAdmissionV1['createScope']): Promise<ActionExecuteFailure | null> {
+  const refusal = readAccountChangeRefusalV1(context);
+  if (!refusal) return null;
+  if (artifactId === null) return createScope === 'account' ? refusal : null;
+  try {
+    if (!port?.readScopeContext) refuse('memory_target_unavailable');
+    const { entries } = await port.readScopeContext({ scope: 'account' }, context);
+    return entries.some(entry => entry.ref.kind === 'doc' && entry.ref.artifactId === artifactId) ? refusal : null;
+  } catch (error) {
+    return { ok: false, ...normalizeActionExecutorThrownError(error) };
+  }
 }
 
 export async function executeMemoryWriteV1(args: Readonly<{

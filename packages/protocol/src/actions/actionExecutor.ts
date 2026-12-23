@@ -255,7 +255,7 @@ import { readMemoryDocInLibrary, listMemoryDocsInLibrary, projectLegacySkillRegi
 import { isArtifactFolderActionIdV1, isSharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { executeArtifactFolderActionV1 } from '../prompts/library/promptFolderActionsV1.js';
 import { redactBugReportSensitiveText } from '../bugs/reports/redaction.js';
-import { assertMemoryHomeV1, readMemoryWriteAdmissionV1, bindMemoryWriteApprovalInputV1, executeMemoryWriteV1, type MemoryWriteAdmissionV1 } from './executor/memoryDocumentActions.js';
+import { assertMemoryHomeV1, readAccountMemoryRefusalV1, readMemoryWriteAdmissionV1, bindMemoryWriteApprovalInputV1, executeMemoryWriteV1, type MemoryWriteAdmissionV1 } from './executor/memoryDocumentActions.js';
 
 import { InputOptionsConsumerV1Schema, inputOptionsConsumerActionId } from '../inputs/inputOptionsConsumer.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../inputs/inputRecords.js';
@@ -4230,6 +4230,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (memoryAdmission && memoryAdmission.audienceDigest !== current.audienceDigest) {
           return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
         }
+        const accountMemoryRefusal = existingAdmission ? null
+          : await readAccountMemoryRefusalV1(deps.memoryLibrary, current.target?.ref.artifactId ?? null, ctx, current.createScope);
+        if (accountMemoryRefusal) return accountMemoryRefusal;
         memoryAdmission = current;
         memoryDuplicateReview = current.duplicateReview;
         admittedInput = bindMemoryWriteApprovalInputV1(actionId, admittedInput, memoryAdmission);
@@ -5256,7 +5259,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || spec.approvalPolicy?.shareConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
     const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId, input: admittedInput, context: ctx,
-      artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
+      artifactAction: deps.artifactAction, memoryLibrary: deps.memoryLibrary, roleActionExecute: deps.roleActionExecute, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
     if ('ok' in typedArtifactWrite) return typedArtifactWrite;
     const teamArtifactCustody = existingAdmission || options?.approvalReplay === true ? null
       : await readTeamArtifactCustodyReview(deps, actionId, admittedInput, ctx);
@@ -9476,6 +9479,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (isMemoryWriteActionV1(targetActionId)) {
           if (!deps.memoryLibrary) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${targetActionId}` };
           const admission = await readMemoryWriteAdmissionV1(deps.memoryLibrary, targetActionId, targetArgs, ctx);
+          const accountMemoryRefusal = await readAccountMemoryRefusalV1(deps.memoryLibrary, admission.target?.ref.artifactId ?? null, ctx, admission.createScope);
+          if (accountMemoryRefusal) return accountMemoryRefusal;
           targetArgs = bindMemoryWriteApprovalInputV1(targetActionId, targetArgs, admission);
           if (admission.duplicateReview) return { ok: true, result: admission.duplicateReview };
         }
@@ -9529,7 +9534,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, preparedTargetArgs, ctx);
         const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId: targetActionId, input: initialApprovalActionArgs,
-          context: ctx, artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: false });
+          context: ctx, artifactAction: deps.artifactAction, memoryLibrary: deps.memoryLibrary, roleActionExecute: deps.roleActionExecute, reviewAdmitted: false });
         if ('ok' in typedArtifactWrite) return typedArtifactWrite;
         // Explicit requests retain the same native preparation and demanded
         // effects as ordinary admission, so approval replays the reviewed plan.
