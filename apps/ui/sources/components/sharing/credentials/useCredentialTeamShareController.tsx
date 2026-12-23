@@ -536,8 +536,12 @@ export function useCredentialTeamShareController(input: Readonly<{
 
     const retry = React.useCallback((teamId: string) => {
         const row = rowsRef.current.get(teamId);
-        if (row?.phase.kind === 'failed') void create(teamId, row.phase.offer, row.phase.placement, row.phase.routes);
-    }, [create]);
+        if (row?.phase.kind !== 'failed') return;
+        const { offer, placement, routes } = row.phase;
+        // A yes covers the accounts the person saw, and a pool can change in between: giving the value is asked again.
+        if (routes.includes('direct')) setPhase(teamId, { kind: 'level', offer });
+        else void create(teamId, offer, placement, routes);
+    }, [create, setPhase]);
 
     const setConfirmingRemove = React.useCallback((teamId: string, confirming: boolean) => {
         update(teamId, (row) => ({ ...row, confirmingRemove: confirming }));

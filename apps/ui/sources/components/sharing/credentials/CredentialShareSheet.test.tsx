@@ -162,6 +162,7 @@ beforeEach(async () => {
     alert.mockReset();
     providerHarness.reset();
     administrationTarget.controller.reset();
+    record.host = { mode: 'plain' };
     openShare = null;
     sharedService = POOL_SOURCE.target.service;
 });
@@ -219,14 +220,15 @@ describe('Credential Share sheet', () => {
     describe('a sign-in members can only use as their own login', () => {
         const DEVIN = { pluginId: 'happier.agent.devin', localId: 'devin-account' };
         const devinSource = { ...POOL_SOURCE, target: { ...POOL_SOURCE.target, service: DEVIN } };
-        const openDevin = async (viewer: Parameters<typeof answerTeam>[1]['viewer'], candidate: Partial<TeamCredentialSourceCandidateV1>) => {
+        const openDevin = async (viewer: Parameters<typeof answerTeam>[1]['viewer'], candidate: Partial<TeamCredentialSourceCandidateV1>,
+            profile = { body: teamCredentialPoolProfileFixture({ id: HOME_A.accountId, service: DEVIN }) }) => {
             const serverId = await addHome();
-            harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: HOME_A.accountId, service: DEVIN }) });
+            harness.answer(serverId, '/v1/account/profile', profile);
             answerTeam(serverId, { viewer, candidate: { source: devinSource, ...candidate } });
             sharedService = DEVIN;
             const sheet = await openSheet(serverId);
             await sheet.addTeam();
-            return sheet;
+            return { ...sheet, serverId };
         };
 
         it('chooses nothing for the person: use can’t be picked, and only a confirmed value is shared', async () => {
@@ -261,6 +263,32 @@ describe('Credential Share sheet', () => {
             await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked',
                 reason: { message: expect.stringContaining('teams.credentials.edit.brokeredNativeLoginUse') } }));
             expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        });
+
+        it('asks again before Retry gives away a pool whose accounts changed', async () => {
+            const stored = { value: null as string | null, version: 0 };
+            const { createTeamCredentialShareStoreV1 } = await import('@happier-dev/protocol/teams/credentials/shareRecordV1');
+            record.host = { mode: 'e2ee', accountId: HOME_A.accountId, store: createTeamCredentialShareStoreV1({
+                read: async () => stored,
+                compareAndSet: async (value, version) => { Object.assign(stored, { value, version: version + 1 }); return { success: true, version: version + 1 }; },
+            }) };
+            const profile = (accounts: readonly { accountId: string; name: string }[]) => ({ body: teamCredentialPoolProfileFixture({
+                id: HOME_A.accountId, service: DEVIN, accounts,
+                borrowed: [{ memberKey: 'borrowed-1', teamId: 'team-2', resourceId: 'resource-borrowed' }] }) });
+            const { serverId, sheet, row } = await openDevin(MANAGER, { directExportSupport: 'supported' }, profile([]));
+            await vi.waitFor(() => expect(row()?.level.kind).toBe('editable'));
+            harness.answer(serverId, '/v1/account/profile', profile([{ accountId: 'pool-account-new', name: 'Night shift' }]));
+
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+            await vi.waitFor(() => expect(row()?.operation.kind).toBe('error'));
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+
+            await act(async () => sheet().actions.retryMutation(TEAM));
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', unchosen: true }));
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+            await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+            expect(confirm).toHaveBeenCalledTimes(2);
+            await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
         });
 
         it('writes nothing for a member who only offers it, until they choose', async () => {
