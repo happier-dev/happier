@@ -31,7 +31,7 @@ export function createPluginUiTranslationResourceByteReader(input: Readonly<{
         const resource = readPluginUiResourceProjection(projection.resourcesById, { pluginId, localId: resourceId });
         const installed = projection.installedPackagesById[pluginId];
         if (!resource || !installed?.enabled || installed.id !== pluginId || !installed.occurrenceId
-            || resource.occurrenceId !== installed.occurrenceId || resource.resourceKind !== 'asset'
+            || resource.resourceKind !== 'asset'
             || !resource.path || resource.contentType !== 'application/json') return null;
         const current = () => {
             const latest = input.readCurrentProjection();
@@ -46,14 +46,15 @@ export function createPluginUiTranslationResourceByteReader(input: Readonly<{
         try {
             const accountOrigin = readPluginUiAccountExecutableOrigin(resource);
             if (accountOrigin) {
+                // The Account's own copy: a Machine that runs the plugin has an occurrence and version of its own.
                 if (!areServerAccountScopesEqual(accountOrigin, input.accountLifetime.scope)
-                    || accountOrigin.custodyId !== installed.occurrenceId) return null;
+                    || accountOrigin.custodyId !== resource.occurrenceId) return null;
                 if (accountOrigin.sourceCustody.kind === 'bundled_first_party') {
                     const bundledResources = input.bundledResources
                         ?? (await loadBundledPluginUiArtifacts()).BUNDLED_PLUGIN_PACKAGED_RESOURCES
                         ?? [];
                     const exact = bundledResources.find(candidate =>
-                        candidate.pluginId === pluginId && candidate.releaseVersion === installed.version
+                        candidate.pluginId === pluginId
                         && candidate.resourceId === resourceId && (!resource.digest || candidate.digest === resource.digest));
                     if (!exact) return null;
                     const bytes = await readBundledPluginUiAppArtifactAssetBytes(exact.asset);
@@ -74,6 +75,7 @@ export function createPluginUiTranslationResourceByteReader(input: Readonly<{
                     return current() && acquired.lease.isCurrent() ? bytes : null;
                 } finally { acquired.lease.dispose(); }
             }
+            if (resource.occurrenceId !== installed.occurrenceId) return null;
             const { serverId } = input.accountLifetime.scope;
             const origin = readPluginUiContributionOrigin(resource);
             let machineId: string;

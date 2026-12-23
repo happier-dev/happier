@@ -1,3 +1,4 @@
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, PRESENTED_PLUGIN_SLICE_SECTIONS, type AppShellPresentationSection } from './projectionSections';
 
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
@@ -445,9 +446,12 @@ function deriveInstalledPluginUiProjection(
         // Account availability owns portable and client Actions. Only daemon
         // execution needs the selected Machine's declaration and occurrence.
         actionsById: mergeSimpleFamily('actionsById', action => action.execution.target !== 'daemon'),
+        // An Account-owned asset (a plugin's translations, its mark) stays while a Machine runs the plugin
+        // under an occurrence of its own, unless that Machine supplies the same asset.
         resourcesById: mergeSimpleFamily('resourcesById', resource => resource.execution?.target === 'account'
-            || (resource.resourceKind === 'asset' && resource.occurrenceId === installedPackagesById[resource.pluginId]?.occurrenceId
-                && readPluginUiAccountExecutableOrigin(resource) !== null)),
+            || (resource.resourceKind === 'asset' && readPluginUiAccountExecutableOrigin(resource) !== null
+                && (resource.occurrenceId === installedPackagesById[resource.pluginId]?.occurrenceId
+                    || runtime?.resourcesById[buildQualifiedPluginContributionKey({ pluginId: resource.pluginId, localId: resource.id })] === undefined))),
         connectedAccountDescriptorsById: mergeSimpleFamily('connectedAccountDescriptorsById'),
         accountProviderParsersById: mergeSimpleFamily('accountProviderParsersById'),
         workItemsById: mergeSimpleFamily('workItemsById'),

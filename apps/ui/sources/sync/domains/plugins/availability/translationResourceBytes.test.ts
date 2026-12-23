@@ -208,7 +208,10 @@ describe('translation packaged Resource byte sources', () => {
         expect(request).toHaveBeenCalledTimes(1);
     });
 
-    it('renders a localized page title from the Account asset published through the AppShell union', async () => {
+    it.each([
+        ['no Machine', undefined],
+        ['a Machine that runs another copy of the plugin', { version: '1.2.2', occurrenceId: 'happier.fixture:92' }],
+    ] as const)('renders a localized page title from the Account asset published through the AppShell union with %s', async (_case, machine) => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse({
             schemaVersion: 2, id: 'happier.fixture', version: '1.2.3', displayName: 'Fixture',
             runtime: { apiVersion: 1 },
@@ -230,7 +233,9 @@ describe('translation packaged Resource byte sources', () => {
         });
         const installed = reader.readAccountUiProjection();
         if (!installed) throw new Error('Expected the Account declaration projection');
-        const union = createInstalledPluginUiProjectionPublication().publish([installed], EMPTY_PLUGIN_UI_PROJECTION);
+        const union = createInstalledPluginUiProjectionPublication().publish([installed], machine ? { ...EMPTY_PLUGIN_UI_PROJECTION,
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: manifest.displayName, enabled: true, ...machine,
+                source: { kind: 'bundled', locator: '@happier-dev/plugins-fixture' } } } } : EMPTY_PLUGIN_UI_PROJECTION);
         if (!union) throw new Error('Expected the AppShell declaration union');
         const localizedBytes = new TextEncoder().encode('{"review.title":"Deployment-Prüfung"}');
         const asset = { pluginId: manifest.id, releaseVersion: manifest.version, resourceId: 'locale-de',
@@ -253,7 +258,7 @@ describe('translation packaged Resource byte sources', () => {
         }
     });
 
-    it('verifies bundled plugin/version/resource/digest identity and bytes through Expo without evaluating JSON', async () => {
+    it('verifies bundled plugin/resource/digest identity and bytes through Expo without evaluating JSON', async () => {
         const current = projection(true);
         const asset = 7;
         expo.fromModule.mockImplementation(() => ({ downloadAsync: async () => undefined, uri: 'https://assets.example/locale.bundle' }));
@@ -265,8 +270,7 @@ describe('translation packaged Resource byte sources', () => {
                 bundledResources: [descriptor] });
             await expect(readBytes(current, pluginId, 'locale-en')).resolves.toEqual(bytes);
             expect(fetch).toHaveBeenCalledTimes(1);
-            for (const wrong of [{ ...descriptor, pluginId: 'other' }, { ...descriptor, releaseVersion: '2.0.0' },
-                { ...descriptor, resourceId: 'locale-fr' }, { ...descriptor, digest: `sha256:${'f'.repeat(64)}` as const }]) {
+            for (const wrong of [{ ...descriptor, pluginId: 'other' }, { ...descriptor, resourceId: 'locale-fr' }, { ...descriptor, digest: `sha256:${'f'.repeat(64)}` as const }]) {
                 const readWrong = createPluginUiTranslationResourceByteReader({ ...lifetime(), readCurrentProjection: () => current, bundledResources: [wrong] });
                 await expect(readWrong(current, pluginId, 'locale-en')).resolves.toBeNull();
             }
