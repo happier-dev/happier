@@ -202,10 +202,14 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
   };
 }
 
+const buildDelegatePrompt = (instructions: string) => `${instructions}\n\n${buildDelegateGuidanceBlock()}`;
+
 export const DelegateProfile: ExecutionRunIntentProfile = {
   intent: 'delegate',
   transcriptMaterialization: 'full',
-  buildPrompt: (params) => `${params.instructions}\n\n${buildDelegateGuidanceBlock()}`,
+  permitsBoundedFollowUp: ({ resultContract }) => resultContract === undefined,
+  buildPrompt: (params) => buildDelegatePrompt(params.instructions),
+  buildFollowUpPrompt: buildDelegatePrompt,
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText),
   buildInvalidOutputRepairPrompt: ({ rawText }) => [
     'Your previous response did not include the required final JSON object.',

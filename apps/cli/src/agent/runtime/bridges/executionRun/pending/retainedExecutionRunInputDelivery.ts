@@ -3,7 +3,7 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import type { SessionRunPromptContextV1 } from '@happier-dev/protocol';
+import type { HappierStructuredInputV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -56,6 +56,16 @@ export type RetainedExecutionRunInputDelivery = Readonly<{
     dispose: () => void;
 }>;
 
+export type QueuedExecutionRunInput = Readonly<{
+    localId: string;
+    delivery: 'prompt' | 'steer_if_supported' | 'interrupt';
+    text: string;
+    structuredInput?: HappierStructuredInputV1;
+    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    actionRequestAttributionV1?: ExecutionRunAdmittedPendingInputV1['actionRequestAttributionV1'];
+    beforeNativeDispatch: () => void;
+}>;
+
 export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runId: string;
     runs: Map<string, ExecutionRunState>;
@@ -75,6 +85,11 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     authorizeProviderEffect: () => Promise<Readonly<{ ok: boolean; errorCode?: string; error?: string }>>;
     /** Capture the profile's publication basis before this exact input can have a provider effect. */
     beforeProviderInput?: (localId: string) => Promise<void>;
+    /**
+     * A one-shot Run's own loop decides when an input goes to the Agent and owns the turn around it.
+     * This delivery then prepares the input, hands it over and follows only the turns that took it.
+     */
+    queueInput?: (input: QueuedExecutionRunInput) => Promise<ExecutionRunRuntimeDeliveryOutcome>;
     /** Install exact input custody only once this delivery can actually affect the native runtime. */
     beforeNativeInputDispatch?: (localId: string) => void;
     structuredInputContext?: Omit<
@@ -102,8 +117,13 @@ export function createRetainedExecutionRunInputDelivery(
 ): RetainedExecutionRunInputDelivery {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
+    /** Messages handed to a one-shot Run's loop, and the turn that took one of them. */
+    const queuedInputIds = new Set<string>();
+    /** While the loop holds a message, it alone reports a refusal: the message may still get its own turn. */
+    const heldInputIds = new Set<string>();
+    let queuedInputTurnId: string | null = null;
     const beginTurn = (turnId: string) => {
-        if (activeTurnId === turnId) return;
+        if (options.queueInput || activeTurnId === turnId) return;
         controller.initialInputPending = false;
         activeTurnId = turnId;
         controller.turnEpoch += 1;
@@ -116,6 +136,11 @@ export function createRetainedExecutionRunInputDelivery(
     };
     const unsubscribeRuntimeEvents = controller.backend.subscribeRuntimeEvents?.((event) => {
         if (controller.cancelled || controller.delegatedTurn) return;
+        if (options.queueInput) {
+            if (event.kind === 'input-accepted' && event.inputIds.some(id => queuedInputIds.has(id))) {
+                queuedInputTurnId = event.delivery.turnId;
+            } else if (!('turnId' in event) || event.turnId !== queuedInputTurnId || event.kind === 'turn-start') return;
+        }
         if (event.kind === 'input-accepted') {
             if (controller.pendingHostInput && event.inputIds.includes(controller.pendingHostInput)) {
                 controller.pendingHostInput = undefined;
@@ -301,7 +326,8 @@ export function createRetainedExecutionRunInputDelivery(
             } : null;
         const occurrenceRefusal = readOccurrenceRefusal();
         if (occurrenceRefusal) return occurrenceRefusal;
-        const refusal = await readProviderEffectRefusal();
+        // A one-shot Run's loop asks the same authority when the input's own turn comes.
+        const refusal = options.queueInput ? null : await readProviderEffectRefusal();
         if (refusal) return refusal;
 
         const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
@@ -324,6 +350,18 @@ export function createRetainedExecutionRunInputDelivery(
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
                 : {}),
         };
+        if (options.queueInput) {
+            queuedInputIds.add(localId);
+            heldInputIds.add(localId);
+            return await options.queueInput({
+                localId, text: runtimeInput.text,
+                delivery: wantsSteer ? 'steer_if_supported' : providerAction === 'interrupt_and_send' ? 'interrupt' : 'prompt',
+                ...(resolved.structuredInput ? { structuredInput: resolved.structuredInput } : {}),
+                ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+                ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
+                beforeNativeDispatch: () => options.beforeNativeInputDispatch?.(localId),
+            }).finally(() => heldInputIds.delete(localId));
+        }
         if (providerAction === 'interrupt_and_send') {
             try {
                 await controller.backend.cancel(runtimeId);
@@ -383,6 +421,7 @@ export function createRetainedExecutionRunInputDelivery(
         delivery: Object.freeze({
             deliver,
             subscribeProviderInputOutcomes: (handler: (outcome: SessionProviderInputOutcome) => void) => controller.backend.subscribeProviderInputOutcomes?.((outcome) => {
+                if (outcome.kind === 'rejected_before_effect' && heldInputIds.has(outcome.localId)) return;
                 if (
                     outcome.localId === contextInputLocalId
                     && isSessionProviderInputOutcomeTerminal(outcome)

@@ -88,9 +88,12 @@ export function createNativeSessionBoundary(
                 },
                 async send(input) {
                     inputs.push(input);
-                    currentInput = input;
                     listener?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
-                    listener?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                    // A steered input joins the turn that is already working.
+                    if (input.delivery.kind !== 'steer') {
+                        currentInput = input;
+                        listener?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                    }
                     for (const waiter of inputWaiters) if (inputs.length >= waiter.count) waiter.resolve();
                     return { status: 'admitted' };
                 },

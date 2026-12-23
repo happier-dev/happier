@@ -64,7 +64,9 @@ export function projectExecutionRunPublicState(
     ...(readRetryableSavedReviewWorkCwd(run) ? { reviewSavedWorkAvailable: true } : {}),
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
-    ...(controller?.kind === 'backend' && controller.backend.interaction ? { interaction: controller.backend.interaction } : {}),
+    // A one-shot Run that keeps its one answer offers no message box, however capable its Agent is.
+    ...(controller?.kind === 'backend' && controller.backend.interaction && (run.runClass !== 'bounded' || run.status !== 'running' || controller.takesFollowUp)
+      ? { interaction: controller.backend.interaction } : {}),
     ...(run.voiceAgentConfig?.transcript ? { transcript: run.voiceAgentConfig.transcript } : {}),
     ...(run.voiceAgentConfig?.voicePolicy ? { voicePolicy: run.voiceAgentConfig.voicePolicy } : {}),
     startedAtMs: run.startedAtMs, ...(run.resumeHandle ? { resumeHandle: run.resumeHandle } : {}),

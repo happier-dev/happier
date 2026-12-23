@@ -114,6 +114,8 @@ const nativeOpen = vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSess
 const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest, context: AgentExecutionRunRuntimeContextV1) => Promise<AgentExecutionRunConversationRuntimeV1>>();
 type AdmittedSessionRunOptions = Readonly<{
   resume?: boolean;
+  /** The Agent takes a message into its working turn. */
+  steer?: true;
   fork?: boolean;
   parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
   profile?: boolean;
@@ -213,7 +215,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
   agents: {
     agent: {
       declaration: { title: 'Attribution test Agent', runtime: { kind: 'custom' }, primary: 'sessions',
-        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn'], cancel: true,
+        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn', ...(options?.steer ? ['steer' as const] : [])], cancel: true,
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
@@ -486,12 +488,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       pendingHome!.enqueue(request.params.runId, request.body));
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
       const runId = request.params.runId;
-      const pending = pendingHome!.readPending(runId);
-      const claimed = pendingHome!.readClaimed(runId);
       // Materialization moves the row to delivery custody before native acceptance.
-      const status = pending && claimed?.localId === pending.localId ? 'delivering' : 'queued';
-      return { recipient: { kind: 'execution_run', runId },
-        pending: pending ? [{ ...pending, status: 'queued', deliveryStatus: { status } }] : [] };
+      return { recipient: { kind: 'execution_run', runId }, pending: pendingHome!.readRows(runId) };
     });
     home.get<{ Params: { localId: string } }>('/v2/sessions/admitted-session/messages/by-local-id/:localId', async (request, reply) => {
       const message = committedPendingInputs.find(row => row.localId === request.params.localId);

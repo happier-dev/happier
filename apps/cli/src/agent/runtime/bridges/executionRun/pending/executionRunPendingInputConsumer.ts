@@ -73,6 +73,8 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
 export type ExecutionRunPendingInputConsumer = Readonly<{
     /** Wake this exact target from a pending-change hint or reconnect observation. */
     wake: () => void;
+    /** One claim pass now, settled once every message it claimed was delivered or refused. */
+    drain: () => Promise<void>;
     /**
      * The durable native-acceptance anchor for one admitted input.
      *
@@ -119,6 +121,7 @@ export function createExecutionRunPendingInputConsumer(
     let disposed = false;
     const wakeWaiters = new Set<() => void>();
     let pumping: Promise<void> | null = null;
+    const deliveries = new Set<Promise<void>>();
 
     const wake = (): void => {
         for (const waiter of wakeWaiters) waiter();
@@ -139,6 +142,8 @@ export function createExecutionRunPendingInputConsumer(
     const admit = (input: ExecutionRunAdmittedPendingInputV1): boolean => {
         const localId = typeof input.localId === 'string' ? input.localId.trim() : '';
         if (localId.length === 0) return false;
+        // Two overlapping claim passes can receive the same row; it is handed over once.
+        if (admitted.has(localId)) return true;
         admitted.set(localId, { input, admission: getOrCreatePendingAdmission(localId) });
         claimed.push(input);
         return true;
@@ -242,7 +247,9 @@ export function createExecutionRunPendingInputConsumer(
 
     const drainAdapter = createSessionProviderPendingDrainAdapter(port, {
         afterDrain: async () => {
-            await deliverClaimed();
+            const delivery = deliverClaimed().finally(() => { deliveries.delete(delivery); });
+            deliveries.add(delivery);
+            await delivery;
             for (const localId of pendingAdmissions.keys()) await settleAcceptance(localId, null);
         },
         waitForInputChange: async (signal) => await new Promise<boolean>((resolve) => {
@@ -271,6 +278,12 @@ export function createExecutionRunPendingInputConsumer(
     return Object.freeze({
         wake: () => {
             wake();
+        },
+        drain: async () => {
+            if (disposed || !options.isCurrent()) return;
+            await drainAdapter.drainPending();
+            // The pump may have claimed the same message first and still be handing it over.
+            await Promise.all(deliveries);
         },
         awaitAcceptedUserAnchor: async (localId): Promise<DurableProviderInputAcceptanceV1> => {
             if (disposed || !options.isCurrent()) return 'unknown';

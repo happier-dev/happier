@@ -51,11 +51,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
   boundedTimeoutMs: number | null;
   finishRun: FinishExecutionRun;
   onPublicStateUpdated?: (runId: string) => void;
-  /** Settles the recovery input's existing reply after the host decodes the final output. */
-  publishRecoveredReply?: (reply: Readonly<{
+  /** This Run takes further messages: connects it to its Session's queue before the first turn. */
+  attachFollowUpInput?: () => void;
+  /** Answers the sender whose input this turn took, once the host knows the turn's own answer. */
+  publishInputReply?: (reply: Readonly<{
     turnId: string;
     finishedAtMs: number;
-    result: { kind: 'failed' } | { kind: 'terminal_no_result' } | { kind: 'streamed'; localId: string }
+    result: { kind: 'failed' } | { kind: 'cancelled' } | { kind: 'terminal_no_result' } | { kind: 'streamed'; localId: string }
       | { kind: 'message'; text: string; meta?: Readonly<Record<string, unknown>> };
   }>) => Promise<void>;
   /** Admission result for a caller that recovered this bounded Run together with its next input. */
@@ -143,6 +145,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       effectiveCallerPermissionMode?: string,
       managedChildJobWake?: true,
       actionRequestAttributionV1?: ExecutionRunLiveIntervention['actionRequestAttributionV1'],
+      beforeNativeDispatch?: () => void,
     ): Promise<void> {
       backendCtrl.turnCount += 1;
       backendCtrl.turnEpoch += 1;
@@ -151,6 +154,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.turnResultContract = exactInput?.resultContract ?? params.resultContract;
       backendCtrl.sidechainStreamBuffer = '';
       backendCtrl.sidechainStreamKey = '';
+      beforeNativeDispatch?.();
       const result = await takeExecutionRunInput(args.runs, runId, actionRequestAttributionV1, () => backendCtrl.backend.deliverInput(
         backendCtrl.runtimeId!,
         { ...input, ...(outputSchema ? { outputSchema } : {}) },
@@ -212,10 +216,75 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
     }
 
-    let allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
+    const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
+    if (allowsFollowUp) {
+      backendCtrl.takesFollowUp = true;
+      args.attachFollowUpInput?.();
+    }
 
     let continuing = false;
-    let lastDeliveredStreamedAnswerLocalId: string | undefined;
+    let streamedAnswer: Readonly<{ turnId: string; localId: string | null }> | undefined;
+    // A recovery input belongs to the Session's queue too, so its sender is owed this Run's answer.
+    let recoveredTurnOpen = backendCtrl.pendingInputAcceptance !== undefined;
+    let repliedTurnId: string | null = null;
+
+    /** The ended turn whose sender is still owed an answer. */
+    function readUnansweredTurnId(): string | null {
+      if (!args.publishInputReply) return null;
+      if (recoveredTurnOpen) return exactTurnId;
+      const last = backendCtrl.lastInputTurn;
+      return last?.state === 'completed' && last.turnId !== repliedTurnId && last.turnId !== exactTurnId ? last.turnId : null;
+    }
+
+    /** The recovery input's turn is this loop's own; the Session queue's delivery closes every later one. */
+    function closeInputTurn(turnId: string, state: 'completed' | 'cancelled'): void {
+      repliedTurnId = turnId;
+      if (recoveredTurnOpen && backendCtrl.currentInputTurn) {
+        backendCtrl.lastInputTurn = { ...backendCtrl.currentInputTurn, state };
+        backendCtrl.currentInputTurn = undefined;
+      }
+      recoveredTurnOpen = false;
+    }
+
+    /** Another message takes the Run into its next turn, so the ended turn's sender gets that turn's own answer. */
+    async function replyToEndedTurn(): Promise<void> {
+      const turnId = readUnansweredTurnId();
+      if (!turnId) return;
+      closeInputTurn(turnId, 'completed');
+      const rawText = backendCtrl.buffer.trim();
+      const finishedAtMs = args.getNowMs();
+      const localId = streamedAnswer?.turnId === turnId ? streamedAnswer.localId : null;
+      await args.publishInputReply?.({ turnId, finishedAtMs, result: localId ? { kind: 'streamed', localId }
+        : !shouldMaterializeInTranscript ? { kind: 'terminal_no_result' }
+        : { kind: 'message', text: describeAnswer(rawText, profile.onBoundedComplete({ start, rawText, finishedAtMs })) } });
+    }
+
+    function describeAnswer(rawText: string, completion: ReturnType<typeof profile.onBoundedComplete>): string {
+      const prose = profile.computeSidechainStreamText?.({ fullText: rawText })?.trim() ?? '';
+      if (prose) return prose;
+      const summary = String(completion.summary ?? '').trim();
+      return summary || (completion.status === 'succeeded' ? 'Completed.' : 'Failed.');
+    }
+
+    /** Ends the visible stream of a finished turn and remembers the answer it delivered. */
+    async function flushEndedTurn(): Promise<void> {
+      const turnId = readUnansweredTurnId();
+      const flushed = await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end',
+        ...(turnId ? { admission: { signal: backendCtrl.backend.getRuntimeLifetimeSignal(), requireDelivery: true } } : {}),
+      });
+      if (!turnId) return;
+      const answer = flushed?.segments.findLast(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId
+        && segment.sawText && segment.meta?.runtimeTurnId === turnId);
+      streamedAnswer = answer ? { turnId, localId: answer.didDeliver ? answer.localId : null } : undefined;
+    }
+
+    /** The next message once a turn has ended. The Session's queue is asked exactly once per ended turn. */
+    async function takeNextMessage(): Promise<ExecutionRunLiveIntervention | undefined> {
+      const queue = backendCtrl.admittedLiveInterventions;
+      if (!allowsFollowUp) return undefined;
+      if (queue.length === 0) await backendCtrl.takeWaitingSessionInput?.(waitForLiveIntervention(undefined));
+      return queue[0];
+    }
 
     async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
       backendCtrl.turnCancelReason = null;
@@ -250,15 +319,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (raced.t === 'error') throw raced.e;
         const completed = raced.t === 'complete';
-        const index = interventions.findIndex(candidate => completed
-          ? candidate === waitingFollowUp
-          : candidate !== waitingFollowUp);
-        if (index < 0) {
+        const candidate = completed
+          ? await takeNextMessage()
+          : interventions.find(message => message !== waitingFollowUp);
+        if (backendCtrl.cancelled) return;
+        if (!candidate) {
           if (completed) break;
           continue;
         }
-        const [next] = interventions.splice(index, 1);
-        if (completed) waitingFollowUp = undefined;
+        const next = candidate;
+        interventions.splice(interventions.indexOf(next), 1);
+        if (next === waitingFollowUp) waitingFollowUp = undefined;
         backendCtrl.activeLiveIntervention = next;
         const retireLiveIntervention = (): void => {
           if (backendCtrl.activeLiveIntervention === next) {
@@ -295,19 +366,23 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (!completed && action === 'steer') {
           try {
+            next.beforeNativeDispatch?.();
             const result = await takeExecutionRunInput(args.runs, runId, next.actionRequestAttributionV1, () => backendCtrl.backend.steerInput!(
               backendCtrl.runtimeId!,
               {
                 text: next.message,
                 ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
               },
-              next.causalPermissionAuthority || next.actionRequestAttributionV1 || next.effectiveCallerPermissionMode !== undefined
-                ? { ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
+              next.localId || next.causalPermissionAuthority || next.actionRequestAttributionV1 || next.effectiveCallerPermissionMode !== undefined
+                ? { ...(next.localId ? { localId: next.localId } : {}),
+                    ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
                     ...(next.actionRequestAttributionV1 ? { actionRequestAttributionV1: next.actionRequestAttributionV1 } : {}),
                     ...(next.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: next.effectiveCallerPermissionMode } : {}) }
                 : undefined,
             ));
-            if (result.status === 'unsupported' && delivery !== 'steer') {
+            // A message from the Session's queue that the Agent did not take into this turn waits for its own;
+            // a direct caller hears the refusal and decides.
+            if (delivery !== 'steer' && (result.status === 'unsupported' || result.status !== 'admitted' && next.beforeNativeDispatch)) {
               waitForNextTurn();
             } else if (result.status !== 'admitted') {
               const error = projectExecutionRunError(createExecutionRunDiagnosticError(
@@ -335,7 +410,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         try {
           if (completed) {
-            await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
+            await flushEndedTurn();
+            await replyToEndedTurn();
           } else {
             try {
               await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
@@ -350,17 +426,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
               throwIfExecutionRunControllerFailed(backendCtrl);
             });
             await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+            if (recoveredTurnOpen && next.localId && exactTurnId) closeInputTurn(exactTurnId, 'cancelled');
+            const interrupted = backendCtrl.lastInputTurn;
+            if (interrupted?.state === 'cancelled') {
+              await args.publishInputReply?.({ turnId: interrupted.turnId, finishedAtMs: args.getNowMs(), result: { kind: 'cancelled' } });
+            }
           }
           if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
             next.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running'));
             return;
           }
 
-          let text = next.message;
+          let text = profile.buildFollowUpPrompt?.(next.message) ?? next.message;
           let structuredInput = next.structuredInput;
-          if (completed) {
-            allowsFollowUp = false;
-          } else {
+          if (!completed) {
             const updateText = next.message.trim();
             let { instructions } = effectiveInput;
             if (updateText) {
@@ -375,7 +454,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
           const updatedSendPromise = sendTurnPrompt({
             text,
             ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
-          }, next.causalPermissionAuthority, undefined, next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1);
+          }, next.causalPermissionAuthority, next.localId ? { localInputId: next.localId } : undefined,
+            next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1, next.beforeNativeDispatch);
           completionPromise = waitForTurnComplete(updatedSendPromise, next);
         } catch (error) {
           next.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
@@ -386,14 +466,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       }
 
       backendCtrl.turnInFlight = false;
-      const flushed = await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end',
-        ...(args.publishRecoveredReply ? { admission: { signal: backendCtrl.backend.getRuntimeLifetimeSignal(), requireDelivery: true } } : {}),
-      });
-      if (args.publishRecoveredReply) {
-        const answer = flushed?.segments.findLast(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId
-          && segment.sawText && segment.meta?.runtimeTurnId === exactTurnId);
-        lastDeliveredStreamedAnswerLocalId = answer?.didDeliver ? answer.localId : undefined;
-      }
+      await flushEndedTurn();
     }
 
     if (params.localInputId) backendCtrl.inputTurnOccurrenceId ??= randomUUID();
@@ -568,21 +641,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
       });
     }
 
-    const sidechainMessage = (() => {
-      const prose = profile.computeSidechainStreamText?.({ fullText: rawText })?.trim() ?? '';
-      if (prose) return prose;
-      const summary = String(completion.summary ?? '').trim();
-      return summary || (completion.status === 'succeeded' ? 'Completed.' : 'Failed.');
-    })();
+    const sidechainMessage = describeAnswer(rawText, completion);
 
     const streamed =
       params.ioMode === 'streaming'
       && Boolean(backendCtrl.streamWriter)
       && backendCtrl.sidechainStreamBuffer.trim().length > 0;
     const shouldEmitFinalSidechainMessageWhenStreamed = profile.emitFinalSidechainMessageWhenStreamed === true;
-    const recoveredReply = exactTurnId ? args.publishRecoveredReply : undefined;
+    const answeredTurnId = readUnansweredTurnId();
+    const publishReply = answeredTurnId ? args.publishInputReply : undefined;
     const publishFinalLine = !streamed || shouldEmitFinalSidechainMessageWhenStreamed;
-    if (shouldMaterializeInTranscript && (!recoveredReply || completion.status === 'failed') && publishFinalLine) {
+    if (shouldMaterializeInTranscript && (!publishReply || completion.status === 'failed') && publishFinalLine) {
       const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
       await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage, sidechainId }, meta ? { meta } : undefined);
     }
@@ -607,7 +676,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const completionError = completion.status === 'failed'
       ? { code: completionErrorCode, message: completionErrorMessage } : undefined;
 
-    if (params.localInputId && exactTurnId) {
+    if (params.localInputId && exactTurnId && repliedTurnId !== exactTurnId) {
       const output = completion.toolResultOutput;
       const result: ExecutionRunTurnResultV1 | null = completion.status !== 'succeeded'
         ? null
@@ -621,7 +690,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
             : { kind: 'json', value: output as JsonValue };
       backendCtrl.lastInputTurn = {
         turnId: exactTurnId,
-        inputIds: [params.localInputId],
+        // A message steered into this same turn shares its result.
+        inputIds: [backendCtrl.currentInputTurn, backendCtrl.lastInputTurn]
+          .find(turn => turn?.turnId === exactTurnId)?.inputIds ?? [params.localInputId],
         state: completion.status === 'succeeded' ? 'completed' : 'failed',
         ...(completionError ? { error: completionError } : {}),
         ...(result ? { result } : {}),
@@ -637,20 +708,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
       args.onPublicStateUpdated?.(runId);
     }
 
-    if (exactTurnId && recoveredReply) {
-      let result: Parameters<typeof recoveredReply>[0]['result'];
+    if (answeredTurnId && publishReply) {
+      let result: Parameters<typeof publishReply>[0]['result'];
       if (completion.status === 'failed') {
         result = { kind: 'failed' };
       } else if (!shouldMaterializeInTranscript) {
         result = { kind: 'terminal_no_result' };
-      } else if (streamed && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
-        if (!lastDeliveredStreamedAnswerLocalId) throw createExecutionRunTranscriptCustodyError();
-        result = { kind: 'streamed', localId: lastDeliveredStreamedAnswerLocalId };
+      } else if (streamed && (recoveredTurnOpen || streamedAnswer) && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
+        if (!streamedAnswer?.localId) throw createExecutionRunTranscriptCustodyError();
+        result = { kind: 'streamed', localId: streamedAnswer.localId };
       } else {
         const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
         result = { kind: 'message', text: sidechainMessage, ...(meta ? { meta } : {}) };
       }
-      await recoveredReply({ turnId: exactTurnId, finishedAtMs, result });
+      await publishReply({ turnId: answeredTurnId, finishedAtMs, result });
     }
 
     await args.finishRun(
@@ -689,6 +760,14 @@ export async function executeBoundedBackendRun(args: Readonly<{
         });
       }
       args.onPublicStateUpdated?.(runId);
+    }
+    const failedInputTurn = backendCtrl.lastInputTurn;
+    if (failedInputTurn?.state === 'failed') {
+      try {
+        await args.publishInputReply?.({ turnId: failedInputTurn.turnId, finishedAtMs: args.getNowMs(), result: { kind: 'failed' } });
+      } catch (replyError) {
+        logger.debug('[ExecutionRuns] failed input reply is unavailable', replyError);
+      }
     }
     const message = error.message;
     if (isExecutionRunTimeoutError(e)) {

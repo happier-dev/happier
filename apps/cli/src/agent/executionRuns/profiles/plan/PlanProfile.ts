@@ -176,11 +176,15 @@ function normalizePlanBoundedCompletion(params: Readonly<{
   };
 }
 
+const buildPlanPrompt = (instructions: string) => `${instructions}\n\n${buildPlanGuidanceBlock()}`;
+
 export const PlanProfile: ExecutionRunIntentProfile = {
   intent: 'plan',
   supportsDetached: true,
   transcriptMaterialization: 'full',
-  buildPrompt: (params) => `${params.instructions}\n\n${buildPlanGuidanceBlock()}`,
+  permitsBoundedFollowUp: ({ resultContract }) => resultContract === undefined,
+  buildPrompt: (params) => buildPlanPrompt(params.instructions),
+  buildFollowUpPrompt: buildPlanPrompt,
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText),
   buildInvalidOutputRepairPrompt: ({ rawText }) => [
     'Your previous response did not include the required final JSON object.',

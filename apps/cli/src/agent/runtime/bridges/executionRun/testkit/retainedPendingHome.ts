@@ -8,6 +8,9 @@ import {
 import {
   SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2,
   SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2,
+  SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2,
+  SessionPendingExecutionRunBlockRequestV2Schema,
+  SessionPendingExecutionRunBlockResponseV2Schema,
   SessionExecutionRunPendingEnqueueRequestV1Schema,
   SessionPendingExecutionRunMaterializeNextRequestV2Schema,
   SessionPendingExecutionRunMaterializeNextResponseV2Schema,
@@ -26,7 +29,8 @@ import {
   type SessionMessageReplyProgressV1,
   type SessionMessageReplyReadResultV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { resolvePendingPriorityInvocation, type PendingForegroundState, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 
 type PendingInput = {
@@ -35,6 +39,8 @@ type PendingInput = {
   requestedAction?: PendingRequestedActionV1;
   reply?: SessionMessageReplyAdmissionV1;
 };
+/** `blocked` is the reason the person reads beside an input nobody can take. */
+type TargetInput = PendingInput & { blocked?: string };
 type CommittedInput = PendingInput & { id: string; seq: number; createdAt: number; updatedAt: number;
   deliveryResolution?: SessionMessageDeliveryResolutionV1 };
 
@@ -51,30 +57,48 @@ export function createRetainedPendingHome(options: Readonly<{
   onMaterialize?(request: SessionPendingExecutionRunMaterializeNextRequestV2): void;
   onRejected?(code: string): void;
 }>) {
-  const targets = new Map<string, { pending?: PendingInput; claimed?: PendingInput; version: number; claimCount: number }>();
+  const targets = new Map<string, { rows: TargetInput[]; claimed?: TargetInput; claimedAction?: PendingProviderAction;
+    version: number; claimCount: number }>();
   /** What a sender that asked for a reply can read about its original message. */
   const replies = new Map<string, SessionMessageReplyProgressV1>();
   const target = (runId: string) => {
     let current = targets.get(runId);
     if (!current) {
-      current = { version: 0, claimCount: 0 };
+      current = { rows: [], version: 0, claimCount: 0 };
       targets.set(runId, current);
     }
     return current;
+  };
+  const waiting = (runId: string) => target(runId).rows.filter(row => !row.blocked);
+  /** As the Server: a claimed input is a hard predecessor, "wait for turn" is held until the Agent is ready,
+   * and an input that asks for the working turn goes before those that wait. */
+  const selectNext = (runId: string, foreground: PendingForegroundState) => {
+    const state = target(runId);
+    if (state.claimed) return { input: state.claimed, action: state.claimedAction ?? 'send' as const };
+    const priority = waiting(runId).map(input => ({ input,
+      action: resolvePendingPriorityInvocation(input.requestedAction?.kind ?? 'enqueue', foreground, true) }))
+      .find((row): row is { input: TargetInput; action: PendingProviderAction } => row.action !== null);
+    const ordinary = foreground === 'ready' ? waiting(runId)[0] : undefined;
+    return priority ?? (ordinary && { input: ordinary, action: 'send' as const });
   };
   const assertSession = (sessionId: string) => {
     if (sessionId !== options.sessionId) throw new Error('Pending request belongs to another fixture Session');
   };
   const admit = (runId: string, input: PendingInput) => {
     const state = target(runId);
-    state.pending = { localId: input.localId, content: input.content, requestedAction: input.requestedAction };
+    state.rows.push({ localId: input.localId, content: input.content, requestedAction: input.requestedAction });
     if (input.reply) replies.set(input.localId, { v: 1, ...input.reply, disposition: 'observing' });
     state.version += 1;
     options.onEnqueued(runId, state.version);
     return { didWrite: true, terminal: false };
   };
   return {
-    readPending: (runId: string) => target(runId).pending,
+    /** The input Home still holds for this Run: the claimed one, else the first waiting one. */
+    readPending: (runId: string): PendingInput | undefined => target(runId).claimed ?? waiting(runId)[0],
+    /** Every input Home still shows for this Run, with the state the App renders. */
+    readRows: (runId: string) => target(runId).rows.map(({ blocked, ...row }) => ({ ...row, status: 'queued' as const,
+      deliveryStatus: blocked ? { status: 'blocked' as const, reason: blocked }
+        : { status: row.localId === target(runId).claimed?.localId ? 'delivering' as const : 'queued' as const } })),
     readClaimed: (runId: string) => target(runId).claimed,
     readClaimCount: (runId: string) => target(runId).claimCount,
     readReply: (localId: string): SessionMessageReplyReadResultV1 => {
@@ -103,16 +127,18 @@ export function createRetainedPendingHome(options: Readonly<{
         assertSession(request.sessionId);
         options.onMaterialize?.(request);
         const state = target(request.recipient.runId);
-        const input = state.pending;
+        const next = selectNext(request.recipient.runId, request.foregroundState);
+        const input = next?.input;
         const base = { v: 2, ok: true, recipient: request.recipient, sidechainId: request.sidechainId,
           authorAccountId: options.authorAccountId, pendingCount: 0, pendingBlockedCount: 0,
           pendingVersion: state.version, deliveryState: { mode: 'provider', unresolved: Boolean(input) } };
-        if (!input) return SessionPendingExecutionRunMaterializeNextResponseV2Schema.parse({ ...base, didMaterialize: false });
+        if (!next || !input) return SessionPendingExecutionRunMaterializeNextResponseV2Schema.parse({ ...base, didMaterialize: false });
         if (!state.claimed) state.claimCount += 1;
         state.claimed = input;
+        state.claimedAction = next.action;
         return SessionPendingExecutionRunMaterializeNextResponseV2Schema.parse({ ...base,
-          didMaterialize: true, didWrite: false, message: { id: null, seq: null, ...input,
-            inputAdmissionReceipt: options.inputAdmissionReceipt, messageRole: 'user', providerAction: 'send',
+          didMaterialize: true, didWrite: false, message: { id: null, seq: null, localId: input.localId, content: input.content,
+            inputAdmissionReceipt: options.inputAdmissionReceipt, messageRole: 'user', providerAction: next.action,
             requestedAction: input.requestedAction ?? { v: 1, kind: 'enqueue' }, createdAt: 1, updatedAt: 1 } });
       }
       if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
@@ -123,9 +149,8 @@ export function createRetainedPendingHome(options: Readonly<{
           return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1,
             result: { status: 'rejected', code: request.decision.code } });
         }
-        const state = [...targets.values()].find(value => value.pending?.localId === request.localId);
-        if (state?.pending) state.pending.content = request.decision.finalContent;
-        if (state?.claimed) state.claimed.content = request.decision.finalContent;
+        const row = [...targets.values()].flatMap(value => value.rows).find(input => input.localId === request.localId);
+        if (row) row.content = request.decision.finalContent;
         return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1,
           result: { status: 'accepted', localId: request.localId } });
       }
@@ -142,13 +167,25 @@ export function createRetainedPendingHome(options: Readonly<{
           } }) });
         const reply = replies.get(request.localId);
         if (reply && request.acceptedTurn) replies.set(request.localId, { ...reply, acceptedTurnId: request.acceptedTurn.turnId });
-        state.pending = undefined;
+        const { requestedAction = { v: 1, kind: 'enqueue' }, localId } = state.claimed;
+        state.rows = state.rows.filter(row => row.localId !== localId);
+        state.claimed = undefined;
         state.version += 1;
         options.onAccepted?.();
         return SessionPendingExecutionRunAcceptedResponseV2Schema.parse({ v: 2,
           recipient: request.recipient, sidechainId: request.sidechainId,
           result: { ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: state.version,
-            message: { ...message, providerAction: 'send', requestedAction: state.claimed.requestedAction ?? { v: 1, kind: 'enqueue' } } } });
+            message: { ...message, providerAction: 'send', requestedAction } } });
+      }
+      if (event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2) {
+        const request = SessionPendingExecutionRunBlockRequestV2Schema.parse(raw);
+        assertSession(request.sessionId);
+        const state = target(request.recipient.runId);
+        const row = state.rows.find(input => input.localId === request.localId);
+        if (row) row.blocked = request.reason;
+        if (state.claimed === row) state.claimed = undefined;
+        return SessionPendingExecutionRunBlockResponseV2Schema.parse({ v: 2, recipient: request.recipient, localId: request.localId,
+          result: { ok: true, didUpdate: Boolean(row), pendingCount: 0, pendingBlockedCount: 0, pendingVersion: state.version } });
       }
       if (event === SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1) {
         const request = SessionMessageReplyMutationV1Schema.parse(raw);

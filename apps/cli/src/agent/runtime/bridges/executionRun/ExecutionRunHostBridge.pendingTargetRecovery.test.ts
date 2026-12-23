@@ -624,7 +624,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         emit?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
         emit?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
         const structuredAnswer = JSON.stringify({ summary: 'Recovered reply', deliverables: [] });
-        const answer = undecodable ? 'Provider returned non-structured text'
+        // What the first turn already showed before its Agent died stays visible, so it needs its own words.
+        const answer = boundedRecovery && nativeTurnIds.length === 1 ? 'Interrupted reply'
+          : undecodable ? 'Provider returned non-structured text'
           : streamed ? `Recovered reply\n\n${structuredAnswer}`
           : noTranscript ? 'Private memory hint' : boundedRecovery ? structuredAnswer : 'Recovered reply';
         emit?.({ ...base(), kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: answer });
@@ -979,7 +981,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         return;
       }
       expect(boundaryFailures, diagnostic).toEqual([]);
-      if (boundedRecovery) expect(recoveryBindings).toHaveBeenCalledOnce();
+      // The recovery itself; a Run that takes messages also connects at its start and again once recovered.
+      if (boundedRecovery) expect(recoveryBindings).toHaveBeenCalledTimes(noTranscript ? 1 : 3);
       if (undecodable || noTranscript) {
         expect(result, diagnostic).toMatchObject({ ok: true, result: undecodable
           ? { status: 'failed', localId, code: 'session_input_turn_failed' }
@@ -1027,6 +1030,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(observedRuns.length > 1).toBe(entryPoint === 'service');
       expect(observedRuns.every(runId => runId === recipient.runId)).toBe(true);
       expect(observedPaths, diagnostic).toHaveLength(entryPoint === 'service' || entryPoint === 'external_cli_revoked' ? 0 : 1);
+      // The host files the finished turn's answer once; only then can further notifications be told apart from it.
+      await vi.waitFor(() => expect(socket.emitWithAck.mock.calls.map(([event]) => event))
+        .toContain('session-message-reply-release-source-turn-v1'));
       const settledReads = [observedRuns.length, homePaths.length];
       for (let index = 0; index < 100; index += 1) notify();
       await Promise.resolve();

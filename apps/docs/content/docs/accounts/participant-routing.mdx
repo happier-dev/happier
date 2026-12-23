@@ -93,7 +93,7 @@ The app uses your Session composer preference when the run is busy. Use the **De
 - **Steer now** asks the agent to accept your message into the active turn immediately. If the agent cannot steer, the Run reports that and leaves your message unsent.
 - **Stop and send** stops the active turn and sends your message as a new turn.
 
-A bounded run can take one waiting message if its task allows a follow-up. If the run is finishing or the task requires a fixed result, Happier tells you it cannot take a waiting message.
+A handed-off task takes messages for as long as it works. Waiting messages are handled one after another before the run counts as finished, and the result comes from the last turn. A review, and any task that requires a fixed result, keeps its one answer and shows no message box. If a run finishes before it could take your message, the message stays on the run's page marked as not delivered, and text you had not sent stays in the box.
 
 Messages sent by agents, workflows, the CLI, or MCP default to **Add to turn**. Only an explicit **Stop and send** stops the current turn.
 
