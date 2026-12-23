@@ -63,6 +63,7 @@ import type { getWorkflowRuntimeFeatureDecision } from '@/daemon/automation/work
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import type { admitWorkflowProjectWorkspace, restoreRecordedWorkflowWorkspace } from '@/daemon/workflows/resolveWorkflowWorkspace';
 import { createAutomationAccountEncryptionMaterialSnapshotV1, resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { isAvailableE2eeAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { fetchChangesAccountId } from '@/api/changes';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -504,7 +505,14 @@ export function createCliWorkflowFamily(
           : readActionFailureCauseV1({ phase: 'workflow.run.encryption', errorClass: 'UnknownThrownValue', errorCode: ownerCode, httpStatus: null }),
       });
     }
-    return resolved;
+    // The Account's own sign-in can still open a Run from before a recovery-key replacement; signed requests can't.
+    const { credentials } = params;
+    if (!credentials || caller.context.externalActionExecutionAuthorization || !isAvailableE2eeAutomationAccountEncryptionV1(resolved)) return resolved;
+    return { ...resolved, readPredecessorHistory: async () => {
+      const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');
+      const historySignal = signal ?? caller.context.signal;
+      return readCliAccountPredecessorHistory({ credentials, serverBaseUrl: workflowRunServerHttpBaseUrl, ...(historySignal ? { signal: historySignal } : {}) });
+    } };
   };
 
   const readWorkflowFeatureDecision = async () => {

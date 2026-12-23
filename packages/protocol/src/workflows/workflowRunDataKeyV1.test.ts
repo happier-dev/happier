@@ -6,11 +6,14 @@ import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecre
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { readEncryptedDataKeyEnvelopeV1Tag, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
+import { deriveAccountContentRootV2 } from '../crypto/keyDerivation.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
+import { projectVerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../account/encryptionKeyFingerprintV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { AvailableAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from './workflowRunDataKeyV1.js';
+import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1 } from './workflowRunDataKeyV1.js';
 import type { WorkflowRunRecipientCensusResponseV1 } from './workflowRunKeyV1.js';
 
 describe('Workflow run key lifecycle', () => {
@@ -62,6 +65,59 @@ describe('Workflow run key lifecycle', () => {
       material: { type: 'legacy', secret: randomBytes(32) } });
     expect(await resolveWorkflowRunDataKeyV1({ encryption: { ...encryption, material: wrong }, census }))
       .toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
+  });
+
+  it('opens Runs from before a recovery-key replacement with one history read and passes their key to a new person', async () => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const currentRoot = randomBytes(32), earlierRoot = randomBytes(32), legacyContentKey = randomBytes(32);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'contentRoot', contentRoot: currentRoot } });
+    const encryption = { witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'f'.repeat(64) }, material };
+    const runKeys = [randomBytes(32), randomBytes(32)] as const;
+    const kem = await loadXWingDraft11();
+    const envelopes = [
+      encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'other', dataKey: runKeys[0], kem,
+        recipientPublicKey: await deriveAccountXWingDraft11PublicKey(earlierRoot), randomBytes })),
+      encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runKeys[1],
+        recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey, randomBytes })),
+    ];
+    const census = (index: number): WorkflowRunRecipientCensusResponseV1 => ({ runId: `run-${index}`, ownerAccountId: 'owner', access: 'owner',
+      encryptionMode: 'e2ee', visibleTeamId: 'team', ownerAccountCurrentness: encryption.witness,
+      dataEncryptionKey: envelopes[index]!, callerDataEncryptionKey: envelopes[index]!, recipients: [] });
+    expect(await resolveWorkflowRunDataKeyV1({ encryption, census: census(0) })).toEqual({ kind: 'unavailable', reason: 'waiting_for_keys' });
+
+    let historyReads = 0;
+    const withHistory = { ...encryption, readPredecessorHistory: async () => {
+      historyReads++;
+      // Real copies: the reader wipes what it is given.
+      return { legacyContentKey: new Uint8Array(legacyContentKey), predecessorContentRoots: [randomBytes(32), new Uint8Array(earlierRoot)] };
+    } };
+    const opened = await withWorkflowRunOwnerKeyOpenerV1(withHistory, openOwnerKey => Promise.all([0, 1].map(index =>
+      resolveWorkflowRunDataKeyV1({ encryption: withHistory, census: census(index), openOwnerKey }))));
+    expect(historyReads).toBe(1);
+    expect(opened.map(result => result.kind === 'available' && result.encryption.runCrypto.mode === 'e2ee' ? encodeBase64(result.encryption.runCrypto.runDataKey) : null))
+      .toEqual(runKeys.map(key => encodeBase64(key)));
+
+    const single = await resolveWorkflowRunDataKeyV1({ encryption: withHistory, census: census(0) });
+    if (single.kind !== 'available') throw new Error('Expected the older Run to open');
+    const peerSecret = randomBytes(32);
+    const peerEnrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId, accountId: 'peer', recoverySecret: peerSecret, randomBytes });
+    const peerRecipient = projectVerifiedOtherResourceRecipientV1(peerEnrollment.binding);
+    let delivered: string | undefined;
+    await runWorkflowRecipientKeyPreparationV1({ runId: 'run-0', runCrypto: single.encryption.runCrypto, openedDataEncryptionKey: envelopes[0]!,
+      randomBytes, homeId,
+      readCensus: async () => ({ ...census(0), recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+        signedXWingRecipient: peerEnrollment, recipientEd25519Pk: peerEnrollment.binding.ed25519Pk,
+        contentPublicKeyFingerprint: peerRecipient.bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] }),
+      commit: async input => {
+        delivered = input.recipientKeyEnvelopes[0]?.encryptedDataKey;
+        return { appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [] };
+      } });
+    const peerMaterial = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(peerSecret) } });
+    expect(await resolveWorkflowRunDataKeyV1({ encryption: { witness: encryption.witness, material: peerMaterial },
+      census: { ...census(0), access: 'view', callerDataEncryptionKey: delivered! } }))
+      .toMatchObject({ kind: 'available', encryption: { runCrypto: { runDataKey: new Uint8Array(runKeys[0]) } } });
   });
 
   it('does not write a classical key to a Workflow teammate when activated', async () => {

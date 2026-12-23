@@ -538,7 +538,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const current = await resolveEncryption(signal, account.readBorrowedAccountEncryptionCurrentness)
                 .finally(() => throwIfAborted(signal));
             return isAvailableE2eeAutomationAccountEncryptionV1(current)
-                ? { witness: { mode: 'e2ee' }, material: current.material }
+                ? { witness: { mode: 'e2ee' }, material: current.material, readPredecessorHistory: current.readPredecessorHistory }
                 : { witness: { mode: 'plain' } };
         },
         normalizeAbsolutePath: resolveAbsolutePath,
