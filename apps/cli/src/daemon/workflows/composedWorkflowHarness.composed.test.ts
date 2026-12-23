@@ -4288,11 +4288,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
     ] };
     const scheduledFor = 1_714_000_000_000;
-    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'trigger-1', triggerKind: 'schedule',
-      triggerRevision: 4, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1',
-        evidence: { v: 1, kind: 'schedule', scheduledFor } }), occurredAt: scheduledFor, evidence: { scheduledFor } });
-    if (cause.kind !== 'trigger') throw new Error('schedule_cause_fixture_invalid');
-    const { material, encryption, admissionCensus, accountSecret, enrolled, homeId } = await createDirectRunKeyFixture(mode, null);
+    const { encryption, admissionCensus, accountSecret, enrolled, homeId } = await createDirectRunKeyFixture(mode, null);
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
       : { type: 'legacy', secret: accountSecret } };
@@ -4333,31 +4329,60 @@ describe('composed Automation workflow claim and optional receipt', () => {
       return { status: 200, data: storedArtifact };
     }) : undefined;
     try {
-      if (savedSource) await createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode }).create({
+      const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+      if (savedSource) await artifactStore.create({
         artifactId: definitionId, header: { kind: 'workflow-definition.v1', definitionId,
           revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Saved scheduled Wait' } },
         savedBy: { kind: 'person', accountId },
         body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
       });
+      const definitions = createCliWorkflowDefinitionActions({ artifactStore: {
+        ...artifactStore, read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false }),
+      } });
+      let stored: AutomationDefinitionDetail | undefined;
+      let id = 0;
+      const unexpected = async (): Promise<never> => { throw new Error('unexpected_automation_effect'); };
+      const triggers = createAccountWorkflowTriggerActions({
+        automations: { list: async () => ({ automations: [], nextCursor: null }),
+          listDetails: async () => ({ automations: [], nextCursor: null }), get: async () => stored ?? null,
+          create: async ({ automationId, ...input }) => {
+            const schedule = input.triggers[0];
+            if (schedule?.trigger.kind !== 'schedule') throw new Error('expected_schedule');
+            stored = AutomationDefinitionDetailSchema.parse({ ...input, id: automationId,
+              targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+              assignments: input.assignments?.map(assignment => ({ ...assignment, priority: 0, updatedAt: 1 })),
+              triggers: [{ ...schedule.trigger, id: schedule.triggerId, revision: 0, nextRunAt: scheduledFor,
+                triggerDefinitionEnvelope: null, createdAt: 1, updatedAt: 1 }],
+            });
+            return stored;
+          }, reconcile: unexpected, delete: unexpected },
+        resolveEncryption: async () => encryption, resolveSession: unexpected,
+        resolveWorkflow: async ref => definitions.read({ definitionId: ref }), resolveWorkflowTeamIds: async () => [],
+        randomBytes: length => new Uint8Array(length).fill(5), newId: () => `scheduled-wait-${++id}`,
+      });
+      const added = await triggers.add({
+        target: savedSource ? { kind: 'workflow', ref: definitionId } : { kind: 'inline', definition },
+        project: { machineId, directory }, trigger: { kind: 'schedule', enabled: true,
+          schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
+      }, { surface: 'ui', authority: 'present_user' });
+      const row = stored;
+      if (row?.executionRecipe?.v !== 2 || !added.triggerId) throw new Error('missing_trigger_recipe');
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: added.triggerId, triggerKind: 'schedule',
+        triggerRevision: added.triggerRevision, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: added.triggerId,
+          evidence: { v: 1, kind: 'schedule', scheduledFor } }), occurredAt: scheduledFor, evidence: { scheduledFor } });
+      if (cause.kind !== 'trigger') throw new Error('schedule_cause_fixture_invalid');
       const kit = createWorkflowRunStorageTestkit({ runId, machineId,
-        origin: { kind: 'automation', automationId: 'automation-1', cause }, state: 'claimed',
-        keyCensus: admissionCensus(runId),
+        origin: { kind: 'automation', automationId: row.id, cause }, state: 'claimed', keyCensus: admissionCensus(runId),
       });
       const sessionInput = sessionInputBoundary();
-      const payload = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(savedSource ? {} : { inlineDefinition: definition }),
-        workspace: { directory }, executionTarget: { kind: 'session' } });
-      const definitionEnvelope = JSON.stringify(material
-        ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
-          material: material.material, payload, randomBytes: (length: number) => new Uint8Array(length).fill(5) }) }
-        : { t: 'plain', v: payload });
+      const definitionEnvelope = JSON.stringify(row.executionRecipe.workflow);
       let parentAttempt = 1;
       readClaimResponse = () => ({
-        run: { id: runId, attempt: parentAttempt, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision, automationId: 'automation-1',
+        run: { id: runId, attempt: parentAttempt, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision, automationId: row.id,
           recipeKind: 'workflow-v2', executionInputEnvelope: definitionEnvelope,
           ...(kit.acceptedEnvelope() === null ? {} : { workflowAcceptedSnapshotEnvelope: kit.acceptedEnvelope() }),
           causeWorkDepth: 0, cause, automationEvidenceEnvelope: null, triggerId: cause.triggerId, triggerRetired: false },
-        automation: { id: 'automation-1', name: 'Scheduled Wait', enabled: true,
-          ...(savedSource ? { workflowDefinitionId: definitionId } : {}) },
+        automation: { id: row.id, name: row.name, enabled: row.enabled, workflowDefinitionId: row.workflowDefinitionId },
         accountCurrentness: encryption.witness,
       });
       const claimClient = createAutomationClaimClient({ token, createPublisherHeader: async () => null });
