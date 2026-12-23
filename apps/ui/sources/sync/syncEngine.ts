@@ -115,6 +115,7 @@ import {
 import { MetadataSchema, type AgentState, type Metadata } from '@happier-dev/session-core/state';
 import { InvalidateSync, SupersededOperationError } from '@/utils/sessions/sync';
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { captureSessionReactionAccountLifetime } from '@/sync/api/session/sessionMessageReactions';
 import { PauseController } from '@/utils/timing/pauseController';
@@ -1747,6 +1748,8 @@ class Sync {
       /** A changes wake arrived while not in the foreground and has not been caught up yet. */
       private changesCatchUpOwedWhileAway = false;
       private postSubscriptionChangesCatchUpPending = false;
+      /** Machine key deliveries that met this device's 0.2 sign-in, until its exchange replaces it. */
+      private machineContentRootDeliveriesAwaitingSignIn: Array<(credentials: AuthCredentials) => void> = [];
     private settingsSecretsKey: Uint8Array | null = null;
     private settingsSecretsReadKeys: readonly Uint8Array[] = [];
     private messageTransport: SyncMessageTransport = createDefaultMessageTransport();
@@ -1839,7 +1842,7 @@ class Sync {
                 if (key !== serverId && areServerProfileIdentifiersEquivalent(key, serverId)) state.clearSessionOrganizationForServer(key);
             }
         });
-        if (!isEmbedWindowContext()) subscribeHomeCredentialChange(({ serverId, credentials, previousCredentials }) => {
+        if (!isEmbedWindowContext()) subscribeHomeCredentialChange(({ serverId, credentials, previousCredentials }, { accountLeft }) => {
             if (credentials && previousCredentials
                 && resolveAuthCredentialsScopeKey(credentials) === resolveAuthCredentialsScopeKey(previousCredentials)) return;
             for (const [key, repository] of this.sessionSystemRecordRepositories) {
@@ -1853,6 +1856,8 @@ class Sync {
                 if (target && apiSocket.getPreparedAccountCredentials({
                     endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
                 }) === undefined) apiSocket.invalidateRequests('credentials-changed');
+                const waiting = this.machineContentRootDeliveriesAwaitingSignIn.splice(0);
+                if (credentials && !accountLeft) for (const start of waiting) start(credentials);
             }
         });
         // Decrypted plaintext deliberately does NOT hang off the transcript-derived-cache
@@ -12282,9 +12287,25 @@ class Sync {
     }
 
     /** One background entry for a live change and for requests that were waiting when the App opened. */
-    private startMachineContentRootDelivery(scope: Parameters<typeof import('@/sync/ops/account/deliverPendingMachineContentRoot')['deliverPendingMachineContentRoots']>[0]): void {
+    private startMachineContentRootDelivery(
+        target: SyncServerTarget, request: Readonly<{ accountId: string; machineIds: readonly string[]; isCurrent: () => boolean }>,
+        replacement?: AuthCredentials,
+    ): void {
+        // The transport owns the live sign-in: a renewal swaps it in place.
+        const credentials = replacement ?? apiSocket.getPreparedAccountCredentials({
+            endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
+        }) ?? this.credentials;
+        if (!credentials || !('secret' in credentials) || credentials.custody === 'historical') return;
+        if (isLegacyHomeAccountToken(credentials.token)) {
+            // The Home takes a key only from the sign-in this 0.2 one is exchanged for, and names the request only once.
+            this.machineContentRootDeliveriesAwaitingSignIn.push(next => this.startMachineContentRootDelivery(target, request, next));
+            return;
+        }
         fireAndForget(import('@/sync/ops/account/deliverPendingMachineContentRoot')
-            .then(({ deliverPendingMachineContentRoots }) => deliverPendingMachineContentRoots(scope)), { tag: 'Sync.machineContentRootDelivery' });
+            .then(({ deliverPendingMachineContentRoots }) => deliverPendingMachineContentRoots({
+                ...request, credentials, request: this.createAppliedTransportRequest(target),
+                serverId: target.serverId, generation: target.generation,
+            })), { tag: 'Sync.machineContentRootDelivery' });
     }
 
     private fetchProfile = async () => {
@@ -12314,14 +12335,9 @@ class Sync {
                         this.metadataUpgradeDiscovery.satisfyEmptyBootstrap();
                     }
                 }
-                const holder = apiSocket.getPreparedAccountCredentials({
-                    endpoint: target.serverUrl, serverId: target.serverId, generation: target.generation,
-                }) ?? credentials;
-                if (profile.pendingMachineContentRootIds?.length && 'secret' in holder && holder.custody !== 'historical') {
-                    this.startMachineContentRootDelivery({
-                        credentials: holder, request: this.createAppliedTransportRequest(target), serverId: target.serverId,
-                        accountId: profile.id, generation, machineIds: profile.pendingMachineContentRootIds,
-                        isCurrent: shouldContinue,
+                if (profile.pendingMachineContentRootIds?.length) {
+                    this.startMachineContentRootDelivery(target, {
+                        accountId: profile.id, machineIds: profile.pendingMachineContentRootIds, isCurrent: shouldContinue,
                     });
                 }
                 this.wakeSelectedAccountReseal(profile);
@@ -15169,6 +15185,7 @@ class Sync {
       }): Promise<ResumeViaChangesOutcome> {
           const CHANGES_PAGE_LIMIT = this.syncTuning.changesPageLimit;
           const embedScope = this.embedSessionScope;
+          const scopeGeneration = this.serverScopeGeneration;
           const afterCursor = this.changesCursor;
           const shouldContinue = () => (opts.shouldContinue?.() ?? true)
               && (!embedScope || this.embedSessionScope === embedScope && embedScope.isCurrent());
@@ -15417,14 +15434,10 @@ class Sync {
                                     && 'contentRootUpgradePhase' in change.hint
                                     && change.hint.contentRootUpgradePhase === 'pending' ? [change.entityId] : []);
                                 if (pendingMachineIds.length > 0) {
-                                    this.startMachineContentRootDelivery({
-                                        credentials, request, signal: opts.signal,
-                                        serverId: plannedServerId, accountId: sessionRecordChangeScope.accountId,
-                                        generation: transportTarget.generation,
-                                        machineIds: pendingMachineIds,
-                                        // The transport owns the live sign-in. A renewal swaps it in place, so this pass's
-                                        // `credentials` can already be the successor of `this.credentials`.
-                                        isCurrent: () => shouldContinue() && isAppliedTransportCurrent(),
+                                    // The feed names this request once, so its answer may outlive this catch-up pass.
+                                    this.startMachineContentRootDelivery(transportTarget, {
+                                        accountId: sessionRecordChangeScope.accountId, machineIds: pendingMachineIds,
+                                        isCurrent: () => this.serverScopeGeneration === scopeGeneration && isAppliedTransportCurrent(),
                                     });
                                 }
                             }
