@@ -79,6 +79,33 @@ it.each(['permissions', 'interactions'] as const)('waits for provider-required a
   }
 });
 
+it('remembers a lasting answer inside the Run, also for an equal request that was already waiting', async () => {
+  const f = fixture();
+  const offer = (requirementId: string, name: string): NativePermissionChoicesV1 => ({ source: 'native-fixture', requirementId, choices: [
+    { id: 'once', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+    { id: 'session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+      response: { approved: true, decision: 'approved_for_session', allowedTools: [name] } },
+    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+  ] });
+  const ask = (id: string, name: string) => f.handler.handleToolCall(id, 'Patch', { id }, { nativeChoices: offer(id, name), source: 'native_tool_approval_once' });
+  const waiting = () => Object.keys(f.state().requests ?? {}).sort();
+  const first = ask('first', 'Patch(/work/a.txt)');
+  const equal = ask('equal', 'Patch(/work/a.txt)');
+  const other = ask('other', 'Patch(/work/b.txt)');
+  await vi.waitFor(() => expect(waiting()).toEqual(['equal', 'first', 'other']));
+
+  await f.handler.respondToPermissionRequest('first', { decision: 'approved_for_session', nativeChoice: { requirementId: 'first', choiceId: 'session' } });
+  await expect(first).resolves.toMatchObject({ decision: 'approved_for_session' });
+  // The Run bridge closes the row a person answered; the equal one is closed here.
+  await vi.waitFor(() => expect(waiting()).toEqual(['first', 'other']));
+  await expect(equal).resolves.toMatchObject({ decision: 'approved', nativeChoice: { requirementId: 'equal', choiceId: 'once' } });
+  await f.handler.respondToPermissionRequest('other', { decision: 'denied', nativeChoice: { requirementId: 'other', choiceId: 'deny' } });
+  await expect(other).resolves.toMatchObject({ decision: 'denied' });
+
+  await expect(ask('again', 'Patch(/work/a.txt)')).resolves.toMatchObject({ decision: 'approved', nativeChoice: { choiceId: 'once' } });
+  expect(waiting()).toEqual(['first', 'other']);
+});
+
 it('publishes the exact offered native requirement through the existing Run pending owner', async () => {
   const f = fixture();
   const context = { nativeChoices, source: 'native_tool_approval_once' };

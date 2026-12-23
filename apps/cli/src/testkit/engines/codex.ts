@@ -34,6 +34,8 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
     }) as Start;
     const processes: typeof exec = { ...exec, spawn: follow(exec.spawn), clients: { ...exec.clients, spawn: follow(exec.clients.spawn) } };
     await run({ agentId: 'codex', cwd: directory, runtime, env: launchEnvironment.values, model: MODEL, effort: 'high', effortOption: 'reasoning_effort',
+      // Codex commands offer no lasting answer; a file change does.
+      grantableTool: { name: 'Patch', input: { path: '/work/a.txt' } },
       services: { exec: processes, logger: { debug() {}, info() {}, warn() {}, error() {} } }, vendor: {
         get prompts() {
           let resumed: string | null = null;
@@ -53,7 +55,7 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
           emitNotification('item/completed', { threadId, turnId, item });
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
-        askForTool({ input }) {
+        askForTool({ name, input }) {
           const { socket, threadId, turnId } = readNative();
           const id = `approval-${++calls}`;
           return new Promise(resolve => {
@@ -64,7 +66,12 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
               resolve(reply.result?.decision === 'acceptForSession' ? 'allowed from now on' : reply.result?.decision === 'accept' ? 'allowed' : 'refused');
             };
             socket.on('message', listen);
-            socket.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: { threadId, turnId,
+            if (name === 'Patch') {
+              const itemId = `change-${calls}`;
+              emitNotification('item/started', { threadId, turnId, item: { id: itemId, type: 'fileChange', status: 'inProgress',
+                changes: [{ path: input.path, kind: { type: 'update' }, diff: itemId }] } });
+              socket.send(JSON.stringify({ id, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId } }));
+            } else socket.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: { threadId, turnId,
               itemId: `command-${calls}`, command: input.command, cwd: directory,
               availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } }));
           });

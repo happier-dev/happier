@@ -21,7 +21,6 @@ import {
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { SessionPermissionDecisionRequest } from '@happier-dev/plugin-sdk/sessions';
 import type { AccountSettings, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
-import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import {
   isSharedPermissionSafeToolName,
@@ -31,13 +30,14 @@ import { shouldDenyAgentSessionTitleToolCall } from '../codingPromptTitlePermiss
 import { normalizePermissionRequestOwner, type PermissionRequestOwner } from '../permissionRequestOwner';
 import { isAgentStructuredQuestionRequest } from '../requestKind';
 import type { PermissionRequestCoordinatorContext } from '../permissionRequestCoordinator';
-import { isMcpToolOutsideCatalog, prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
-import { applyNativePermissionImmediateDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+import { prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 
 import {
   readToolPermissionFacts,
   resolveImmediateToolPermission,
   resolvePendingRunToolPermission,
+  resolveSessionAnswer,
   sessionGrantCountsNow,
   type ToolPermissionCallContext,
 } from './immediatePolicy';
@@ -254,32 +254,10 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   protected override resolveSessionAnswerForPendingRequest(pending: PendingRequest): PermissionResult | null {
     const context = pending.causalPermissionContext;
     if (pending.nativeChoices === undefined) return super.resolveSessionAnswerForPendingRequest(pending);
-    if (context?.requireExplicitApproval) return null;
-    return this.resolveSessionAnswer(pending.toolName, pending.input, normalizePermissionRequestOwner(pending.owner),
-      { ...context, nativeChoices: pending.nativeChoices }, this.readToolPermissionFacts(pending.toolName, context));
-  }
-
-  /** The one check that lets an earlier Session answer decide a request, new or already waiting. */
-  private resolveSessionAnswer(
-    toolName: string,
-    input: unknown,
-    owner: PermissionRequestOwner | null,
-    context: ToolPermissionCallContext | undefined,
-    facts: ReturnType<typeof readToolPermissionFacts>,
-  ): PermissionResult | null {
-    const { effective, mcpContext, mcpTool } = facts;
-    if (!effective.ok || effective.sourceAuthority) return null;
-    // The Agent only hears a single yes, so the Session answer is repeated here. MCP tools follow the rule below.
-    if (!toolName.startsWith('mcp__') && sessionGrantCountsNow(facts, toolName, input)
-      && isNativeSessionAnswerRecorded(context?.nativeChoices, this.getAllowedToolIdentifiersForOwner(owner))) {
-      return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'session_grant');
-    }
-    if (!this.isGrantedForSessionForOwner(toolName, input, owner, context)) return null;
-    // An MCP name is the whole approved subject: one server, one tool. Any other native prompt can ask for
-    // more under the same name, and a catalog tool that doesn't resolve may be turned off, so those ask again.
-    return resolveNativePermissionImmediateDecision(
-      { decision: context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE ? 'approved' : 'approved_for_session' },
-      context?.nativeChoices, mcpTool ?? (isMcpToolOutsideCatalog(toolName, mcpContext) ? 'session_grant' : null));
+    return resolveSessionAnswer({ toolName: pending.toolName, toolInput: pending.input,
+      context: { ...context, nativeChoices: pending.nativeChoices },
+      facts: this.readToolPermissionFacts(pending.toolName, context),
+      recorded: this.getAllowedToolIdentifiersForOwner(pending.owner) });
   }
 
   private resolveAutomaticDecisionForToolCall(
@@ -299,7 +277,8 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     if (!effective.ok) return null;
     const nativeDecision = (decision: PermissionResult) =>
       resolveNativePermissionImmediateDecision(decision, context?.nativeChoices, mcpTool);
-    const sessionAnswer = this.resolveSessionAnswer(toolName, input, owner, context, facts);
+    const sessionAnswer = resolveSessionAnswer({ toolName, toolInput: input, context, facts,
+      recorded: this.getAllowedToolIdentifiersForOwner(owner) });
     if (sessionAnswer) return sessionAnswer;
     if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
       // Recording a birth-list approval as a session grant would replay it as a grant after reopen.

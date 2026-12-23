@@ -1,6 +1,8 @@
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import { isSessionPermissionShellToolName } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
+import { makeToolIdentifier } from './permissionToolIdentifier';
+
 type UnknownRecord = Record<string, unknown>;
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -64,6 +66,21 @@ export function applyAllowedToolsToAllowlist(allowedIdentifiers: Set<string>, al
   for (const item of list) {
     const trimmed = item.trim();
     if (trimmed) allowedIdentifiers.add(trimmed);
+  }
+}
+
+/** Remember what a person's yes allows from now on; a single yes adds nothing. */
+export function recordApprovedPermissionAnswer(allowedIdentifiers: Set<string>, answer: Readonly<{
+  toolName: string;
+  input: unknown;
+  decision: string;
+  allowedTools?: readonly string[];
+  updatedPermissions?: unknown;
+}>): void {
+  applyUpdatedPermissionsToAllowlist(allowedIdentifiers, answer.updatedPermissions);
+  applyAllowedToolsToAllowlist(allowedIdentifiers, answer.allowedTools);
+  if (!Array.isArray(answer.allowedTools) && answer.decision === 'approved_for_session') {
+    allowedIdentifiers.add(makeToolIdentifier(answer.toolName, answer.input));
   }
 }
 

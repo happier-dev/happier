@@ -12,12 +12,12 @@ import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/a
 import type { ExecutionRunPermissionInteractionMode } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import type { PermissionMode } from '@/api/types';
-import { isManagedMcpTransportTool, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { isManagedMcpTransportTool, isMcpToolOutsideCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 
 import { applyAllowedToolsToAllowlist } from '../applyPermissionAllowlistUpdates';
 import type { PermissionResult } from '../BasePermissionHandler';
 import { resolveCausalPermissionMode } from '../causalPermissionMode';
-import { filterAutomaticPermissionDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+import { filterAutomaticPermissionDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 import { isPermissionGuardToolName, isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from '../permissionTaxonomy';
 import { isAgentStructuredQuestionRequest, resolveAgentRequestKind } from '../requestKind';
@@ -114,6 +114,29 @@ export function sessionGrantCountsNow(
   const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
   return command ? isReadOnlyWorkspaceShellCommand(command)
     : isSharedPermissionSafeToolName(toolName) || isDefaultReadOnlyToolName(toolName);
+}
+
+/** The one check that lets an earlier Session answer decide a request, new or already waiting, in a Session or a Run. */
+export function resolveSessionAnswer(input: Readonly<{
+  toolName: string;
+  toolInput: unknown;
+  context?: ToolPermissionCallContext;
+  facts: ReturnType<typeof readToolPermissionFacts>;
+  recorded: ReadonlySet<string>;
+}>): PermissionResult | null {
+  const { toolName, toolInput, context, facts, recorded } = input;
+  if (!facts.effective.ok || facts.effective.sourceAuthority || context?.requireExplicitApproval
+    || !sessionGrantCountsNow(facts, toolName, toolInput)) return null;
+  // The Agent only hears a single yes, so the Session answer is repeated here. MCP tools follow the rule below.
+  if (!toolName.startsWith('mcp__') && isNativeSessionAnswerRecorded(context?.nativeChoices, recorded)) {
+    return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'session_grant');
+  }
+  if (!isToolAllowedForSession(recorded, toolName, toolInput)) return null;
+  // An MCP name is the whole approved subject: one server, one tool. Any other native prompt can ask for
+  // more under the same name, and a catalog tool that doesn't resolve may be turned off, so those ask again.
+  return resolveNativePermissionImmediateDecision(
+    { decision: context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE ? 'approved' : 'approved_for_session' },
+    context?.nativeChoices, facts.mcpTool ?? (isMcpToolOutsideCatalog(toolName, facts.mcpContext) ? 'session_grant' : null));
 }
 
 /** The same immediate decision consumes the admitted facts in both lifetimes. */

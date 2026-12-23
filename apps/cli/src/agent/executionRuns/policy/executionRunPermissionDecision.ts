@@ -15,7 +15,8 @@ import type { AgentStateRequestStore } from '@/agent/permissions/agentStateReque
 import { applyNativePermissionImmediateDecision, resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import { isHostOccurrenceQuestion, resolveStructuredQuestionRequestMetadata } from '@/agent/permissions/requestKind';
 import { normalizePermissionRequestOwner, permissionRequestOwnersEqual } from '@/agent/permissions/permissionRequestOwner';
-import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, resolvePendingRunToolPermission,
+import { recordApprovedPermissionAnswer } from '@/agent/permissions/applyPermissionAllowlistUpdates';
+import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, resolvePendingRunToolPermission, resolveSessionAnswer,
   type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
 import {
   PermissionRequestAbortError, PermissionRequestCoordinator,
@@ -89,6 +90,21 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   // Catalog hydration is shared with other callers. A Run can withdraw its
   // own preparation without cancelling the underlying catalog work.
   const preparing = new Map<string, () => void>();
+  // The Agent only hears a single yes, so a lasting answer is remembered here for as long as the Run lives.
+  const recorded = new Set<string>();
+  const waiting = new Map<string, Readonly<{ readAnswer: () => PermissionResult | null; acknowledge?: (decision: PermissionResult) => Promise<void> }>>();
+  const recordAnswer = (toolName: string, input: unknown, { decision, allowedTools, updatedPermissions }: PermissionResult) => {
+    if (decision === 'denied' || decision === 'abort') return;
+    recordApprovedPermissionAnswer(recorded, { toolName, input, decision, allowedTools, updatedPermissions });
+    for (const [requestId, { readAnswer, acknowledge }] of waiting) {
+      const result = readAnswer();
+      const context = result && coordinator.getResponseContext(requestId);
+      if (!context) continue;
+      // A request that can't take this answer keeps waiting for the person.
+      void coordinator.completeResponse({ context, completion: { result, completedRequest: toCompletion(result) },
+        ...(acknowledge ? { acknowledgeDecisionApplication: acknowledge } : {}) }).catch(() => undefined);
+    }
+  };
 
   const toCompletion = (result: Pick<PermissionResult, 'decision' | 'answers' | 'answerDetails'>): PermissionRequestCoordinatorCompletedRequest => ({
     status: result.decision === 'abort' ? 'canceled' : result.decision,
@@ -140,6 +156,10 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
       const immediate = readImmediate(toolName, input, context, facts);
       if (immediate) return await applyNativePermissionImmediateDecision(immediate, context);
 
+      const readSessionAnswer = () => resolveSessionAnswer({ toolName, toolInput: input, context, facts: readFacts(toolName, context), recorded });
+      const earlier = readSessionAnswer();
+      if (earlier) return await applyNativePermissionImmediateDecision(earlier, context);
+
       const disposition = resolvePendingRunToolPermission(toolName, context, facts.mcpTool);
       if (disposition) return await applyNativePermissionImmediateDecision(disposition, context);
 
@@ -163,8 +183,10 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
         ...(facts.mcpTool ? { mcpTool: facts.mcpTool } : {}),
         ...(context?.turnId ? { turnId: context.turnId } : {}),
       };
+      const waiter = { readAnswer: readSessionAnswer, acknowledge: context?.acknowledgeDecisionApplication };
+      waiting.set(toolCallId, waiter);
       try {
-        return await coordinator.requestDecision(args.decoratePendingRequest?.(request) ?? request, {
+        const answer = await coordinator.requestDecision(args.decoratePendingRequest?.(request) ?? request, {
           signal: context?.signal,
           publishedResponse: {
             acknowledge: context?.acknowledgeDecisionApplication,
@@ -183,9 +205,14 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
             },
           },
         });
+        waiting.delete(toolCallId);
+        recordAnswer(toolName, input, answer);
+        return answer;
       } catch (error) {
         if (error instanceof PermissionRequestAbortError) return { decision: 'denied' };
         throw error;
+      } finally {
+        if (waiting.get(toolCallId) === waiter) waiting.delete(toolCallId);
       }
     },
     async abortPendingRequestAndFlush(toolCallId, reason) {

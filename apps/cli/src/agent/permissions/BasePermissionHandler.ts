@@ -31,9 +31,8 @@ import { AgentState } from "@/api/types";
 import { updateAgentStateBestEffort as updateAgentStateBestEffortShared } from "@/api/session/sessionWritesBestEffort";
 import { isToolAllowedForSession, makeToolIdentifier } from './permissionToolIdentifier';
 import {
-    applyAllowedToolsToAllowlist,
     applyCompletedRequestApprovalsToAllowlist,
-    applyUpdatedPermissionsToAllowlist,
+    recordApprovedPermissionAnswer,
 } from './applyPermissionAllowlistUpdates';
 import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
@@ -1703,11 +1702,8 @@ export abstract class BasePermissionHandler {
         const allowedIdentifiers = this.getAllowedToolIdentifiersForOwner(params.owner);
 
         if (response.approved) {
-            applyUpdatedPermissionsToAllowlist(allowedIdentifiers, updatedPermissions);
-            applyAllowedToolsToAllowlist(allowedIdentifiers, responseAllowedTools);
-            if (!Array.isArray(responseAllowedTools) && result.decision === 'approved_for_session') {
-                allowedIdentifiers.add(makeToolIdentifier(requestSource.toolName, requestSource.input));
-            }
+            recordApprovedPermissionAnswer(allowedIdentifiers, { ...requestSource, decision: result.decision,
+                allowedTools: responseAllowedTools, updatedPermissions });
         }
 
         const toolTraceSource = this.toolTrace?.();
