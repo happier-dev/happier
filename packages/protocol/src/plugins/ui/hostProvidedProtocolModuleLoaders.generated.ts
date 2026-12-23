@@ -2566,6 +2566,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/registries/registryGitTreeV1': () => require('@happier-dev/protocol/registries/registryGitTreeV1'),
     '@happier-dev/protocol/registries/registryHostV1': () => require('@happier-dev/protocol/registries/registryHostV1'),
     '@happier-dev/protocol/registries/registryItemsV1': () => require('@happier-dev/protocol/registries/registryItemsV1'),
+    '@happier-dev/protocol/registries/registryKindCopy': () => require('@happier-dev/protocol/registries/registryKindCopy'),
     '@happier-dev/protocol/registries/registryListV1': () => require('@happier-dev/protocol/registries/registryListV1'),
     '@happier-dev/protocol/registries/registryPackageContentV1': () => require('@happier-dev/protocol/registries/registryPackageContentV1'),
     '@happier-dev/protocol/registries/registryPetV1': () => require('@happier-dev/protocol/registries/registryPetV1'),

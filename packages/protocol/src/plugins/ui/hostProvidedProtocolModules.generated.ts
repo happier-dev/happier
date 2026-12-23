@@ -2567,6 +2567,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/registries/registryGitTreeV1': () => import('../../registries/registryGitTreeV1.js'),
     '@happier-dev/protocol/registries/registryHostV1': () => import('../../registries/registryHostV1.js'),
     '@happier-dev/protocol/registries/registryItemsV1': () => import('../../registries/registryItemsV1.js'),
+    '@happier-dev/protocol/registries/registryKindCopy': () => import('../../registries/registryKindCopy.js'),
     '@happier-dev/protocol/registries/registryListV1': () => import('../../registries/registryListV1.js'),
     '@happier-dev/protocol/registries/registryPackageContentV1': () => import('../../registries/registryPackageContentV1.js'),
     '@happier-dev/protocol/registries/registryPetV1': () => import('../../registries/registryPetV1.js'),

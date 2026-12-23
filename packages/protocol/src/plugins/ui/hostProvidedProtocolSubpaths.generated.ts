@@ -2565,6 +2565,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/registries/registryGitTreeV1',
     '@happier-dev/protocol/registries/registryHostV1',
     '@happier-dev/protocol/registries/registryItemsV1',
+    '@happier-dev/protocol/registries/registryKindCopy',
     '@happier-dev/protocol/registries/registryListV1',
     '@happier-dev/protocol/registries/registryPackageContentV1',
     '@happier-dev/protocol/registries/registryPetV1',
