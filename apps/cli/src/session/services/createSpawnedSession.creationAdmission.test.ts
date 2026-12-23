@@ -51,7 +51,7 @@ import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/bu
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
+import { createLocalMachineActionTransportFixture, createPlainPublishedMachineFixture, installMachineActionBootstrapBatchFixture } from '@/testkit/apiMachineTransport';
 import { logger } from '@/ui/logger';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionCreationTargetPreparationRpcResult,
   resolveApiSessionSocketDefaultAck, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
@@ -86,11 +86,6 @@ const fetchSessionById = vi.hoisted(() => vi.fn());
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById,
-}));
-const fetchAccountEncryptionCurrentness = vi.hoisted(() => vi.fn());
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness,
 }));
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: () => socketBoundary.create() }));
@@ -148,6 +143,11 @@ function createCreationAdmissionMachineTransport(machineId: string) {
 describe('canonical Session creation admission', () => {
   const spawn = vi.fn();
   const resolveSpawnSessionByNonce = vi.fn();
+  const plainCurrentnessResponse = {
+    status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1 }),
+  };
+  const readCurrentnessRoute = vi.fn<ReturnType<typeof createAccountEncryptionCurrentnessRequestFixture>>();
+  const readOtherHomeRoute = vi.fn<(url: string) => Promise<{ status: number; data: unknown }>>();
   const params = {
     credentials: { token: 'test-token', encryption: null },
     directory: '/repo', machineId: 'machine-1',
@@ -155,9 +155,9 @@ describe('canonical Session creation admission', () => {
     sessionCreationTag, sessionCreationCorrespondence,
     directTransport: { spawn, resolveSpawnSessionByNonce },
   };
-  const machineSnapshot = { ...createAvailableSessionSpawnMachineSnapshot('machine-1'),
+  const machineSnapshot = createPlainPublishedMachineFixture({ ...createAvailableSessionSpawnMachineSnapshot('machine-1'),
     ...ExternalActionMachineBootstrapV1Schema.parse({ id: 'machine-1', kind: 'persistent', active: true,
-      managedMachineRef: null, revokedAt: null, replacedByMachineId: null }), storageMode: 'plain' };
+      managedMachineRef: null, revokedAt: null, replacedByMachineId: null }) });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -172,7 +172,13 @@ describe('canonical Session creation admission', () => {
       if (String(request.url).endsWith('/v1/home/governance/get')) return { status: 200, data: { homeDefaults: null } };
       throw new Error(`Unexpected creation Home request ${String(request.url)}`);
     });
-    vi.mocked(axios.get).mockReset().mockImplementation(async url => {
+    readCurrentnessRoute.mockReset().mockRejectedValue(new Error('Account currentness unavailable'));
+    vi.mocked(axios.get).mockReset().mockImplementation(async url => (
+      String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)
+        ? await readCurrentnessRoute()
+        : await readOtherHomeRoute(String(url))
+    ));
+    readOtherHomeRoute.mockReset().mockImplementation(async url => {
       if (String(url).endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: machineSnapshot } };
       throw new Error(`Unexpected creation HTTP read ${url}`);
     });
@@ -205,7 +211,6 @@ describe('canonical Session creation admission', () => {
       id: 'session-created', createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       metadataVersion: 1, metadataLayoutVersion: 1, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }),
     });
-    fetchAccountEncryptionCurrentness.mockRejectedValue(new Error('Account currentness unavailable'));
   });
 
   it.each([
@@ -236,8 +241,7 @@ describe('canonical Session creation admission', () => {
       encryptionMode: 'plain', share: null, active: true, archivedAt: null,
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null,
-      contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.mocked(axios.post).mockImplementation(async url => {
       if (String(url).endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [session] } };
       throw new Error(`Unexpected creation request ${url}`);
@@ -304,12 +308,10 @@ describe('canonical Session creation admission', () => {
     let birthCommitted = false;
     let allocations = 0;
     let attempts = 0;
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
-    vi.mocked(axios.get).mockImplementation(async url => {
+    readOtherHomeRoute.mockImplementation(async url => {
       if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: { data: 'bound-key' } } };
       throw new Error(`Unexpected retry HTTP read ${url}`);
     });
@@ -350,14 +352,13 @@ describe('canonical Session creation admission', () => {
     const committedSessionId = retry ? 'session-retry-created' : 'session-created';
     fetchSessionById.mockResolvedValue({ id: committedSessionId, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       metadataVersion: 1, metadataLayoutVersion: 1, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }) });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
     const events: string[] = [];
     let committed: Record<string, unknown> | null = null;
     let machineBound = false;
-    vi.mocked(axios.get).mockImplementation(async url => {
+    readOtherHomeRoute.mockImplementation(async url => {
       if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: machineBound ? { data: 'bound-key' } : null } };
       throw new Error(`Unexpected HTTP read ${url}`);
     });
@@ -412,8 +413,7 @@ describe('canonical Session creation admission', () => {
   });
 
   it('commits an asleep managed Bot through ordinary birth and rejoin without dispatching a runner', async () => {
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
     const sessionId = 'session-deferred-birth';
@@ -421,7 +421,7 @@ describe('canonical Session creation admission', () => {
     let births = 0;
     let requests = 0;
     let machineBound = false;
-    vi.mocked(axios.get).mockImplementation(async url => {
+    readOtherHomeRoute.mockImplementation(async url => {
       if (String(url).includes('/v1/access-keys/')) {
         return { status: 200, data: { accessKey: machineBound ? 'existing' : null } };
       }
@@ -479,8 +479,7 @@ describe('canonical Session creation admission', () => {
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null });
     fetchSessionById.mockResolvedValue(session);
-    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
-    fetchAccountEncryptionCurrentness.mockImplementation(async () => (await readCurrentness()).data);
+    readCurrentnessRoute.mockImplementation(createAccountEncryptionCurrentnessRequestFixture(credentials));
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode } } }))));
     let saved: import('@/api/types').SessionMessageContent | null = null;
@@ -503,8 +502,7 @@ describe('canonical Session creation admission', () => {
       throw new Error(`Unexpected creation request ${url}`);
     });
     let retainedInputReadAvailable = true;
-    vi.mocked(axios.get).mockImplementation(async url => {
-      if (String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return await readCurrentness();
+    readOtherHomeRoute.mockImplementation(async url => {
       if (String(url).endsWith('/pending')) {
         if (!retainedInputReadAvailable) throw new Error('Retained input read unavailable');
         return { status: 200, data: { pending: saved && custody === 'pending'
@@ -572,9 +570,7 @@ describe('canonical Session creation admission', () => {
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null });
     fetchSessionById.mockResolvedValue(session);
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null,
-      contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
     let persisted: import('@/api/types').SessionMessageContent | null = null;
@@ -633,10 +629,13 @@ describe('canonical Session creation admission', () => {
       directory: { kind: 'path', path: '/repo' }, agentTarget: params.agentTarget,
       connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false,
     });
-    expect(await executor.execute('session.spawn_new', input, {
+    const result = await executor.execute('session.spawn_new', input, {
       surface: 'cli', authority: 'present_user', serverId: 'home-a',
       presentUserConfirmation: { actionId: 'session.spawn_new' }, actionRequestId: 'disconnected-creation', signal: controller.signal,
-    })).toMatchObject({ ok: true, result: expected });
+    });
+    expect(result, JSON.stringify(result)).toMatchObject(expected.type === 'pending'
+      ? { ok: true, result: expected }
+      : { ok: false, errorCode: expected.code, details: expected });
   });
 
   it('refuses a recognized unavailable tag lookup before any provider spawn', async () => {
@@ -673,9 +672,8 @@ describe('canonical Session creation admission', () => {
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
       encryptionMode: 'plain', agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null });
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { sessions: [row] } });
-    vi.mocked(axios.get).mockRejectedValue(new Error('Mutable organization unavailable'));
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readOtherHomeRoute.mockRejectedValue(new Error('Mutable organization unavailable'));
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     await expect(createSpawnedSession(params)).rejects.toMatchObject({ code: 'creation_conflict',
       details: { sessionId: row.id } });
     await expect(createSpawnedSession({ ...params, sessionCreationCorrespondence: retained }))
@@ -705,12 +703,11 @@ describe('canonical Session creation admission', () => {
 
   it.each(['returned', 'thrown'] as const)('preserves a confirmed Home rollback through plugin spawn and rejoins the same birth after retry (%s)', async responseKind => {
     const attestedContext = { externalPrincipalId: 'principal-rollback', sourceMessageId: 'message-rollback' };
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } })),
     { status: 200, headers: { 'Content-Type': 'application/json' } })));
-    vi.mocked(axios.get).mockImplementation(async (url) => {
+    readOtherHomeRoute.mockImplementation(async (url) => {
       if (String(url).endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: machineSnapshot } };
       if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: 'existing' } };
       throw new Error(`Unexpected HTTP read ${url}`);
@@ -787,15 +784,14 @@ describe('canonical Session creation admission', () => {
     const cause = { requestRef: 'parent-question', requester: { serverId: 'home-a', accountId: 'requester' },
       persona: { serverId: 'home-a', sessionId: 'parent-session' }, origin: null };
     const admittedCauses: unknown[] = [];
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     resetServerFeaturesClientForTests();
     // Features use fetch; Session creation uses axios. Both HTTP boundaries
     // describe the same current plain-capable Home, with real policy parsing.
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } })),
     { status: 200, headers: { 'Content-Type': 'application/json' } })));
-    vi.mocked(axios.get).mockImplementation(async (url) => {
+    readOtherHomeRoute.mockImplementation(async (url) => {
       if (String(url).endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: machineSnapshot } };
       if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: 'existing' } };
       throw new Error(`Unexpected HTTP read ${url}`);
@@ -979,13 +975,19 @@ describe('canonical Session creation admission', () => {
       request: { directory: { kind: 'managed' }, sessionCreationTag: tag }, activeServerDir: targetHome,
     });
     if (!expectedTarget.ok) throw new Error('Managed target fixture did not resolve');
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue({
+      status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, updatedAt: 1, settingsVersion: 1 }),
+    });
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({
       features: { sharing: { session: { enabled: true } } },
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
-    vi.mocked(axios.get).mockImplementation(async url => {
+    const publishedMachine = createPlainPublishedMachineFixture({
+      ...machineSnapshot,
+      installationId: 'installation-1',
+      installationPublicKey: Buffer.from(signing.publicKey).toString('base64'),
+      operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3, 4] } },
+    });
+    readOtherHomeRoute.mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/entity-rows/connected-accounts/purposes')) return { status: 200,
         data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
           content: { t: 'plain', v: { key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } } }) };
@@ -995,25 +997,18 @@ describe('canonical Session creation admission', () => {
       if (String(url).endsWith(ACCOUNT_SECURITY_PATH_V1)) return { status: 200,
         data: AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: 'plain', nativeEmail: null,
           password: { status: 'not_enrolled', revision: null } }) };
-      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200,
-        data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) };
-      if (String(url).endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
-        ...machineSnapshot,
-        installationId: 'installation-1',
-        installationPublicKey: Buffer.from(signing.publicKey).toString('base64'),
-        operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3, 4] } },
-        operationProtocolCapabilitiesRevision: 1,
-      } } };
+      if (String(url).endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: publishedMachine } };
       throw new Error(`Unexpected managed trigger HTTP read ${url}`);
     });
+    installMachineActionBootstrapBatchFixture(publishedMachine);
+    const readMachine = vi.mocked(axios.post).getMockImplementation()!;
     let birthTriggers: unknown;
     let birthOwnerMetadata: unknown;
-    vi.mocked(axios.post).mockImplementation(async (url, raw) => {
+    vi.mocked(axios.post).mockImplementation(async (url, raw, config) => {
       if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
       if (String(url).endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
-      if (!String(url).endsWith('/v1/sessions') || raw === null || typeof raw !== 'object') {
-        throw new Error(`Unexpected managed trigger HTTP write ${url}`);
-      }
+      if (!String(url).endsWith('/v1/sessions')) return readMachine(url, raw, config);
+      if (raw === null || typeof raw !== 'object') throw new Error('Expected the managed birth body');
       birthTriggers = Reflect.get(raw, 'initialTriggers');
       birthOwnerMetadata = Reflect.get(raw, 'ownerMetadata');
       // Real HTTP effect boundary: refuse the birth after inspecting the exact
@@ -1083,7 +1078,7 @@ describe('canonical Session creation admission', () => {
       execute: (childInput, childContext, actionId) => executor.execute(actionId, childInput, childContext),
     });
     if (targetReply === 'foreign-home') {
-      expect(execution).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
+      expect(execution).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
       expect(vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/v1/sessions'))).toHaveLength(0);
       expect(spawn).not.toHaveBeenCalled();
       return;
@@ -1135,9 +1130,7 @@ describe('canonical Session creation admission', () => {
       return { success: true, sessionId: 'session-created',
         sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
     });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     fetchSessionById.mockImplementation(async () => {
       // The Home returns the actual admitted launch correspondence, not an unrelated fixture recipe.
       const request = SpawnDaemonSessionRequestSchema.parse(spawn.mock.calls[0]?.[0]);
@@ -1186,7 +1179,8 @@ describe('canonical Session creation admission', () => {
       presentUserConfirmation: { actionId: 'session.spawn_new' }, actionRequestId: 'bot-weekly-upkeep',
     });
     if (refused) {
-      expect(result).toMatchObject({ ok: true, result: { type: 'error', code: 'target_unavailable', retryable: false } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        details: { type: 'error', code: 'target_unavailable', retryable: false } });
       const remaining = await listWorkflowRequesterCredentialScopes({ ...attribution, happyHomeDir: custodyHome });
       expect(remaining).toEqual({ status: 'ready', bindings: [] });
       return;
@@ -1230,12 +1224,11 @@ describe('canonical Session creation admission', () => {
       directory: { kind: 'path' as const, path: '/repo' }, agentTarget: params.agentTarget! };
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ ...sessionCreationCorrespondence,
       recipe: { ...sessionCreationCorrespondence.recipe, discussionParticipant } });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
     let committed = false;
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { accessKey: 'existing' } });
+    readOtherHomeRoute.mockResolvedValue({ status: 200, data: { accessKey: 'existing' } });
     vi.mocked(axios.post).mockImplementation(async (url, raw) => {
       if (String(url).endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
       if (String(url).endsWith('/v1/sessions')) {
@@ -1284,9 +1277,7 @@ describe('canonical Session creation admission', () => {
         : { status: 403, data: { error: 'session-origin-forbidden' } };
       throw new Error(`Unexpected Discussion rejoin request ${url}`);
     });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
     await expect(createSpawnedSession({ ...params, originKind: 'discussion', discussionParticipant, discussionParticipantLaunch,
@@ -1330,11 +1321,9 @@ describe('canonical Session creation admission', () => {
       }
       throw new Error(`Unexpected archived rejoin request ${url}`);
     });
-    vi.mocked(axios.get).mockRejectedValue(new Error('Mutable organization placement unavailable'));
+    readOtherHomeRoute.mockRejectedValue(new Error('Mutable organization placement unavailable'));
     fetchSessionById.mockResolvedValue({ ...session, archivedAt: null });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
 
@@ -1367,11 +1356,10 @@ describe('canonical Session creation admission', () => {
   });
 
   it('reconciles an uncertain archived restore by the original creation key before resending', async () => {
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
-    vi.mocked(axios.get).mockImplementation(async url => {
+    readOtherHomeRoute.mockImplementation(async url => {
       if (String(url).endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: machineSnapshot } };
       if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: 'existing' } };
       throw new Error(`Unexpected archived restore HTTP read ${url}`);
@@ -1442,9 +1430,7 @@ describe('canonical Session creation admission', () => {
       ownerMetadata: envelopes.ownerMetadata, metadataVersion: 1, encryptionMode: 'plain',
       agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null,
     }] } });
-    fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
+    readCurrentnessRoute.mockResolvedValue(plainCurrentnessResponse);
     const prepareInitialTriggers = vi.fn(async () => {
       throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
     });
@@ -1464,13 +1450,13 @@ describe('canonical Session creation admission', () => {
       triggers: [{ triggerId: 'trigger-initial', trigger: { kind: 'sessionLifecycle', enabled: true,
         events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
     })];
-    vi.mocked(axios.get).mockResolvedValue({ status: 404, data: {} });
+    installMachineActionBootstrapBatchFixture({ id: 'machine-1' });
     const { directTransport: _directTransport, sessionCreationTag: _tag,
       sessionCreationCorrespondence: _correspondence, ...remoteParams } = params;
     await expect(createSpawnedSession({ ...remoteParams, initialTriggers })).rejects.toMatchObject({
       code: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
     });
-    expect(axios.post).not.toHaveBeenCalled();
+    expect(vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/v1/sessions'))).toHaveLength(0);
     expect(spawn).not.toHaveBeenCalled();
   });
 
@@ -1479,11 +1465,12 @@ describe('canonical Session creation admission', () => {
     const promptStack = [{ id: 'session.instructions',
       ref: { kind: 'doc', serverId, artifactId: 'instructions' },
       enabled: true, required: true, placement: 'system_append' }] as const;
-    const predecessor = { ...ExternalActionMachineBootstrapV1Schema.parse({
+    const predecessor = createPlainPublishedMachineFixture(ExternalActionMachineBootstrapV1Schema.parse({
       id: 'machine-1', kind: 'persistent',
       active: true, managedMachineRef: null, revokedAt: null, replacedByMachineId: null,
-    }), storageMode: 'plain' };
-    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200,
+    }));
+    installMachineActionBootstrapBatchFixture(predecessor);
+    readOtherHomeRoute.mockImplementation(async url => ({ status: 200,
       data: String(url).endsWith('/v1/machines') ? [predecessor] : { machine: predecessor } }));
     // The observed 0.2 predecessor has no capability projection producer.
     // Ordinary Action admission already refuses that real shape before dispatch.
@@ -1516,7 +1503,7 @@ describe('canonical Session creation admission', () => {
     expect(predecessorResult, JSON.stringify(predecessorResult)).toMatchObject({ ok: false,
       errorCode: 'incompatible_target', details: { type: 'error', code: 'incompatible_target', retryable: false,
         incompatibleTarget: { reason: 'session_spawn_protocol_unavailable' } } });
-    expect(axios.post).not.toHaveBeenCalled();
+    expect(vi.mocked(axios.post).mock.calls.filter(([url]) => String(url).endsWith('/v1/sessions'))).toHaveLength(0);
     expect(spawn).not.toHaveBeenCalled();
     expect(socketBoundary.create).not.toHaveBeenCalled();
   });
@@ -1564,11 +1551,8 @@ describe('canonical Session creation admission', () => {
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata,
     }));
-    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
-    vi.mocked(axios.get).mockImplementation(async url => {
-      if (String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return await readCurrentness();
-      throw new Error(`Unexpected creation HTTP read ${url}`);
-    });
+    readCurrentnessRoute.mockImplementation(createAccountEncryptionCurrentnessRequestFixture(credentials));
+    readOtherHomeRoute.mockImplementation(async url => { throw new Error(`Unexpected creation HTTP read ${url}`); });
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } } }))));
     const open = vi.spyOn(tweetnacl.secretbox, 'open');

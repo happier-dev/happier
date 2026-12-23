@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { vi } from 'vitest';
-import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import {
     MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
     MachineReadBatchRequestV1Schema,
@@ -14,21 +14,30 @@ import type { RpcHandlerConfig } from '@/api/rpc/types';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { createApiSessionSocketStub } from './backends/apiSessionSocketHarness';
 
+/** Complete plain Machine publication for exact-GET and batch HTTP fixtures. */
+export function createPlainPublishedMachineFixture(
+    machine: Pick<MachinePublishedRowV1, 'id'> & Partial<MachinePublishedRowV1>,
+): MachinePublishedRowV1 {
+    return MachinePublishedRowV1Schema.parse({
+        managedMachineRef: null, metadata: null, metadataVersion: 1,
+        daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        ...machine,
+    });
+}
+
 /** Publishes one exact Machine through Home's body-free action bootstrap projection. */
 export function installMachineActionBootstrapBatchFixture(machine: Readonly<Pick<MachinePublishedRowV1,
-    'id' | 'operationProtocolCapabilities' | 'operationProtocolCapabilitiesRevision'>>): void {
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    'id' | 'operationProtocolCapabilities' | 'operationProtocolCapabilitiesRevision'>>) {
+    return vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
         const path = new URL(String(url)).pathname;
         if (path !== '/v1/machines/read-batch' || config?.headers?.Accept !== MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1) {
             throw new Error(`Unexpected Machine action bootstrap POST ${path}`);
         }
         const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
         return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: [...new Set(machineIds)].map(machineId =>
-            machineId === machine.id ? { machineId, status: 'found', machine: {
-                ...machine, managedMachineRef: null, metadata: null, metadataVersion: 1,
-                daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
-                storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-            } } : { machineId, status: 'not_found' },
+            machineId === machine.id ? { machineId, status: 'found', machine: createPlainPublishedMachineFixture(machine) }
+                : { machineId, status: 'not_found' },
         ) }) };
     });
 }
