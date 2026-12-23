@@ -244,7 +244,13 @@ describe('default UI session.organization.pin.set transport', () => {
         };
         const serverId = connection!.home.id;
         const organizationServerId = resolveServerProfileScopeIdForIdentifier(serverId);
-        storage.getState().applySessionFolderAssignments(organizationServerId, [{ sessionId: 'bot', folderId: 'previous-section' }]);
+        // Filing checks the section it names in the mounted list (3ce041d228d).
+        storage.getState().applySessionOrganizationSnapshot(organizationServerId, {
+            schemaVersion: 1, version: 1, pins: [initialPin], tags: [], tagAssignments: [], orderEntries: [], labels: [],
+            folders: [{ folderId: 'section', folderKey: 'section', parentFolderId: null, parentFolderKey: null, sortKey: null,
+                display: null, archivedAt: null, createdAt: 1, updatedAt: 1 }],
+            folderAssignments: [{ sessionId: 'bot', folderId: 'previous-section' }],
+        });
         const mounted = await renderHook(() => useMountedActionExecution(serverId));
         await vi.waitFor(() => expect(mounted.getCurrent().ready).toBe(true));
         const author = mounted.getCurrent();

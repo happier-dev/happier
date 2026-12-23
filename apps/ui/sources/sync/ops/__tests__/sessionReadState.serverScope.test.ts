@@ -109,23 +109,34 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         expect(storage.getState().sessions['sid-1']).toBe(original);
     });
 
-    it('preserves scope refusals thrown by the real organization writers through the Action executor', async () => {
+    it('keeps the reason of a refused pin, color, section, tag and attention change', async () => {
+        const error = 'credential_scope_denied';
         seedSession();
         storage.getState().applySessionOrganizationSnapshot(home.id, {
             schemaVersion: 1, version: 1, pins: [], folders: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
             folderAssignments: [{ sessionId: 'sid-1', folderId: 'existing-section' }],
         });
-        reply = async () => Response.json({ error: 'credential_scope_denied' }, { status: 403 });
+        reply = async () => Response.json({ error }, { status: 403 });
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
+        const refusals: Record<string, unknown> = {};
         for (const [actionId, input] of [
-            ['session.organization.pin.set', { sessionId: 'sid-1', pinned: false }],
+            ['session.organization.pin.set', { sessionIds: ['sid-1'], pinned: false }],
+            ['session.organization.appearance.set', { sessionId: 'sid-1', color: null }],
             ['session.folder.set', { sessionIds: ['sid-1'], folderId: null }],
-            ['session.attention.set', { sessionId: 'sid-1', standing: null }],
+            ['session.tags.set', { sessionIds: ['sid-1'], tagIds: [] }],
+            ['session.attention.set', { sessionIds: ['sid-1'], standing: null }],
         ] as const) {
-            await expect(executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: home.id }))
-                .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
+            const result = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', serverId: home.id });
+            refusals[actionId] = result.ok ? 'done' : result.errorCode;
         }
+        expect(refusals).toEqual({
+            'session.organization.pin.set': error,
+            'session.organization.appearance.set': error,
+            'session.folder.set': error,
+            'session.tags.set': error,
+            'session.attention.set': error,
+        });
         expect(storage.getState().sessionOrganizationOptimisticRecords).toEqual({});
     });
 
@@ -229,14 +240,15 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         expect(lifetime?.scope).toEqual({ serverId: home.id, accountId: home.accountId });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        // Custody may change before the mounted Account reconnects; it cannot authorize a write as Alice.
+        // Another Account's credential ends the mounted Account's runtime at once (fd9ae0b0dab), and
+        // it cannot authorize a write as Alice.
         const credentialWrite = await TokenStorage.setCredentialsForServerUrlWithRollback(
             home.serverUrl, { serverId: home.id }, { token: createAccountTokenForTests('bob') },
         );
         if (!credentialWrite) throw new Error('Fixture credential replacement was refused');
         try {
-            expect(captureActiveServerAccountScopeLifetime()).toBe(lifetime);
-            expect(lifetime?.isCurrent()).toBe(true);
+            expect(lifetime?.isCurrent()).toBe(false);
+            expect(captureActiveServerAccountScopeLifetime()).toBeNull();
             const { resolveServerAccountRequestContext } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext');
             const context = await resolveServerAccountRequestContext({ serverId: home.id, preferScoped: true });
             try {

@@ -17,6 +17,7 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
 import { fetchAndApplySessionOrganizationSnapshot } from './fetchSessionOrganizationSnapshot';
 import { allocateSessionOrganizationFolderId, upsertSessionFolder } from './upsertSessionFolder';
 import { upsertSessionTag } from './upsertSessionTag';
@@ -47,6 +48,8 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
         try {
             return await run(request);
         } catch (error) {
+            const failure = readTypedAppFailure(error);
+            if (failure) return failure;
             // The executor cannot name a browser's bare fetch failure; the connectivity owner can.
             const errorCode = readServerUnreachableFetchCode(error);
             if (errorCode) return { ok: false, errorCode, error: errorCode };

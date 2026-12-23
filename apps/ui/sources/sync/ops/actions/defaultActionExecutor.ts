@@ -279,6 +279,7 @@ import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spaw
 import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { settleTypedAppFailure } from './typedAppFailure';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
@@ -742,25 +743,6 @@ export async function replayApprovedApprovalRequestAtExactDaemon(input: Readonly
     payload: { artifactId: input.artifactId },
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   }));
-}
-
-async function settleAccountSecurityAction<T>(operation: () => Promise<T>) {
-  try {
-    return await operation();
-  } catch (error) {
-    const failure = parseActionExecuteFailure(error);
-    if (failure) return failure;
-    if (error instanceof HappyError && error.code) {
-      return { ok: false as const, errorCode: error.code, error: error.message };
-    }
-    // Not reaching the Home is its own typed outcome. Left untyped it would settle as a generic
-    // failure, which the form copy could not tell apart from a refusal of the person's credentials.
-    // An issued mutation never reaches here as a transport error: it settles as `outcome_unknown`.
-    if (isTransientConnectivityError(error)) {
-      return { ok: false as const, errorCode: 'server_unreachable', error: 'server_unreachable' };
-    }
-    throw error;
-  }
 }
 
 export type UiSessionTargetPreview = SessionTargetPreviewV1;
@@ -3343,7 +3325,7 @@ function deferActionPort<T>(create: () => T): () => T {
       accountIdentityConnectAction: args => readCertificateIdentity().execute(args),
       accountSecurityGetAction: async ({ signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => fetchAccountSecurity(accountContext.request, signal));
+        const result = await settleTypedAppFailure(() => fetchAccountSecurity(accountContext.request, signal));
         accountContext.assertCurrent();
         return result;
       },
@@ -3354,25 +3336,25 @@ function deferActionPort<T>(create: () => T): () => T {
       },
       accountPasswordEnrollAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => enrollAccountPassword(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => enrollAccountPassword(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.password.enroll').sideEffectClass);
         return result;
       },
       accountPasswordChangeAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => submitAccountPasswordChange(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => submitAccountPasswordChange(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.password.change').sideEffectClass);
         return result;
       },
       accountPasswordRemoveAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => submitAccountPasswordRemove(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => submitAccountPasswordRemove(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.password.remove').sideEffectClass);
         return result;
       },
       accountEmailChangeRequestAction: async ({ input, signal }) => {
         accountContext.assertCurrent();
-        const result = await settleAccountSecurityAction(() => requestAccountSignInEmailChange(accountContext.request, input, signal));
+        const result = await settleTypedAppFailure(() => requestAccountSignInEmailChange(accountContext.request, input, signal));
         accountContext.assertResultCurrent(getActionSpec('account.email.change.request').sideEffectClass);
         return result;
       },
@@ -3416,9 +3398,11 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
       throwIfAborted(signal);
       const scope = createSessionOrganizationMutationScopeForAccount(accountContext);
-      if ('sessionId' in input) await writeSessionOrganizationAppearance({ scope, sessionId: input.sessionId, color: input.color });
-      else await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: input.workspaceKey, patch: { color: input.color } });
-      return { status: 'applied' as const };
+      return await settleTypedAppFailure(async () => {
+        if ('sessionId' in input) await writeSessionOrganizationAppearance({ scope, sessionId: input.sessionId, color: input.color });
+        else await writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: input.workspaceKey, patch: { color: input.color } });
+        return { status: 'applied' as const };
+      });
     },
     sessionOrganizationPinSet: async ({ sessionIds, request, serverId, signal }) => {
       if (!accountContext) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
@@ -3426,18 +3410,11 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       }
       throwIfAborted(signal);
-      try {
-        return await writeSessionOrganizationPins({
-          scope: createSessionOrganizationMutationScopeForAccount(accountContext),
-          sessionIds,
-          ...request,
-        });
-      } catch (error) {
-        if (error instanceof HappyError && error.code === 'session_not_bot') {
-          return { ok: false, errorCode: error.code, error: error.message };
-        }
-        throw error;
-      }
+      return await settleTypedAppFailure(() => writeSessionOrganizationPins({
+        scope: createSessionOrganizationMutationScopeForAccount(accountContext),
+        sessionIds,
+        ...request,
+      }));
     },
     composerIngress: executeComposerIngressAction,
     sessionInputHandoffCompose: composeSessionInputHandoff,
@@ -4732,7 +4709,7 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     get homeRuntimeActionExecute() { return readHomeRuntimeActionExecute(); },
     ...(accountContext ? { readAccountErasureReview: createUiAccountErasureReviewReader(accountContext), accountLifecycleAction: (args: Parameters<NonNullable<ActionExecutorDeps['accountLifecycleAction']>>[0]) =>
-      settleAccountSecurityAction(() => createUiAccountLifecycleAction(accountContext, async path => {
+      settleTypedAppFailure(() => createUiAccountLifecycleAction(accountContext, async path => {
         if (opts?.openRoute) await opts.openRoute(path);
         else {
           // Account departure replaces the app root before Auth removes credentials. In a browser the workspace owns
@@ -5163,14 +5140,9 @@ function deferActionPort<T>(create: () => T): () => T {
     },
 
     sessionAttentionSet: async ({ sessionIds, request, serverId }) => {
-      try {
-        return accountContext
-          ? await setSessionAttentionStandings({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionIds, ...request })
-          : await executeSessionAttentionSetAction({ sessionIds, request, serverId: serverId ?? null });
-      } catch (error) {
-        if (error instanceof HappyError && error.code) return { ok: false, errorCode: error.code, error: error.message };
-        throw error;
-      }
+      return await settleTypedAppFailure(async () => accountContext
+        ? await setSessionAttentionStandings({ ...createSessionOrganizationMutationScopeForAccount(accountContext), sessionIds, ...request })
+        : await executeSessionAttentionSetAction({ sessionIds, request, serverId: serverId ?? null }));
     },
 
     sessionApprovalReviewerSet: async ({ sessionId, enabled, serverId }) => {
