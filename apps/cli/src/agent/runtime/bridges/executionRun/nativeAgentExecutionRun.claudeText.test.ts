@@ -10,11 +10,7 @@ import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, 
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
-import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
-import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
-import { serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
+import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { applyConnectedServiceRuntimeAuthFailureSourceBinding, recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
@@ -28,6 +24,7 @@ import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
 import { stopExecutionRun } from './executionRunStop';
+import { createClaudeModelPoolRecoveryFixture, emitRecordedClaudeSessionLimit } from './testkit/claudeQuotaPool.testkit';
 import type { FinishExecutionRun } from './executionRunFinishRun';
 import { sendBackendLongLivedRun } from './send/backendLongLivedPrompt';
 import { executeBoundedBackendRun } from './bounded/loop';
@@ -48,11 +45,6 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
     reloadConfiguration();
     const runId = 'claude-quota-run';
     const providerSessionId = 'claude-native-conversation';
-    const serviceId = 'happier.agent.claude/claude-subscription';
-    const groupId = 'claude-model-pool';
-    const primary = 'primary';
-    const backup = 'backup';
-    const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
     const sdk = createSdkExecFixture();
     const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: sdk.service });
     const promptRows = (process: (typeof sdk.processes)[number]) => process.written.flatMap(record =>
@@ -72,47 +64,8 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
             }) });
         },
     }));
-    let pool: ConnectedServiceAuthGroupSwitchState = {
-        serviceId, groupId, activeProfileId: primary, generation: 1,
-        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
-        members: [primary, backup].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
-        memberStatesByProfileId: new Map(),
-    };
-    const initialSelection = { kind: 'group', serviceId, groupId, activeProfileId: primary,
-        fallbackProfileId: backup, generation: pool.generation, credentialRevision, policy: pool.policy } as const;
-    const registry = new ConnectedServiceRuntimeRegistry();
-    const target = registry.registerRunTarget({
-        runKey: runId, pid: process.pid, agentId: 'claude',
-        connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([initialSelection]),
-    });
-    const nowMs = Date.now;
-    const storedRepeats = new Map<string, unknown>();
-    const temporaryThrottleScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
-        nowMs, store: { read: key => storedRepeats.get(key) ?? null, write: (key, value) => { storedRepeats.set(key, value); } },
-        resume: async () => { throw new Error('An exhausted pool member should rotate immediately'); },
-    });
-    const commits: string[] = [];
-    const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
-        leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs,
-        // Home persistence and vendor allowance are the external boundaries.
-        loadState: async () => pool,
-        commitSwitch: async ({ toProfileId }) => {
-            commits.push(toProfileId);
-            return (pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 });
-        },
-        probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
-            pool = { ...pool, memberStatesByProfileId: new Map([primary, backup].map(profileId => [
-                profileId, { quotaSnapshot: { capturedAtMs: nowMs(), staleAfterMs: 60_000,
-                    effectiveRemainingPercent: profileId === primary ? 0 : 100 } },
-            ])) };
-            return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
-        },
-        applyGeneration: async ({ activeProfileId }) => {
-            expect(activeProfileId).toBe(backup);
-            return { ok: true, mode: 'restart_resume' };
-        },
-    });
-    const accountEnvironment = (profileId: string) => ({ CLAUDE_CONFIG_DIR: join(cwd, profileId) });
+    const recovery = createClaudeModelPoolRecoveryFixture({ runId, cwd });
+    const { nowMs } = recovery;
     const runtime = createClaudeNativeRuntime({
         resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false,
         openSession: async ({ request }) => createClaudeAgentSdkTurnOperations({
@@ -129,23 +82,9 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
             occurrenceId: 'claude-quota-runtime', isCurrent: () => true },
         options: {
             cwd, runId, scope: 'session_owned', backendId: 'claude', permissionMode: 'read_only',
-            isolation: { env: accountEnvironment(primary) },
+            isolation: { env: recovery.primaryEnvironment },
             start: { intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable' },
-            async prepareRuntimeFailureRecovery({ diagnostic, interruptedOriginId, signal }) {
-                const classification = await classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic });
-                if (!classification) throw new Error('Expected Claude to report quota against the admitted pool');
-                const result = await recoverConnectedServiceRuntimeFailure({
-                    scope: { kind: 'run', runId }, selection: initialSelection, classification,
-                    switchCoordinator, temporaryThrottleScheduler, signal, nowMs, isCurrent: () => !signal.aborted,
-                    continuation: { interruptedOriginId, resumePromptMode: 'standard', customResumePrompt: null,
-                        recoveryKind: classification.kind },
-                });
-                if (result.status !== 'continue') return { status: 'failed' };
-                return { status: 'continue', input: result.input, async prepareResume() {
-                    if (!result.rematerialize) throw new Error('Changing members requires new account material');
-                    return { values: accountEnvironment(pool.activeProfileId), unset: [] };
-                } };
-            },
+            prepareRuntimeFailureRecovery: recovery.prepareRuntimeFailureRecovery,
         },
         sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
@@ -192,10 +131,7 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
         await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
             transcript_path: join(cwd, 'native.jsonl') });
         await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'UserPromptSubmit', prompt: promptRows(first)[0] });
-        await first.emit({ type: 'assistant', uuid: 'quota-error', session_id: providerSessionId,
-            isApiErrorMessage: true, error: 'rate_limit',
-            message: { role: 'assistant', stop_reason: 'stop_sequence', content: [{ type: 'text',
-                text: "You've hit your session limit · resets 4pm (UTC)" }] } });
+        await emitRecordedClaudeSessionLimit(first, providerSessionId);
         await vi.waitFor(() => expect(sdk.processes).toHaveLength(2));
         const continued = sdk.processes[1]!;
         await vi.waitFor(() => expect(promptRows(continued)).toHaveLength(1));
@@ -205,12 +141,12 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
         await expect(send({ message: 'Include the check', delivery: 'steer' })).resolves.toEqual({ ok: true });
         expect(promptRows(first)).toEqual(['Keep working once']);
         expect(promptRows(continued)).toEqual(['Continue where you left off', 'Include the check']);
-        expect(commits).toEqual([backup]);
+        expect(recovery.commits).toEqual([recovery.backup]);
         const launches = sdk.spawnClient.mock.calls.map(([request]) => request.launch);
         expect(launches).toHaveLength(2);
-        expect(launches[0].env?.CLAUDE_CONFIG_DIR).toBe(join(cwd, primary));
+        expect(launches[0].env?.CLAUDE_CONFIG_DIR).toBe(recovery.primaryEnvironment.CLAUDE_CONFIG_DIR);
         expect(launches[0].args).not.toContain('--resume');
-        expect(launches[1].env?.CLAUDE_CONFIG_DIR).toBe(join(cwd, backup));
+        expect(launches[1].env?.CLAUDE_CONFIG_DIR).toBe(recovery.backupEnvironment.CLAUDE_CONFIG_DIR);
         expect(launches[1].args).toEqual(expect.arrayContaining(['--resume', providerSessionId]));
         expect(originalTurnId).toBeTruthy();
         expect(terminalEvents).toEqual([]);
@@ -244,7 +180,7 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
     } finally {
         unsubscribe?.();
         unwatch?.();
-        temporaryThrottleScheduler.dispose();
+        recovery.dispose();
         await host.dispose();
         await rm(cwd, { recursive: true, force: true });
     }
