@@ -996,6 +996,11 @@ Run admission. The separate `execution.run.send` host Action is only for a
 detached Run with `sessionId: null`; it must not be used as a shortcut around
 Session permissions, encryption, or target recovery.
 
+In 0.3 development, a `session.message.send` or `session.input.handoff` that your
+plugin's active mounted UI calls directly counts as sent by the person using that
+UI: the agent's turn names them as its requester, and their Send can restart a
+Session they stopped. Call it only in response to something they pressed.
+
 ### Answer a pending Session question (0.3 development source)
 
 In an invoked daemon plugin handler, take the question identity and the selected
