@@ -82,6 +82,8 @@ export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     routeSources?: SessionRouteSources;
     /** Replaces the account rows while their Session-specific options are unresolved. */
     accountOptionsNotice?: React.ReactNode;
+    /** Session-specific choices read above the account rows, such as another plan of its pinned pool. */
+    accountOptionsHeader?: React.ReactNode;
     /** Exact selected Agent, also available when Provider browsing is disabled. */
     nativeAgentTargetKey?: string;
     /** Applied route from the canonical presentation owner, separate from pending intent. */
@@ -327,7 +329,7 @@ export function NewSessionConnectedServicesSelectionContent(props: NewSessionCon
                 selectedOptionId={listModel.selectedOptionId}
                 optionPresentation="menu"
                 contentState={routeSourceSections.length === 0 ? props.accountOptionsNotice : undefined}
-                bodyHeader={routeSourceSections.length > 0 ? props.accountOptionsNotice : undefined}
+                bodyHeader={props.accountOptionsHeader ?? (routeSourceSections.length > 0 ? props.accountOptionsNotice : undefined)}
                 maxHeight={listMaxHeight}
                 heightBehavior={props.heightBehavior ?? resolvePopoverSelectionListHeightBehavior()}
                 keyboardHintsEnabled={false}
