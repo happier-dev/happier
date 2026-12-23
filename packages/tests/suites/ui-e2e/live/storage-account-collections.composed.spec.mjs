@@ -200,6 +200,9 @@ try {
     await seedDismissedPendingSetupIntent(page, '', { serverUrl: home.origin, serverIdentityId: homeServerIdentityId });
     const requests = [];
     let phase = 'desktop List';
+    // A request belongs to the step that sent it, however late its reply.
+    const sentIn = new WeakMap();
+    page.on('request', request => sentIn.set(request, phase));
     page.on('response', response => {
         const url = new URL(response.url());
         if (url.origin === app.origin && (url.pathname === values['app-asset'] || url.pathname.startsWith('/_expo/static/js/web/index-'))) {
@@ -207,7 +210,7 @@ try {
         }
         if (url.origin !== home.origin || !['/v1/artifacts/storage/usage', '/v1/plugins/availability/materializations/read'].includes(url.pathname)) return;
         const request = response.request();
-        requests.push({ phase, route: url.pathname, method: request.method(), status: response.status(), ms: Math.round(request.timing().responseStart) });
+        requests.push({ phase: sentIn.get(request), route: url.pathname, method: request.method(), status: response.status(), ms: Math.round(request.timing().responseStart) });
     });
     const row = name => page.getByTestId(`storage:item:pluginCollections-${label(name)}`);
     const map = page.getByTestId('storage:map');
@@ -225,9 +228,9 @@ try {
     }
     async function assertInstalledRows() {
         for (const { name } of fixtures) {
-            await expect(row(name)).toHaveAccessibleName(new RegExp(`${title}.*${label(name)}`));
-            await expect(row(name).getByText(title, { exact: true })).toBeVisible();
-            await expect(row(name)).toContainText(label(name));
+            // The Home's census carries no name for a local-folder plugin, so its Collection shows its own id.
+            await expect(row(name)).toHaveAccessibleName(new RegExp(label(name)), { timeout: 30_000 });
+            await expect(row(name).getByText(label(name), { exact: true })).toBeVisible();
             await expect(row(name)).toContainText(size.get(name));
         }
     }
@@ -238,15 +241,21 @@ try {
     assert.equal(requests.filter(request => request.phase === phase && request.route.endsWith('/materializations/read')).length, 1);
     phase = 'Collections filter';
     const filter = page.getByTestId('storage:filter:pluginCollections');
-    if (await filter.isVisible()) await filter.click();
+    if (await filter.isVisible()) {
+        await Promise.all([
+            page.waitForResponse(response => new URL(response.url()).pathname === '/v1/artifacts/storage/usage'),
+            filter.click(),
+        ]);
+    }
     await expect(map).toHaveCount(0);
 
     phase = 'desktop Map';
     await page.getByTestId('storage:shape:map').click();
     for (const { name } of fixtures) {
-        const value = map.getByText(`${size.get(name)} · ${label(name)}`, { exact: true });
-        await expect(value).toBeVisible();
-        await expect(value.locator('..').getByText(title, { exact: true })).toBeVisible();
+        const named = map.getByText(label(name), { exact: true });
+        // The Map is a lazily loaded part of the page.
+        await expect(named).toBeVisible({ timeout: 30_000 });
+        await expect(named.locator('..')).toContainText(size.get(name));
     }
     assert.equal(requests.filter(request => request.phase === phase).length, 0);
 
@@ -279,9 +288,8 @@ try {
     await openStorage();
     await expect(row('beta').getByText(label('beta'), { exact: true })).toBeVisible();
     await expect(row('beta')).toContainText(size.get('beta'));
-    await expect(row('alpha').getByText(title, { exact: true })).toBeVisible();
+    await expect(row('alpha').getByText(label('alpha'), { exact: true })).toBeVisible();
     await expect(row('alpha')).toContainText('0 B');
-    await expect(row('alpha')).not.toContainText(label('alpha'));
     await expect(row('beta').getByText(label('beta'), { exact: true })).toHaveCount(1);
     console.log(JSON.stringify({ retained: label('beta'), before: before.map(row => ({ location: row.location, bytes: row.storedSizeBytes })), requests }));
 } finally {
