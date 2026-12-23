@@ -18,6 +18,8 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
         canReturnToRetained?: () => boolean;
         /** Return through history to that retained destination. */
         returnToRetained?: () => boolean;
+        /** Go Back when that shows this address in this tab. `false` navigates nowhere: the caller opens it. */
+        returnTo?: (href: Parameters<ReturnType<typeof useRouter>['replace']>[0]) => boolean;
         /** Read the Back destination for this exact addressed Window page, when it stays in this tab. */
         readBackTarget?: (current: DestinationRef) => DestinationRef | undefined;
         /** Retain this pane before acquiring work that outlives its preview. */

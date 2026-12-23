@@ -1,12 +1,13 @@
+/** @vitest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { createWorkspaceBrowserTransport } from '../workspace/workspaceBrowserTransport';
+import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport } from '../workspace/workspaceBrowserTransport';
 import { createWorkspaceNavigationAdapter } from '../workspace/workspaceNavigationAdapter';
 import { createWorkspaceState, reduceWorkspaceState } from '../workspace/workspaceState';
 import { resolveCompactAppDestinations, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
-import { trackBrowserHistoryNavigation } from '@/utils/navigation/browserHistoryNavigation';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 
 import {
@@ -58,43 +59,46 @@ describe('plugin page detail history through the workspace transport', () => {
                 availability: 'available' },
         ];
         let layout = createWorkspaceState({ id: 'A', target: { kind: 'session', params: { id: 'A1' } }, pinned: false, preview: false });
-        const entries: Array<{ state: unknown; href: string }> = [{ state: { id: 'initial' }, href: '/session/A1' }];
-        let position = 0;
         let id = 0;
         let nativeHref = '/session/A1';
-        const href = () => platform === 'browser' ? entries[position].href : nativeHref;
-        const browser = {
-            get state() { return entries[position].state; },
-            pushState(state: unknown, _title: string, url?: string | URL | null) {
-                entries.splice(position + 1);
-                entries.push({ state, href: String(url) });
-                position++;
-            },
-            replaceState(state: unknown, _title: string, url?: string | URL | null) {
-                entries[position] = { state, href: url ? String(url) : entries[position].href };
-            },
-            go(delta: number) {
-                if (position + delta < 0 || position + delta >= entries.length) return;
-                position += delta;
-                browserTransport.acceptPopState(browser.state);
-            },
-        };
-        const stopTracking = trackBrowserHistoryNavigation(browser, () => {});
+        window.history.pushState({ id: 'initial' }, '', '/session/A1');
+        const openedAt = window.history.length;
+        const browserHref = () => window.location.pathname + window.location.search + window.location.hash;
+        const href = () => platform === 'browser' ? browserHref() : nativeHref;
         const browserTransport = createWorkspaceBrowserTransport({
-            history: browser, getHref: href, createId: () => `browser:${++id}`,
-            mirror: next => browser.replaceState({ id: (browser.state as { id: string }).id }, '', next),
+            history: window.history, getHref: browserHref, createId: () => `browser:${++id}`,
+            // Expo mirrors the workspace's address with its own state and ID.
+            mirror: next => window.history.replaceState({ id: 'expo:page' }, '', next),
             accept: (next, entry, index) => adapter.acceptUrl(next, entry, index),
         });
+        let traversed = createDeferred<void>();
+        // The production browser owner keeps each entry's workspace key through that mirror.
+        const unbind = platform === 'browser' ? bindWorkspaceBrowserHistory({ acceptPopState: (state, event) => {
+            const accepted = browserTransport.acceptPopState(state, event);
+            traversed.resolve();
+            return accepted;
+        } }) : () => {};
         const adapter = createWorkspaceNavigationAdapter({
             getCatalog: () => catalog, getState: () => layout,
             dispatch: action => { layout = reduceWorkspaceState(layout, action); },
             transport: platform === 'browser' ? browserTransport : { commit: next => { nativeHref = next; } },
             createId: () => `tab:${++id}`, onChange: () => {},
         });
+        const traverse = async (direction: -1 | 1) => {
+            traversed = createDeferred<void>();
+            adapter.step(direction);
+            if (platform === 'browser') await traversed.promise;
+        };
+        let returned: Promise<void> | undefined;
         const owner = createPluginPageLocationOwner({
             currentSubPath: () => href().slice(page.length + 1).split('/').map(decodeURIComponent).join('/'),
             routePathFor: route,
             replaceLocation: next => { adapter.openHref(next, { replace: true }); },
+            returnToLocation: next => {
+                if (!adapter.leadsBackTo('A', next)) return false;
+                returned = traverse(-1);
+                return true;
+            },
             pushLocation: (next: string) => { adapter.openHref(next); },
             isCurrent: () => true,
         });
@@ -110,18 +114,28 @@ describe('plugin page detail history through the workspace transport', () => {
             await select(`${list}/e,change,7`);
             await select(detail);
             expect(href()).toBe(route(detail));
-            adapter.step(-1);
+            await traverse(-1);
             expect(href()).toBe(route(list));
             owner.retireForeignLocationChange(list);
             expect(adapter.canGoForward).toBe(true);
-            adapter.step(1);
+            await traverse(1);
             expect(href()).toBe(route(detail));
             owner.retireForeignLocationChange(detail);
             await select(`${list}/e,change,7`);
             expect(href()).toBe(route(`${list}/e,change,7`));
             await select(detail);
             expect(adapter.history.entries).toHaveLength(3);
-        } finally { owner.dispose(); stopTracking(); }
+            // What the person presses Back through: the list and its detail.
+            if (platform === 'browser') expect(window.history.length - openedAt).toBe(2);
+            // The page's own Back or X returns to the list; Forward still leads to the detail.
+            await select(list);
+            await returned;
+            expect(href()).toBe(route(list));
+            expect(adapter.history.index).toBe(1);
+            owner.retireForeignLocationChange(list);
+            await traverse(1);
+            expect(href()).toBe(route(detail));
+        } finally { owner.dispose(); unbind(); }
     });
 });
 

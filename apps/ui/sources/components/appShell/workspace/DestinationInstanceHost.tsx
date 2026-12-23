@@ -42,6 +42,7 @@ type DestinationRouter = ReturnType<typeof useRouter> & {
     pushRetainingCurrent: ReturnType<typeof useRouter>['push'];
     canReturnToRetained?: () => boolean;
     returnToRetained?: () => boolean;
+    returnTo?: DestinationNavigation['returnTo'];
     retainCurrent: () => void;
 };
 

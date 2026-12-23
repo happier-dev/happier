@@ -4720,7 +4720,9 @@ size: `HappierPageHeader` draws the page title everywhere else (DESIGN.md "One t
 ### Page views a lens apart (0.3 development source)
 
 The page location owner writes ordinary host history: opening a detail from the current `backLocation`
-pushes one entry, and further selection changes within that detail replace it. Filters and ordering
+pushes one entry, and further selection changes within that detail replace it. Replacing the detail with the
+list behind it goes back to that entry (`DestinationNavigation.returnTo`); with no such entry (a detail opened by
+its link) it replaces. Filters and ordering
 without a detail declaration replace the current entry. Back and Forward traverse that same history.
 Plugin pages register no internal-Back replacement callback with the workspace.
 The request shape and wire version are unchanged.

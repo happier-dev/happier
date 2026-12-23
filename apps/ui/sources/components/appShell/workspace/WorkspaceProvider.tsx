@@ -796,6 +796,11 @@ export function WorkspaceProvider(props: Readonly<{
                 back();
                 return true;
             },
+            returnTo: (href) => {
+                if (!isCurrentUiOwner() || !runtime.adapter.leadsBackTo(tabId, resolveHref(href))) return false;
+                back();
+                return true;
+            },
             canGoBack: () => runtime.adapter.canGoBack,
             setParams: (values) => { if (isCurrentUiOwner()) runtime.adapter.setParams(tabId, values); },
         };

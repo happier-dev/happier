@@ -13,7 +13,8 @@ import {
 
 /**
  * One page-location owner, using ordinary host history. Opening a detail
- * preserves its source with a push; later selection changes replace the detail.
+ * preserves its source with a push; later selection changes replace the detail,
+ * and closing it goes back to that source (a detail opened by its link has none, so it is replaced).
  * Back and Forward therefore undo and restore the same location. The declaration
  * also tells page chrome and the dirty guard whether the current view is a detail.
  */
@@ -61,6 +62,8 @@ export type CreatePluginPageLocationOwnerInput<Route = string> = Readonly<{
     initialView?: string | null;
     /** Update the current selection or filters. */
     replaceLocation: (routePath: Route) => void;
+    /** Go back to this location when it is the entry behind the current one; `false` leaves history alone. */
+    returnToLocation?: (routePath: Route) => boolean;
     /** Preserve the current list/detail before opening its detail or expanded layout. */
     pushLocation: (routePath: Route) => void;
     /** The bound controller's mount predicate; this owner never makes a second one. */
@@ -181,7 +184,9 @@ export function createPluginPageLocationOwner<Route = string>(
             if (changesLocation || viewChanged) {
                 const route = input.routePathFor(subPath, settledView);
                 if (changesLocation && opensDetail) input.pushLocation(route);
-                else input.replaceLocation(route);
+                // Closing a detail returns to the list it was opened from, so Forward still leads to the detail.
+                // A preserving layout change stays a replacement: walking history would ask about the edits it keeps.
+                else if (!changesLocation || preserveUnsavedChanges || !input.returnToLocation?.(route)) input.replaceLocation(route);
             }
             notify();
             return { subPath };

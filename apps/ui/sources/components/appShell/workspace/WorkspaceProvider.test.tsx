@@ -14,7 +14,8 @@ import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHos
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { WORKSPACE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { normalizePluginUiDestinationBindingV1, PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -484,6 +485,77 @@ describe('consumed workspace navigation owner', () => {
             storage.setState(previousState, true);
             boundary.segments = previousSegments;
         }
+    });
+
+    it('closes a plugin detail back to the list it was opened from, and replaces a detail opened by its link', async () => {
+        const list = '/plugins/acme.notes/notes';
+        const detail = `${list}/entry/a`;
+        boundary.platform = 'web';
+        boundary.pathname = detail;
+        boundary.params = { pluginId: 'acme.notes', localId: 'notes', subPath: ['entry', 'a'] };
+        const previousSegments = boundary.segments;
+        boundary.segments = ['plugins', '[pluginId]', '[localId]', '[...subPath]'];
+        const location = new URL(detail, 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: detail }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index += 1;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog: readonly CompactAppDestination[] = [
+            ...resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } }),
+            { kind: 'plugin', container: 'appPage', id: 'plugin:acme.notes:notes', title: 'Notes', icon: 'list', order: 40,
+                placement: { kind: 'rail', region: 'plugins' }, activation: 'navigate', routePath: list,
+                destination: { pluginId: 'acme.notes', localId: 'notes' }, availability: 'available' },
+        ];
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>
+            {navigation => React.createElement('WorkspaceOwner', { navigation })}
+        </WorkspaceProvider>);
+        try {
+            const workspace = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const tab = () => { const { state } = workspace(); return workspace().navigationForTab(state.groups[state.focusedGroupId].activeTabId); };
+            const owner = createPluginPageLocationOwner<string>({
+                currentSubPath: () => location.pathname.slice(list.length + 1),
+                routePathFor: subPath => subPath ? `${list}/${subPath}` : list,
+                replaceLocation: route => { tab().replace(route); },
+                returnToLocation: route => tab().returnTo?.(route) === true,
+                pushLocation: route => { tab().push(route); },
+                isCurrent: () => true,
+            });
+            const show = (payload: Readonly<Record<string, string>>) => act(async () => {
+                await owner.handleReplaceRequest(PluginUiHostApiRequestEnvelopeV1Schema.parse({ version: 1, requestId: 'page',
+                    method: 'replacePageLocation', payload, surface: { pluginId: 'acme.notes', contributionId: 'notes',
+                        surfaceId: 'notes-page', placement: 'appSurface', platform: 'web', channel: 'internal' } }));
+            });
+            // Opened by its link, the detail has no list behind it: closing it shows the list in its place.
+            await show({ subPath: '' });
+            expect([location.pathname, index, entries.length]).toEqual([list, 0, 1]);
+            await show({ subPath: 'entry/a', backLocation: '' });
+            expect([location.pathname, index, entries.length]).toEqual([detail, 1, 2]);
+            await show({ subPath: '' });
+            expect([location.pathname, index, entries.length]).toEqual([list, 0, 2]);
+            await act(async () => { history.go(1); });
+            expect(location.pathname).toBe(detail);
+            owner.retireForeignLocationChange('entry/a');
+            // Forward restored the detail; its list is still the entry behind it.
+            await show({ subPath: '' });
+            expect([location.pathname, index, entries.length]).toEqual([list, 0, 2]);
+        } finally { await screen.unmount(); boundary.segments = previousSegments; }
     });
 
     it('keeps capability consumers still when only the app destination catalog changes', async () => {

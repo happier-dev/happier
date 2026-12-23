@@ -263,6 +263,7 @@ export function PluginPageContent(props: Readonly<{
         replaceLocation: (routePath) => {
             router.replace(routePath as Parameters<typeof router.replace>[0]);
         },
+        returnToLocation: routePath => router.returnTo?.(routePath as Parameters<typeof router.replace>[0]) === true,
         pushLocation: routePath => { router.push(routePath as Parameters<typeof router.push>[0]); },
         isCurrent: () => pageIsMountedRef.current && accountLifetime?.isCurrent() !== false,
         beforeReplace: options => requestDeparture(() => pageIsMountedRef.current

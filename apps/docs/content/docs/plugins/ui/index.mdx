@@ -683,7 +683,9 @@ In **0.3 development source**, use `replacePageLocation` for your page's own
 filters, order and selected detail. Filter and order changes replace the current
 entry. Opening a detail whose `backLocation` is the current list adds one history entry; changing the
 selection within that detail replaces it. Back returns to the list, and Forward
-restores the detail. Render the location the host settles on.
+restores the detail. Closing the detail yourself, by replacing it with the list it was
+opened from, goes back in the same way; a detail opened by its link is replaced
+instead. Render the location the host settles on.
 
 ```tsx
 const settled = await hostApi.replacePageLocation(`reviews/${reviewId}`, {

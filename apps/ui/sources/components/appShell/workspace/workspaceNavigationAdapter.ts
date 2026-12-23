@@ -266,6 +266,12 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             const focused = focusedEntry();
             return focused.tabId === tabId && sameDestinationRef(focused.target, target) ? preceding.target : undefined;
         },
+        /** Whether Back shows this address in the same tab. */
+        leadsBackTo(tabId: string, href: string): boolean {
+            const preceding = this.canGoBack && this.readBackTargetInTab(tabId, focusedEntry().target);
+            const target = preceding ? resolveOpenTarget(href) : null;
+            return Boolean(preceding && target && sameDestinationRef(preceding, target));
+        },
         canReturnToRetained(tabId: string): boolean {
             const current = history.entries[history.index];
             const preceding = history.entries[history.index - 1];
