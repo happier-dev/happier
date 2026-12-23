@@ -23,7 +23,9 @@ describe('presentSessionProviderBinding', () => {
     it.each([
         ['agent_timeout', 'settingsProviders.errors.machineTimeoutTitle'],
         ['provider_catalog_unavailable', 'settingsProviders.errors.genericTitle'],
-        ['provider_endpoint_unavailable', 'settingsProviders.errors.unreachableTitle'],
+        // An answer that names no cause is not proof that the address can't be reached.
+        ['provider_endpoint_unavailable', 'settingsProviders.errors.genericTitle'],
+        ['provider_endpoint_unreachable', 'settingsProviders.errors.unreachableTitle'],
     ] as const)('keeps a binding-status %s distinct from an inference outage', (code, titleKey) => {
         expect(presentSessionProviderBinding({ binding, status: null, error: createProviderErrorV1(code) }).banner)
             .toMatchObject({ kind: 'status-error', action: 'retry', errorPresentation: { titleKey } });

@@ -771,8 +771,9 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const transport = observePickerRpc();
         try {
             install(first.home.id, 'account-a');
+            let credentials = first.credentials;
             const body = (connectedServices: ConnectedServiceBindingsV2, modelId = 'initial-model') => (
-                <InjectedAuthProvider credentials={first.credentials}>
+                <InjectedAuthProvider credentials={credentials}>
                     <SessionModelRoutingHint entry={entry} machineId="machine-1" connectedServices={connectedServices} modelId={modelId} />
                 </InjectedAuthProvider>
             );
@@ -794,7 +795,10 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                         next = await restoreServerAccountForTest({ serverUrl: 'https://hint-account-switch.test',
                             accountId: 'account-b', activation: 'switch', request: requestFor('account-b') });
                         install(next.home.id, 'account-b');
+                        // An Account switch replaces the App's sign-in together with its scope.
+                        credentials = next.credentials;
                     });
+                    await picker.update(body(poolBindings, 'other-model'));
                     expect(picker.getTextContent()).not.toContain(t('usage.board.plans.cellLeft', { percent: '39%' }));
                     await vi.waitFor(() => expect(poolSelectionRpc).toHaveBeenCalledTimes(3));
                     await act(async () => { accountB.resolve(selection(72)); });
