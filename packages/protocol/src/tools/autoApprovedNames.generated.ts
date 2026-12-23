@@ -809,6 +809,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "ui_voice_global_setup_system_settings_open",
   "ui_voice_global_transcript_set_visible",
   "ui_voice_global_turn_control",
+  "ui_voice_global_watch_start",
   "updates_batch_stop",
   "updates_check",
   "updates_get",

@@ -1155,6 +1155,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "ui.voice_global.start",
   "ui.voice_global.transcript.set_visible",
   "ui.voice_global.turn_control",
+  "ui.voice_global.watch.start",
   "updates.batch.start",
   "updates.batch.stop",
   "updates.check",
@@ -4568,6 +4569,9 @@ export type GeneratedActions = Readonly<{
         readonly setVisible: (input: PublicActionInputById["ui.voice_global.transcript.set_visible"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.transcript.set_visible">>;
       }> ;
       readonly turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.turn_control">>;
+      readonly watch: Readonly<{
+        readonly start: (input: PublicActionInputById["ui.voice_global.watch.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.start">>;
+      }> ;
     }> ;
   }> ;
   readonly updates: Readonly<{
@@ -8347,6 +8351,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             setVisible: (input: PublicActionInputById["ui.voice_global.transcript.set_visible"], options?: ActionExecutionOptions) => execute("ui.voice_global.transcript.set_visible", input, options),
           },
           turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => execute("ui.voice_global.turn_control", input, options),
+          watch: {
+            start: (input: PublicActionInputById["ui.voice_global.watch.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.start", input, options),
+          },
         },
       }) as GeneratedActions["ui"];
     },
