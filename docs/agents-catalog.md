@@ -3157,7 +3157,8 @@ are in development.
 `createPublicAcpSession` is the single configuration owner for create, resume,
 fork and live updates. It resolves the merged native-mode override before the
 permission mapping: explicit mode wins, clearing selects the current mapped
-permission intent, and a null mapping leaves the reported native policy intact.
+permission intent, and a null mapping returns to the mode the Agent reported on
+opening (an Agent that reported none keeps its current mode).
 Mapped live permission changes use ACP `session/set_mode`; launch-only permission
 arguments still require restart. Host-mediated tool permission enforcement stays
 separate. The bundled UI generator derives the same mapping from the admitted

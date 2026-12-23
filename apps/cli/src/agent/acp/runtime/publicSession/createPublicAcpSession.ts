@@ -953,6 +953,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ? AgentSessionConfigurationSnapshotV1Schema.parse(request.configuration)
     : null;
   let currentConfiguration: AgentSessionConfigurationSnapshot | null = null;
+  /** The mode the Agent itself reported on opening: its own default, before any choice made here. */
+  let openedModeId: string | null = null;
   let backend: AcpBackend;
   const replayBackends = new Set<AcpBackend>();
   const sidechainImports = new Set<Promise<void>>();
@@ -2494,8 +2496,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           await applyAcpRuntimeSessionMode(controlContext, agentModeId);
         }
       } else if (modeChanged || permissionChanged) {
-        // Native overrides own the ACP mode until cleared. Null mappings deliberately
-        // retain the provider's actual policy rather than inventing a reset mode.
+        // Native overrides own the ACP mode until cleared. A null mapping leaves the Agent its own
+        // policy: the mode it opened with. An Agent that reported none keeps the mode it is in.
         const permissionIntent = nextConfiguration.permissionIntent.value;
         const selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
         const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, backend.getSessionModeState());
@@ -2506,8 +2508,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               'The ACP Session advertises no declared mode for this permission intent.'),
           };
         }
-        if (typeof mappedMode === 'string' && mappedMode.trim().length > 0) {
-          await applyAcpRuntimeSessionMode(controlContext, mappedMode);
+        const nextMode = selection === null && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
+        if (typeof nextMode === 'string' && nextMode.trim().length > 0) {
+          await applyAcpRuntimeSessionMode(controlContext, nextMode);
         }
       }
       if (modeChanged) changed.push('mode');
@@ -3418,6 +3421,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
     // An exited Agent has no live controls to update before its held events drain.
+    openedModeId = backend.getSessionModeState()?.currentModeId ?? null;
     if (initialConfiguration && !backend.isDrainingExitedHolder()) {
       const result = await applyConfigurationControls(
         initialConfiguration,

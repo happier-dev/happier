@@ -5472,6 +5472,48 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it('returns to the mode the Agent opened with when permissions go back to its default', async () => {
+    await withTempDir('happier-public-acp-opened-mode-', async (dir) => {
+      const fixture = createFixture(dir, 'configuration-update-input-policy');
+      let configuration: NonNullable<AgentSessionOpenRequest['configuration']> = {
+        mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 10 },
+        permissionIntent: { value: 'default', updatedAtMs: 10 }, options: {},
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-opened-mode', cwd: dir, configuration }, {
+        ...fixture.options,
+        definition: { mcp: { policy: 'drop' }, permissionModeMapping: { default: null, 'read-only': 'ask', plan: 'plan' } },
+      }, { ...fixture.dependencies, agentId: 'codebuddy' });
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch((event) => { events.push(event); });
+      let sequence = 0;
+      const expectProviderMode = async (selectedMode: string) => {
+        events.length = 0;
+        const turnId = `turn-opened-mode-${++sequence}`;
+        await session.send({ inputIds: [`input-opened-mode-${sequence}`], input: { text: 'report configuration' },
+          delivery: { kind: 'newTurn', turnId } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+          text: JSON.stringify({ selectedMode, selectedModel: null, selectedOptions: {} }) }));
+      };
+      try {
+        await expectProviderMode('plan');
+        // Leaving Plan with Default permissions: the fixture Agent opened in its first mode.
+        configuration = { ...configuration, mode: { value: null, updatedAtMs: 20 } };
+        await session.updateConfiguration?.(configuration);
+        await expectProviderMode('bypass');
+        configuration = { ...configuration, permissionIntent: { value: 'read-only', updatedAtMs: 30 } };
+        await session.updateConfiguration?.(configuration);
+        await expectProviderMode('ask');
+        configuration = { ...configuration, permissionIntent: { value: 'default', updatedAtMs: 40 } };
+        await session.updateConfiguration?.(configuration);
+        await expectProviderMode('bypass');
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
   it.each(['create', 'resume'] as const)('preserves explicit native mode precedence through %s, permission changes, and clear', async (kind) => {
     await withTempDir('happier-public-acp-mode-precedence-', async (dir) => {
       const fixture = createFixture(dir, 'configuration-update-clear-retry');
