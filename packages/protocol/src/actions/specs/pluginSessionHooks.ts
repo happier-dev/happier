@@ -117,7 +117,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
         encodeOutput: (value: unknown) => value,
       },
     },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, api: false, cli: true, rpc: true },
     inputSchema: ManagedSessionHookActionInputV1Schema,
     outputSchema: ManagedSessionHookResultV1Schema,
     inputHints: { description: 'List the current Agent hooks for a managed Session or enable or disable one reported hook.', fields: [
