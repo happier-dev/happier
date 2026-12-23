@@ -1,5 +1,7 @@
 import type { PersistedTakeoverAdmissionWaitRegistration } from './persistedTakeoverAdmission';
 import type { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { isPidPresent } from '@happier-dev/cli-common/process';
 import { startSessionLaunchPhase, type SessionLaunchPhaseStatus } from '@/session/creation/sessionLaunchTiming';
 
 import { buildChildExitBeforeWebhookFailure, sanitizeChildStderrTail, type CapturedChildStderr } from './childStderrDiagnostic';
@@ -343,6 +345,12 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
         }
       } else {
         await detached.terminate();
+        const child = detached.childProcess;
+        // The process census can see a zombie before Node reaps its child.
+        // Join that exit before checking whether the owned group is empty.
+        if (child.exitCode === null && child.signalCode === null && !isPidPresent(pid)) {
+          await once(child, 'exit');
+        }
       }
       return await completeStartupCancellationCleanup({
         trackedSession,
