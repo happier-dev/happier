@@ -8,6 +8,8 @@ import {
   OPEN_CODE_BROKER_SELECTIONS_ENV,
   parseOpenCodeBrokerSelections,
 } from '@/backends/opencode/brokerPlugin';
+import { classifyOpenCodeAssistantCompletion } from '@/backends/opencode/transcriptProjection/classifyOpenCodeAssistantCompletion';
+import { readOpenCodeNestedRecord } from '@/backends/opencode/transcriptProjection/openCodeProjectionParsing';
 
 import {
   resolveOpenCodeServerAuthHeaders,
@@ -433,12 +435,13 @@ function normalizeOpenCodeV2Session(raw: unknown): OpenCodeSession {
 
 /**
  * Released V2 assistant messages carry no `parentID`; Happier's turn-completion inventory anchors
- * an assistant message to the user message that started its turn. The chronological list is the
- * only place that relation exists, so it is inferred once over the fully paged list rather than
- * per page, and never overwrites an id the provider actually supplied.
+ * an assistant message to the user message that started its turn. Infer that relationship once
+ * over the fully paged list and preserve any parent supplied by the provider. A native subagent
+ * result delivered after a terminal reply can prompt its own reply within the same busy interval.
  */
 function anchorOpenCodeV2AssistantMessages(messages: readonly unknown[]): unknown[] {
   let lastUserMessageId = '';
+  let userMessageAnswered = false;
   return messages.map((message) => {
     const record = message && typeof message === 'object' && !Array.isArray(message)
       ? message as Record<string, unknown>
@@ -449,12 +452,23 @@ function anchorOpenCodeV2AssistantMessages(messages: readonly unknown[]): unknow
     if (!record || !info) return message;
     const id = typeof info.id === 'string' ? info.id : '';
     if (info.role === 'user') {
-      if (id) lastUserMessageId = id;
+      if (id) {
+        lastUserMessageId = id;
+        userMessageAnswered = false;
+      }
       return message;
     }
-    if (info.role !== 'assistant') return message;
-    if (typeof info.parentID === 'string' && info.parentID.length > 0) return message;
-    if (!lastUserMessageId) return message;
+    if (info.role === 'synthetic' && userMessageAnswered && readOpenCodeNestedRecord(info, 'metadata')?.source === 'subagent') {
+      lastUserMessageId = '';
+    }
+    if (info.role !== 'assistant' || !lastUserMessageId) return message;
+    const explicitParent = typeof info.parentID === 'string' && info.parentID.length > 0 ? info.parentID : null;
+    if ((!explicitParent || explicitParent === lastUserMessageId) && !userMessageAnswered) {
+      const completion = classifyOpenCodeAssistantCompletion(info);
+      // Released V2 can continue a length-limited reply without another user message.
+      userMessageAnswered = completion.kind === 'terminal_success' && completion.finish !== 'length';
+    }
+    if (explicitParent) return message;
     return { ...record, info: { ...info, parentID: lastUserMessageId } };
   });
 }

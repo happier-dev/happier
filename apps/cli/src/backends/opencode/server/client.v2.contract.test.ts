@@ -283,6 +283,52 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     await client.dispose();
   });
 
+  it('keeps a background notification reply out of an already answered prompt in V2 history', async () => {
+    stubReleasedV2Server((call, url) => {
+      if (call.path !== '/api/session/ses_1/message') return undefined;
+      const assistant = (id: string, created: number, finish: string, parentID?: string) => ({
+        id, type: 'assistant', time: { created, completed: created + 1 }, finish, content: [],
+        ...(parentID ? { parentID } : {}),
+      });
+      return url.searchParams.has('cursor') ? Response.json({
+        data: [
+          { id: 'notice-after-reply', type: 'synthetic', time: { created: 10 }, metadata: { source: 'subagent' } },
+          assistant('notification-reply', 11, 'stop'),
+          assistant('provider-linked', 13, 'stop', 'explicit-parent'),
+          { id: 'next-prompt', type: 'user', time: { created: 15 }, text: 'next' },
+          assistant('next-reply', 16, 'stop'),
+        ],
+        cursor: {},
+      }) : Response.json({
+        data: [
+          { id: 'prompt', type: 'user', time: { created: 1 }, text: 'start' },
+          assistant('tool-step', 2, 'tool-calls'),
+          assistant('length-limited-step', 4, 'length'),
+          { id: 'notice-during-reply', type: 'synthetic', time: { created: 6 }, metadata: { source: 'subagent' } },
+          assistant('prompt-reply', 7, 'stop'),
+        ],
+        cursor: { next: 'background-page' },
+      });
+    });
+    const client = await makeReleasedV2Client();
+    try {
+      const messages = await client.sessionMessagesList({ sessionId: 'ses_1' }) as Array<{
+        info: { id: string; role: string; parentID?: string };
+      }>;
+      expect(messages.filter(({ info }) => info.role === 'assistant').map(({ info }) => [info.id, info.parentID]))
+        .toEqual([
+          ['tool-step', 'prompt'],
+          ['length-limited-step', 'prompt'],
+          ['prompt-reply', 'prompt'],
+          ['notification-reply', undefined],
+          ['provider-linked', 'explicit-parent'],
+          ['next-reply', 'next-prompt'],
+        ]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('reads one released V2 assistant message by session and message ID', async () => {
     const { calls } = stubReleasedV2Server((call) => {
       if (call.path === '/api/session/ses_1/message/msg_a1') {
