@@ -2108,14 +2108,12 @@ export async function startLocalDaemonWithAuth({
     cliLaunchSpec,
   });
   if (sourceRuntimeLaunchUpdate) {
-    // The self-restart adapter consumes this same producer-owned projection;
-    // an incumbent started before source command exposure has no shim on PATH.
-    const commandEnv = Object.fromEntries(Object.entries(daemonEnv)
-      .filter(([name]) => /^(PATH|PATHEXT)$/i.test(name)));
+    // Every daemon of the Stack reads this record on self-restart, so it holds
+    // nothing of one daemon's own home, such as its command path.
     const relay = readIrohRelayConfigFromEnv(daemonEnv);
     sourceRuntimeLaunchUpdate = { ...sourceRuntimeLaunchUpdate, launch: {
       ...sourceRuntimeLaunchUpdate.launch,
-      env: { ...sourceRuntimeLaunchUpdate.launch.env, ...commandEnv,
+      env: { ...sourceRuntimeLaunchUpdate.launch.env,
         // Empty values withdraw the incumbent's previous relay configuration.
         [IROH_RELAY_POLICY_ENV_KEY]: relay.explicitlyConfigured ? relay.relayPolicy : '',
         [IROH_RELAY_URLS_ENV_KEY]: relay.relayUrls.join(','),

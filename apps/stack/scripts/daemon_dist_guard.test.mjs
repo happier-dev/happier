@@ -554,8 +554,8 @@ test('source daemon releases publication before immutable start-to-stable verifi
     assert.equal(startPublisherEntered, true, 'the publisher proceeds while immutable daemon startup remains pending');
     const selected = await readStackRuntimeStateFile(runtimeStatePath);
     assert.equal(selected.sourceRuntimeLaunch.entrypoint, immutable.entrypoint);
-    assert.equal(selected.sourceRuntimeLaunch.env.PATH?.split(':')[0], join(cliHomeDir, 'source-runtime', 'bin'),
-      'the retained launch must deliver source command exposure to a self-restarting incumbent');
+    assert.equal('PATH' in selected.sourceRuntimeLaunch.env, false,
+      'the launch record every daemon of the Stack reads must not hold one daemon\'s own command path');
     assert.equal(selected.sourceRuntimeIdentities.daemon.loaded, immutable.identity);
     assert.match(await readFile(eventsPath, 'utf8'), /(^|\n)immutable-a(\n|$)/,
       'a lazy startup import consumes the prepared generation after mutable publication retires');

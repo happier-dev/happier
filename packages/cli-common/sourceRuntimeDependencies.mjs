@@ -16,6 +16,34 @@ export function resolveSourceRevisionCliRuntimeFlags(entrypoint) {
   return [];
 }
 
+/** Where a daemon's `happier` command for its Session shells lives. Each daemon home has its own. */
+export function sourceRuntimeCommandDir(cliHomeDir) {
+  return join(cliHomeDir, 'source-runtime', 'bin');
+}
+
+/** The same environment, with this daemon home's own `happier` command first in PATH. */
+export function withSourceRuntimeCommandPath({ env, cliHomeDir }) {
+  const commandDir = sourceRuntimeCommandDir(cliHomeDir);
+  const result = { ...env };
+  const windows = process.platform === 'win32';
+  const pathNames = Object.keys(result).filter(name => windows ? name.toUpperCase() === 'PATH' : name === 'PATH');
+  const pathName = pathNames[0] ?? (windows ? 'Path' : 'PATH');
+  const delimiter = windows ? ';' : ':';
+  const inheritedPath = result[pathName] ?? '';
+  for (const name of pathNames) delete result[name];
+  result[pathName] = [commandDir, ...inheritedPath.split(delimiter).filter(part => windows
+    ? part.toLowerCase() !== commandDir.toLowerCase() : part !== commandDir)].join(delimiter);
+  if (windows) {
+    const extensionNames = Object.keys(result).filter(name => name.toUpperCase() === 'PATHEXT');
+    const extensionName = extensionNames[0] ?? 'PATHEXT';
+    const extensions = result[extensionName]?.split(';').filter(Boolean) ?? [];
+    for (const name of extensionNames) delete result[name];
+    result[extensionName] = extensions.some(extension => extension.toUpperCase() === '.CMD')
+      ? extensions.join(';') : [...extensions, '.CMD'].join(';');
+  }
+  return result;
+}
+
 // Retained entrypoints re-read their capture on each launch. Keep a successful
 // closure decision at this owner until the installed publication changes.
 const validatedRuntimeDependencies = new Map();

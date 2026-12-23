@@ -11,6 +11,8 @@ export class SourceRuntimeReloadRequiredError extends Error {
 }
 export type SourceRuntimeDependencyStatus = Readonly<Pick<SourceRuntimeReloadRequiredError, 'code' | 'subtype'>>;
 export function resolveSourceRevisionCliRuntimeFlags(entrypoint: string): string[];
+export function sourceRuntimeCommandDir(cliHomeDir: string): string;
+export function withSourceRuntimeCommandPath(options: Readonly<{ env: NodeJS.ProcessEnv; cliHomeDir: string }>): NodeJS.ProcessEnv;
 export function observeSourceRuntimeDependencies(entrypoint: string, listener: (status: SourceRuntimeDependencyStatus | null) => void): () => void;
 export function assertSourceRuntimeDependenciesCurrent(options: Readonly<{
   entrypoint?: string;

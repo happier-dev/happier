@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -144,7 +144,8 @@ describe('resolveDaemonLaunchSpec', () => {
           HAPPIER_STACK_CLI_ROOT_DIR: cliDir,
           HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(root, 'next', 'guest-cli'),
           HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: 'selected-payload-metadata',
-          ...(revisionTree ? { PATH: join(root, 'stack', 'cli', 'source-runtime', 'bin'), PATHEXT: '.EXE;.CMD' } : {}),
+          // An earlier Stack put the command path of whichever daemon started last here.
+          PATH: [join(root, 'cli-identities', 'other', 'source-runtime', 'bin'), join(root, 'tools')].join(delimiter),
           UNRELATED_SOURCE_VALUE: 'do-not-forward',
         } },
       }));
@@ -156,6 +157,7 @@ describe('resolveDaemonLaunchSpec', () => {
         HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(root, 'incumbent', 'guest-cli'),
         HAPPIER_STACK_CLI_ROOT_DIR: join(root, 'incumbent'), HAPPIER_CLI_ROOT_DIR: join(root, 'incumbent'),
         HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '0', HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
+        HAPPIER_HOME_DIR: join(root, 'cli-identities', 'mine'), PATH: join(root, 'tools'),
       });
       expect(result.args).toEqual([
         '--no-warnings', '--no-deprecation',
@@ -169,8 +171,9 @@ describe('resolveDaemonLaunchSpec', () => {
       expect(result.env?.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA).toBe('selected-payload-metadata');
       expect(result.env?.HAPPIER_CLI_SUBPROCESS_PREFER_TSX).toBe('0');
       expect(result.env?.HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK).toBe('0');
-      expect(result.env?.PATH).toBe(revisionTree ? join(root, 'stack', 'cli', 'source-runtime', 'bin') : undefined);
-      expect(result.env?.PATHEXT).toBe(revisionTree ? '.EXE;.CMD' : undefined);
+      expect(result.env?.PATH?.split(delimiter)).toEqual([
+        join(root, 'cli-identities', 'mine', 'source-runtime', 'bin'), join(root, 'tools'),
+      ]);
       expect(result.env?.UNRELATED_SOURCE_VALUE).toBeUndefined();
       rmSync(selected);
       await expect(mod.resolveDaemonLaunchSpec(['daemon', 'start-sync'], {

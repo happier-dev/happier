@@ -9,7 +9,9 @@ export {
   assertSourceRuntimeDependenciesCurrent,
   observeSourceRuntimeDependencies,
   resolveSourceRevisionCliRuntimeFlags,
+  sourceRuntimeCommandDir,
   SourceRuntimeReloadRequiredError,
+  withSourceRuntimeCommandPath,
 } from './sourceRuntimeDependencies.mjs';
 
 export const SOURCE_CONDITION = 'happier-source';

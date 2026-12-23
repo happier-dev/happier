@@ -3,8 +3,9 @@ import { basename, isAbsolute, join, relative, sep } from 'node:path';
 
 import { IROH_RELAY_POLICY_ENV_KEY, IROH_RELAY_URLS_ENV_KEY } from '@happier-dev/iroh-native/node';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
-import { assertSourceRuntimeDependenciesCurrent, resolveSourceRevisionCliRuntimeFlags } from '@happier-dev/cli-common/sourceRuntimeEntries';
+import { assertSourceRuntimeDependenciesCurrent, resolveSourceRevisionCliRuntimeFlags, withSourceRuntimeCommandPath } from '@happier-dev/cli-common/sourceRuntimeEntries';
 
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { projectPath } from '@/projectPath';
 import { resolvePackagedRuntimeEntrypoint } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { ensureJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/ensureJavaScriptRuntimeExecutable';
@@ -209,23 +210,27 @@ async function resolveSelectedStackSourceLaunch(
     isBunRuntime: false, processEnv: env, currentExecPath: process.execPath,
   });
   if (!runtimeExecutable) throw new Error('Daemon launch requires a JavaScript runtime, but none could be resolved');
-  const commandEnv: Record<string, string> = {};
+  const publishedEnv: Record<string, string> = {};
   if ('env' in launch && launch.env !== null && typeof launch.env === 'object') {
     for (const [name, value] of Object.entries(launch.env)) {
-      if ((/^(PATH|PATHEXT)$/i.test(name) || name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT'
+      if ((name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT'
         || name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA'
         || name === IROH_RELAY_POLICY_ENV_KEY || name === IROH_RELAY_URLS_ENV_KEY)
-        && typeof value === 'string') commandEnv[name] = value;
+        && typeof value === 'string') publishedEnv[name] = value;
     }
+  }
+  // All daemons of a Stack share this record; each one's `happier` command lives in its own home.
+  for (const [name, value] of Object.entries(withSourceRuntimeCommandPath({ env, cliHomeDir: resolveCliHappyHomeDir(env) }))) {
+    if (/^(PATH|PATHEXT)$/i.test(name) && value !== undefined) publishedEnv[name] = value;
   }
   return {
     filePath: runtimeExecutable,
     args: ['--no-warnings', '--no-deprecation', ...resolveSourceRevisionCliRuntimeFlags(launch.entrypoint), launch.entrypoint, ...cliArgs],
-    // Stack publishes shell-command exposure, guest CLI payload and validated relay settings.
+    // Stack publishes the guest CLI payload and validated relay settings.
     // Root/entry fields still derive
     // from the validated selection so no incumbent support root survives.
     env: {
-      ...commandEnv,
+      ...publishedEnv,
       HAPPIER_STACK_CLI_ROOT_DIR: launch.cliDir,
       HAPPIER_CLI_ROOT_DIR: launch.cliDir,
       HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: launch.entrypoint,

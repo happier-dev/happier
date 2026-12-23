@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -6,10 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { getDaemonEnv } from './daemon.mjs';
+import { getDaemonEnv, startLocalDaemonWithAuth } from './daemon.mjs';
 import { buildStackStableScopeId } from './utils/auth/stable_scope_id.mjs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from './runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
+import { readStackRuntimeStateFile } from './utils/stack/runtime_state.mjs';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 test('getDaemonEnv exposes the selected source-runtime CLI to a child shell and follows a source reload', async t => {
   const fixture = await createTempFixture(t, { prefix: "hstack-source 'cli' & 100%-" });
@@ -40,6 +42,30 @@ test('getDaemonEnv exposes the selected source-runtime CLI to a child shell and 
     assert.equal(failed.status, 23, 'the source command preserves CLI failure status');
     previousEnv = env;
   }
+});
+
+test('the launch record every daemon of a Stack reads holds no single daemon\'s command path', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-launch-record-' });
+  const cliHomeDir = fixture.path('cli');
+  const runtimeStatePath = fixture.path('stack.runtime.json');
+  const entrypoint = fixture.path('daemon.mjs');
+  const serverUrl = 'http://127.0.0.1:4301';
+  await mkdir(cliHomeDir, { recursive: true });
+  await writeFile(join(cliHomeDir, 'access.key'), 'fixture-credential\n');
+  await writeFile(runtimeStatePath, JSON.stringify({ stackName: 'launch-record', processes: {} }));
+  // The record is written before the launch, so a daemon that refuses to start is enough here.
+  await writeFile(entrypoint, "process.exit(process.argv[3] === 'start' ? 1 : 0);\n");
+  await assert.rejects(startLocalDaemonWithAuth({
+    cliBin: entrypoint, cliEntrypoint: entrypoint, cliHomeDir, internalServerUrl: serverUrl, publicServerUrl: serverUrl,
+    stackName: 'launch-record', runtimeStatePath, isShuttingDown: () => false,
+    sourceRuntimeLaunchUpdate: { launch: { entrypoint, cliDir: fixture.root }, identity: 'source' },
+    env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root }), HAPPIER_STACK_REPO_DIR: '',
+      HAPPIER_STACK_STACK: 'launch-record', HAPPIER_STACK_AUTO_AUTH_SEED: '0', HAPPIER_STACK_MIGRATE_CREDENTIALS: '0',
+      HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '1500', HAPPIER_STACK_DAEMON_START_VERIFY_STABLE_MS: '0' },
+  }));
+  const { sourceRuntimeLaunch } = await readStackRuntimeStateFile(runtimeStatePath);
+  assert.equal(sourceRuntimeLaunch.entrypoint, entrypoint);
+  assert.deepEqual(Object.keys(sourceRuntimeLaunch.env).filter(name => /^path(ext)?$/i.test(name)), []);
 });
 
 test('getDaemonEnv leaves installed launch PATH and command publication unchanged', async t => {
