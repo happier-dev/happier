@@ -128,6 +128,11 @@ function ItemDiscussionThreadContent(
             ? { kind: 'found', discussionId: thread.id, summary: thread }
             : { kind: 'none' },
         );
+      })
+      .catch(() => {
+        // Leaving the item ends its read; that isn't a failure of the thread.
+        if (controller.signal.aborted || !binding.isCurrent()) return;
+        setLookup({ kind: 'failed', errorCode: 'outcome_unknown' });
       });
     return () => controller.abort();
   }, [anchorKey, binding, generation]);
