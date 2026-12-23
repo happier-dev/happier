@@ -36,6 +36,7 @@ import type { MemoryChangeV1, MemoryMutationResultV1, MemoryUpdateInputV1, Memor
 import { findMemoryFactCandidatesV1, reviewMemoryFactWriteV1 } from './memoryFactCandidatesV1.js';
 import { redactBugReportSensitiveText } from '../../bugs/reports/redaction.js';
 import type { ReadOnlySkillV1 } from './skills/firstPartySkillsV1.js';
+import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import type { ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
 import type { CoordinationMessageRefV1 } from '../../discussions/messageRefs.js';
 import type { ArtifactCoarseKindV1 } from '../../artifacts/artifactKindV1.js';
@@ -51,6 +52,8 @@ export type PromptLibraryStoredArtifact = Readonly<{
   /** Observed access on the qualified Artifact read, never inferred from headers. */
   owned?: boolean;
   access?: ArtifactCallerAccessV1;
+  owner?: ArtifactOwnerV1;
+  canDelete?: boolean;
 }>;
 
 export type PromptLibraryArtifactStore = Readonly<{
@@ -81,6 +84,7 @@ export type PromptLibraryArtifactStore = Readonly<{
   create?(input: Readonly<{
     /** Non-content operation identity for an exact-id create at the Account Artifact owner. */
     creationSource?: string;
+    owner?: ArtifactOwnerV1;
     header: Readonly<Record<string, unknown>>;
     body: string;
     savedBy?: ArtifactSavedByV1;
@@ -530,7 +534,7 @@ export async function persistPromptArtifactOrganizationV1(input: Readonly<{
 export async function createPromptDocInLibrary(params: Readonly<{
   store: PromptLibraryArtifactStore;
   request: Readonly<{ title: string; markdown: string; folderId?: string | null; tags?: readonly string[];
-    favorite?: boolean; origin?: 'built_in' | 'user' | 'imported' }>;
+    favorite?: boolean; owner?: ArtifactOwnerV1; origin?: 'built_in' | 'user' | 'imported' }>;
   nowMs?: () => number;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: true; artifactId: string }>> {
@@ -546,7 +550,8 @@ export async function createPromptDocInLibrary(params: Readonly<{
     ...(params.request.favorite !== undefined ? { favorite: params.request.favorite } : {}),
   });
   const body = PromptDocBodyV1Schema.parse({ v: 1, markdown: params.request.markdown, createdAtMs: now, updatedAtMs: now });
-  const created = await params.store.create({ header, body: JSON.stringify(body), ...(params.signal ? { signal: params.signal } : {}) });
+  const created = await params.store.create({ header, body: JSON.stringify(body),
+    ...(params.request.owner ? { owner: params.request.owner } : {}), ...(params.signal ? { signal: params.signal } : {}) });
   const artifactId = typeof created === 'string' ? created : created.artifactId;
   if (params.request.folderId != null || normalizePromptTags(params.request.tags).length > 0) {
     await persistPromptArtifactOrganizationV1({ store: params.store, artifactId, request: params.request, signal: params.signal });

@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, flushHookEffects } from '@/dev/testkit';
-import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { renderScreen, flushHookEffects, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
+import { createPlainArtifactHomeFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPromptDoc } from '@/sync/ops/promptLibrary/promptDocs';
@@ -15,6 +15,8 @@ import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PromptDocEditorScreen } from './PromptDocEditorScreen';
@@ -50,6 +52,9 @@ vi.mock('expo-router/build/react-navigation/native/index', async importOriginal 
   ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
   usePreventRemove: (prevent: boolean) => { navigation.preventRemove = prevent; },
 }));
+
+vi.mock('@/components/ui/popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 let catalog = createPromptLibraryCatalogBoundary();
@@ -87,6 +92,73 @@ async function pickFolder(screen: Awaited<ReturnType<typeof renderScreen>>, fold
 }
 
 describe('PromptDocEditorScreen', () => {
+  it('creates one Team Prompt Document with the selected owner and preserves its content on copy', async () => {
+    const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+      capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+    fixture = await createPlainArtifactHomeFixture('https://team-doc-editor.test', {
+      serverFeatures: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }),
+      handleRequest: async (path, init) => {
+        if (path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+        if (path !== '/v1/artifacts' || init?.method !== 'POST' || typeof init.body !== 'string') return catalog.handle(path, init);
+        const owner = ArtifactOwnerV1Schema.safeParse(JSON.parse(init.body).owner);
+        if (!owner.success || owner.data.kind !== 'team') return null;
+        const response = await fixture!.boundary.handle(path, init);
+        if (!response?.ok) return response ?? null;
+        const { id } = await response.json() as { id: string };
+        const { ownerAccountId: _ownerAccountId, ...stored } = fixture!.boundary.read(id)!;
+        const row = { ...stored, owner: owner.data, ownerDisplayName: team.name, sharedTeamIds: [team.id],
+          sharedWithTeamScope: 'team' as const, canManageGrants: true, canDelete: true, access: 'admin' as const };
+        fixture!.boundary.replaceStoredRow(row);
+        fixture!.boundary.seedAccountGrant(id, 'artifact-account', 'admin');
+        return Response.json({ ...projectArtifactBoundaryReadRow(row), created: true });
+      },
+    });
+    const f = fixture;
+    const draft = await renderScreen(<PromptDocEditorScreen artifactId={null} />);
+    await vi.waitFor(() => expect(draft.findByTestId('promptDoc.title')?.props.editable).toBe(true));
+    await act(async () => {
+      draft.changeTextByTestId('promptDoc.title', 'Release instructions');
+      draft.findAllByType('TextInput').find(node => node.props.multiline === true)?.props.onChangeText('# Release checklist');
+    });
+    await draft.pressByTestIdAsync('promptDoc.owner.trigger');
+    const teamOption = 'promptDoc.owner:' + team.id;
+    await vi.waitFor(() => expect(draft.findHostByTestId(teamOption)).not.toBeNull());
+    await draft.pressByTestIdAsync(teamOption);
+    await vi.waitFor(() => {
+      const field = draft.findHostByTestId('promptDoc.owner.trigger');
+      expect(field?.props.accessibilityLabel ?? field?.props['aria-label']).toContain(team.name);
+    });
+    await draft.pressByTestIdAsync('promptDoc.save');
+    await vi.waitFor(() => expect(f.boundary.list()).toHaveLength(1));
+    const [created] = f.boundary.list();
+    expect(created?.owner).toEqual({ kind: 'team', teamId: team.id });
+    expect(JSON.parse(f.boundary.readPlainBody(created!.id)!).markdown).toBe('# Release checklist');
+    await draft.unmount();
+
+    const opened = await renderScreen(<PromptDocEditorScreen artifactId={created!.id} />);
+    const action = await vi.waitFor(() => {
+      const menu = opened.tree.findAllByType(PageHeaderMenu)
+        .find(node => node.props.testID === 'promptDoc.header.menu');
+      const entry = menu?.props.actions.find((item: PageHeaderMenuAction) => item.id === 'copyTo');
+      expect(entry).toBeDefined();
+      return entry!;
+    });
+    await act(async () => { await action.onSelect(); });
+    const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+    expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
+    if (!sheet?.component) throw new Error('Expected the Copy to sheet');
+    const copy = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+    await copy.pressByTestIdAsync('artifact-copy-destination:yours');
+    await copy.pressByTestIdAsync('artifact-copy-destination.copy');
+    await vi.waitFor(() => expect(f.boundary.list()).toHaveLength(2));
+    expect(f.boundary.read(created!.id)?.bodyVersion).toBe(1);
+    expect(f.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(2);
+    const personal = f.boundary.list().find(row => row.id !== created!.id);
+    expect(personal?.ownerAccountId).toBe('artifact-account');
+    expect(JSON.parse(f.boundary.readPlainBody(personal!.id)!).markdown)
+      .toBe(JSON.parse(f.boundary.readPlainBody(created!.id)!).markdown);
+  });
+
   it('places a Prompt in the folder selected through the Artifact picker when the document is saved', async () => {
     const f = await home([{ key: 'folders', value: { v: 1, folders: [{ id: 'ops', name: 'Ops' }] } }]);
     const id = await createPromptDoc({ title: 'Saved instructions', markdown: 'Keep this content.' });
@@ -310,7 +382,7 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findAllByTestId('promptDoc.link.0')).toHaveLength(0);
     expect(screen.findAllByTestId('promptDoc.manageExternalAssets')).toHaveLength(0);
     expect(screen.findAllByType(PageHeaderMenu)[0]?.props.actions.map((action: PageHeaderMenuAction) => action.id))
-      .toEqual(['duplicate', 'export', 'delete']);
+      .toEqual(['copyTo', 'export', 'delete']);
     expect(screen.findAll(node => Array.isArray(node.props.meta)
       && node.props.meta.some((fact: Readonly<{ key: string }>) => fact.key === 'exports'))).toHaveLength(0);
     expect(catalog.read('external-links')).toMatchObject({ value: { links: [{ id: 'link', assetTypeId: 'claude.command' }] } });

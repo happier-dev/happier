@@ -3,12 +3,13 @@ import { z } from '../../zodRuntimePolicy.js';
 import { HAPPIER_GUIDE_MARKDOWN, HAPPIER_GUIDE_TITLE } from './happierGuideInstructionsV1.js';
 import { ArtifactOrganizationHeaderV1Schema } from '../../artifacts/artifactOrganizationV1.js';
 import { ArtifactSavedByV1Schema } from '../../artifacts/artifactBinaryV1.js';
+import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import { PromptLibrarySaveOrganizationFieldsV1, isPromptLibrarySaveFolderAssignmentV1 } from './promptFolderActionSchemasV1.js';
 
 /** Public operands cannot assert provenance; only this known static starter derives built_in. */
 export const PromptDocCreateActionInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ title: z.string().check(z.minLength(1)), markdown: z.string(), ...PromptLibrarySaveOrganizationFieldsV1,
+  z.strictObject({ title: z.string().check(z.minLength(1)), markdown: z.string(), owner: z.optional(ArtifactOwnerV1Schema), ...PromptLibrarySaveOrganizationFieldsV1,
     favorite: z.optional(z.boolean()) }).check(z.refine(isPromptLibrarySaveFolderAssignmentV1, { message: 'Folder assignment must match the reviewed folder creation' })),
   z.strictObject({ starter: z.literal('happier_guide') }),
 ]));

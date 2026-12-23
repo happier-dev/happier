@@ -266,8 +266,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
             owned: artifact.access === 'owner', access: artifact.access };
         }));
       },
-      create: async ({ header, body, savedBy, memoryDecisionSource, creationSource, signal }) => {
-        const created = await accountArtifactStore.create({ header, body, savedBy, memoryDecisionSource, creationSource, signal,
+      create: async ({ header, body, owner, savedBy, memoryDecisionSource, creationSource, signal }) => {
+        const created = await accountArtifactStore.create({ header, body, ...(owner ? { owner } : {}), savedBy, memoryDecisionSource, creationSource, signal,
           includeAcknowledgedContent: creationSource !== undefined,
           ...(authorizationHeaders ? { authorizationHeaders } : {}) });
         if (creationSource === undefined) return created;

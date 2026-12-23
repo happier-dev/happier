@@ -22,6 +22,11 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -116,6 +121,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     applyExternalValue: applyExternalTagsText,
   } = tagsField;
   const [saving, setSaving] = React.useState(false);
+  const [owner, setOwner] = React.useState<ArtifactTeamOwner>();
   // A save refused because the document changed after this draft's reviewed revision (plan 61): the
   // draft stays; reviewing loads the current version beside it and makes the next save an informed one.
   const [conflict, setConflict] = React.useState<null | Readonly<{ phase: 'detected' }> | Readonly<{ phase: 'reviewing'; markdown: string }>>(null);
@@ -238,9 +244,13 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   // A draft is dirty once anything was typed; saving makes its values pristine, so the saved
   // draft can open in its place without asking.
   const dirty = changed;
-  const organizationAvailable = promptFoldersV1 !== null && foldersStatus === 'ready' && !foldersStale
+  const currentArtifact = documentRef.current?.artifact;
+  const canEdit = isNew || (currentArtifact !== undefined && readArtifactAccessCapabilities(currentArtifact).canEdit);
+  const deletingAllowed = currentArtifact !== undefined && canDeleteArtifactV1(currentArtifact);
+  const privateOrganization = !isNew || owner === undefined;
+  const organizationAvailable = privateOrganization && promptFoldersV1 !== null && foldersStatus === 'ready' && !foldersStale
     && (isNew || documentRef.current?.organization != null);
-  const canSave = (isNew || documentRef.current !== null)
+  const canSave = canEdit
     && title.trim().length > 0 && !saving && !isLoading && (isNew || changed);
 
   const chooseFolder = React.useCallback(async () => {
@@ -255,8 +265,8 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   }, [folderId, setFolderId]);
 
   const save = React.useCallback(async (): Promise<boolean> => {
-    if (title.trim().length === 0 || saving) return false;
-    if (!organizationAvailable && (isNew
+    if (!canEdit || title.trim().length === 0 || saving) return false;
+    if (privateOrganization && !organizationAvailable && (isNew
       ? folderId !== null || normalizePromptTags(tagsText).length > 0
       : folderField.changed || tagsField.changed)) {
       Modal.alert(t('common.error'), t('promptLibrary.saveError'));
@@ -279,7 +289,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         ? { folderId, tags: normalizePromptTags(tagsText) }
         : {};
       if (!props.artifactId) {
-        const artifactId = await createPromptDoc({ title: title.trim(), markdown: latestMarkdown, ...organization,
+        const artifactId = await createPromptDoc({ title: title.trim(), markdown: latestMarkdown, ...organization, ...(owner ? { owner } : {}),
           serverId: account.serverId, expectedAccountId: account.accountId, executeAction: execute });
         if (accountRef.current !== account) throw new Error('action_account_scope_changed');
         account.assertCurrent();
@@ -340,7 +350,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     } finally {
       setSaving(false);
     }
-  }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, execute, folderField.changed, folderId, isNew, markdown, organizationAvailable, props.artifactId, saving, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
+  }, [applyExternalFolderId, applyExternalMarkdown, applyExternalTagsText, applyExternalTitle, canEdit, execute, folderField.changed, folderId, isNew, markdown, organizationAvailable, owner, privateOrganization, props.artifactId, saving, setPristineFolderId, setPristineMarkdown, setPristineTagsText, setPristineTitle, tagsField.changed, tagsText, title]);
 
   const reviewCurrentVersion = React.useCallback(async () => {
     const account = accountRef.current;
@@ -386,9 +396,13 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     }
     const artifactId = props.artifactId;
     return [
-      { id: 'duplicate', testID: 'promptDoc.duplicate', title: t('common.duplicate'), onSelect: () => entryActions.duplicate(artifactId) },
+      ...(editingScope && currentArtifact ? [{ id: 'copyTo', testID: 'promptDoc.copyTo', title: t('artifacts.browser.actions.copyTo'), opensChooser: true,
+        onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => showArtifactCopyDestinationSheet({
+          scope: editingScope, copy: (owner, action) => entryActions.duplicate(artifactId, owner, action.execute),
+        }, intent?.anchor),
+      }] : []),
       { id: 'export', testID: 'promptDoc.export', title: t('promptLibrary.exportMarkdown'), onSelect: () => entryActions.exportDocument(artifactId) },
-      {
+      ...(deletingAllowed ? [{
         id: 'delete',
         testID: 'promptDoc.delete',
         title: t('common.delete'),
@@ -398,9 +412,9 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
             leave();
           }
         },
-      },
+      }] : []),
     ];
-  }, [discard, entryActions, leave, props.artifactId]);
+  }, [currentArtifact, deletingAllowed, discard, editingScope, entryActions, leave, props.artifactId]);
 
   return (
     <ItemList keyboardShouldPersistTaps="handled">
@@ -413,7 +427,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
         saveTestID="promptDoc.save"
         saveDisabled={!canSave}
         saving={saving}
-        onSave={() => save()}
+        onSave={canEdit || currentArtifact === undefined ? () => { void save(); } : undefined}
         menuActions={menuActions}
       />
 
@@ -463,18 +477,29 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
               accessibilityLabel={t('promptLibrary.surface.nameTitle')}
               autoCapitalize="sentences"
               autoFocus={isNew}
-              editable={!isLoading && (!isNew || !saving)}
+              editable={canEdit && !isLoading && (!isNew || !saving)}
             />
           )}
         />
-        <Item
-          title={t('promptLibrary.folderLabel')}
-          detail={findPromptFolderById(promptFoldersV1, folderId)?.name ?? t('promptLibrary.surface.noFolder')}
-          testID="promptDoc.folderName"
-          onPress={() => { void chooseFolder(); }}
-          disabled={isLoading || (isNew && saving) || !organizationAvailable}
-        />
-        <PromptTagsFieldRow value={tagsText} onChange={setTagsText} testID="promptDoc.tags" editable={!isLoading && (!isNew || !saving) && organizationAvailable} />
+        {isNew && editingScope ? (
+          <SectionContentRow>
+            <ArtifactCreateOwnerField serverId={editingScope.serverId} owner={owner} onChange={setOwner}
+              testID="promptDoc.owner" disabled={saving} />
+          </SectionContentRow>
+        ) : null}
+        {privateOrganization ? (
+          <>
+            <Item
+              title={t('promptLibrary.folderLabel')}
+              detail={findPromptFolderById(promptFoldersV1, folderId)?.name ?? t('promptLibrary.surface.noFolder')}
+              testID="promptDoc.folderName"
+              onPress={() => { void chooseFolder(); }}
+              disabled={!canEdit || isLoading || (isNew && saving) || !organizationAvailable}
+            />
+            <PromptTagsFieldRow value={tagsText} onChange={setTagsText} testID="promptDoc.tags"
+              editable={canEdit && !isLoading && (!isNew || !saving) && organizationAvailable} />
+          </>
+        ) : null}
       </ItemGroup>
 
       <ItemGroup title={t('promptLibrary.surface.contentSection')} description={t('promptLibrary.surface.docContentDescription')}>
@@ -486,7 +511,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
               value={markdown}
               language="markdown"
               onChange={setMarkdown}
-              readOnly={isLoading || (isNew && saving)}
+              readOnly={!canEdit || isLoading || (isNew && saving)}
               editorRef={editorRef}
               wrapLines={wrapLinesInDiffs !== false}
             />

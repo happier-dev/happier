@@ -23,7 +23,7 @@ export const PromptEditorHeader = React.memo(function PromptEditorHeader(props: 
     saveTestID: string;
     saveDisabled: boolean;
     saving?: boolean;
-    onSave: () => void;
+    onSave?: () => void;
     menuActions: readonly PageHeaderMenuAction[];
 }>) {
     const { theme } = useUnistyles();
@@ -47,13 +47,13 @@ export const PromptEditorHeader = React.memo(function PromptEditorHeader(props: 
             leading={(
                 <PageHeaderMarkIcon name={props.mark} />
             )}
-            primaryAction={{
+            primaryAction={props.onSave ? {
                 testID: props.saveTestID,
                 title: t('common.save'),
                 disabled: props.saveDisabled,
                 loading: props.saving,
                 onPress: props.onSave,
-            }}
+            } : undefined}
             menu={props.menuActions.length > 0 ? (
                 <PageHeaderMenu testID={`${props.testID}.menu`} actions={props.menuActions} />
             ) : undefined}

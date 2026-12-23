@@ -6,6 +6,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCollectionLayout';
+import { groupArtifactsByOwner, type ArtifactOwnerGroup } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
     resolveSettingsNestedRouteName,
@@ -42,6 +45,8 @@ import {
     type PromptCollection,
     type PromptCollectionKind,
     type PromptCollectionRow,
+    type PromptCollectionGroup,
+    groupRowsByFolder,
 } from './promptCollectionModel';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
@@ -99,11 +104,14 @@ function collectionCopy(kind: PromptCollectionKind) {
 }
 
 const EMPTY_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
+type FiledPrompt = Readonly<{ row: PromptCollectionRow; folder: Readonly<{ id: string | null; title: string | null }> }>;
+const EMPTY_OWNERS: readonly ArtifactOwnerGroup<FiledPrompt>[] = Object.freeze([]);
 
 /** The items of one prompt collection, filtered by `query`, grouped by folder where that says something. */
 export function usePromptCollection(kind: PromptCollectionKind, query: string): PromptCollection & Readonly<{
     status: 'loading' | 'ready' | 'unavailable';
     stale: boolean;
+    ownerGroups: readonly ArtifactOwnerGroup<FiledPrompt>[];
     retry?: () => Promise<void>;
 }> {
     const isTemplate = kind === 'template';
@@ -117,13 +125,50 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
         ? buildPromptTemplateCollection({ invocations: invocations.value, query })
         : buildPromptLibraryCollection({ kind, artifacts, folders, query, untitledTitle: untitled })),
     [artifacts, folders, invocations.value, isTemplate, kind, query, untitled]);
+    const ownerGroups = React.useMemo(() => {
+        if (kind !== 'doc') return EMPTY_OWNERS;
+        const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
+        const teamNames = new Map<string, string>();
+        for (const artifact of artifacts) {
+            if (artifact.owner?.kind === 'team' && artifact.ownerDisplayName)
+                teamNames.set(artifact.owner.teamId, artifact.ownerDisplayName);
+        }
+        return groupArtifactsByOwner(collection.groups.flatMap(group => group.rows.map(row => ({ row, folder: group }))),
+            ({ row }) => {
+                const artifact = byId.get(row.id);
+                return { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
+                    yours: readArtifactAccessCapabilities(artifact).isOwner };
+            }, teamId => teamNames.get(teamId) ?? null);
+    }, [artifacts, collection.groups, kind]);
     const retry = React.useCallback(async () => {
         if (scope) await invalidatePromptLibraryCatalogProjection(scope);
     }, [scope]);
     const status = isTemplate ? invocations.status : artifactsLoaded ? 'ready' : 'loading';
     const stale = isTemplate ? invocations.stale : !artifactsLoaded;
-    return React.useMemo(() => ({ ...collection, status, stale, retry: isTemplate && scope ? retry : undefined }),
-        [collection, status, stale, isTemplate, scope, retry]);
+    return React.useMemo(() => ({ ...collection, status, stale, ownerGroups, retry: isTemplate && scope ? retry : undefined }),
+        [collection, status, stale, ownerGroups, isTemplate, scope, retry]);
+}
+
+type VisiblePromptGroup = PromptCollectionGroup & Readonly<{ ownerTitle?: string; title: string | null }>;
+
+function usePromptCollectionOwnerView(collection: ReturnType<typeof usePromptCollection>, testID: string) {
+    const { ownerGroups } = collection;
+    const { owner, picker } = useArtifactOwnerFilter(ownerGroups, testID);
+    const groups = React.useMemo<readonly VisiblePromptGroup[]>(() => {
+        if (ownerGroups.length === 0) return collection.groups.map(group => ({
+            ...group, title: collection.groups.length > 1 ? group.title ?? t('promptLibrary.surface.noFolder') : null,
+        }));
+        return ownerGroups.filter(group => owner === undefined || group.key === owner).flatMap(group => {
+            const folders = groupRowsByFolder(group.items);
+            const showOwner = ownerGroups.length > 1 || group.key !== 'yours';
+            return folders.map((folder, index) => ({
+                id: group.key + ':' + (folder.id ?? 'unfiled'), rows: folder.rows,
+                title: folder.title ?? (folders.length > 1 ? t('promptLibrary.surface.noFolder') : null),
+                ...(index === 0 && showOwner ? { ownerTitle: group.title } : {}),
+            }));
+        });
+    }, [collection.groups, owner, ownerGroups]);
+    return { groups, picker };
 }
 
 /** Readiness comes from the catalog/artifact owner, never from an empty projected array. */
@@ -184,10 +229,11 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
     const addButton = usePromptCollectionAddButton(props.kind);
     const route = resolvePromptCollectionRoute(props.kind, pathname);
     const selectedId = route?.kind === 'item' ? route.id : null;
+    const { groups, picker } = usePromptCollectionOwnerView(collection, `${copy.testID}.ownerFilter`);
     React.useEffect(() => {
         if (selectedId) recordPromptCollectionVisit(props.kind, selectedId);
     }, [props.kind, selectedId]);
-    const rows = collection.groups.flatMap((group) => group.rows);
+    const hasMatches = groups.length > 0;
     const renderRow = (row: PromptCollectionRow) => {
         const href = promptCollectionItemHref(props.kind, row.id);
         return (
@@ -220,21 +266,24 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
                 placeholder: copy.search,
             } : null}
         >
+            {picker}
             <PromptCollectionReadState kind={props.kind} collection={collection} />
             {route?.kind === 'draft' ? <PromptCollectionDraftRow kind={props.kind} /> : null}
             {/* Known to be empty (never while it is still being read): one line, like the MCP and Skills rails. */}
             {collection.status === 'ready' && !collection.stale && collection.total === 0 && route?.kind !== 'draft' ? (
                 <EmptyState testID={`${copy.testID}.railEmpty`} layout="line" title={copy.emptyTitle} />
             ) : null}
-            {collection.total > 0 && rows.length === 0 ? (
+            {collection.total > 0 && !hasMatches ? (
                 <Item title={t('common.noMatches')} mode="info" />
             ) : null}
-            {collection.groups.map((group, index) => (
+            {groups.map((group, index) => (
                 <React.Fragment key={group.id ?? 'loose'}>
-                    {collection.groups.length > 1 ? (
+                    {group.ownerTitle ? <CollectionListGroupLabel title={group.ownerTitle} first={index === 0 && route?.kind !== 'draft'} /> : null}
+                    {group.title ? (
                         <CollectionListGroupLabel
-                            title={group.title ?? t('promptLibrary.surface.noFolder')}
+                            title={group.title}
                             count={group.rows.length}
+                            level={group.ownerTitle ? 'subgroup' : undefined}
                             first={index === 0 && route?.kind !== 'draft'}
                         />
                     ) : null}
@@ -307,7 +356,7 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
     const copy = collectionCopy(props.kind);
     const [query, setQuery] = React.useState('');
     const collection = usePromptCollection(props.kind, query);
-    const rows = collection.groups.flatMap((group) => group.rows);
+    const { groups, picker } = usePromptCollectionOwnerView(collection, `${copy.testID}.ownerFilter`);
     return (
         <ItemList keyboardShouldPersistTaps="handled">
             <SettingsPageHeader
@@ -316,6 +365,7 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
                 actions={addButton}
             />
             <PromptCollectionReadState kind={props.kind} collection={collection} />
+            {picker}
             {collection.total > SEARCH_THRESHOLD ? (
                 <CompactSearchField
                     testID={`${copy.testID}.search`}
@@ -331,15 +381,14 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
                         <PromptCollectionEmpty kind={props.kind} />
                     </ItemGroup>
                 ) : null
-            ) : rows.length === 0 ? (
+            ) : groups.length === 0 ? (
                 <ItemGroup>
                     <Item title={t('common.noMatches')} mode="info" />
                 </ItemGroup>
-            ) : collection.groups.map((group) => (
-                <ItemGroup
-                    key={group.id ?? 'loose'}
-                    title={collection.groups.length > 1 ? (group.title ?? t('promptLibrary.surface.noFolder')) : undefined}
-                >
+            ) : groups.map((group) => (
+                <React.Fragment key={group.id ?? 'loose'}>
+                {group.ownerTitle ? <CollectionListGroupLabel title={group.ownerTitle} /> : null}
+                <ItemGroup title={group.title ?? undefined}>
                     {group.rows.map((row) => {
                         const href = promptCollectionItemHref(props.kind, row.id);
                         return (
@@ -355,6 +404,7 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
                         );
                     })}
                 </ItemGroup>
+                </React.Fragment>
             ))}
         </ItemList>
     );

@@ -12,6 +12,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { duplicatePromptDoc } from '@/sync/ops/promptLibrary/promptDocs';
 import { t } from '@/text';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 
 import { promptCollectionItemHref } from './promptCollectionModel';
 
@@ -72,7 +74,7 @@ export function usePromptLibraryEntryActions(requestedScope?: ServerAccountScope
         } finally { retirement?.dispose(); context?.dispose(); }
     }, [accountId, serverId, execute, isCurrent, review?.assertCurrent, review?.expectedRevision]);
 
-    const duplicate = React.useCallback(async (artifactId: string) => {
+    const duplicate = React.useCallback(async (artifactId: string, owner?: ArtifactTeamOwner, copyAction?: MountedAuthoringActionExecute) => {
         let context: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
         const controller = new AbortController();
         let retirement: Readonly<{ dispose(): void }> | undefined;
@@ -83,10 +85,11 @@ export function usePromptLibraryEntryActions(requestedScope?: ServerAccountScope
             if (context.accountId !== accountId) throw new Error('action_account_scope_changed');
             retirement = context.accountLifetime.onRetire(() => controller.abort());
             const nextArtifactId = await duplicatePromptDoc(artifactId, { serverId: context.serverId, expectedAccountId: context.accountId,
-                signal: controller.signal, executeAction: execute });
+                signal: controller.signal, executeAction: copyAction ?? execute, ...(owner ? { owner } : {}) });
             context.assertCurrent();
             review?.assertCurrent?.();
             router.push(promptCollectionItemHref('doc', nextArtifactId, { serverId }) as never);
+            return true;
         } catch (error) {
             if (error instanceof ArtifactOrganizationMutationFailureV1 && context) {
                 try {
@@ -96,6 +99,7 @@ export function usePromptLibraryEntryActions(requestedScope?: ServerAccountScope
                 } catch { /* A retired captured Home cannot adopt the copied Artifact. */ }
             }
             if (isCurrent() && !controller.signal.aborted) alertPromptEntryActionFailure(error);
+            return false;
         } finally { retirement?.dispose(); context?.dispose(); }
     }, [router, serverId, accountId, execute, isCurrent, review?.assertCurrent]);
 

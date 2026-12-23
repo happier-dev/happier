@@ -54,6 +54,9 @@ installPromptTemplatesCommonModuleMocks({
     storage: importOriginal => importOriginal(),
 });
 
+vi.mock('@/components/ui/popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -75,6 +78,7 @@ describe('PromptCollectionIndex', () => {
     beforeEach(() => {
         resetPromptLibraryCatalogEngineForTests();
         resetPromptLibraryCatalogSnapshotsForTests();
+        for (const id of Object.keys(storage.getState().artifacts)) storage.getState().deleteArtifact(id);
         storage.setState({ settings: settingsDefaults, settingsVersion: 7, settingsScope: scope, profileScope: scope, isDataReady: true, artifactsLoaded: true, artifacts: {} });
         publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://prompt-collection.invalid', generation: 1 });
         applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready', rows: [{ revision: 4,
@@ -162,8 +166,33 @@ describe('PromptCollectionIndex', () => {
         expect(screen.findByTestId('promptLibrary.collection.template.empty-scene')).not.toBeNull();
     });
 
+    it('groups Documents using the loaded owner facts and filters both the rail and narrow page', async () => {
+        const { PromptCollectionIndex, PromptCollectionRail } = await import('./PromptCollectionList');
+        const { t } = await import('@/text');
+        const base = { isDecrypted: true as const, body: '', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        storage.getState().applyArtifacts([
+            { ...base, id: 'release-doc', title: 'Release notes', header: { kind: 'prompt_doc.v2', title: 'Release notes' },
+                owner: { kind: 'team', teamId: 'release-team' }, ownerDisplayName: 'Release', access: 'view' },
+            { ...base, id: 'personal-doc', title: 'Personal notes', header: { kind: 'prompt_doc.v2', title: 'Personal notes' },
+                access: 'owner' },
+        ]);
+        pathnameState.value = '/settings/prompts/docs';
+        const rail = await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split');
+        const page = await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked');
+        const key = 'promptLibrary.collection.doc';
+        for (const screen of [rail, page]) {
+            expect(screen.getTextContent()).toContain(t('crews.fromTeam', { name: 'Release' }));
+            await screen.pressByTestIdAsync(key + '.ownerFilter');
+            await screen.pressByTestIdAsync(key + '.ownerFilter:team:release-team');
+            expect(screen.findByTestId(key + '.row.release-doc')).not.toBeNull();
+            expect(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            await screen.unmount();
+        }
+    });
+
     it('does not report an empty authored collection before its artifact read completes', async () => {
-        storage.setState({ artifactsLoaded: false });
+        storage.setState({ artifactsLoaded: false, artifactBrowserLoaded: false,
+            artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
         const { PromptCollectionIndex } = await import('./PromptCollectionList');
         const screen = await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked');
         expect(screen.findByTestId('promptLibrary.collection.doc.empty') !== null).toBe(false);
