@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDecodedPluginJsonSchemaAdmissionContext, PluginJsonSchemaV2Schema, PluginJsonValueV2Schema } from './jsonSchema.js';
 import { createDecodedJsonValidationParseContext } from '../../json/strictJsonValue.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import { forEachJsonSchemaChild, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { SessionRunStreamReadEnvelopeSchema } from '../../sessions/control/contract.js';
@@ -204,6 +205,8 @@ describe('PluginJsonSchemaV2Schema direct structural parser', () => {
     const decoded = JSON.parse('{"nested":{"arr":[1,2,3],"flag":true}}') as Record<string, unknown>;
     const parsed = PluginJsonValueV2Schema.parse(decoded, createDecodedJsonValidationParseContext());
     expect(parsed).toBe(decoded);
+    const storedParsed = createStoredReadSchema(PluginJsonValueV2Schema).parse(decoded, createDecodedJsonValidationParseContext());
+    expect(storedParsed).toBe(decoded);
     // Default parse without validation-only context still returns a fresh copy
     const copied = PluginJsonValueV2Schema.parse(decoded);
     expect(copied).toEqual(decoded);

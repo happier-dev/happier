@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
  */
 import { z } from '../../zodRuntimePolicy.js';
 import { isDecodedJsonValidationParseContext } from '../../json/strictJsonValue.js';
+import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { ProtocolValueConstraintsSchema, type ProtocolValueConstraint } from '../actions/protocolValueConstraints.js';
 
 function allRecordSchemasClosed(record: Record<string, PluginJsonSchemaV2> | undefined): boolean {
@@ -272,6 +273,7 @@ PluginJsonValueV2Schema._zod.run = (payload, context) => {
   }
   return pluginJsonValueV2Run(payload, context);
 };
+defineStoredReadProjection(PluginJsonValueV2Schema, () => PluginJsonValueV2Schema);
 
 const PluginJsonValueProjectionSchema = z.lazy(() => z.union([
   z.null(), z.boolean(), z.number(), z.string(),
