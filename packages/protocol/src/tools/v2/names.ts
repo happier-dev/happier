@@ -4,6 +4,7 @@ export const KNOWN_CANONICAL_TOOL_NAMES_V2 = [
   'Bash',
   'Script',
   'Read',
+  'SendUserFile',
   'Write',
   'Edit',
   'MultiEdit',

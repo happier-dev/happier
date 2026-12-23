@@ -43,6 +43,10 @@ export type MediaStageProps = Readonly<{
     initialIndex: number;
 }>;
 
+export function isMediaStageKind(kind: string): kind is MediaStageItem['kind'] {
+    return kind === 'image' || kind === 'svg' || kind === 'video' || kind === 'pdf';
+}
+
 /** A stage reads the gallery as it was when opened, even while its transcript grows. */
 export function freezeMediaStageGallery(items: readonly MediaStageItem[], index = 0): MediaStageProps {
     if (items.length === 0) throw new RangeError('A media stage requires an item');

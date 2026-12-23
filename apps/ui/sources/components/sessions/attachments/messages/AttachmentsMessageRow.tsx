@@ -12,7 +12,7 @@ export type MessageAttachmentSummary = Readonly<{
     name: string;
     path: string;
     mimeType?: string;
-    sizeBytes: number;
+    sizeBytes?: number;
     removed?: boolean;
 }>;
 
@@ -61,6 +61,7 @@ function resolveAttachmentIconName(mimeType?: string): IconName {
 export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(props: Readonly<{
     attachments: readonly MessageAttachmentSummary[];
     onOpenPath?: (path: string) => void;
+    canOpenPath?: (path: string) => boolean;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -71,15 +72,17 @@ export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(p
         <View testID="message-attachments-row" style={styles.container}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
                 {props.attachments.map((attachment) => {
-                    const open = !attachment.removed && props.onOpenPath;
+                    const open = !attachment.removed && (props.canOpenPath?.(attachment.path) ?? true) && props.onOpenPath;
                     const Chip = open ? Pressable : View;
                     return (
                         <Chip key={`${attachment.path}:${attachment.name}`} style={styles.attachmentChip}
                             {...(open ? { onPress: () => open(attachment.path) } : {})}>
                             <Icon name={resolveAttachmentIconName(attachment.mimeType)} size={14} color={theme.colors.text.secondary} />
                             <Text numberOfLines={1} style={styles.attachmentText}>{attachment.name}</Text>
-                            <Text style={styles.attachmentMeta}>{attachment.removed ? t('composerReferences.attachmentRemoved')
-                                : formatHappierDataBytes(attachment.sizeBytes, { kind: 'storage' })}</Text>
+                            {attachment.removed ? <Text style={styles.attachmentMeta}>{t('composerReferences.attachmentRemoved')}</Text>
+                                : attachment.sizeBytes !== undefined ? <Text style={styles.attachmentMeta}>
+                                    {formatHappierDataBytes(attachment.sizeBytes, { kind: 'storage' })}
+                                </Text> : null}
                         </Chip>
                     );
                 })}

@@ -447,10 +447,36 @@ export const ChangeTitleResultV2Schema = lazyZodSchema(() => (<T extends z.ZodMi
   title: z.optional(z.string()),
 })));
 
+export const SendUserFileAttachmentV2Schema = lazyZodSchema(() => z.looseObject({
+  path: z.string().check(z.refine(path => path.trim().length > 0)),
+  file_uuid: z.string().check(z.refine(id => id.trim().length > 0)),
+  size: z.optional(z.number().check(z.int(), z.minimum(0))),
+  media_type: z.optional(z.string()),
+}));
+
+export const SendUserFileDeliveryV2Schema = lazyZodSchema(() => z.looseObject({
+  // An unrecognized attachment must not hide valid siblings.
+  attachments: z.array(z.unknown()),
+  caption: z.optional(z.string()),
+  display: z.optional(z.string()),
+}));
+
+const SendUserFileInputV2Schema = lazyZodSchema(() => z.looseObject({
+  ...BaseEnvelopeSchema.shape,
+  files: z.optional(z.array(z.string())),
+  display: z.optional(z.string()),
+}));
+
+const SendUserFileResultV2Schema = lazyZodSchema(() => z.union([
+  SendUserFileDeliveryV2Schema,
+  z.looseObject({ ...BaseEnvelopeSchema.shape, tool_use_result: SendUserFileDeliveryV2Schema }),
+]));
+
 const TOOL_INPUT_SCHEMAS: Record<KnownCanonicalToolNameV2, z.ZodMiniType> = {
   Bash: BashInputV2Schema,
   Script: ScriptToolInputV2Schema,
   Read: ReadInputV2Schema,
+  SendUserFile: SendUserFileInputV2Schema,
   Write: WriteInputV2Schema,
   Edit: EditInputV2Schema,
   MultiEdit: MultiEditInputV2Schema,
@@ -487,6 +513,7 @@ const TOOL_RESULT_SCHEMAS: Record<KnownCanonicalToolNameV2, z.ZodMiniType> = {
   Bash: BashResultV2Schema,
   Script: ScriptToolResultV2Schema,
   Read: ReadResultV2Schema,
+  SendUserFile: SendUserFileResultV2Schema,
   Write: WriteResultV2Schema,
   Edit: EditResultV2Schema,
   MultiEdit: EditResultV2Schema,

@@ -18,6 +18,7 @@ import { AcpHistoryImportView, projectAcpHistoryImportDisplayText } from '../sys
 import { GlobView, projectGlobDisplayText } from '../fileOps/GlobView';
 import { GrepView, projectGrepDisplayText } from '../fileOps/GrepView';
 import { ReadView, projectReadDisplayText } from '../fileOps/ReadView';
+import { SendUserFileView, projectSendUserFileDisplayText } from '../fileOps/SendUserFileView';
 import { WebFetchView, projectWebFetchDisplayText } from '../web/WebFetchView';
 import { WebSearchView, projectWebSearchDisplayText } from '../web/WebSearchView';
 import { CodeSearchView, projectCodeSearchDisplayText } from '../fileOps/CodeSearchView';
@@ -77,6 +78,7 @@ const toolViewDescriptors: Record<KnownCanonicalToolNameV2, ToolViewDescriptor> 
     Reasoning: { component: ReasoningView, projectDisplayText: projectReasoningDisplayText },
     Write: { component: WriteView, projectDisplayText: projectWriteDisplayText },
     Read: { component: ReadView, projectDisplayText: projectReadDisplayText },
+    SendUserFile: { component: SendUserFileView, projectDisplayText: projectSendUserFileDisplayText },
     Glob: { component: GlobView, projectDisplayText: projectGlobDisplayText },
     Grep: { component: GrepView, projectDisplayText: projectGrepDisplayText },
     LS: { component: LSView, projectDisplayText: projectLSDisplayText },
