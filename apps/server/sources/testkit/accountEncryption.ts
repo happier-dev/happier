@@ -10,6 +10,10 @@ import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/aut
 import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
+import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { expect } from "vitest";
@@ -133,6 +137,32 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{ id:
     return { id, content };
 }
 
+export async function storeAccountPqEnrollmentFixture(accountId: string, enrollment: AccountPqEnrollmentV1): Promise<void> {
+    await db.account.update({ where: { id: accountId }, data: {
+        pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, 'base64url'),
+        xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
+        pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(enrollment.incumbentSignature, 'base64url'),
+        pqEnrollmentPossessionSignature: privacyKit.decodeBase64(enrollment.possessionSignature, 'base64url'),
+        pqEnrollmentPredecessorInstallations: enrollment.binding.predecessorInstallations,
+    } });
+}
+
+/** The signed recipient a device prepares from its recovery secret before a conversion, and the key only that device can open with. */
+export async function createConversionRecipientFixture(accountId: string, recoverySecret: Uint8Array) {
+    const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        accountId, homeId: await getOrCreateServerIdentityId(), recoverySecret, randomBytes: tweetnacl.randomBytes,
+    });
+    const recipientKey = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+    const kem = await loadXWingDraft11();
+    return {
+        enrollment,
+        recipient: projectVerifiedOtherResourceRecipientV1(enrollment.binding),
+        openDataKey: (encryptedDataKey: string, purpose: "machine-preset") => openEncryptedDataKeyEnvelopeV1({
+            envelope: privacyKit.decodeBase64(encryptedDataKey), recipient: recipientKey, purpose, kem,
+        }),
+    };
+}
+
 export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' | 'e2ee', marker: number, settingsVersion = 0) {
     const homeId = await getOrCreateServerIdentityId();
     const recoverySecret = new Uint8Array(32).fill(marker);
@@ -144,13 +174,7 @@ export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' 
     };
     const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });
     const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId: id, homeId, recoverySecret, randomBytes });
-    await db.account.update({ where: { id }, data: {
-        pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, 'base64url'),
-        xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, 'base64url'),
-        pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(enrollment.incumbentSignature, 'base64url'),
-        pqEnrollmentPossessionSignature: privacyKit.decodeBase64(enrollment.possessionSignature, 'base64url'),
-        pqEnrollmentPredecessorInstallations: enrollment.binding.predecessorInstallations,
-    } });
+    await storeAccountPqEnrollmentFixture(id, enrollment);
     return { id, seq, signing, identity, enrollment, recoverySecret, randomBytes };
 }
 
@@ -205,9 +229,10 @@ export async function exerciseNullOnlySettingsHistoryLegacyTransitionContract(
 
 /** The same HTTP/storage contract runs on isolated SQLite and native database fixtures. */
 export async function exerciseSettingsHistoryEncryptionMigrationContract(transport: HistoryContractTransport): Promise<void> {
-    const signing = tweetnacl.sign.keyPair();
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const contentKey = tweetnacl.box.keyPair();
-    const material = { type: "legacy" as const, secret: tweetnacl.randomBytes(32) };
+    const material = { type: "legacy" as const, secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) };
     const account = await db.account.create({ data: {
         publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
         contentPublicKey: new Uint8Array(contentKey.publicKey),
@@ -217,6 +242,7 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
         settings: JSON.stringify({ t: "plain", v: { preferredLanguage: "en" } }),
     } });
     transport.trackAccount?.(account.id);
+    const { enrollment: targetAccountRecipient } = await createConversionRecipientFixture(account.id, recoverySecret);
     const originals = Array.from({ length: 11 }, (_, index) => ({
         version: index + 1,
         createdAt: new Date(1_700_000_000_000 + index),
@@ -242,7 +268,7 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
         if (!opened) throw new Error("History contract client could not open recorded envelope");
         return opened.value;
     };
-    const reseal = (content: AccountSettingsStoredContentEnvelope | null, toMode: "plain" | "e2ee"):
+    const reseal = (content: AccountSettingsStoredContentEnvelope | null, toMode: "plain" | "e2ee", accountScopedWriteV2At: number | null = null):
         AccountSettingsStoredContentEnvelope | null => {
         if (content === null) return null;
         const value = open(content);
@@ -251,7 +277,7 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
             if (!plain.success) throw new Error("History fixture payload is not a plain envelope");
             return plain.data;
         }
-        return { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: "account_settings", material,
+        return { t: "encrypted", c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), kind: "account_settings", material,
             payload: value, randomBytes: length => tweetnacl.randomBytes(length) }) };
     };
     const readInventory = async (beforeVersion?: number) => {
@@ -282,7 +308,7 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
             pets: { action: "assert_empty" },
         } satisfies AccountEncryptionMigrateUnsignedRequest;
         if (toMode === "plain") return unsigned;
-        const request = { ...unsigned, keyProof: { v: 1 as const,
+        const request = { ...unsigned, targetAccountRecipient, keyProof: { v: 1 as const,
                 publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
                 contentPublicKey: privacyKit.encodeBase64(new Uint8Array(contentKey.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(new Uint8Array(account.contentPublicKeySig!)),
@@ -367,9 +393,12 @@ export async function exerciseSettingsHistoryEncryptionMigrationContract(transpo
             expect(snapshot.success).toBe(true);
             if (!snapshot.success) throw new Error("Public history detail violated its protocol schema");
             expect(JSON.stringify(snapshot.data.content) === JSON.stringify(retained?.content)).toBe(true);
-            const current = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { settingsVersion: true } });
+            const current = await db.account.findUniqueOrThrow({ where: { id: account.id },
+                select: { settingsVersion: true, accountScopedWriteV2At: true } });
+            // Like the App, a restore seals the old version again under the Account's current write rule.
             const restore = await transport.request(account.id, { method: "POST", url: "/v2/account/settings", payload: {
-                content: snapshot.data.content, expectedVersion: current.settingsVersion, expectedProfileTransferRevision: "absent",
+                content: reseal(snapshot.data.content, toMode, current.accountScopedWriteV2At?.getTime() ?? null),
+                expectedVersion: current.settingsVersion, expectedProfileTransferRevision: "absent",
             } });
             expect(restore.statusCode).toBe(200);
             expect(JSON.stringify(restore.json()).includes('"success":true')).toBe(true);

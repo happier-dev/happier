@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -64,7 +64,6 @@ import {
     sealReviewCommentEventSensitiveEnvelopeV1,
     sealReviewCommentSensitiveEnvelopeV1,
     sealAccountScopedBlobCiphertext,
-    openEncryptedDataKeyEnvelopeV1,
     sealEncryptedDataKeyEnvelopeV1,
     sealPrivateLabelV1,
     projectPrivateLabelForRecipientV1,
@@ -84,8 +83,10 @@ import {
 import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { createAccountEncryptionMigrationContinuationV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import {
@@ -95,7 +96,7 @@ import {
     REVIEW_COMMENT_CANONICAL_SENSITIVE_LAYOUT_MARKER_JSON,
     createReviewCommentAccountEncryptionMigrationPersistenceInTx,
 } from "@/app/reviews/comments/accountEncryptionMigrationPersistence";
-import { createSignedAccountContentBinding, exerciseSettingsHistoryEncryptionMigrationContract,
+import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture, exerciseSettingsHistoryEncryptionMigrationContract,
     exerciseSettingsHistoryMigrationPagingContract, exerciseNullOnlySettingsHistoryLegacyTransitionContract } from "@/testkit/accountEncryption";
 import { createNativePasswordFirstKeyStepUp } from "@/app/auth/password/nativePasswordFirstKeyStepUp";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
@@ -182,7 +183,6 @@ function createSignedContentKeyBinding(
     contentPublicKeySig: string;
     contentPublicKeyBytes: Uint8Array<ArrayBuffer>;
     contentPublicKeySigBytes: Uint8Array<ArrayBuffer>;
-    contentSecretKey: Uint8Array<ArrayBuffer>;
 }> {
     const contentKey = tweetnacl.box.keyPair();
 
@@ -199,7 +199,6 @@ function createSignedContentKeyBinding(
         ),
         contentPublicKeyBytes: new Uint8Array(contentKey.publicKey),
         contentPublicKeySigBytes: new Uint8Array(signature),
-        contentSecretKey: new Uint8Array(contentKey.secretKey),
     };
 }
 
@@ -667,8 +666,9 @@ async function createAccountMigrationSessionGuardFixture(params: Readonly<{
     return { account, automation, session };
 }
 
-const { emitUpdate } = vi.hoisted(() => ({
+const { emitUpdate, hasLegacyAccountProfileRecipients } = vi.hoisted(() => ({
     emitUpdate: vi.fn(),
+    hasLegacyAccountProfileRecipients: vi.fn(async () => false),
 }));
 
 async function expectAccountMigrationGuardRefusalLeavesFixtureUnchanged(
@@ -720,7 +720,7 @@ vi.mock("@/app/events/eventRouter", async () => {
     const actual = await vi.importActual<typeof import("@/app/events/eventRouter")>("@/app/events/eventRouter");
     return {
         ...actual,
-        eventRouter: { emitUpdate },
+        eventRouter: { emitUpdate, hasLegacyAccountProfileRecipients },
     };
 });
 
@@ -731,8 +731,7 @@ function createTestApp(options: Readonly<{
         logger: false,
         bodyLimit: 1024 * 1024 * 100,
     });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
 
     typed.decorate("authenticate", async (request: any, reply: any) => {
@@ -1210,7 +1209,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
         });
-        const signingKey = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signingKey = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const signingPublicKey = new Uint8Array(signingKey.publicKey);
         const signingSecretKey = new Uint8Array(signingKey.secretKey);
         const account = await db.account.create({ data: {
@@ -1240,16 +1240,17 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
         const contentBinding = createSignedContentKeyBinding(signingSecretKey);
+        const target = await createConversionRecipientFixture(account.id, recoverySecret);
         const encryptedPreset = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
-            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
+            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
             randomBytes: tweetnacl.randomBytes,
         });
         const encryptedSnapshot = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
-            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
+            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
             randomBytes: tweetnacl.randomBytes,
         });
         if (!encryptedPreset || !encryptedSnapshot) throw new Error('Expected preset conversion targets');
@@ -1268,7 +1269,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                     machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' },
                     artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
                     reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' },
-                    pets: { action: 'assert_empty' },
+                    pets: { action: 'assert_empty' }, targetAccountRecipient: target.enrollment,
                     managedMachinePresets: {
                         presets: [{ presetId, expectedRevision: preset.revision, replacement: encryptedPreset }],
                         snapshots: [{
@@ -1303,14 +1304,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             const presetEnvelope = encryptedSource.recipients[0]?.envelope;
             const snapshotEnvelope = encryptedSnapshotStored.recipients[0]?.envelope;
             if (!presetEnvelope || !snapshotEnvelope) throw new Error('Expected Account recipient envelopes');
-            const presetDataKey = openEncryptedDataKeyEnvelopeV1({
-                envelope: privacyKit.decodeBase64(presetEnvelope.encryptedDataKey),
-                recipientSecretKeyOrSeed: contentBinding.contentSecretKey,
-            });
-            const snapshotDataKey = openEncryptedDataKeyEnvelopeV1({
-                envelope: privacyKit.decodeBase64(snapshotEnvelope.encryptedDataKey),
-                recipientSecretKeyOrSeed: contentBinding.contentSecretKey,
-            });
+            const presetDataKey = target.openDataKey(presetEnvelope.encryptedDataKey, 'machine-preset');
+            const snapshotDataKey = target.openDataKey(snapshotEnvelope.encryptedDataKey, 'machine-preset');
             if (!presetDataKey || !snapshotDataKey) throw new Error('Expected openable Account preset data keys');
             const plainPreset = await transitionManagedMachinePresetContentEncryptionModeV1({
                 presetId, fromMode: 'e2ee', toMode: 'plain',
@@ -1346,7 +1341,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             const staleEncryptedSnapshot = await transitionManagedMachinePresetContentEncryptionModeV1({
                 presetId, fromMode: 'plain', toMode: 'e2ee',
                 source: { content: source.content, recipientEnvelope: null },
-                accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
+                accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
                 randomBytes: tweetnacl.randomBytes,
             });
             if (!staleEncryptedSnapshot) throw new Error('Expected a changed retained snapshot');
@@ -1393,7 +1388,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
         });
-        const signingKey = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signingKey = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const signingPublicKey = new Uint8Array(signingKey.publicKey);
         const signingSecretKey = new Uint8Array(signingKey.secretKey);
         const contentBinding = createSignedContentKeyBinding(signingSecretKey);
@@ -1405,6 +1401,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         }, select: {
             id: true, seq: true, settingsVersion: true, publicKey: true, contentPublicKey: true,
         } });
+        const target = await createConversionRecipientFixture(account.id, recoverySecret);
+        await storeAccountPqEnrollmentFixture(account.id, target.enrollment);
         const foreignSnapshotCustodian = await db.account.create({
             data: { encryptionMode: 'plain' },
             select: { id: true },
@@ -1419,7 +1417,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         const encrypted = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: { t: 'plain', v: body }, recipientEnvelope: null },
-            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
+            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
             randomBytes: tweetnacl.randomBytes,
         });
         if (!encrypted) throw new Error('Expected encrypted recovery source');
@@ -1439,10 +1437,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         } });
         const recipientEnvelope = encrypted.recipients[0]?.envelope;
         if (!recipientEnvelope) throw new Error('Expected Account recipient envelope');
-        const dataKey = openEncryptedDataKeyEnvelopeV1({
-            envelope: privacyKit.decodeBase64(recipientEnvelope.encryptedDataKey),
-            recipientSecretKeyOrSeed: contentBinding.contentSecretKey,
-        });
+        const dataKey = target.openDataKey(recipientEnvelope.encryptedDataKey, 'machine-preset');
         if (!dataKey) throw new Error('Expected an openable recovery data key');
         const plain = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'e2ee', toMode: 'plain',
@@ -1501,7 +1496,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
         });
-        const signingKey = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signingKey = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const signingPublicKey = new Uint8Array(signingKey.publicKey);
         const signingSecretKey = new Uint8Array(signingKey.secretKey);
         const account = await db.account.create({ data: {
@@ -1534,16 +1530,17 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
         const contentBinding = createSignedContentKeyBinding(signingSecretKey);
+        const target = await createConversionRecipientFixture(account.id, recoverySecret);
         const replacement = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
-            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
+            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
             randomBytes: tweetnacl.randomBytes,
         });
         const snapshotReplacement = await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId, fromMode: 'plain', toMode: 'e2ee',
             source: { content: source.content, recipientEnvelope: null },
-            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes,
+            accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
             randomBytes: tweetnacl.randomBytes,
         });
         if (!replacement || !snapshotReplacement) throw new Error('Expected owner-only preset conversion targets');
@@ -1562,7 +1559,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                     machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' },
                     artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
                     reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' },
-                    pets: { action: 'assert_empty' },
+                    pets: { action: 'assert_empty' }, targetAccountRecipient: target.enrollment,
                     managedMachinePresets: {
                         presets: [{ presetId, expectedRevision: preset.revision, replacement }],
                         snapshots: [{
@@ -1598,6 +1595,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
     });
 
     it("migrates e2ee -> plain atomically and stores v2 settings in plaintext", async () => {
+        hasLegacyAccountProfileRecipients.mockResolvedValueOnce(true);
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1763,7 +1761,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 contentKind: true,
             },
         })).resolves.toEqual([]);
-        expect(emitUpdate).toHaveBeenCalledTimes(3);
+        // The 0.2 projection is published after the commit has already answered.
+        await vi.waitFor(() => expect(emitUpdate).toHaveBeenCalledTimes(4));
         expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
             userId: account.id,
             payload: expect.objectContaining({
@@ -1782,15 +1781,20 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                     connectedServicesV2: expect.any(Array),
                 }),
             }),
-            recipientFilter: { type: "user-machine-scoped-only" },
+            recipientFilter: { type: "legacy-account-profile" },
         }));
-        expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
-            userId: account.id,
-            payload: expect.objectContaining({
-                body: expect.objectContaining({ t: "update-account", connectedServicesV2: expect.any(Array) }),
-            }),
-            recipientFilter: { type: "user-scoped-only" },
-        }));
+        for (const type of ["user-machine-scoped-only", "user-scoped-only"]) {
+            expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
+                userId: account.id,
+                payload: expect.objectContaining({
+                    body: expect.objectContaining({
+                        t: "update-account",
+                        encryptionCurrentness: expect.objectContaining({ mode: "plain" }),
+                    }),
+                }),
+                recipientFilter: { type },
+            }));
+        }
 
         const getV2 = await app.inject({
             method: "GET",
@@ -3635,18 +3639,23 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             HAPPIER_PUBLIC_SERVER_URL: "https://migration.example.test",
         });
 
-        const kp = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const kp = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const publicKey = Uint8Array.from(kp.publicKey);
         const secretKey = Uint8Array.from(kp.secretKey);
-        const pqSeed = new Uint8Array(32).fill(39);
-        const account = await db.account.create({
+        const created = await db.account.create({
             data: {
                 publicKey: privacyKit.encodeHex(publicKey),
                 encryptionMode: "plain",
-                ...(cohort === "enrolled" ? { pqSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(pqSeed)) } : {}),
                 settings: null,
                 settingsVersion: 0,
             },
+            select: { id: true },
+        });
+        const { enrollment } = await createConversionRecipientFixture(created.id, recoverySecret);
+        if (cohort === "enrolled") await storeAccountPqEnrollmentFixture(created.id, enrollment);
+        const account = await db.account.findUniqueOrThrow({
+            where: { id: created.id },
             select: {
                 id: true,
                 seq: true,
@@ -3679,6 +3688,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             reviewComments: { action: "assert_empty" },
             sessionOrganization: { action: "assert_empty" },
             pets: { action: "assert_empty" },
+            targetAccountRecipient: enrollment,
             keyProof: {
                 v: 1,
                 publicKey: privacyKit.encodeBase64(publicKey),
@@ -3773,7 +3783,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             });
             const payload = { ...signedRequest, keyProof: {
                 ...signedRequest.keyProof, proofSuite: "ml-dsa-65" as const,
-                challengeId: challenge.challengeId, signature: privacyKit.encodeBase64(await signAccountMlDsa65(input, pqSeed, randomBytes)),
+                challengeId: challenge.challengeId, signature: privacyKit.encodeBase64(await signInitialAccountMlDsa65Proof(input, recoverySecret, randomBytes)),
             } };
             expect((await migrate({ ...payload, connectedServices: { action: "clear" } })).statusCode).toBe(400);
             response = await migrate(payload);
@@ -3815,7 +3825,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
         });
 
-        const signingKey = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signingKey = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const signingPublicKey = Uint8Array.from(signingKey.publicKey);
         const signingSecretKey = Uint8Array.from(signingKey.secretKey);
         const account = await db.account.create({
@@ -3910,23 +3921,16 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         });
 
         const contentBinding = createSignedContentKeyBinding(signingSecretKey);
+        const target = await createConversionRecipientFixture(account.id, recoverySecret);
+        const { encryptedDataKey, recipientContentPublicKeyFingerprint } = await sealAccountRecipientDataKey({
+            recipient: { kind: "other", recipient: target.recipient },
+            purpose: "private-label",
+            dataKey: tweetnacl.randomBytes(32),
+            randomBytes: tweetnacl.randomBytes,
+        });
         const recipient = {
             accountId: account.id,
-            envelope: {
-                encryptedDataKey: privacyKit.encodeBase64(
-                    sealEncryptedDataKeyEnvelopeV1({
-                        purpose: 'machine',
-                        suite: 'legacy',
-                        dataKey: tweetnacl.randomBytes(32),
-                        recipientPublicKey: contentBinding.contentPublicKeyBytes,
-                        randomBytes: tweetnacl.randomBytes,
-                    }),
-                ),
-                recipientContentPublicKeyFingerprint:
-                    computeContentPublicKeyFingerprint(
-                        contentBinding.contentPublicKeyBytes,
-                    ),
-            },
+            envelope: { encryptedDataKey, recipientContentPublicKeyFingerprint },
         };
         const encryptedTokenLabel = sealPrivateLabelV1({
             mode: "e2ee",
@@ -3993,6 +3997,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             reviewComments: { action: "assert_empty" },
             sessionOrganization: { action: "assert_empty" },
             pets: { action: "assert_empty" },
+            targetAccountRecipient: target.enrollment,
             privateLabels: {
                 items: [
                     {
@@ -4115,7 +4120,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         // The state a password-bearing E2EE Account reaches after its own
         // e2ee -> plain conversion: the complete public binding is retained
         // and the native password is a Plain verifier.
-        const kp = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const kp = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const publicKey = Uint8Array.from(kp.publicKey);
         const secretKey = Uint8Array.from(kp.secretKey);
         const contentBinding = createSignedContentKeyBinding(secretKey);
@@ -4153,6 +4159,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             authVerifier: { v: 1, hash: zeroHash },
         } as const;
 
+        const { enrollment } = await createConversionRecipientFixture(account.id, recoverySecret);
         const app = createTestApp();
         registerAccountEncryptionMigrateRoutes(app as any);
         await app.ready();
@@ -4175,6 +4182,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 reviewComments: { action: "assert_empty" },
                 sessionOrganization: { action: "assert_empty" },
                 pets: { action: "assert_empty" },
+                targetAccountRecipient: enrollment,
                 passwordCredential: { expectedRevision: 1, credential: targetCredential },
                 keyProof: {
                     v: 1,
@@ -4771,7 +4779,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         const recipe = (params: Readonly<{
             templateVersion: number;
             template: Readonly<
-                | { t: "plain"; v: { v: 1; prompt: string } }
+                | { t: "plain"; v: { v: 1; prompt: string; actionInput: { kind: "literal"; value: { project: string } } } }
                 | { t: "encrypted"; c: string }
             >;
         }>) => ({
@@ -4780,19 +4788,19 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             template: params.template,
             triggerEvidence: null,
             target: {
-                kind: "existingSession" as const,
-                sessionId: "session-1",
+                kind: "contributedAction" as const,
+                action: { pluginId: "com.example.jobs", localId: "investigate" },
             },
         });
         const initialRecipe = recipe({
             templateVersion: 0,
-            template: { t: "plain", v: { v: 1, prompt: "initial" } },
+            template: { t: "plain", v: { v: 1, prompt: "", actionInput: { kind: "literal", value: { project: "initial" } } } },
         });
         const staleRecipe = recipe({
             templateVersion: 1,
             template: {
                 t: "plain",
-                v: { v: 1, prompt: "stale update" },
+                v: { v: 1, prompt: "", actionInput: { kind: "literal", value: { project: "concurrent edit" } } },
             },
         });
         const migratedEncryptedRecipe = recipe({
@@ -4834,8 +4842,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 headers: { "content-type": "application/json", "x-test-user-id": account.id },
                 payload: {
                     expectedTemplateVersion: automation.templateVersion,
-                    // The stored V1 recipe uses the current retained-template CAS recovery path.
-                    templateCiphertext: stalePlainTemplate,
+                    executionRecipe: staleRecipe,
                 },
             });
             await barrier.modeObserved;
@@ -6519,7 +6526,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
         });
-        const keyPair = tweetnacl.sign.keyPair();
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const keyPair = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
         const signingPublicKey =
             new Uint8Array(keyPair.publicKey);
         const signingSecretKey =
@@ -6534,6 +6542,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
             select: { id: true, seq: true },
         });
+        const { enrollment } = await createConversionRecipientFixture(account.id, recoverySecret);
         const fixture =
             await createAmendment9PopulatedMigrationFixture(
                 account.id,
@@ -6560,6 +6569,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             reviewComments: fixture.reviewComments,
             sessionOrganization: fixture.sessionOrganization,
             pets: { action: "assert_empty" },
+            targetAccountRecipient: enrollment,
             keyProof: {
                 v: 1,
                 publicKey:

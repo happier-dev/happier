@@ -901,22 +901,24 @@ function eventBinding(
   event: ReviewCommentEventV1,
   requestBinding: ReviewCommentEventRequestBindingV1,
 ): ReviewCommentEventSensitiveBindingV1 {
+  const clientMutationId = eventClientMutationId(event);
+  // Account conversion signs this binding as strict JSON: leave absent facts out, never undefined.
   return ReviewCommentEventSensitiveBindingV1Schema.parse({
     v: 1,
     eventId: event.eventId,
     commentId: event.commentId,
     accountId: event.accountId,
     ...(event.reviewId === undefined ? {} : { reviewId: event.reviewId }),
-    projectId: event.projectId,
-    workspace: event.workspace,
+    ...(event.projectId === undefined ? {} : { projectId: event.projectId }),
+    ...(event.workspace === undefined ? {} : { workspace: event.workspace }),
     eventKind: event.eventKind,
     actor: event.actor,
     createdAt: event.createdAt,
     serverRevision: event.serverRevision,
-    bulkActionId: event.bulkActionId,
-    clientMutationId: eventClientMutationId(event),
-    authorDeviceId: event.authorDeviceId,
-    clientLamport: event.clientLamport,
+    ...(event.bulkActionId === undefined ? {} : { bulkActionId: event.bulkActionId }),
+    ...(clientMutationId === undefined ? {} : { clientMutationId }),
+    ...(event.authorDeviceId === undefined ? {} : { authorDeviceId: event.authorDeviceId }),
+    ...(event.clientLamport === undefined ? {} : { clientLamport: event.clientLamport }),
     requestBinding,
   });
 }

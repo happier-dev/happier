@@ -630,6 +630,8 @@ describe('Review Comment event-sensitive binding', () => {
       requestBinding,
       sensitive,
     });
+    // An Account conversion signs this binding, also for an event without its optional facts.
+    expect(JSON.parse(createCanonicalJsonSigningInput(bound))).toEqual(bound);
     expect(classifyReviewCommentEventSensitiveMigrationLayoutV1(sensitive))
       .toBe('canonical_v1');
     expect(classifyReviewCommentEventSensitiveMigrationLayoutV1({
