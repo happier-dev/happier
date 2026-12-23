@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
@@ -174,7 +175,7 @@ function definitionWrites() {
 
 function automationWrites() {
     return home.requests.filter(request => request.path.startsWith('/v3/automations')
-        && request.path !== '/v3/automations/query' && request.path !== storageRoute && request.input !== null);
+        && request.path.split('?')[0] !== '/v3/automations/query' && request.path !== storageRoute && request.input !== null);
 }
 
 function expectNoWorkflowWrites() {
@@ -357,6 +358,7 @@ describe('editor workflow composer', () => {
             const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
             getStorage().setState({ profileScope: scope, settingsScope: scope });
         }
+        if (admission === 'shell' || admission === 'route') publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const first = seed('FIRST');
         routeBoundary.params = { [param]: first };
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { workflows: true, inbox: false, friends: false, externalSessions: false } });
@@ -2276,7 +2278,7 @@ describe('editor workflow composer', () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
         const definition = createWorkflowDefinitionFixture({ defaults: savedAgentDefinition().defaults,
             roles: [{ roleId: 'local-reviewer', name: 'Local reviewer',
-            instructions: 'Review this workflow', runsAs: { kind: 'session' } }] });
+            instructions: roleInstructionsFromTextV1('Review this workflow'), runsAs: { kind: 'session' } }] });
         await seedSavedDefinition(definitionId, definition);
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
             createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
@@ -2791,7 +2793,7 @@ describe('editor workflow composer', () => {
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) } });
         const { roleActions } = await import('@/sync/ops/roles/roleActions');
         const { RoleActionOutputSchemasV1 } = await import('@happier-dev/protocol/prompts/roles/roleActionsV1');
-        const created = await roleActions.create({ name: 'Security reviewer', instructions: 'Review the change for security issues.',
+        const created = await roleActions.create({ name: 'Security reviewer', instructions: roleInstructionsFromTextV1('Review the change for security issues.'),
             engine: { agentTargetKey: 'agent:happier.agent.claude/claude' },
             runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
         if (!created.ok) throw new Error(created.error);

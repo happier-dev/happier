@@ -101,7 +101,7 @@ function expectNoWorkflowWrites(): void {
         const input = request.input;
         const runRead = request.path === '/v3/automations/runs/workflow-storage' && typeof input === 'object'
             && input !== null && 'operation' in input && ['get', 'invocations.list', 'run-key.census', 'summaries'].includes(String(input.operation));
-        const triggerRead = request.path === '/v3/automations/query';
+        const triggerRead = request.path.split('?')[0] === '/v3/automations/query';
         const definitionRead = request.path === '/v1/artifacts/read';
         return !runRead && !triggerRead && !definitionRead;
     }).map(({ path, input }) => ({ path, input }))).toEqual([]);
