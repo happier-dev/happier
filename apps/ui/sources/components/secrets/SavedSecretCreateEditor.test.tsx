@@ -116,6 +116,11 @@ describe('SavedSecretCreateEditor', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.conflictFailure'));
         expect(onCreated).not.toHaveBeenCalled();
         expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('Kept name');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const notice = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'saved-secret-create-failure');
+        expect(notice?.props.diagnosticDetail).toContain('resource_changed');
+        expect(notice?.props.diagnosticDetail).toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
+        expect(notice?.props.diagnosticDetail).not.toContain('synthetic-value');
     });
 
     it('confirms disclosure and submits initial Account, Team, and Group grants', async () => {

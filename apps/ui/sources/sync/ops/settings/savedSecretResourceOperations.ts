@@ -73,7 +73,7 @@ type SavedSecretMutationOutput = Readonly<{ resourceId: string; revision: number
 export type SavedSecretAdmittedMutationExecute = typeof runTeamAction;
 type SavedSecretApprovalHandlers<T> = Readonly<{
     onApprovalSucceeded?: (value: T) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
 }>;
 
 type HealthySavedSecretResourceMaterialV1 = Extract<
@@ -1152,7 +1152,7 @@ export async function createSavedSecretResource(params: Readonly<{
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     signal?: AbortSignal;
     onApprovalSucceeded?: (result: Extract<SavedSecretCreationResult, Readonly<{ ok: true }>>) => void | Promise<void>;
-    onApprovalFailed?: (code: string) => void;
+    onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
 }>): Promise<SavedSecretCreationResult> {
     try {
         return await withProfileAccount<SavedSecretCreationResult>(params.scope, params.signal, async (context, mode) => {
