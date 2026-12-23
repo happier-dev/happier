@@ -1,13 +1,14 @@
 import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { PluginSecretSourceVerifyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { createSavedSecretResource, updateSavedSecretResourceInContext, deleteSavedSecretResource, importLegacySavedSecretsInContext,
     type SavedSecretAdmittedMutationExecute } from './savedSecretResourceOperations';
-import { hasLegacySavedSecretSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { hasLegacySavedSecretSourceV1, listRemainingLegacySavedSecretsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretUsedBy } from '@/sync/store/settings/savedSecretUsedBy';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -71,15 +72,15 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                     context.signal?.throwIfAborted();
                 }
             },
-            importOlder: async () => {
-                const { raw } = (await account.readRawSettingsSnapshot());
+            settleOlder: async () => {
+                const { raw } = await account.readRawSettingsSnapshot();
                 if (!hasLegacySavedSecretSourceV1(raw)) return [];
+                if (!isPresentUserHostInvocation(context)) return listRemainingLegacySavedSecretsV1(raw);
                 const imported = await importLegacySavedSecretsInContext(account, await account.resolveAccountMode(), scope,
                     undefined, undefined, 'current-read');
                 account.assertCurrent();
-                // The secrets themselves arrived; only their old history entries still wait to be cleaned.
-                if (imported.status === 'pending') return imported.reason === 'history-pending' ? [] : null;
-                return imported.unreadable ?? [];
+                return listRemainingLegacySavedSecretsV1((await account.readRawSettingsSnapshot()).raw,
+                    imported.status === 'complete' ? imported.unreadable : undefined);
             },
             list: async secretId => {
                 const secrets = await Promise.all((await read(secretId)).map(async entry => {

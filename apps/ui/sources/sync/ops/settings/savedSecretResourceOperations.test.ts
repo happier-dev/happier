@@ -1172,7 +1172,11 @@ describe('Saved Secret operations through their real Account and Action owners',
         } finally { context.dispose(); }
     });
 
-    it.each([false, true])('an agent in the App lists older secrets, or is refused while they cannot be brought over (refused: %s)', async refused => {
+    it.each([
+        { caller: { surface: 'ui', authority: 'present_user' }, refused: false, moved: true },
+        { caller: { surface: 'ui', authority: 'present_user' }, refused: true, moved: false },
+        { caller: agentCaller, refused: false, moved: false },
+    ] as const)('lists older secrets, and moves them only for a person ($caller.surface, refused: $refused)', async ({ caller, refused, moved }) => {
         const older = { id: 'agent-old-key', name: 'Old key', kind: 'token' as const,
             encryptedValue: { _isSecretValue: true as const, value: 'made-up-old-value' }, createdAt: 1, updatedAt: 2 };
         const account = await openAccount('plain', { raw: { secrets: [older] } });
@@ -1189,9 +1193,13 @@ describe('Saved Secret operations through their real Account and Action owners',
         const context = await captureLazyActionAccountContext(account.scope.serverId);
         try {
             const execute = createUiPersonalSavedSecretActionExecute(context, createHomeDomainActionExecutorForScope(account.scope));
-            const result = await execute({ actionId: 'secrets.list', input: {}, context: { surface: 'agent' } });
-            expect(result).toMatchObject(refused ? { ok: false, errorCode: 'saved_secret_import_pending' } : { secrets: [{ name: older.name }] });
-            expect(account.raw.secrets).toEqual(refused ? [older] : []);
+            const result = await execute({ actionId: 'secrets.list', input: {}, context: { ...caller } });
+            expect(result).toEqual(moved ? { sources: [], secrets: [expect.objectContaining({ name: older.name })] }
+                : { sources: [], secrets: [], older: [{ secretId: older.id, name: older.name, status: 'pending' }] });
+            expect(account.raw.secrets).toEqual(moved ? [] : [older]);
+            // An agent's question neither moves anything nor leaves an approval behind.
+            expect(account.writes).toHaveLength(caller.surface === 'agent' ? 0 : 1);
+            expect(account.artifacts).toHaveLength(0);
         } finally { context.dispose(); }
     });
 

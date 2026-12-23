@@ -730,6 +730,18 @@ export function hasLegacySavedSecretSourceV1(settings: Readonly<Record<string, u
     || source.legacyChatCredential !== undefined || Boolean(source.legacyVoiceCredentials?.length);
 }
 
+/** An older secret still in the document: one its import has yet to bring over, or one this Account can't open. */
+export type RemainingLegacySavedSecretV1 = Readonly<{ secretId?: string; name: string; status: 'pending' | 'unreadable' }>;
+
+/** What a value-free list still has to mention, by name, so it never passes for the whole Account. */
+export function listRemainingLegacySavedSecretsV1(settings: Readonly<Record<string, unknown>>,
+  unreadable: readonly SavedSecretUnreadableImportV1[] = []): RemainingLegacySavedSecretV1[] {
+  const source = readSavedSecretTransferSourceV1(settings);
+  return [...source.secrets.map(({ id, name }): RemainingLegacySavedSecretV1 => ({ secretId: id, name,
+    status: unreadable.some(known => known.secretId === id) ? 'unreadable' : 'pending' })),
+  ...(source.inferenceCredential ? [{ name: source.inferenceCredential.displayName, status: 'pending' as const }] : [])];
+}
+
 /** Receipt of the exact predecessor carrier, not a synthesized Settings record. */
 function readLegacyVoiceTransferCredentialsV1(
   settings: Readonly<Record<string, unknown>>,

@@ -45,6 +45,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import tweetnacl from 'tweetnacl';
 import type { StoredCredentials } from '@/persistence';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -471,23 +472,29 @@ describe('SavedSecret material-demand legacy import', () => {
     const execute = createCliPersonalSavedSecretActionExecute({ credentials, operationContext,
       home: async () => { throw new Error('A list changes nothing itself'); } });
     return { lost, promoted, readRaw: () => raw,
-      list: (input: Readonly<{ secretId?: string }> = {}) => execute({ actionId: 'secrets.list', input, context: { surface: 'cli' } }) };
+      list: (context: ActionExecutorContext = { surface: 'cli', authority: 'present_user' }) => execute({ actionId: 'secrets.list', input: {}, context }) };
   }
 
   it.each(['plain', 'e2ee'] as const)('lists the secrets an earlier version saved, and names the one it cannot open (%s)', async mode => {
     const home = await olderSecretsHome(mode);
     const listed = await home.list();
     expect(listed).toMatchObject({ secrets: [{ name: 'Second key' }, { name: 'Third key' }],
-      unreadable: [{ secretId: 'lost', name: 'Key from a lost device' }] });
+      older: [{ secretId: 'lost', name: 'Key from a lost device', status: 'unreadable' }] });
     expect(JSON.stringify(listed)).not.toContain('made-up');
     expect(home.readRaw().secrets).toEqual([home.lost]);
     await home.list();
     expect(home.promoted).toEqual(['Second key', 'Third key']);
   });
 
-  it('refuses the list instead of answering without the older secrets when they cannot be brought over', async () => {
-    const home = await olderSecretsHome('plain', { refusing: true });
-    await expect(home.list()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_import_pending' });
+  it.each([
+    { refusing: true, context: { surface: 'cli', authority: 'present_user' } },
+    { refusing: false, context: { surface: 'agent', authority: 'account_automation' } },
+    { refusing: false, context: { surface: 'mcp' } },
+  ] as const)('names the older secrets it leaves in place ($context.surface, refusing: $refusing)', async ({ refusing, context }) => {
+    const home = await olderSecretsHome('plain', { refusing });
+    await expect(home.list(context)).resolves.toMatchObject({ secrets: [], older: [{ secretId: 'lost', status: 'pending' },
+      { secretId: 'second', status: 'pending' }, { secretId: 'third', status: 'pending' }] });
+    expect(home.promoted).toEqual([]);
     expect(home.readRaw().secrets).toHaveLength(3);
   });
 
@@ -495,7 +502,7 @@ describe('SavedSecret material-demand legacy import', () => {
     const home = await olderSecretsHome('e2ee');
     // No real key state seals for an Account and then fails to open for it, so the failure is placed at that one step.
     vi.spyOn(resourceDataKeys, 'openResourceDataKeyEnvelope').mockResolvedValue(null);
-    await expect(home.list()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_import_pending' });
+    await expect(home.list()).resolves.toMatchObject({ secrets: [], older: [{}, {}, {}] });
     expect(home.promoted).toEqual([]);
     expect(home.readRaw().secrets).toHaveLength(3);
   });
