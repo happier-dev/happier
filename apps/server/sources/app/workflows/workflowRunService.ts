@@ -249,7 +249,9 @@ export function projectWorkflowRunSummary(row: WorkflowRunRow, viewerAccountId: 
 
 function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId): WorkflowRunSummaryV1 {
     const machineId = row.assignments[0]?.machineId ?? null;
-    if (!machineId && row.cloudJobKind !== 'workflow_template') throw new WorkflowRunServiceError("content_unavailable");
+    if (!machineId && row.cloudJobKind !== 'workflow_template' && row.cloudJobKind !== 'data_view_run') {
+        throw new WorkflowRunServiceError("content_unavailable");
+    }
     const state = row.state as WorkflowRunState;
     const failureUnseen = workflowRunFailureUnseen(row, viewerAccountId);
     const invocationAttentionRequired = state !== 'cancelled' && row.invocationAttentionRequired;
@@ -2104,7 +2106,6 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const filters = (pageAfterDate: string | null, pageAfterId: string | null) => ({
         ...sourceWhere,
         ...subject,
-        workflowCustodyState: { not: null },
         ...(params.runId ? { id: params.runId } : {}),
         ...(params.origin ? { originKind: params.origin } : {}),
         ...(params.states ? { state: { in: [...params.states] } } : {}),
@@ -2114,6 +2115,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
         ...(params.machineId ? { assignments: { some: { machineId: params.machineId } } } : {}),
         AND: [
+            { OR: [
+                { workflowCustodyState: { not: null } },
+                { accountId, cloudJobKind: "data_view_run", workflowCustodyState: null },
+            ] },
             ...(params.runIds ? [{ id: { in: [...params.runIds] } }] : []),
             ...(params.attention === "required" ? [workflowRunAttentionWhere(accountId)] : []),
             ...(activity ? [workflowRunActivityWhere()] : []),
@@ -2144,7 +2149,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const pageRows = rows.slice(0, batchSize);
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
             projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;
-        const privateRows = displayIds === null ? pageRows : pageRows.filter(row => displayIds.has(row.id));
+        // Hosted View observations share the public list and cursor without Workflow custody or keys.
+        const workflowRows = pageRows.filter(row => row.workflowCustodyState !== null);
+        const privateRows = displayIds === null ? workflowRows : workflowRows.filter(row => displayIds.has(row.id));
         // Runs admitted before display summaries list from their accepted snapshot.
         const summaryless = membershipOnly || programRequired ? [] : privateRows.filter(row => row.workflowDisplaySummaryEnvelope == null);
         const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
@@ -2152,15 +2159,15 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
         const candidateRows = snapshots === null ? pageRows
             : pageRows.map(row => snapshots.has(row.id) ? { ...row, workflowAcceptedSnapshotEnvelope: snapshots.get(row.id) ?? null } : row);
-        const candidateIds = new Set(candidateRows.map(row => row.id));
+        const candidateIds = new Set(workflowRows.map(row => row.id));
         const selectedReferences = params.invocationProvenance?.filter(ref => candidateIds.has(ref.runId)
             && ref.invocationRecordIds.length > 0) ?? [];
         const activeRunIds = params.includeActiveWaits
-            ? candidateRows.filter(row => !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)).map(row => row.id) : [];
-        const progress = await readWorkflowRunProjectionProgressInTx(tx, candidateRows,
+            ? workflowRows.filter(row => !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)).map(row => row.id) : [];
+        const progress = await readWorkflowRunProjectionProgressInTx(tx, workflowRows,
             publicSelection ? "membership" : includeHeld ? "held" : "root");
         const selectedInvocations = await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
-        const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidateRows);
+        const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, workflowRows);
         const pageKeys = readPageKeys && privateRows.length > 0
             ? await withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : null;
         return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
@@ -2214,9 +2221,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                     }
                     const candidates = candidateRows.map((candidate) => {
                         const keyCensus = pageKeys?.get(candidate.id);
-                        if (membershipOnly || (activity && !keyCensus)) return {
+                        if (membershipOnly || (activity && !keyCensus) || candidate.workflowCustodyState === null) return {
                             ...candidate, frontierContinuationAvailable: continuation.has(candidate.id), invocationAttentionRequired: attentionIds.has(candidate.id),
-                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, noPrivateContent: false,
+                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, noPrivateContent: candidate.workflowCustodyState === null,
                             keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] };
                         if (!keyCensus) throw new WorkflowRunServiceError("run_not_found");
                         const root = rootsByRunId.get(candidate.id);
@@ -2290,6 +2297,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     }, { transactionClass: "workflow-list-runs" });
     const last = page.rows.at(-1);
     const displayEnvelopes = page.rows.flatMap(row => row.workflowDisplaySummaryEnvelope !== null ? [[row.id, row.workflowDisplaySummaryEnvelope] as const] : []);
+    const workflowRows = page.rows.filter(row => row.workflowCustodyState !== null);
     return {
         ...(publicSelection ? { projection: params.projection } : {}),
         runs: page.rows.map(row => projectRun(row as WorkflowRunRow, params.accountId)),
@@ -2297,10 +2305,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         acceptedEnvelopesByRunId: Object.fromEntries(page.rows.flatMap((row) => row.keyCensus && shipsAcceptedEnvelope(row) ? [[row.id, row.workflowAcceptedSnapshotEnvelope] as const] : [])),
         ...(displayEnvelopes.length > 0 ? { displayEnvelopesByRunId: Object.fromEntries(displayEnvelopes) } : {}),
         keyCensusByRunId: Object.fromEntries(page.rows.flatMap(row => row.keyCensus ? [[row.id, row.keyCensus] as const] : [])),
-        rootProgressByRunId: Object.fromEntries(publicSelection ? [] : page.rows.map((row) => [row.id, row.rootProgress])),
+        rootProgressByRunId: Object.fromEntries(publicSelection ? [] : workflowRows.map(row => [row.id, row.rootProgress])),
         ...(includeHeld || params.attention === "required"
-            ? { heldProgressByRunId: Object.fromEntries(membershipOnly ? [] : page.rows.map(row => [row.id, row.heldProgress])) } : {}),
-        ...(params.includeActiveWaits || params.invocationProvenance ? { invocationProgressByRunId: Object.fromEntries(page.rows.map(row => [row.id, row.invocationProgress])) } : {}),
+            ? { heldProgressByRunId: Object.fromEntries(membershipOnly ? [] : workflowRows.map(row => [row.id, row.heldProgress])) } : {}),
+        ...(params.includeActiveWaits || params.invocationProvenance
+            ? { invocationProgressByRunId: Object.fromEntries(workflowRows.map(row => [row.id, row.invocationProgress])) } : {}),
         ...(page.hasMore && last ? { nextCursor: encodeKeysetCursorV1({ queryKey, parts: [last.createdAt.toISOString(), last.id] }) } : {}),
     };
 }

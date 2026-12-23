@@ -3928,6 +3928,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let matchesDestination = args.input.targetSessionId === undefined;
             let matchesUnder = underSessionIds === null || (run.origin.originSessionId !== undefined
               && underSessionIds.has(run.origin.originSessionId));
+            if (run.workflowCustodyState === null) {
+              return matchesResource && matchesDestination && matchesUnder
+                ? { kind: 'passthrough' as const, run }
+                : { kind: 'filtered' as const, runId: run.id, callerAccess, supportsAnotherRound, rowInvocationProvenance, rowActiveWaits };
+            }
             let projected: WorkflowRunPrivateMetadataV1 | null;
             let where: WorkflowRunSummaryV1['where'] = null;
             let startedBy: WorkflowRunSummaryV1['startedBy'] = null;

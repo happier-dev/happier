@@ -15,6 +15,10 @@ import { deleteArtifact, updateArtifactTx } from '@/app/artifacts/artifactWriteS
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { encryptString } from '@/modules/encrypt';
+import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { WorkflowRunListResultV1Schema, type WorkflowRunListRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { auth } from '@/app/auth/auth';
@@ -63,7 +67,7 @@ describe('Cloud Automation occurrence', () => {
         await harness.close();
     });
 
-    it('uses the republished SQL View revision on the next Cloud occurrence', async () => {
+    it('lists a settled Cloud SQL View in Runs and trigger History and uses the republished revision on the next occurrence', async () => {
         harness.resetEnv({ HAPPIER_HOSTED_SQL_CONCURRENCY: '1' });
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const id = randomUUID();
@@ -91,7 +95,7 @@ describe('Cloud Automation occurrence', () => {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const presentUserHeaders = async (accountId: string) => ({
             authorization: `Bearer ${await auth.createToken(accountId, undefined, {
-                signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                signIn: 'new', kind: 'account', authority: 'present_user',
             })}`,
         });
         const headers = await presentUserHeaders(account.id);
@@ -118,6 +122,7 @@ describe('Cloud Automation occurrence', () => {
             await withAuthenticatedTestApp(app => {
                 registerHostedDataViewRoutes(app);
                 registerAutomationV3Routes(app);
+                registerWorkflowRunStorageRoutes(app);
             }, async app => {
                 const publish = (payload: ReturnType<typeof publishBody>) => app.inject({ method: 'POST',
                     url: '/v3/data-views/hosted', headers, payload });
@@ -130,14 +135,61 @@ describe('Cloud Automation occurrence', () => {
                         schedule: { kind: 'interval', everyMs: interval, scheduleExpr: null, timezone: null } } }],
                 } });
                 expect(created.statusCode, created.body).toBe(200);
+                const listRuns = (request: WorkflowRunListRequestV1, caller = headers) => app.inject({
+                    method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers: caller,
+                    payload: { operation: 'list', request, pageByteLimit: 32768 },
+                });
+                const history = { triggerId, includeTriggerDispositions: true } as const;
+                const beforeDue = await listRuns(history);
+                expect(beforeDue.statusCode).toBe(200);
+                expect(beforeDue.json().runs).toEqual([]);
+
                 const first = await tick();
                 expect(first).toMatchObject({ dataViewRevision: 1 });
+                const lists = await Promise.all([listRuns({}), listRuns(history), listRuns({ runId: first.runId })]);
+                for (const list of lists) {
+                    expect.soft(list.statusCode).toBe(200);
+                    expect.soft(list.json()).toMatchObject({
+                        runs: [expect.objectContaining({ id: first.runId, state: 'succeeded',
+                            origin: expect.objectContaining({ kind: 'automation', automationId }),
+                            ownerAccountId: account.id, visibleTeamId: null, machineId: null, workflowCustodyState: null })],
+                    });
+                    const page = list.json();
+                    expect.soft(page.acceptedEnvelopesByRunId).toEqual({});
+                    expect.soft(page.keyCensusByRunId).toEqual({});
+                    expect.soft(page.rootProgressByRunId).toEqual({});
+                }
+
+                const actions = createWorkflowAccountRunActionOwner({
+                    resolveAccountId: async () => account.id,
+                    storage: { execute: async operation => {
+                        if (operation.operation !== 'list') throw new Error('Expected Workflow Run list storage');
+                        const response = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                            headers, payload: operation });
+                        expect(response.statusCode).toBe(200);
+                        return response.json();
+                    } },
+                    definitions: { get: async () => { throw new Error('View History has no Workflow definition'); } },
+                    resolveEncryption: async () => { throw new Error('View History has no private Workflow content'); },
+                    resolveRunReportPolicy: async () => ({ preset: 'important' }),
+                    normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+                    randomBytes: () => { throw new Error('View History does not prepare keys'); },
+                });
+                const actionHistory = WorkflowRunListResultV1Schema.parse(await actions.execute({
+                    actionId: 'workflow.run.list', input: history, context: {},
+                }));
+                expect.soft(actionHistory.runs).toMatchObject([{ id: first.runId, state: 'succeeded',
+                    origin: { kind: 'automation', automationId }, machineId: null, workflowCustodyState: null }]);
+                expect.soft(actionHistory.metadataByRunId).toEqual({});
 
                 const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
                 const team = await db.team.create({ data: { name: 'View editors' } });
                 await db.teamMembership.create({ data: { teamId: team.id, accountId: editor.id, role: 'member' } });
                 await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
                     teamId: team.id, accessLevel: 'edit', createdByAccountId: account.id } });
+                const editorList = await listRuns({ runId: first.runId }, await presentUserHeaders(editor.id));
+                expect.soft(editorList.statusCode).toBe(200);
+                expect.soft(editorList.json().runs).toEqual([]);
                 expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: editor.id, artifactId: artifact.id,
                     body: { expectedVersion: 1, bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
                         value: 'edited query',
@@ -147,6 +199,8 @@ describe('Cloud Automation occurrence', () => {
                 const lastGood = await app.inject({ method: 'GET', headers,
                     url: `/v3/data-views/hosted/runs/${first.runId}/result` });
                 expect.soft(lastGood.statusCode, lastGood.body).toBe(200);
+                expect.soft(lastGood.json()).toMatchObject({ ok: true, runId: first.runId, viewId: id,
+                    viewRevision: 1, rowCount: 1, projection: { rows: [{}] } });
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 vi.setSystemTime(new Date(trigger.nextRunAt!.getTime() + 1));
                 await runAutomationScheduleWorkerPass({ now: new Date() });

@@ -1010,7 +1010,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     });
     const run = projectAutomationOriginRun(inserted);
     if (!run) throw new Error("Admitted Automation Run has invalid origin correspondence");
-    if (workflowCustodyState !== null) {
+    if (workflowCustodyState !== null || automation.cloudJobKind === "data_view_run") {
         await publishAdmittedAutomationWorkflowRunChangeTx(params.tx, {
             accountId: params.accountId,
             runId: run.id,
