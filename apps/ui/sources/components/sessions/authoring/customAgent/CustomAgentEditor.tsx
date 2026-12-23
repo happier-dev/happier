@@ -7,7 +7,7 @@ import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workf
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useSetupPlacementMenu } from '@/components/profiles/edit/SlimProfilePlacementFields';
-import { describeLaunchProfileSaveRefusal, useSaveLaunchProfile } from '@/components/profiles/edit/useSaveLaunchProfile';
+import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { SessionAuthoringCapabilitiesField } from '@/components/sessions/authoring/controls/SessionAuthoringCapabilitiesField';
 import { SessionAuthoringChipTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringChipTrigger';
 import { SessionAuthoringConnectedServicesField } from '@/components/sessions/authoring/controls/SessionAuthoringConnectedServicesField';
@@ -15,6 +15,7 @@ import { SessionAuthoringControls, useSessionAuthoringChipRenderContext, type Se
 import { findSessionAuthoringAgentTargetOption } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
+import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -56,8 +57,8 @@ export function CustomAgentEditor(props: Readonly<{
     const [keep, setKeep] = React.useState(false);
     const [name, setName] = React.useState('');
     const [saving, setSaving] = React.useState(false);
-    const [failure, setFailure] = React.useState<string | null>(null);
-    const savePreset = useSaveLaunchProfile({ scope, onRefusal: refusal => setFailure(describeLaunchProfileSaveRefusal(refusal)) });
+    const [failure, setFailure] = React.useState<LaunchProfileSaveRefusal | null>(null);
+    const savePreset = useSaveLaunchProfile({ scope, onRefusal: setFailure });
 
     const serverId = scope?.serverId ?? null;
     const fixed = typeof setup.placement === 'object' && setup.placement !== null && 'fixed' in setup.placement ? setup.placement.fixed : null;
@@ -151,9 +152,7 @@ export function CustomAgentEditor(props: Readonly<{
                     action={use} />
             </View>
         </View>
-        {failure ? <Text testID={`${testID}.failure`} variant="meta" style={styles.failure} accessibilityLiveRegion="polite">
-            {`${t('crews.saveFailed')}: ${failure}`}
-        </Text> : null}
+        {failure ? <LaunchProfileSaveNotice testID={`${testID}.failure`} refusal={failure} /> : null}
     </View>;
 }
 
@@ -199,5 +198,4 @@ const styles = StyleSheet.create(theme => ({
     },
     name: { flexGrow: 1, flexShrink: 1, flexBasis: 170, minWidth: 0 },
     actions: { flexDirection: 'row', gap: theme.space.s6, marginStart: 'auto' },
-    failure: { color: theme.colors.state.danger.foreground },
 }));

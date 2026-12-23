@@ -7,6 +7,7 @@ import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutat
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -95,10 +96,11 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew }
         await screen.pressByTestIdAsync(id);
     };
     const stored = () => CrewArtifactV1Schema.parse(JSON.parse(artifacts.readPlainBody('delivery')!));
+    const banner = (id: string) => screen.findAllByType(AttentionBanner).find(entry => entry.props.testID === id);
     const row = (rowId: string) => [stored().lead, ...stored().members].find(candidate => candidate?.rowId === rowId);
     const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
     return {
-        presets, state, serverId: served.homes.home!.id, find, press, row, setupLabel, stored,
+        presets, state, serverId: served.homes.home!.id, find, banner, press, row, setupLabel, stored,
         presetWrites: () => served.requests
             .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
             .map(({ home, accountId }) => ({ home, accountId })),
@@ -127,7 +129,7 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
 
     f.state.refusePresets = true;
     await f.press('crew.row.build.setup.custom.use');
-    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.failure')).toBeTruthy());
+    await vi.waitFor(() => expect(f.banner('crew.row.build.setup.custom.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
     expect(f.row('build')).not.toHaveProperty('setup');
 
     f.state.refusePresets = false;
