@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
-import { access, chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -415,15 +415,19 @@ async function sweepUnreferencedSupport({ treesRoot }) {
  * The daemon's bundled-plugin publication evidence comes from its canonical
  * generator (the same derivation a bundle runs). Publish in the clone when
  * its plugin inputs change, otherwise inherit the base's publication.
+ * `derived` is another tree's output for the same source key: install it instead
+ * of running the generator again. Returns the output directory it installed.
  */
-async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
+async function deriveDaemonPluginPublication({ treeDir, env, signal, derived = null }) {
   const generator = join(treeDir, DAEMON_PLUGIN_GENERATOR);
-  if (!existsSync(generator)) return;
-  const output = join(treeDir, PROJECTIONS);
-  await rm(output, { recursive: true, force: true });
-  await run(process.execPath, sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: generator,
-    args: ['--daemon-projections', '--daemon-output-root', output] }), {
-    cwd: treeDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
+  if (!existsSync(generator)) return null;
+  const output = derived ?? join(treeDir, PROJECTIONS);
+  if (!derived) {
+    await rm(output, { recursive: true, force: true });
+    await run(process.execPath, sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: generator,
+      args: ['--daemon-projections', '--daemon-output-root', output] }), {
+      cwd: treeDir, env, signal, stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
+  }
   const target = join(treeDir, 'apps/cli', BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH);
   await mkdir(dirname(target), { recursive: true });
   await rm(target, { force: true });
@@ -435,7 +439,8 @@ async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
     const destination = join(treeDir, CLI_PLUGIN_MANIFEST_ASSETS);
     await mkdir(dirname(destination), { recursive: true });
     await rm(destination, { recursive: true, force: true });
-    await rename(assets, destination);
+    // Copy, not move: a later tree of the same switch installs this output too.
+    await cp(assets, destination, { recursive: true });
   }
   const modules = join(output, CLI_PLUGIN_PROJECTION_MODULES);
   if (existsSync(modules)) {
@@ -449,7 +454,11 @@ async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
       }
     }
     // Unlinking above also avoids writing through to the base's inodes.
-    for (const name of await readdir(modules)) await rename(join(modules, name), join(destination, name));
+    for (const name of await readdir(modules)) {
+      // Unlink first: a clone's file is its base's inode.
+      await rm(join(destination, name), { force: true });
+      await copyFile(join(modules, name), join(destination, name));
+    }
   }
   // Serialized package manifests are ignored generated files: a revision archive
   // has only the tracked ones. Plugin UI preparation reads every package's.
@@ -463,6 +472,7 @@ async function deriveDaemonPluginPublication({ treeDir, env, signal }) {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, bytes);
   }
+  return output;
 }
 
 const PLUGIN_MANIFEST = '.happier-plugin/plugin.json';
@@ -772,7 +782,7 @@ async function removeUnusedSourceTree(treeDir, liveCommands) {
  * @returns {Promise<{ baseDir: string, treeDir: string, baseBuilt: boolean, overlaid: number, revision: string, key: string }>}
  */
 export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeDir, descriptorPath, preparePluginUi = false,
-  preparePluginPublication = true, env = process.env, signal, requestBaseArchive, reportTiming }) {
+  preparePluginPublication = true, derivedPluginPublication = null, env = process.env, signal, requestBaseArchive, reportTiming }) {
   repoDir = resolve(repoDir);
   treeDir = resolve(treeDir);
   let descriptor = await readTreeDescriptor(descriptorPath);
@@ -841,8 +851,12 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
   // before the tree is selected for launch.
   await measureTreePhase(reportTiming, 'overlay-generated-inputs',
     () => deriveOverlayServerClients({ captureDir: treeDir, overlay: descriptor.overlay, env, signal }));
-  if (base.publishInClone) await measureTreePhase(reportTiming, 'overlay-plugin-projections',
-    () => deriveDaemonPluginPublication({ treeDir, env, signal }));
+  let pluginPublication = null;
+  if (base.publishInClone) await measureTreePhase(reportTiming, 'overlay-plugin-projections', async () => {
+    const derived = derivedPluginPublication?.key === identity.key ? derivedPluginPublication.outputDir : null;
+    const outputDir = await deriveDaemonPluginPublication({ treeDir, env, signal, derived });
+    if (outputDir) pluginPublication = { key: identity.key, outputDir };
+  });
   if (base.compileInClone) await measureTreePhase(reportTiming, 'overlay-plugin-ui',
     () => prepareDaemonPluginUi({ treeDir, treesRoot, env, signal }));
   const { installIdentity } = base;
@@ -853,7 +867,7 @@ export async function prepareStackSourceRevisionTree({ repoDir, treesRoot, treeD
     revision: identity.revision, supportFingerprint }));
   // A new base, or a Stack that moved to another base, can leave an unreferenced one.
   await measureTreePhase(reportTiming, 'tree-retention', () => sweepSourceRevisionBases({ treesRoot, repoDir, signal }));
-  return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, ...identity, base: descriptor.revision,
+  return { baseDir: base.baseDir, treeDir, baseBuilt: base.built, overlaid, ...identity, base: descriptor.revision, pluginPublication,
     installIdentity, supportFingerprint };
 }
 
@@ -906,6 +920,8 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
   await releaseStackSourceTrees({ stackBaseDir, repoDir, components: components.map(({ component }) => component), signal, preparing: true });
   logger.error(`[source-tree] phase=shared-setup elapsedMs=${Math.round(performance.now() - setupStarted)}`);
   const prepared = {};
+  // The daemon's derived plugin projections serve every later tree of this source key.
+  let pluginPublication = null;
   // Prepare the daemon first so the server can reuse any base products it needs.
   const preparationOrder = [...components].sort((left, right) => Number(right.component === 'daemon') - Number(left.component === 'daemon'));
   for (const { component, serverComponent = 'happier-server-light', dbProvider, requiresManagedGuest = false, requiresWebExport = false } of preparationOrder) {
@@ -922,8 +938,10 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
       reportTiming: (phase, elapsedMs) => logger.error(`[source-tree] phase=${phase} component=${component} elapsedMs=${Math.round(elapsedMs)}`),
       // Only a guest CLI or web export consumes daemon projections from a server clone.
       preparePluginPublication: component === 'daemon' || requiresManagedGuest || requiresWebExport,
+      derivedPluginPublication: pluginPublication,
       treeDir: join(resolve(stackBaseDir), 'source-runtime', `tree-${component}-${randomUUID().slice(0, 8)}`) });
     finishPhase('revision-tree');
+    pluginPublication = tree.pluginPublication ?? pluginPublication;
     const t = tree.treeDir;
     if (component === 'daemon' && process.platform === 'linux') {
       const executable = resolveProcessCustodySupportExecutable('linux', (...segments) => join(t, ...segments));

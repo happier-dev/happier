@@ -1573,6 +1573,11 @@ appendFileSync(${JSON.stringify(log)}, version + '\\n');
   const guest = await prepare([{ component: 'server', requiresManagedGuest: true }]);
   assert.equal(await version(guest.server), 'overlay');
   assert.equal(await readFile(log, 'utf8'), 'overlay\nbase\noverlay\noverlay\n');
+  const both = await prepare([{ component: 'server', requiresManagedGuest: true }, { component: 'daemon' }]);
+  assert.equal(await version(both.daemon), 'overlay');
+  assert.equal(await version(both.server), 'overlay');
+  assert.equal(await readFile(log, 'utf8'), 'overlay\nbase\noverlay\noverlay\noverlay\n',
+    'one switch derives the projections once for its daemon and Home trees');
 
   // A controller may describe an ancestor built on a different host.
   await writeFile(join(repoDir, input), 'commit');
