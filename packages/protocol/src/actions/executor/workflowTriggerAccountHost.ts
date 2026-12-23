@@ -167,7 +167,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   resolveRetainedSession?: (sessionId: string) => Promise<AutomationTemplateRetainedSessionV1 | null>;
   randomBytes: (length: number) => Uint8Array;
   newId: () => string;
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1355,6 +1355,7 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.resolveRunTrigger ? { resolveRunTrigger: params.resolveRunTrigger } : {}),
     ...(params.resolveRunSource ? { resolveRunSource: params.resolveRunSource } : {}),
     ...(params.resolveManagedMachine ? { resolveManagedMachine: params.resolveManagedMachine } : {}),
+    ...(params.readPresetOwner ? { readPresetOwner: params.readPresetOwner } : {}),
     ...(params.resolveMaterializer ? { resolveMaterializer: params.resolveMaterializer } : {}),
     ...(params.pullRequests ? { pullRequests: params.pullRequests } : {}),
     openPullRequestTrigger: async (row, trigger) => (await storedPullRequest(row, trigger.id, await resolveReadEncryption())).definition,

@@ -51,7 +51,7 @@ it.each(['plain', 'e2ee'] as const)('writes and re-saves a retained Workflow fil
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(44) } }) },
     randomBytes: (length: number) => new Uint8Array(length).fill(45), newId: () => `writer-${++nextId}`,
-    resolveWorkflow: async () => ({ definition }),
+    resolveWorkflow: async () => ({ definition, owner: { kind: 'account' as const, accountId: 'author' } }),
     resolveWorkflowTeamIds: async () => [],
     resolveWorkflowContent: async () => ({
       revision: binding.expectedRevision,

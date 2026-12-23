@@ -411,6 +411,8 @@ describe('managed preset acquisition for unattended automation runs (real storag
                 revision: first.run.revision,
                 controller: { machineId: controller.id, installationId: controller.installationId! },
                 reason: 'admitted-work',
+                // The controller confirms the chosen Preset from the Run's own frozen Trigger context.
+                definitionEnvelope: (await db.automationRun.findUniqueOrThrow({ where: { id: first.run.id } })).executionInputEnvelope,
             },
         ]);
 

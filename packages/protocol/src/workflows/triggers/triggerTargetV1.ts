@@ -21,6 +21,26 @@ export type ReadTriggerTargetV1Result =
   | Readonly<{ kind: 'available'; target: TriggerTargetV1; expectedOwner?: ArtifactOwnerV1 }>
   | Readonly<{ kind: 'unavailable'; code: 'source_unavailable' | typeof WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 }>;
 
+export type ReadTriggerPresetV1Result =
+  | Readonly<{ kind: 'available'; expectedOwner: ArtifactOwnerV1 }>
+  | Extract<ReadTriggerTargetV1Result, { kind: 'unavailable' }>;
+
+/** The sealed payload chooses the Preset. A start without a person uses this exact one, from this owner. */
+export function readTriggerPresetV1(
+  openedPayload: unknown,
+  selected: Readonly<{ homeId: string; presetId: string }>,
+): ReadTriggerPresetV1Result {
+  const payload = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(openedPayload);
+  const placement = payload.success ? payload.data.workspace?.sessionPlacement : undefined;
+  if (placement?.kind !== 'preset' || placement.homeId !== selected.homeId || placement.presetId !== selected.presetId) {
+    return { kind: 'unavailable', code: 'source_unavailable' };
+  }
+  const binding = payload.data?.presetTarget;
+  return binding?.homeId === placement.homeId && binding.presetId === placement.presetId
+    ? { kind: 'available', expectedOwner: binding.owner }
+    : { kind: 'unavailable', code: WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 };
+}
+
 /** The sealed payload chooses the target. An editor may reopen a retained row for an explicit save. */
 export function readTriggerTargetV1(
   automation: Readonly<{ workflowDefinitionId?: string | null; scopeSessionId?: string | null }>,

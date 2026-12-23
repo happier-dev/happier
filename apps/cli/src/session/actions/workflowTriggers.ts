@@ -217,6 +217,11 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
       ...(caller?.signal ? { signal: caller.signal } : {}),
       ...(caller?.externalActionExecutionAuthorization ? { authorization: caller.externalActionExecutionAuthorization } : {}),
     }),
+    readPresetOwner: async ({ homeId, presetId }, caller) => {
+      const { readManagedAcquirePreset } = await import('@/machines/managed/acquire');
+      return (await readManagedAcquirePreset({ credentials: params.credentials, serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() },
+        { homeId, id: presetId }, caller?.signal)).owner;
+    },
     ...(params.resolveMaterializer ? { resolveMaterializer: params.resolveMaterializer } : {}),
     ...(params.pullRequests ? { pullRequests: params.pullRequests } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),

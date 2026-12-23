@@ -1277,6 +1277,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     accountId: true,
                     revision: true,
                     admittedPresetPlacement: true,
+                    executionInputEnvelope: true,
                     automation: { select: { templateCiphertext: true } },
                 },
             });
@@ -1294,6 +1295,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                     revision: run.revision,
                     controller: request.controller,
                     reason: 'admitted-work',
+                    ...(run.executionInputEnvelope === null ? {} : { definitionEnvelope: run.executionInputEnvelope }),
                 });
             }
             const deliveries = await tx.pluginWebhookDelivery.findMany({

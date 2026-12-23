@@ -157,6 +157,12 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
     owner: z.nullable(ArtifactOwnerV1Schema),
   })),
+  /** Preset selected when this Trigger was saved, including whose it is. */
+  presetTarget: z.optional(z.strictObject({
+    homeId: z.string().check(z.minLength(1)),
+    presetId: z.string().check(z.minLength(1)),
+    owner: ArtifactOwnerV1Schema,
+  })),
   deploymentTriggers: z.optional(z.array(AutomationDeploymentTriggerV1Schema)),
   /** Host-produced person consent; never an authored trigger operand. */
   actionApprovals: z.optional(z.array(z.strictObject({

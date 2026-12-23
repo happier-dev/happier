@@ -115,9 +115,9 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
 
   const resolveEncryption = vi.fn(async () => e2eeEncryption);
   const resolveReadEncryption = vi.fn(async () => e2eeEncryption);
-  const resolveWorkflow = vi.fn(async (_ref: string) => ({ definition }));
+  const resolveWorkflow = vi.fn(async (_ref: string) => ({ definition, owner: { kind: 'account' as const, accountId: 'author' } }));
   const resolveWorkflows = vi.fn<NonNullable<WorkflowTriggerAccountHostParams['resolveWorkflows']>>(async refs => new Map(
-    refs.map(ref => [ref, { status: 'fulfilled' as const, value: { definition } }] as const),
+    refs.map(ref => [ref, { status: 'fulfilled' as const, value: { definition, owner: { kind: 'account' as const, accountId: 'author' } } }] as const),
   ));
   const randomBytes = vi.fn((length: number) => new Uint8Array(length).fill(3));
   const list = vi.fn(async () => ({ automations: [...rows.values()].map(toSummary) as never, nextCursor: null }));

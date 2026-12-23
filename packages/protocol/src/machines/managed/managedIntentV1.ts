@@ -110,6 +110,8 @@ export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => {
     reason: z.literal('admitted-work') };
   return z.union([
     z.strictObject({ ...shared, runId: id(), runAccountId: id(), requestId: z.optional(id()),
+      /** The Run's frozen Trigger context. An E2EE controller opens it to confirm the Preset a person chose. */
+      definitionEnvelope: z.optional(z.string()),
       origin: z.optional(ManagedPresetAcquisitionOriginV1Schema) }),
     z.strictObject({ ...shared, requestId: id(), accountId: id(), origin: webhookDeliveryOriginSchema }),
   ]);

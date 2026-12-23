@@ -20,6 +20,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import type { ManagedMachineFullV1, ManagedMachineV1, ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedPolicyPurposeV1Schema, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
+import { readTriggerPresetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { randomUUID } from 'node:crypto';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { logger } from '@/ui/logger';
@@ -56,6 +57,37 @@ import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actio
 import { WorkflowRunStartResultV1Schema, type WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ManagedCreationContinuationResult } from '../actionOperations/actionOperationTypes';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+
+/**
+ * Whose Preset an encrypted Account's automatic start may use, decided before any computer is acquired.
+ * A Run's own Trigger says it. A webhook delivery has no Trigger, so only the person's own Preset counts.
+ */
+async function readExpectedPresetOwner(input: Readonly<{
+    wake: ManagedPresetAcquisitionWakeV1;
+    accountId: string;
+    credentials: StoredCredentials;
+    serverBaseUrl: string;
+    signal: AbortSignal;
+}>) {
+    const { isAvailableE2eeAutomationAccountEncryptionV1, resolveAutomationWorkerAccountEncryption } =
+        await import('@/plugins/runtime/automations/automationAccountCurrentness');
+    const encryption = await resolveAutomationWorkerAccountEncryption({ token: input.credentials.token,
+        credentials: input.credentials, serverBaseUrl: input.serverBaseUrl, signal: input.signal });
+    if (encryption.kind !== 'available') throw new ManagedMachineControllerError('credential_unavailable');
+    if (!isAvailableE2eeAutomationAccountEncryptionV1(encryption)) return undefined;
+    if (!('runId' in input.wake)) return { kind: 'account' as const, accountId: input.accountId };
+    const { createAutomationStoredContentReader } = await import('@/daemon/workflows/openAutomationStoredContent');
+    const reader = createAutomationStoredContentReader(encryption, input.signal);
+    try {
+        const { definitionEnvelope } = input.wake;
+        const chosen = readTriggerPresetV1(definitionEnvelope === undefined ? null
+            : await reader.open(definitionEnvelope, 'automation_template_payload'), input.wake);
+        if (chosen.kind !== 'available') throw new ManagedMachineControllerError(chosen.code);
+        return chosen.expectedOwner;
+    } finally {
+        reader.dispose();
+    }
+}
 
 /** The incumbent daemon factory binds the current controller to its driver. */
 type ManagedMachineActionAdapterParams = Readonly<{
@@ -807,9 +839,16 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     if (error instanceof ManagedMachineControllerError) await reportFailure(error);
                     throw error;
                 };
+                // The Home names the Preset and its owner. An encrypted Account checks both.
+                const expectedOwner = await readExpectedPresetOwner({ wake, accountId: custodianAccountId, credentials: boundCredentials,
+                    serverBaseUrl: params.serverBaseUrl, signal });
                 const { readManagedAcquirePreset } = await import('@/machines/managed/acquire');
                 const configuredPreset = await readManagedAcquirePreset({ serverUrl: params.serverBaseUrl, credentials: boundCredentials },
                     { homeId: wake.homeId, id: wake.presetId }, signal).catch(reportTypedFailureAndRethrow);
+                if (expectedOwner && (configuredPreset.id !== wake.presetId || configuredPreset.homeId !== wake.homeId
+                    || !sameStrictJsonValue(configuredPreset.owner, expectedOwner))) {
+                    await reportTypedFailureAndRethrow(new ManagedMachineControllerError('source_unavailable'));
+                }
                 const acquisition = ManagedAcquireInputV1Schema.parse({
                     selection: { kind: 'preset', homeId: wake.homeId, id: configuredPreset.id, revision: configuredPreset.revision },
                     controller: wake.controller,

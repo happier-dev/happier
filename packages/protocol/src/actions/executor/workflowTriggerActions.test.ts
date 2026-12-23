@@ -61,7 +61,8 @@ import { createSavedHealthTransitionSourceInstanceIdV1 } from '../../deployments
 
 import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { createNightlyBackupsWorkflowV1 } from '../../workflows/builtins/backupExamples.js';
-import { readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
+import { readTriggerPresetV1, readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
+import type { ManagedMachinePresetV1 } from '../../machines/managed/managedMachinePresetV1.js';
 import { prepareActionCompletionV1 } from '../actionCompletion.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { normalizePluginJsonSchema } from '../../plugins/actions/protocolComposableSchema.js';
@@ -1879,6 +1880,45 @@ describe('person-saved exact-input trigger consent', () => {
       kind: 'available', target: { kind: 'workflow', ref: workflow },
       expectedOwner: { kind: 'account', accountId: 'owner' },
     });
+  });
+
+  it('keeps whose Preset was chosen, and rebinds it when a person opens and saves the Trigger', async () => {
+    const f = fixture();
+    const preset = { homeId: 'home-one', presetId: 'preset-one' };
+    let owner: ManagedMachinePresetV1['owner'] = { kind: 'account', accountId: 'owner' };
+    const actions = createWorkflowTriggerActions({ ...f.deps, readPresetOwner: async input => {
+      expect(input).toEqual({ homeId: preset.homeId, presetId: expect.stringMatching(/^preset-(one|two)$/) });
+      return owner;
+    } });
+    const person = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const savedContext = (automationId: string) => {
+      const recipe = f.rows.get(automationId)?.executionRecipe;
+      if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain Trigger fixture');
+      return { recipe, context: recipe.workflow.v };
+    };
+    const saved = await actions.add({ workflow, project: { ...project, sessionPlacement: { kind: 'preset', ...preset } }, trigger }, person);
+    const id = saved.set.automationId;
+    expect(readTriggerPresetV1(savedContext(id).context, preset)).toEqual({ kind: 'available', expectedOwner: owner });
+    expect(readTriggerPresetV1(savedContext(id).context, { ...preset, presetId: 'preset-other' }))
+      .toEqual({ kind: 'unavailable', code: 'source_unavailable' });
+
+    // A Trigger saved before owners were kept: the start asks for a save, and any save by a person answers it.
+    const row = f.rows.get(id)!;
+    const { recipe, context: { presetTarget: _presetTarget, ...unbound } } = savedContext(id);
+    f.rows.set(id, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: unbound } } });
+    expect(readTriggerPresetV1(savedContext(id).context, preset))
+      .toEqual({ kind: 'unavailable', code: 'workflow_trigger_target_save_required' });
+    await actions.update({ automationId: id, triggerId: saved.triggerId, expectedRevision: row.templateVersion, patch: { enabled: true } }, person);
+    expect(readTriggerPresetV1(savedContext(id).context, preset)).toEqual({ kind: 'available', expectedOwner: owner });
+
+    // Choosing another Preset never keeps the previous one's owner, and leaving Presets drops the binding.
+    owner = { kind: 'team', teamId: 'team-one' };
+    await actions.update({ automationId: id, expectedRevision: f.rows.get(id)!.templateVersion,
+      patch: { project: { ...project, sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: 'preset-two' } } } }, person);
+    expect(readTriggerPresetV1(savedContext(id).context, { ...preset, presetId: 'preset-two' }))
+      .toEqual({ kind: 'available', expectedOwner: owner });
+    await actions.update({ automationId: id, expectedRevision: f.rows.get(id)!.templateVersion, patch: { project } }, person);
+    expect(savedContext(id).context).not.toHaveProperty('presetTarget');
   });
 
   it('retains an inherited trigger profile through deferred review by a person with another profile', async () => {

@@ -246,6 +246,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   resolveRunSource?: (source: AutomationRunLifecycleSource, caller?: Caller) => Promise<Readonly<{ terminal: boolean }>>;
   /** Authenticated Home row read; inline managed Actions never acquire caller-selected controller placement. */
   resolveManagedMachine?: (input: Readonly<{ homeId: string; managedId: string }>, caller?: Caller) => Promise<ManagedMachineV1>;
+  /** Current owner of the Preset a person is choosing; a saved Trigger keeps it beside the Preset ID. */
+  readPresetOwner?: (input: Readonly<{ homeId: string; presetId: string }>, caller?: Caller) => Promise<ArtifactOwnerV1>;
   resolveMaterializer?: (target: WorkflowProjectTargetV1, caller: Caller) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
   /** The legacy owner supplies its typed conversion; no second mapping here. */
   convertLegacy?: (automation: AutomationDefinitionDetail, caller?: Caller) => Promise<Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
@@ -714,6 +716,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ? owner ?? refuse('source_unavailable') : null;
     context.workflowTarget = { workflowDefinitionId: target.ref, owner: expectedOwner };
   };
+  const bindSavedPreset = async (context: WorkflowTriggerContextV1, caller?: Caller) => {
+    delete context.presetTarget;
+    const placement = context.workspace?.sessionPlacement;
+    if (placement?.kind !== 'preset' || !deps.readPresetOwner) return;
+    const { homeId, presetId } = placement;
+    context.presetTarget = { homeId, presetId, owner: await deps.readPresetOwner({ homeId, presetId }, caller) };
+    caller?.signal?.throwIfAborted();
+  };
   const cacheWorkflowSources = (resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow']): typeof resolveWorkflow => {
     const pendingBySource = new Map<string, ReturnType<typeof resolveWorkflow>>();
     return (ref, selection) => {
@@ -819,6 +829,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowProjectTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1) => {
     const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition);
     if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
+    if (!runNow) await bindSavedPreset(context, caller);
     const useScheduledRoleAgentDefaults = hasEnabledSchedule(triggerWrites);
     const managed = readManagedMachineTriggerAction(target);
     if (managed) {
@@ -2111,6 +2122,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           || approval.triggerId === input.triggerId || disabledSiblings.has(approval.triggerId))
         && Object.keys(contextPatch).length === 0 && approvalProfileChoice === undefined
         && (current.target.kind === 'inline' || current.context.workflowTarget !== undefined)
+        && (current.context.workspace?.sessionPlacement?.kind !== 'preset' || current.context.presetTarget !== undefined)
         && nextTarget === undefined && nextProject === undefined && deployment === undefined
         && actionApproval === undefined && registrationRepository === undefined && cloudGrowth === undefined) {
         let prepared: PreparedTriggerProjection;

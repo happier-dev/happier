@@ -37,6 +37,12 @@ existing admission paths. Released 0.2 Automations retain their existing
 migration and admission. Foreign and Team items retain their shared admission
 path.
 
+A saved Trigger keeps the chosen Machine Preset and its owner in its encrypted
+context. Before a scheduled or event start acquires a computer, the controller
+opens that context and requires the same Preset from the same owner. If an
+older Trigger has no saved owner, open the Trigger and save it. A webhook
+delivery has no Trigger, so it can only use a Preset the Account itself owns.
+
 Hosted plugin loading also requires an authenticated SELF envelope for E2EE
 and compares the opened archive kind and logical graph ID with the selected
 link. An older genuine version of an item can be shown again.

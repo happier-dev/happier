@@ -81,6 +81,8 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { encodeBase64 } from '@/encryption/base64';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -882,6 +884,35 @@ describe('UI Workflow Action front door', () => {
             expect(h.automationRows.size).toBe(1);
         } finally { h.account.dispose(); }
     });
+    it('keeps whose Preset a person chose in the saved Trigger, and saves nothing when the Home refuses that Preset', async () => {
+        const h = await createHarness('plain', { identity: true });
+        try {
+            const homeId = h.account.serverIdentityId;
+            if (!homeId) throw new Error('Expected authenticated Home identity');
+            const request = runtimeFetch.getMockImplementation()!;
+            const owner = { kind: 'team' as const, teamId: 'team-one' };
+            let found = false;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                if (new URL(String(url)).pathname !== machinePresetActionEndpointPathV1('machines.presets.get')) return request(url, init);
+                expect(JSON.parse(String(init?.body))).toEqual({ homeId, id: 'preset-one' });
+                return json(ManagedMachinePresetGetResultV1Schema.parse(!found ? { kind: 'refused', code: 'permission_denied' }
+                    : { kind: 'found', preset: { id: 'preset-one', homeId, revision: 1, owner, contentEncryptionMode: 'plain',
+                        controller: { machineId: 'machine-a', installationId: 'controller-install' }, recipients: [],
+                        content: { t: 'plain', v: { v: 1, name: 'Sandbox', launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' },
+                            schemaVersion: 1, name: 'Sandbox', choices: {} } } } } }));
+            });
+            const input = { target: { kind: 'inline' as const, definition }, trigger: scheduleTrigger,
+                project: { machineId: 'machine-a', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId: 'preset-one' } } };
+            await expect(h.execute('workflow.trigger.add', input, h.context)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            expect(h.automationRows.size).toBe(0);
+            found = true;
+            const saved = await h.execute('workflow.trigger.add', input, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            expect([...h.automationRows.values()]).toMatchObject([{ executionRecipe: { workflow: { t: 'plain', v: {
+                presetTarget: { homeId, presetId: 'preset-one', owner } } } } }]);
+        } finally { h.account.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('saves person action approval without %s captured-Home deployment content reads through the UI factory', async mode => {
         const h = await createHarness(mode, { identity: true });
         const detail = createDeploymentEnvironmentDetailV1();

@@ -32,6 +32,8 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTriggers';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -46,7 +48,7 @@ import { prepareManagedMachineSetupApplyInput, createManagedMachinePresetPrepara
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import nacl from 'tweetnacl';
 import { SessionActionRpcOriginV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -2005,6 +2007,95 @@ describe('daemon managed Machine Action factory', () => {
                 payload: managedPresetAcquisitionFailureProofPayloadV1(failure, accountId), proof, publicKey: key.publicKey,
             })).toBe(true);
         }
+    });
+
+    it.each([
+        { selection: 'the chosen Preset', acquires: true },
+        { selection: 'another Preset', wakePresetId: 'preset-other', code: 'source_unavailable' },
+        { selection: 'another Preset answered for the chosen one', answeredPresetId: 'preset-other', code: 'source_unavailable' },
+        { selection: 'the chosen Preset under another owner', owner: { kind: 'account' as const, accountId: 'someone-else' }, code: 'source_unavailable' },
+        { selection: 'a Trigger saved before owners were kept', unbound: true, code: 'workflow_trigger_target_save_required' },
+        { selection: 'a start without its Trigger', withoutTrigger: true, code: 'source_unavailable' },
+        { selection: 'a plain Account', plain: true, acquires: true },
+        { selection: 'a webhook delivery with the own Preset', webhook: true, acquires: true },
+        { selection: 'a webhook delivery with a Team Preset', webhook: true, owner: { kind: 'team' as const, teamId: 'team-1' }, code: 'source_unavailable' },
+    ])('starts a computer for a saved Trigger only from the Preset the person chose ($selection)', async scenario => {
+        const accountId = 'account';
+        const homeId = 'srv_home';
+        const presetId = 'preset-1';
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        const machineKey = new Uint8Array(32).fill(31);
+        const accountCredentials: import('@/persistence').StoredCredentials = { token, credentialProvenance: 'stored_session', encryption: scenario.plain ? null
+            : { type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+        const chosen = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId, revision: 3,
+            owner: { kind: 'account', accountId }, controller, contentEncryptionMode: 'plain',
+            content: { t: 'plain', v: { v: 1, name: 'Nightly sandbox', launch: {
+                provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Nightly sandbox', choices: {},
+            } } }, recipients: [] });
+        const definition = { version: 1 as const, inputs: [], defaults: {},
+            blocks: [{ kind: 'action' as const, id: 'list', actionId: 'machines.list', input: {} }] };
+        let home = chosen;
+        let saved: ReturnType<typeof AutomationDefinitionDetailSchema.parse> | undefined;
+        let mints = 0;
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1('machines.managed.acquire');
+        const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(accountCredentials);
+        // Home HTTP is the only substituted boundary. The save, its encryption and the controller run for real.
+        installAxiosRequestMethodAdapter();
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            expect(new URL(String(url)).pathname).toBe('/v1/account/encryption/currentness');
+            return await readCurrentness();
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset: home } };
+            if (path === mintPath) { mints++; return { status: 403, data: { code: 'permission_denied' } }; }
+            if (path === '/v1/machines/managed/actions/get') return { status: 404, data: { code: 'managed_not_found' } };
+            if (path === MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1) return { status: 503, data: {} };
+            expect(path).toBe('/v3/automations');
+            const { automationId, ...request } = AutomationDefinitionCreateRequestSchema.parse(body);
+            const [created] = request.triggers;
+            if (created?.trigger.kind !== 'schedule') throw new Error('Expected the saved schedule');
+            saved = AutomationDefinitionDetailSchema.parse({ id: automationId, name: request.name, description: null, enabled: true,
+                templateVersion: 1, workflowDefinitionId: null, scopeSessionId: null, lastRunAt: null, targetType: null,
+                existingSessionId: null, createdAt: 1, updatedAt: 1, executionRecipe: request.executionRecipe,
+                assignments: (request.assignments ?? []).map(assignment => ({ ...assignment, priority: 0, updatedAt: 1 })),
+                triggers: [{ ...created.trigger, id: created.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+                    nextRunAt: null, triggerDefinitionEnvelope: null }] });
+            return { status: 200, data: saved };
+        });
+        await createCliWorkflowTriggerActions({ credentials: accountCredentials, serverHttpBaseUrl: serverUrl, resolveWorkflow: unavailable }).add({
+            target: { kind: 'inline', definition },
+            project: { machineId: controller.machineId, directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } },
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } },
+        }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+        const recipe = saved?.executionRecipe;
+        if (recipe?.v !== 2) throw new Error('Expected the saved Workflow Trigger');
+        let definitionEnvelope: string | undefined = JSON.stringify(recipe.workflow);
+        if (scenario.unbound) {
+            const { createCliAccountScopedCryptoMaterialSnapshot } = await import('@/auth/accountScopedCryptoMaterial');
+            const material = createCliAccountScopedCryptoMaterialSnapshot(accountCredentials)!.material;
+            const older = { executionTarget: { kind: 'session' }, inlineDefinition: definition,
+                workspace: { directory: '/repo', sessionPlacement: { kind: 'preset', homeId, presetId } } };
+            definitionEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', material,
+                payload: older, randomBytes: nacl.randomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) });
+        }
+        if (scenario.withoutTrigger) definitionEnvelope = undefined;
+        const wakePresetId = scenario.wakePresetId ?? presetId;
+        home = { ...chosen, id: scenario.answeredPresetId ?? wakePresetId, owner: scenario.owner ?? chosen.owner };
+
+        const operations = createHostActionOperationRuntime({ machineId: controller.machineId, resolveAccountId: async () => accountId });
+        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, accountCredentials,
+            undefined, undefined, operations.observeExecution);
+        const wake = { homeId, presetId: wakePresetId, revision: 1, reason: 'admitted-work' as const, controller };
+        const refusal: unknown = await managed.acquirePresetForRun(scenario.webhook
+            ? { ...wake, requestId: 'delivery-1', accountId, origin: { kind: 'webhook-delivery', endpointId: 'endpoint', deliveryId: 'delivery-1' } }
+            : { ...wake, runId: 'run-1', runAccountId: accountId, ...(definitionEnvelope === undefined ? {} : { definitionEnvelope }),
+        }, new AbortController().signal).catch(error => error);
+        // An accepted start asks the Home for its acquisition; this Home then declines, so no computer is needed here.
+        expect(mints).toBe(scenario.acquires ? 1 : 0);
+        if (scenario.code) expect(refusal).toMatchObject({ code: scenario.code });
     });
 
     it.each(['settled-sealed-setup', 'no-setup', 'unrecorded-setup', 'guest-not-claimable'] as const)(

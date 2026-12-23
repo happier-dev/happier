@@ -871,6 +871,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (!response.ok) targetUnavailable();
             return unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse(await response.json()));
         },
+        readPresetOwner: async ({ homeId, presetId }, caller) => {
+            account.assertCurrent();
+            if (homeId !== account.serverIdentityId) targetUnavailable();
+            const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId },
+                caller?.signal ? { signal: caller.signal } : undefined);
+            account.assertCurrent();
+            if (result.kind === 'refused') targetUnavailable();
+            return result.preset.owner;
+        },
         pullRequests: {
             listLinks: async (sessionId, caller) => {
                 const result = await current(() => executeDefaultActionInCapturedAccount(account, 'action.invoke', {
