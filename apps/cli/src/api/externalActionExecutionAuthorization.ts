@@ -13,7 +13,7 @@ import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCa
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -1863,7 +1863,7 @@ async function prepareOriginalAccountAction(
     }
   }
   const readLocalProviderDescribe = savedProviderDescribe && !input.invocation?.requesterPolicy;
-  if (transportMaterial && !input.invocation?.requesterPolicy) {
+  if ((transportMaterial || encryptedForeignReview) && !input.invocation?.requesterPolicy) {
     try {
       const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
       const snapshot = await phase('requester_policy', () => runWithServerHttpBaseUrl(homeUrl, () =>
@@ -3373,7 +3373,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       const authorization = sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: reviewMaterial,
         restrictedReviewBirth, executorKeyPin,
         invocation: { surface: 'agent', authority: 'account_automation', caller: sessionActionOrigin!.caller,
-          requesterPolicy: { actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: binding.requestId, approvalRequired: false } },
+          requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: binding.requestId, approvalRequired: false } },
         installationPublicKey: decodeBase64(verified.expected.installationEd25519Pk, 'base64url'),
         installationXWing: { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() },
         randomBytes });
