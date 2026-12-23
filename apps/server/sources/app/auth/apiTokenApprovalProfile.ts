@@ -49,5 +49,5 @@ export async function readApprovalProfileBindingRefusalInTx(tx: Tx, accountId: s
 
 export async function readApiTokenApprovalProfileRefusal(accountId: string, grant: ApiTokenGrantV1) {
     if (!readNamedApprovalProfileBinding(grant)) return;
-    return await inReadSnapshot(tx => readApprovalProfileBindingRefusalInTx(tx, accountId, grant)) ? 'invalid_access_selection' as const : undefined;
+    return inReadSnapshot(tx => readApprovalProfileBindingRefusalInTx(tx, accountId, grant));
 }

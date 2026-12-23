@@ -34,7 +34,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     connect: "连接 {app}",
     deny: "不允许",
     checking: "正在检查请求…",
-    refusals: { chooseAccess: "请选择 {app} 可以做什么。", profileUnusable: "此配置文件不能在这里使用。它可能已更改，或其他人可以编辑它。请选择另一个。", encryptedContentUnavailable: "此设备无法打开你的加密密钥，因此不能允许加密内容。关闭它后无需加密内容即可连接，或在有你密钥的设备上批准。", other: "{home} 未接受此选择。请重试。" },
+    refusals: { chooseAccess: "请选择 {app} 可以做什么。", encryptedContentUnavailable: "此设备无法打开你的加密密钥，因此不能允许加密内容。关闭它后无需加密内容即可连接，或在有你密钥的设备上批准。", other: "{home} 未接受此选择。请重试。" },
     problems: { clientMetadataTimeoutTitle: "助手未能及时响应", clientMetadataTimeoutBody: "请重试以继续连接。", expiredTitle: "此请求已结束", expiredBody: "它已过期或已被使用。", otherHomeTitle: "此请求属于另一个 Home", otherHomeBody: "它属于 {host}。切换到该 Home，然后从应用重新开始。", otherHomeUnnamed: "切换到应用正在连接的 Home，然后从应用重新开始。", unreachableTitle: "无法连接 {home}", unreachableBody: "请检查网络连接，然后重试。", framedTitle: "请在单独的窗口中打开 Happier", framedBody: "此页面不能在其他网站中使用。", refusedTitle: "{home} 拒绝了此请求", refusedBody: "应用发送了 Home 无法接受的内容。请从应用重新开始。", brokenTitle: "此请求无法继续", brokenBody: "请从应用重新开始。" },
     goHome: "前往 Home",
     tryAgain: "重试",

@@ -34,7 +34,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     connect: "{app} を接続",
     deny: "許可しない",
     checking: "リクエストを確認しています…",
-    refusals: { chooseAccess: "{app} ができることを選んでください。", profileUnusable: "このプロファイルはここでは使えません。変更されたか、ほかの人が編集できる可能性があります。別のものを選んでください。", encryptedContentUnavailable: "このデバイスでは暗号鍵を開けないため、暗号化コンテンツを許可できません。オフにして接続するか、鍵のあるデバイスで承認してください。", other: "{home} はこの選択を受け付けませんでした。もう一度お試しください。" },
+    refusals: { chooseAccess: "{app} ができることを選んでください。", encryptedContentUnavailable: "このデバイスでは暗号鍵を開けないため、暗号化コンテンツを許可できません。オフにして接続するか、鍵のあるデバイスで承認してください。", other: "{home} はこの選択を受け付けませんでした。もう一度お試しください。" },
     problems: { clientMetadataTimeoutTitle: "アシスタントからの応答が時間内に届きませんでした", clientMetadataTimeoutBody: "接続を続けるには、もう一度お試しください。", expiredTitle: "このリクエストは終了しました", expiredBody: "期限切れか、すでに使用されています。", otherHomeTitle: "このリクエストは別の Home 向けです", otherHomeBody: "{host} 向けのリクエストです。その Home に切り替えてから、アプリでやり直してください。", otherHomeUnnamed: "アプリが接続しようとしている Home に切り替えてから、アプリでやり直してください。", unreachableTitle: "{home} に接続できません", unreachableBody: "接続を確認して、もう一度お試しください。", framedTitle: "Happier を別のウィンドウで開いてください", framedBody: "このページは他のサイトの中では使えません。", refusedTitle: "{home} がこのリクエストを拒否しました", refusedBody: "アプリが Home で受け付けられない内容を送りました。アプリでやり直してください。", brokenTitle: "このリクエストは続行できません", brokenBody: "アプリでやり直してください。" },
     goHome: "Home に移動",
     tryAgain: "再試行",

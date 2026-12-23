@@ -34,7 +34,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     connect: "連接 {app}",
     deny: "不允許",
     checking: "正在檢查請求…",
-    refusals: { chooseAccess: "請選擇 {app} 可以做什麼。", profileUnusable: "此設定檔不能在這裡使用。它可能已變更，或其他人可以編輯它。請選擇另一個。", encryptedContentUnavailable: "此裝置無法開啟你的加密金鑰，因此不能允許加密內容。關閉它後無需加密內容即可連接，或在有你金鑰的裝置上核准。", other: "{home} 未接受此選擇。請重試。" },
+    refusals: { chooseAccess: "請選擇 {app} 可以做什麼。", encryptedContentUnavailable: "此裝置無法開啟你的加密金鑰，因此不能允許加密內容。關閉它後無需加密內容即可連接，或在有你金鑰的裝置上核准。", other: "{home} 未接受此選擇。請重試。" },
     problems: { clientMetadataTimeoutTitle: "助理未能及時回應", clientMetadataTimeoutBody: "請重試以繼續連線。", expiredTitle: "此請求已結束", expiredBody: "它已過期或已被使用。", otherHomeTitle: "此請求屬於另一個 Home", otherHomeBody: "它屬於 {host}。切換到該 Home，然後從應用程式重新開始。", otherHomeUnnamed: "切換到應用程式正在連接的 Home，然後從應用程式重新開始。", unreachableTitle: "無法連接 {home}", unreachableBody: "請檢查網路連線，然後重試。", framedTitle: "請在獨立的視窗中開啟 Happier", framedBody: "此頁面不能在其他網站中使用。", refusedTitle: "{home} 拒絕了此請求", refusedBody: "應用程式傳送了 Home 無法接受的內容。請從應用程式重新開始。", brokenTitle: "此請求無法繼續", brokenBody: "請從應用程式重新開始。" },
     goHome: "前往 Home",
     tryAgain: "重試",

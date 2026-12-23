@@ -96,10 +96,14 @@ describe('Connect an assistant consent sheet', () => {
         expect(submit).toHaveBeenCalledWith({ decision: 'deny' });
     });
 
-    it('says why Home refused a profile and keeps the choices open', async () => {
-        const { state } = review({ refusal: { error: 'invalid_request', reason: 'invalid_access_selection' } });
+    it.each([
+        ['approval_profile_changed', 'profileChanged'],
+        ['approval_profile_unavailable', 'profileUnavailable'],
+        ['approval_profile_not_owner_exclusive', 'notOwnerExclusive'],
+    ] as const)('says why Home refused a profile (%s) in the words Manage uses and keeps the choices open', async (reason, text) => {
+        const { state } = review({ refusal: { error: 'invalid_request', reason } });
         const screen = await renderScreen(<McpOAuthConsentSheet state={state} />);
-        expect(screen.getTextContent()).toContain('mcpOAuthConsent.refusals.profileUnusable');
+        expect(screen.getTextContent()).toContain(`approvalProfileConnections.failure.${text}`);
         expect(screen.findByTestId('mcp-oauth-consent-connect')).not.toBeNull();
     });
 

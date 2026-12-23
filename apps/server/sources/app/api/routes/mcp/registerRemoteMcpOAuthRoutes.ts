@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
@@ -10,10 +10,7 @@ import {
     type McpOAuthWebConsentInfoV1,
     type McpOAuthWebConsentRefusalReasonV1,
 } from "@happier-dev/protocol/mcp/mcpOAuthWebConsentV1";
-import {
-    PrivateLabelStoredV1Schema,
-    type PrivateLabelStoredV1,
-} from "@happier-dev/protocol/crypto/privateLabelV1";
+import { PrivateLabelStoredV1Schema } from "@happier-dev/protocol/crypto/privateLabelV1";
 import { ApiTokenGrantV1Schema, readApiTokenGrantAvailabilityV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import type { Fastify } from "@/app/api/types";
@@ -23,6 +20,7 @@ import { auth, ApiTokenOperationError } from "@/app/auth/auth";
 import { readApiTokenApprovalProfileEligibility, readApiTokenApprovalProfileRefusal } from "@/app/auth/apiTokenApprovalProfile";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 import {
     CIMD_MAX_RESPONSE_BYTES,
@@ -32,6 +30,7 @@ import {
 } from "./mcpOAuthCimd";
 import { parseMcpOAuthCallback } from "./mcpOAuthCallback";
 import { registerMcpOAuthClient, resolveMcpOAuthClient } from "./mcpOAuthClient";
+import { issueMcpOAuthPendingInTx, readMcpOAuthPending, takeMcpOAuthPendingInTx } from "./mcpOAuthPendingSignIn";
 
 export const OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource" as const;
 export const OAUTH_PROTECTED_RESOURCE_MCP_PATH = "/.well-known/oauth-protected-resource/mcp" as const;
@@ -41,8 +40,6 @@ export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
 export const MCP_OAUTH_REGISTRATION_PATH = "/oauth/mcp/register" as const;
 
 export const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
-const MCP_OAUTH_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
-const MCP_OAUTH_MAX_PENDING_CODES = 1024;
 const MCP_OAUTH_TOKEN_TTL_DAYS = 30;
 const MCP_OAUTH_TOKEN_TTL_SECONDS = MCP_OAUTH_TOKEN_TTL_DAYS * 24 * 60 * 60;
 /**
@@ -53,44 +50,10 @@ const MCP_OAUTH_TOKEN_TTL_SECONDS = MCP_OAUTH_TOKEN_TTL_DAYS * 24 * 60 * 60;
 const MCP_OAUTH_LANDING_REQUEST_LINE_MAX_BYTES = 8192;
 const REQUEST_LINE_OVERHEAD_BYTES = "GET  HTTP/1.1\r\n".length;
 
-interface PendingMcpOAuthConsentSession {
-    readonly accountId: string;
-    readonly clientId: string;
-    readonly clientName: string;
-    readonly redirectUri: string;
-    readonly codeChallenge: string;
-    readonly scope: string;
-    readonly resource: string;
-    readonly state?: string;
-    readonly expiresAtMs: number;
-}
-
 export type RegisterRemoteMcpOAuthRoutesDependencies = Readonly<{
     fetchClientMetadata?: FetchMcpOAuthClientMetadata;
     resolvePublicBaseUrl?: (request: FastifyRequest) => Promise<string | undefined> | string | undefined;
 }>;
-
-interface PendingMcpOAuthAuthorizationCode {
-    readonly accountId: string;
-    readonly signedCredential: Readonly<{
-        tokenEpoch?: number;
-        signInId?: string;
-        legacySignIn?: true;
-    }>;
-    readonly clientId: string;
-    readonly clientName: string;
-    readonly redirectUri: string;
-    readonly codeChallenge: string;
-    readonly scope: string;
-    readonly resource: string;
-    readonly grant: ApiTokenGrantV1;
-    readonly encryptedContent?: "via_home";
-    /** The person's proof for that consent, bound to `tokenId`, which the exchange then uses. */
-    readonly encryptedContentProof?: string;
-    readonly tokenId?: string;
-    readonly label?: PrivateLabelStoredV1;
-    readonly expiresAtMs: number;
-}
 
 const AuthorizeQuerySchema = z.object({
     response_type: z.optional(z.string()),
@@ -166,10 +129,6 @@ function sendOAuthError(
         });
 }
 
-function digestAuthCode(code: string): string {
-    return createHash("sha256").update(code, "utf8").digest("base64url");
-}
-
 function normalizeOptionalResource(raw: string | undefined): string | null {
     if (!raw || raw.trim().length === 0) {
         return null;
@@ -207,26 +166,6 @@ async function buildConsentLandingUrl(
     return requestLineBytes <= MCP_OAUTH_LANDING_REQUEST_LINE_MAX_BYTES ? landing.href : null;
 }
 
-function deleteExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
-    for (const [key, entry] of store) {
-        if (entry.expiresAtMs <= nowMs) {
-            store.delete(key);
-        }
-    }
-}
-
-function pruneExpiredCodes(store: Map<string, PendingMcpOAuthAuthorizationCode>, nowMs: number): void {
-    pruneExpiredEntries(store, nowMs);
-}
-
-/**
- * Remote Home MCP OAuth 2.1 + PKCE (S256) + CIMD discovery, authorization,
- * consent binding, and token exchange routes.
- *
- * Issues revocable Account API tokens via `auth.createApiToken` so all token
- * verification, scope enforcement, and next-request revocation share the exact
- * canonical Account API token owner with zero split-brain.
- */
 function prefersJsonResponse(request: FastifyRequest): boolean {
     const accept = typeof request.headers.accept === "string" ? request.headers.accept.toLowerCase() : "";
     if (!accept) return false;
@@ -237,34 +176,18 @@ function prefersJsonResponse(request: FastifyRequest): boolean {
     return jsonIndex < htmlIndex;
 }
 
-function pruneExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
-    deleteExpiredEntries(store, nowMs);
-    while (store.size >= MCP_OAUTH_MAX_PENDING_CODES) {
-        const oldestKey = store.keys().next().value;
-        if (oldestKey === undefined) break;
-        store.delete(oldestKey);
-    }
-}
-
+/**
+ * Remote Home MCP OAuth 2.1 + PKCE (S256) + CIMD discovery, authorization,
+ * consent binding, and token exchange routes.
+ *
+ * Issues revocable Account API tokens via `auth.createApiToken` so all token
+ * verification, scope enforcement, and next-request revocation share the exact
+ * canonical Account API token owner with zero split-brain.
+ */
 export function registerRemoteMcpOAuthRoutes(
     app: Fastify,
     dependencies: RegisterRemoteMcpOAuthRoutesDependencies = {},
 ): void {
-    const pendingCodes = new Map<string, PendingMcpOAuthAuthorizationCode>();
-    const pendingConsentSessions = new Map<string, PendingMcpOAuthConsentSession>();
-    const mintConsentToken = (session: Omit<PendingMcpOAuthConsentSession, "expiresAtMs">) => {
-        const nowMs = Date.now();
-        pruneExpiredEntries(pendingConsentSessions, nowMs);
-        const token = randomBytes(32).toString("base64url");
-        const expiresAtMs = nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS;
-        pendingConsentSessions.set(digestAuthCode(token), { ...session, expiresAtMs });
-        return { token, expiresAtMs };
-    };
-    app.addHook("onClose", async () => {
-        pendingCodes.clear();
-        pendingConsentSessions.clear();
-    });
-
     const buildProtectedResourceMetadata = async (request: FastifyRequest) => {
         const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
         return {
@@ -311,7 +234,7 @@ export function registerRemoteMcpOAuthRoutes(
     app.post(MCP_OAUTH_REGISTRATION_PATH, {
         // The same client metadata budget as a fetched Client ID Metadata Document. Ignored fields may use it.
         bodyLimit: CIMD_MAX_RESPONSE_BYTES,
-        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "mcpOAuth.client") },
         errorHandler: (error, _request, reply) => {
             // Body parsing refusals (size, media type, JSON) use the registration error shape. Others keep their owner's.
             const unreadable = error.code?.startsWith("FST_ERR_CTP_") || error instanceof SyntaxError;
@@ -427,7 +350,8 @@ export function registerRemoteMcpOAuthRoutes(
                 ...consent, codeChallengeMethod: "S256", consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
             });
         }
-        const { token, expiresAtMs } = mintConsentToken({ ...consent, accountId: request.userId });
+        const { bearer, expiresAtMs } = await inTx(tx =>
+            issueMcpOAuthPendingInTx(tx, "consent", { ...consent, accountId: request.userId }, Date.now()));
         const info: McpOAuthWebConsentInfoV1 = {
             clientName: consent.clientName,
             nameOrigin: "app",
@@ -436,7 +360,7 @@ export function registerRemoteMcpOAuthRoutes(
             expiresAt: new Date(expiresAtMs).toISOString(),
             tokenLifetimeDays: MCP_OAUTH_TOKEN_TTL_DAYS,
         };
-        return reply.code(200).header("cache-control", "no-store").send({ ...info, consentToken: token });
+        return reply.code(200).header("cache-control", "no-store").send({ ...info, consentToken: bearer });
     });
 
     app.post(MCP_OAUTH_AUTHORIZE_PATH, {
@@ -445,17 +369,11 @@ export function registerRemoteMcpOAuthRoutes(
     }, async (request, reply) => {
         const rawBody = request.body;
         const usesSession = !!rawBody && typeof rawBody === "object" && Object.hasOwn(rawBody, "consent_token");
-        const token = usesSession && "consent_token" in rawBody && typeof rawBody.consent_token === "string"
-            ? digestAuthCode(rawBody.consent_token) : undefined;
-        const session = token === undefined ? undefined : pendingConsentSessions.get(token);
-        if (usesSession) {
-            if (!token || !session) return refuseConsent(reply, "consent_expired");
-            if (session.expiresAtMs <= Date.now()) {
-                pendingConsentSessions.delete(token);
-                return refuseConsent(reply, "consent_expired");
-            }
-            if (session.accountId !== request.userId) return refuseConsent(reply, "consent_expired");
-        }
+        const consentToken = usesSession && "consent_token" in rawBody && typeof rawBody.consent_token === "string"
+            ? rawBody.consent_token : undefined;
+        const session = consentToken === undefined ? null : await inReadSnapshot(
+            tx => readMcpOAuthPending(tx, "consent", consentToken, Date.now()), { singleStatementRead: true });
+        if (usesSession && session?.record.accountId !== request.userId) return refuseConsent(reply, "consent_expired");
 
         const choice = AuthorizeChoiceSchema.safeParse(rawBody);
         if (!choice.success) return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization choice");
@@ -480,45 +398,43 @@ export function registerRemoteMcpOAuthRoutes(
         const direct = usesSession ? undefined : AuthorizeQuerySchema.safeParse(rawBody);
         if (direct && !direct.success) return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization request");
         const admitted = direct?.success ? await resolveConsent(request, reply, direct.data) : undefined;
-        const consent = session ?? admitted?.consent;
+        const consent = session?.record ?? admitted?.consent;
         if (!consent) return;
         if (grant) {
             const refusal = await readApiTokenApprovalProfileRefusal(request.userId, grant);
             if (refusal) return refuseConsent(reply, refusal);
         }
 
-        // The fallible admission is complete. Claim a live session synchronously with settlement.
-        const nowMs = Date.now();
-        if (token && session) {
-            if (pendingConsentSessions.get(token) !== session) return refuseConsent(reply, "consent_expired");
-            pendingConsentSessions.delete(token);
-            if (session.expiresAtMs <= nowMs) return refuseConsent(reply, "consent_expired");
-        }
+        // The admission is complete. Ending the open request and issuing its code commit together.
+        const settled = await inTx(async tx => {
+            const nowMs = Date.now();
+            if (session && !await takeMcpOAuthPendingInTx(tx, session, nowMs)) return "consent_expired" as const;
+            if (!grant) return null;
+            return await issueMcpOAuthPendingInTx(tx, "code", {
+                clientId: consent.clientId,
+                clientName: consent.clientName,
+                redirectUri: consent.redirectUri,
+                codeChallenge: consent.codeChallenge,
+                scope: consent.scope,
+                resource: consent.resource,
+                accountId: request.userId,
+                signedCredential: {
+                    tokenEpoch: request.authTokenEpoch,
+                    signInId: request.authSignInId,
+                    legacySignIn: request.authLegacySignIn,
+                },
+                grant,
+                ...(hasContentChoice ? { encryptedContent, encryptedContentProof, tokenId } : {}),
+                label,
+            }, nowMs);
+        });
+        if (settled === "consent_expired") return refuseConsent(reply, settled);
         const { state, redirectUri } = consent;
-        if (!grant) {
+        if (!settled) {
             const redirectUrl = appendQueryParams(redirectUri, { error: "access_denied", state });
             return reply.code(200).header("cache-control", "no-store").send({ state, redirectUrl });
         }
-        pruneExpiredCodes(pendingCodes, nowMs);
-        const code = randomBytes(32).toString("base64url");
-        pendingCodes.set(digestAuthCode(code), {
-            clientId: consent.clientId,
-            clientName: consent.clientName,
-            redirectUri,
-            codeChallenge: consent.codeChallenge,
-            scope: consent.scope,
-            resource: consent.resource,
-            accountId: request.userId,
-            signedCredential: {
-                tokenEpoch: request.authTokenEpoch,
-                signInId: request.authSignInId,
-                legacySignIn: request.authLegacySignIn,
-            },
-            grant,
-            ...(hasContentChoice ? { encryptedContent, encryptedContentProof, tokenId } : {}),
-            label,
-            expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
-        });
+        const code = settled.bearer;
         const redirectUrl = appendQueryParams(redirectUri, { code, state });
         return reply.code(200).header("cache-control", "no-store").send({ code, state, redirectUrl });
     });
@@ -547,7 +463,7 @@ export function registerRemoteMcpOAuthRoutes(
             MCP_OAUTH_TOKEN_PATH,
             {
                 config: {
-                    rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
+                    rateLimit: resolveApiHotEndpointRateLimit(process.env, "mcpOAuth.client"),
                 },
             },
             async (request, reply) => {
@@ -564,14 +480,13 @@ export function registerRemoteMcpOAuthRoutes(
                 }
 
                 const nowMs = Date.now();
-                deleteExpiredEntries(pendingCodes, nowMs);
-                const key = digestAuthCode(body.code);
-                const pending = pendingCodes.get(key);
-                // Always burn the code on first lookup (single-use + brute-force resistance).
-                if (pending) {
-                    pendingCodes.delete(key);
-                }
-                if (!pending || pending.expiresAtMs <= nowMs) {
+                const { code } = body;
+                // The first lookup uses the code up, also when the rest of the request is wrong.
+                const pending = await inTx(async tx => {
+                    const stored = await readMcpOAuthPending(tx, "code", code, nowMs);
+                    return stored && await takeMcpOAuthPendingInTx(tx, stored, nowMs) ? stored.record : null;
+                });
+                if (!pending) {
                     return sendOAuthError(reply, 400, "invalid_grant", "Authorization code is invalid or expired");
                 }
                 if (pending.clientId !== body.client_id) {

@@ -193,6 +193,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         vi.restoreAllMocks();
         harness.resetEnv();
         await harness.resetDbTables([
+            () => db.repeatKey.deleteMany(),
             () => db.artifact.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.accountApiToken.deleteMany(),
@@ -707,12 +708,13 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("rate limits anonymous registration with the Home token mutation budget", async () => {
-        const { maxEnvKey } = resolveRateLimitEnvKeysForId("auth.apiTokens.mutate");
+    it("rate limits an assistant's registration and code exchange by address, apart from a person's token budget", async () => {
+        const { maxEnvKey } = resolveRateLimitEnvKeysForId("mcpOAuth.client");
         harness.resetEnv({
             HAPPIER_API_RATE_LIMITS_ENABLED: "true",
             HAPPIER_API_RATE_LIMITS_GLOBAL_MAX: "0",
             [maxEnvKey]: "1",
+            [resolveRateLimitEnvKeysForId("auth.apiTokens.mutate").maxEnvKey]: "0",
         });
         const app = createTestApp({}, true);
         try {
@@ -725,6 +727,12 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(refusal.statusCode).toBe(429);
             expect(Number(refusal.headers["retry-after"])).toBeGreaterThan(0);
             expect((await register("192.0.2.2")).statusCode).toBe(201);
+            const exchange = (remoteAddress: string) => app.inject({
+                method: "POST", url: "/oauth/mcp/token", remoteAddress, payload: { grant_type: "authorization_code" },
+            });
+            expect((await exchange("192.0.2.1")).statusCode).toBe(400);
+            expect((await exchange("192.0.2.1")).statusCode).toBe(429);
+            expect((await exchange("192.0.2.2")).statusCode).toBe(400);
             expect(await db.accountApiToken.count()).toBe(0);
         } finally {
             await app.close();
@@ -1858,7 +1866,8 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 .reduce((total, entry) => total + entry.count, 0);
             const cost = { accountReads, transactionScopes: summary?.txCount };
             console.log("[mcp oauth] token exchange cost", cost);
-            expect(cost).toEqual({ accountReads: 3, transactionScopes: 1 });
+            // Taking the code commits on its own, so it stays used up when creating the token fails.
+            expect(cost).toEqual({ accountReads: 3, transactionScopes: 2 });
             const tokenBody = tokenRes.json<{ token_id: string; access_token: string }>();
             expect(tokenBody.access_token).toBeTruthy();
 
@@ -2279,7 +2288,8 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 ...choice, approvalProfile: { profileId, profileRevision: { ...profileRevision, bodyVersion: profileRevision.bodyVersion + 1 } },
             });
             expect(wrongRevision.statusCode).toBe(400);
-            expect(wrongRevision.json()).toMatchObject({ error: "invalid_request", reason: "invalid_access_selection" });
+            expect(McpOAuthWebConsentRefusalV1Schema.parse(wrongRevision.json()))
+                .toMatchObject({ error: "invalid_request", reason: "approval_profile_changed" });
             expect(wrongRevision.json()).not.toHaveProperty("code");
 
             const readBoth = databaseLatch();
@@ -2344,12 +2354,84 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 expect(refused.json()).toMatchObject({ reason: "access_selection_required" });
                 clock.mockReturnValue(expiry + 1);
                 assertExpired(await submit(ownerBearer, expiring.consentToken, "deny"));
+                assertExpired(await submit(ownerBearer, expiring.consentToken, "approve", API_TOKEN_FULL_GRANT_V1));
             } finally {
                 clock.mockRestore();
             }
-            assertExpired(await submit(ownerBearer, expiring.consentToken, "approve", API_TOKEN_FULL_GRANT_V1));
         } finally {
             await app.close();
+        }
+    });
+
+    it("completes a sign-in whose steps reach different servers, and uses each code once", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${bearer}`, accept: "application/json" };
+        const dependencies = { oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } };
+        // Two API replicas share only the database.
+        const first = createTestApp(dependencies);
+        const second = createTestApp(dependencies);
+        const path = "/oauth/mcp/authorize";
+        const open = async (codeChallenge: string) => {
+            const response = await first.inject({ method: "GET", headers, url: `${path}?${new URLSearchParams({
+                response_type: "code", client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
+                code_challenge_method: "S256", code_challenge: codeChallenge, state: "replica-state", resume: "1",
+            })}` });
+            expect(response.statusCode).toBe(200);
+            return response.json<{ consentToken: string }>().consentToken;
+        };
+        const decide = (consentToken: string, decision: "approve" | "deny") => second.inject({
+            method: "POST", url: path, headers,
+            payload: { consent_token: consentToken, decision, ...(decision === "approve" ? { grant: API_TOKEN_FULL_GRANT_V1 } : {}) },
+        });
+        const approve = async () => {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+            const response = await decide(await open(codeChallenge), "approve");
+            expect(response.json()).toMatchObject({ state: "replica-state" });
+            return { code: response.json<{ code: string }>().code, codeVerifier };
+        };
+        const exchange = (app: AppFastify, issued: Awaited<ReturnType<typeof approve>>) => app.inject({
+            method: "POST", url: "/oauth/mcp/token", payload: {
+                grant_type: "authorization_code", code: issued.code, code_verifier: issued.codeVerifier,
+                client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
+            },
+        });
+        const tokens = () => db.accountApiToken.count({ where: { accountId: account.id } });
+        try {
+            const issued = await approve();
+            const stored = JSON.stringify(await db.repeatKey.findMany());
+            for (const secret of [issued.code, account.id, "Claude.ai", "replica-state"]) expect(stored).not.toContain(secret);
+            const exchanged = await exchange(first, issued);
+            expect(exchanged.statusCode).toBe(200);
+            const { access_token: accessToken } = exchanged.json<{ access_token: string }>();
+            await expect(auth.verifyPat(accessToken)).resolves.toMatchObject({ ok: true });
+            for (const app of [first, second]) {
+                const again = await exchange(app, issued);
+                expect([again.statusCode, again.json()]).toEqual([400, expect.objectContaining({ error: "invalid_grant" })]);
+            }
+
+            const raced = await approve();
+            const results = await Promise.all([exchange(first, raced), exchange(second, raced)]);
+            expect(results.map(response => response.statusCode).sort()).toEqual([200, 400]);
+            expect(await tokens()).toBe(2);
+
+            const late = await approve();
+            const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5 * 60 * 1000 + 1);
+            try {
+                expect((await exchange(first, late)).json()).toMatchObject({ error: "invalid_grant" });
+            } finally {
+                clock.mockRestore();
+            }
+            expect(await tokens()).toBe(2);
+
+            await db.repeatKey.deleteMany();
+            const denied = await decide(await open(createPkcePair().codeChallenge), "deny");
+            expect(new URL(denied.json<{ redirectUrl: string }>().redirectUrl).searchParams.get("error")).toBe("access_denied");
+            expect(await db.repeatKey.count()).toBe(0);
+            expect(await tokens()).toBe(2);
+        } finally {
+            await first.close();
+            await second.close();
         }
     });
 
@@ -2410,7 +2492,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             const refused = await decide({ ...API_TOKEN_FULL_GRANT_V1,
                 approvalProfile: { profileId, profileRevision: { headerVersion, bodyVersion } } });
             expect(refused.statusCode).toBe(400);
-            expect(refused.json()).toMatchObject({ reason: "invalid_access_selection" });
+            expect(refused.json()).toMatchObject({ reason: "approval_profile_not_owner_exclusive" });
             const copied = await db.artifact.findUniqueOrThrow({ where: { id: copiedId }, select: { headerVersion: true, bodyVersion: true } });
             expect((await decide({ ...API_TOKEN_FULL_GRANT_V1,
                 approvalProfile: { profileId: copiedId, profileRevision: copied } })).statusCode).toBe(200);

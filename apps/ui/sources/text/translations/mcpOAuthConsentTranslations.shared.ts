@@ -44,7 +44,7 @@ export type McpOAuthConsentCopy = Readonly<{
     connect: string;
     deny: string;
     checking: string;
-    refusals: Readonly<{ chooseAccess: string; profileUnusable: string; encryptedContentUnavailable: string; other: string }>;
+    refusals: Readonly<{ chooseAccess: string; encryptedContentUnavailable: string; other: string }>;
     problems: Readonly<{
         expiredTitle: string; expiredBody: string;
         otherHomeTitle: string; otherHomeBody: string; otherHomeUnnamed: string;

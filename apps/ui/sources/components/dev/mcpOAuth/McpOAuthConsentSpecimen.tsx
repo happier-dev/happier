@@ -120,7 +120,7 @@ const REVIEW: Readonly<Record<string, ReviewScene>> = {
     'a-refused': {
         info: CLAUDE,
         draft: { access: 'limited', limited: DOCS_BOT },
-        refusal: { error: 'invalid_request', reason: 'invalid_access_selection' },
+        refusal: { error: 'invalid_request', reason: 'approval_profile_changed' },
     },
     'a-connecting': { info: CLAUDE, submitting: true },
 };

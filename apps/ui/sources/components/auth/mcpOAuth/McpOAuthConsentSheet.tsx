@@ -27,7 +27,7 @@ import {
     type ApiTokenGrantPicker,
 } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1 } from '@/components/settings/apiTokens/grant/apiTokenGrantDraft';
-import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
+import { formatApiTokenAccessSummary, buildApiTokenAccessSummaryParts, resolveApiTokenOperationErrorMessageKey } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { FlowSurfaceActions } from '@/components/ui/flowSurface';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -253,10 +253,16 @@ function breakableHost(host: string): string {
 }
 
 function refusalMessage(refusal: McpOAuthWebConsentRefusalV1, app: string, home: string): string {
-    if (refusal.reason === 'access_selection_required') return t('mcpOAuthConsent.refusals.chooseAccess', { app });
-    if (refusal.reason === 'invalid_access_selection') return t('mcpOAuthConsent.refusals.profileUnusable');
-    if (refusal.reason === 'encrypted_content_unavailable') return t('mcpOAuthConsent.refusals.encryptedContentUnavailable');
-    return t('mcpOAuthConsent.refusals.other', { home });
+    switch (refusal.reason) {
+        case 'access_selection_required': return t('mcpOAuthConsent.refusals.chooseAccess', { app });
+        case 'encrypted_content_unavailable': return t('mcpOAuthConsent.refusals.encryptedContentUnavailable');
+        // The Home refuses a profile for the same reasons here and in Manage.
+        case 'approval_profile_changed':
+        case 'approval_profile_unavailable':
+        case 'approval_profile_not_owner_exclusive':
+            return t(resolveApiTokenOperationErrorMessageKey(refusal.reason));
+        default: return t('mcpOAuthConsent.refusals.other', { home });
+    }
 }
 
 const NO_NAME = () => null;
