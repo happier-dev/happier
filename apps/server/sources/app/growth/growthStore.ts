@@ -401,7 +401,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             }
             if (from.kind === 'cloud' && to.kind === 'machine') {
                 const active = await tx.automationRun.findFirst({ where: {
-                    accountId, cloudSiteId: siteId, state: { in: ['claimed', 'running'] },
+                    accountId, cloudSiteId: siteId, state: { in: ['queued', 'claimed', 'running'] },
                 }, select: { id: true } });
                 if (active) return { ok: false, error: 'growth_site_busy' } as const;
             }

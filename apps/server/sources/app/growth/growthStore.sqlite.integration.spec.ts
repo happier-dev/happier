@@ -308,7 +308,7 @@ it('imports a moved site in retryable pages before Cloud cutover', async () => {
     expect(await store.importCloudPage(siteId, 4, [first])).toMatchObject({ error: 'placement_conflict' });
 });
 
-it('keeps Cloud history in place while a hosted crawl is still admitted', async () => {
+it.each(['queued', 'running'] as const)('keeps Cloud history in place while a hosted crawl is still %s', async state => {
     const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(account.id);
     const siteId = randomUUID();
@@ -326,7 +326,7 @@ it('keeps Cloud history in place while a hosted crawl is still admitted', async 
         causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: 1,
         causeOccurredAt: dueAt, causeScheduledFor: dueAt,
         occurrenceKey: randomBytes(32).toString('base64url'),
-        cloudSiteId: siteId, cloudJobKind: 'seo_crawl', state: 'running',
+        cloudSiteId: siteId, cloudJobKind: 'seo_crawl', state,
         scheduledAt: dueAt, dueAt,
     } });
 
