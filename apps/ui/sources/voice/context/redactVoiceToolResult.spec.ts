@@ -534,7 +534,7 @@ describe('redactVoiceToolResultValue', () => {
         // pending agent request may survive as a reason or as the compact primary state.
         reasons: ['action_required', 'permission_required', 'working'],
       },
-      currentWork: { title: 'PRIVATE WORK' },
+      currentWork: { title: 'PRIVATE WORK' }, nowLine: 'PRIVATE NOTE', nowLineKind: 'note', statusReason: 'PRIVATE NOTE',
       title: 'PRIVATE TITLE', encryption: 'ready', availability: 'complete',
     };
     const redacted = redactVoiceToolResultValue(awareness, {
@@ -542,7 +542,7 @@ describe('redactVoiceToolResultValue', () => {
     });
     expect(JSON.stringify(redacted)).not.toContain('permission_required');
     expect(JSON.stringify(redacted)).not.toContain('action_required');
-    expect(JSON.stringify(redacted)).not.toContain('PRIVATE WORK');
+    expect(JSON.stringify(redacted)).not.toContain('PRIVATE');
     expect(redacted).toMatchObject({ operational: { primary: 'working', reasons: ['working'] } });
     expect(awareness.operational.primary).toBe('action_required');
   });
