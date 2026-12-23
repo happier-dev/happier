@@ -4239,6 +4239,10 @@ describe('createOpenCodeServerRuntime', () => {
             info: { id: 'msg_existing_1', role: 'assistant', time: { created: 1 } },
             parts: [{ type: 'text', text: 'existing' }],
           },
+          ...(publishUserAfterNextRead ? [{
+            info: { id: 'msg_external_user', role: 'user', time: { created: 3 } },
+            parts: [{ type: 'text', text: 'unrelated OpenCode input' }],
+          }] : []),
         ];
       }
       return [
@@ -4261,6 +4265,7 @@ describe('createOpenCodeServerRuntime', () => {
 
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
       session,
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
@@ -4268,7 +4273,6 @@ describe('createOpenCodeServerRuntime', () => {
       onThinkingChange: vi.fn(),
     }, {
       createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
-      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
     });
 
     await runtime.startOrLoad({ resumeId: 'ses_remote' });

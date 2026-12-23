@@ -2417,6 +2417,22 @@ export function createOpenCodeServerRuntime(params: {
     return resolveOpenCodeUserMessageIdFromMetadata(params.session.getMetadataSnapshot(), localId) ?? created;
   };
 
+  const findUniqueUnseenProviderPromptId = (
+    history: readonly unknown[],
+    prePromptMessageIds: ReadonlySet<string>,
+    promptTexts: readonly string[],
+  ): string | null => {
+    const expectedTexts = new Set(promptTexts.map(text => text.trim()).filter(text => text.length > 0));
+    let match: string | null = null;
+    for (const item of extractOpenCodeTextHistoryItems(history)) {
+      if (item.role !== 'user' || prePromptMessageIds.has(item.messageId)
+        || !expectedTexts.has(item.text.trim())) continue;
+      if (match !== null && match !== item.messageId) return null;
+      match = item.messageId;
+    }
+    return match;
+  };
+
   const backfillVendorAssignedUserMessageIdBestEffort = async (paramsForBackfill: {
     localIdRaw: string | null | undefined;
     promptText: string;
@@ -2432,6 +2448,7 @@ export function createOpenCodeServerRuntime(params: {
     const existing = resolveOpenCodeUserMessageIdFromMetadata(params.session.getMetadataSnapshot(), localId);
     if (existing) return existing;
 
+    if (!paramsForBackfill.prePromptMessageIds) return null;
     let raw = paramsForBackfill.history;
     if (!raw) {
       try {
@@ -2444,42 +2461,13 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     if (paramsForBackfill.isStillCurrent?.() === false) return null;
-    const items = extractOpenCodeTextHistoryItems(raw);
-    if (items.length === 0) return null;
-
-    const unseenUserItems = items.filter((item) => {
-      if (item.role !== 'user') return false;
-      return !paramsForBackfill.prePromptMessageIds || !paramsForBackfill.prePromptMessageIds.has(item.messageId);
-    });
-    if (unseenUserItems.length === 0) return null;
-
-    const normalizedPromptTexts = new Set(
-      [paramsForBackfill.promptText, ...(paramsForBackfill.promptTextAlternates ?? [])]
-        .map((text) => text.trim())
-        .filter((text) => text.length > 0),
-    );
-    let candidateMessageId: string | null = null;
-    for (let index = unseenUserItems.length - 1; index >= 0; index -= 1) {
-      const item = unseenUserItems[index]!;
-      if (normalizedPromptTexts.has(item.text.trim())) {
-        candidateMessageId = item.messageId;
-        break;
-      }
-    }
-    if (!candidateMessageId) {
-      candidateMessageId = unseenUserItems[unseenUserItems.length - 1]!.messageId;
-    }
+    const candidateMessageId = findUniqueUnseenProviderPromptId(raw, paramsForBackfill.prePromptMessageIds, [
+      paramsForBackfill.promptText,
+      ...(paramsForBackfill.promptTextAlternates ?? []),
+    ]);
     if (!candidateMessageId) return null;
 
-    try {
-      await params.session.updateMetadata((prev) => {
-        const base = prev && typeof prev === 'object' ? (prev as any as Record<string, unknown>) : {};
-        return upsertOpenCodeUserMessageIdInMetadata({ metadata: base, localId, messageId: candidateMessageId! }) as any;
-      });
-    } catch {
-      // Best-effort: do not block prompt completion on metadata persistence.
-    }
-
+    await rememberVendorAssignedUserMessageIdBestEffort(localId, candidateMessageId);
     if (paramsForBackfill.isStillCurrent?.() === false) return null;
     observedRemoteTextMessageIds.add(candidateMessageId);
     return candidateMessageId;
@@ -2582,22 +2570,10 @@ export function createOpenCodeServerRuntime(params: {
 
     let currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
     if (!currentUserMessageId) {
-      const promptTexts = new Set(
-        [turnPromptTextForBackfill, turnPromptEffectiveTextForBackfill]
-          .map((text) => text.trim())
-          .filter((text) => text.length > 0),
-      );
-      const matchingUserIds = new Set(
-        extractOpenCodeTextHistoryItems(history)
-          .filter((item) => (
-            item.role === 'user'
-            && !prePromptMessageIds.has(item.messageId)
-            && promptTexts.has(item.text.trim())
-          ))
-          .map((item) => item.messageId),
-      );
-      if (matchingUserIds.size !== 1) return false;
-      currentUserMessageId = matchingUserIds.values().next().value ?? null;
+      currentUserMessageId = findUniqueUnseenProviderPromptId(history, prePromptMessageIds, [
+        turnPromptTextForBackfill,
+        turnPromptEffectiveTextForBackfill,
+      ]);
       if (!currentUserMessageId) return false;
       turnUserMessageId = currentUserMessageId;
       turnUserMessageIds.add(currentUserMessageId);
