@@ -41,7 +41,9 @@ export function createUsageCoachDigestSuggestion(
                     + 'apply remedies or change settings. Return a concise usage digest.',
                     [literal(projectNativeJsonValueForTransport({ query, lookbackMs }))], true),
                 { kind: 'action', id: 'notify', name: 'Notify me', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
-                    input: { title: literal('Usage digest'), message: result('digest') } },
+                    input: { title: literal('Usage digest'), message: result('digest') },
+                    // Without a phone, email or webhook nothing is delivered. The run still reports the digest.
+                    onFailure: { then: 'continue' } },
             ],
             finalOutput: result('digest'),
         } },

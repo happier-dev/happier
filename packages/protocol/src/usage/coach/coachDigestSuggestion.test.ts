@@ -31,4 +31,10 @@ describe('createUsageCoachDigestSuggestion', () => {
       lookbackMs: 7 * 86_400_000,
     });
   });
+
+  it('keeps the digest as the result of a run that could not notify anyone', () => {
+    const definition = createUsageCoachDigestSuggestion(normalizeUsageQuery({ period: { relative: '30days' } }), witnessed)?.target.definition;
+    // A person without a phone, email or webhook reads the digest in the run.
+    expect(definition?.blocks.find(block => block.id === 'notify')).toMatchObject({ onFailure: { then: 'continue' } });
+  });
 });
