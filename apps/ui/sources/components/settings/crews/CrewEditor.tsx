@@ -105,7 +105,8 @@ export function CrewEditor(props: CrewEditorProps) {
     const creating = saved === null;
     // Without the Home nothing can be saved, so the page stays readable and says so once.
     const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
-    const editable = !offline && (creating || hasResourceAccessLevelV1(saved.access, 'edit'));
+    const viewOnly = !creating && !hasResourceAccessLevelV1(saved.access, 'edit');
+    const editable = !offline && !viewOnly;
     const [owner, setOwner] = React.useState(props.initialOwner);
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
@@ -196,7 +197,7 @@ export function CrewEditor(props: CrewEditorProps) {
             <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
                 row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} setupProblem={setupProblem(row)} model={model} roleEntries={props.roleEntries}
                 agentId={agentIdForRow?.(row, starters, startedBySession)} engineLabel={props.engineLabelForRow?.(row, starters, startedBySession)}
-                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} lead={row.rowId === crew.lead?.rowId}
+                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} viewOnly={viewOnly} lead={row.rowId === crew.lead?.rowId}
                 treeGuide={inTree ? { continues, last } : undefined}
                 // Under the lead come its own rows, the crew's other Sessions and Add session.
                 treeHasChildren={children.length > 0 || (row.rowId === crew.lead?.rowId && (editable || topSessions))}

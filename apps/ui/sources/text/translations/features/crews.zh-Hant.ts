@@ -136,6 +136,8 @@ export const zhHantCrews = {
     memberRoleOff: ({ name }) => `${name} 已關閉，此成員不會啟動`,
     leadRoleGone: '負責人的角色已無法使用，此小隊無法啟動',
     memberRoleGone: '此角色已無法使用，此成員不會啟動',
+    leadNotShared: '負責人的設定未與你分享，此小隊無法啟動',
+    memberNotShared: '未與你分享，此成員不會啟動',
     leadPresetGone: ({ name }: { name: string }) => `領隊的預設「${name}」無法使用，此小隊無法啟動`,
     memberPresetGone: ({ name }: { name: string }) => `預設「${name}」無法使用，此成員不會啟動`,
     chooseSetup: '選擇其他設定',

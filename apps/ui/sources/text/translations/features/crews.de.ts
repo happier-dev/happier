@@ -136,6 +136,8 @@ export const deCrews = {
     memberRoleOff: ({ name }) => `${name} ist deaktiviert, daher startet dieses Mitglied nicht`,
     leadRoleGone: 'Die Rolle der Leitung ist nicht mehr verfügbar, daher kann diese Crew nicht starten',
     memberRoleGone: 'Diese Rolle ist nicht mehr verfügbar, daher startet dieses Mitglied nicht',
+    leadNotShared: 'Das Setup der Leitung ist nicht mit dir geteilt, daher kann diese Crew nicht starten',
+    memberNotShared: 'Nicht mit dir geteilt, daher startet dieses Mitglied nicht',
     leadPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ der Leitung ist nicht verfügbar, daher kann diese Crew nicht starten`,
     memberPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ ist nicht verfügbar, daher startet dieses Mitglied nicht`,
     chooseSetup: 'Andere Einrichtung wählen',

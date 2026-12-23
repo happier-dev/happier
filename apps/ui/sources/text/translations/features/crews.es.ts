@@ -136,6 +136,8 @@ export const esCrews = {
     memberRoleOff: ({ name }) => `${name} está desactivado, así que este miembro no se iniciará`,
     leadRoleGone: 'El rol del líder ya no está disponible, así que este equipo no puede iniciarse',
     memberRoleGone: 'Este rol ya no está disponible, así que este miembro no se iniciará',
+    leadNotShared: 'La configuración del líder no se ha compartido contigo, así que este equipo no puede iniciarse',
+    memberNotShared: 'No se ha compartido contigo, así que este miembro no se iniciará',
     leadPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» del responsable no está disponible, así que este equipo no puede iniciarse`,
     memberPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» no está disponible, así que este miembro no se iniciará`,
     chooseSetup: 'Elegir otra configuración',

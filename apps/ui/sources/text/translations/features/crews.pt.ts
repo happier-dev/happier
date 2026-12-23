@@ -136,6 +136,8 @@ export const ptCrews = {
     memberRoleOff: ({ name }) => `${name} está desativada, então este membro não vai iniciar`,
     leadRoleGone: 'A função do líder não está mais disponível, então esta equipe não pode iniciar',
     memberRoleGone: 'Esta função não está mais disponível, então este membro não vai iniciar',
+    leadNotShared: 'A configuração do líder não foi compartilhada com você, então esta equipe não pode iniciar',
+    memberNotShared: 'Não compartilhado com você, então este membro não vai iniciar',
     leadPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” da liderança não está disponível, então esta equipe não pode iniciar`,
     memberPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” não está disponível, então este membro não vai iniciar`,
     chooseSetup: 'Escolher outra configuração',

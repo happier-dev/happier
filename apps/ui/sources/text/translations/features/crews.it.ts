@@ -136,6 +136,8 @@ export const itCrews = {
     memberRoleOff: ({ name }) => `${name} è disattivato: questo membro non si avvierà`,
     leadRoleGone: 'Il ruolo del responsabile non è più disponibile: questa squadra non può avviarsi',
     memberRoleGone: 'Questo ruolo non è più disponibile: questo membro non si avvierà',
+    leadNotShared: 'La configurazione del responsabile non è condivisa con te: questa squadra non può avviarsi',
+    memberNotShared: 'Non condiviso con te: questo membro non si avvierà',
     leadPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» del responsabile non è disponibile: questa squadra non può avviarsi`,
     memberPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» non è disponibile: questo membro non si avvierà`,
     chooseSetup: 'Scegli un’altra configurazione',

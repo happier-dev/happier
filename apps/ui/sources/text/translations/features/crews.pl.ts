@@ -136,6 +136,8 @@ export const plCrews = {
     memberRoleOff: ({ name }) => `Rola ${name} jest wyłączona, więc ten członek nie wystartuje`,
     leadRoleGone: 'Rola lidera nie jest już dostępna, więc ta załoga nie może wystartować',
     memberRoleGone: 'Ta rola nie jest już dostępna, więc ten członek nie wystartuje',
+    leadNotShared: 'Nie udostępniono Ci konfiguracji lidera, więc ta załoga nie może wystartować',
+    memberNotShared: 'Nie udostępniono Ci, więc ten członek nie wystartuje',
     leadPresetGone: ({ name }: { name: string }) => `Ustawienie wstępne „${name}” lidera jest niedostępne, więc ta załoga nie może wystartować`,
     memberPresetGone: ({ name }: { name: string }) => `Ustawienie wstępne „${name}” jest niedostępne, więc ten członek nie wystartuje`,
     chooseSetup: 'Wybierz inną konfigurację',

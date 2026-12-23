@@ -136,6 +136,8 @@ export const frCrews = {
     memberRoleOff: ({ name }) => `${name} est désactivé : ce membre ne démarrera pas`,
     leadRoleGone: 'Le rôle du responsable n’est plus disponible : cette équipe ne peut pas démarrer',
     memberRoleGone: 'Ce rôle n’est plus disponible : ce membre ne démarrera pas',
+    leadNotShared: 'La configuration du responsable n’est pas partagée avec toi : cette équipe ne peut pas démarrer',
+    memberNotShared: 'Non partagé avec toi : ce membre ne démarrera pas',
     leadPresetGone: ({ name }: { name: string }) => `Le préréglage « ${name} » du responsable n’est pas disponible : cette équipe ne peut pas démarrer`,
     memberPresetGone: ({ name }: { name: string }) => `Le préréglage « ${name} » n’est pas disponible : ce membre ne démarrera pas`,
     chooseSetup: 'Choisir une autre configuration',

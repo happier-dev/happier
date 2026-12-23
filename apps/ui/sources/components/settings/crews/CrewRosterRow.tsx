@@ -75,6 +75,8 @@ export function CrewRosterRow(props: Readonly<{
     focusJob: boolean;
     automations?: React.ReactNode;
     editable: boolean;
+    /** Someone else's Crew that this person may only use. */
+    viewOnly?: boolean;
     lead: boolean;
     treeGuide?: React.ComponentProps<typeof Item>['treeGuide'];
     treeHasChildren: boolean;
@@ -101,7 +103,10 @@ export function CrewRosterRow(props: Readonly<{
     const [customAgent, setCustomAgent] = React.useState(false);
     const phone = useDeviceType() === 'phone';
     const id = `crew.row.${row.rowId}`;
-    const title = crewRowTitle(row, role, props.rolesStatus);
+    // Someone else's Crew names what its owner uses: what this person can't open there isn't shared with them.
+    const notShared = props.viewOnly === true && (props.roleProblem === 'gone' || Boolean(props.setupProblem));
+    const title = notShared && props.roleProblem && !row.label ? t(row.as === 'subagent' ? 'crews.subagent' : 'crews.session')
+        : crewRowTitle(row, role, props.rolesStatus);
     const setup = crewRowSetupLabel(row.setup, crewRowOwnSetupLabel(row, role));
     const [instructionsOpen, setInstructionsOpen] = React.useState(false);
     // What the title alone does not say (lab nested:a): the lead, a subagent among Sessions, a renamed row's Role.
@@ -122,11 +127,11 @@ export function CrewRosterRow(props: Readonly<{
     };
 
     const problem = props.roleProblem ? { testID: `${id}.roleProblem`, fix: t('crews.chooseRole'),
-        text: props.roleProblem === 'off' && role
+        text: notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : props.roleProblem === 'off' && role
             ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
             : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone') }
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
-            text: t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem }) } : null;
+            text: notShared ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared') : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem }) } : null;
     const roleField = open ? <View>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill

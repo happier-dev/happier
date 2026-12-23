@@ -136,6 +136,8 @@ export const caCrews = {
     memberRoleOff: ({ name }) => `${name} està desactivat; aquest membre no s’iniciarà`,
     leadRoleGone: 'El rol del líder ja no està disponible; aquest equip no es pot iniciar',
     memberRoleGone: 'Aquest rol ja no està disponible; aquest membre no s’iniciarà',
+    leadNotShared: 'No s’ha compartit amb tu la configuració del líder; aquest equip no es pot iniciar',
+    memberNotShared: 'No s’ha compartit amb tu; aquest membre no s’iniciarà',
     leadPresetGone: ({ name }: { name: string }) => `El preajust «${name}» del responsable no està disponible; aquest equip no es pot iniciar`,
     memberPresetGone: ({ name }: { name: string }) => `El preajust «${name}» no està disponible; aquest membre no s’iniciarà`,
     chooseSetup: 'Tria una altra configuració',

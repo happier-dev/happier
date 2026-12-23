@@ -136,6 +136,8 @@ export const jaCrews = {
     memberRoleOff: ({ name }) => `${name} がオフのため、このメンバーは開始されません`,
     leadRoleGone: 'リードのロールが利用できなくなったため、このクルーは開始できません',
     memberRoleGone: 'このロールは利用できなくなったため、このメンバーは開始されません',
+    leadNotShared: 'リードの設定があなたに共有されていないため、このクルーは開始できません',
+    memberNotShared: 'あなたに共有されていないため、このメンバーは開始されません',
     leadPresetGone: ({ name }: { name: string }) => `リードのプリセット「${name}」は利用できないため、このクルーは開始できません`,
     memberPresetGone: ({ name }: { name: string }) => `プリセット「${name}」は利用できないため、このメンバーは開始されません`,
     chooseSetup: '別の設定を選択',

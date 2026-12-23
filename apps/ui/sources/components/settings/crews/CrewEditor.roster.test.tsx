@@ -229,6 +229,16 @@ it('adds a row by who does it, and asks for a name only when that Role is alread
     expect(rows()[2]).toMatchObject({ roleId: 'builder', label: 'CI watcher' });
 });
 
+it("says that a row's Role isn't shared when someone else's Crew uses it", async () => {
+    const view = await renderScreen(<CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} roleEntries={ROLES} rolesStatus="ready"
+        depthLimit={4} onCreated={() => {}} onClose={() => {}} onStart={() => {}} initial={{ saved: { crewId: 'hive', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'view' },
+            crew: { name: 'Hive crew', lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: '' },
+                members: [{ rowId: 'keeper', as: 'session', roleId: 'private-role', job: 'Check the hives' }] } }} />);
+    expect(view.findByTestId('crew.row.keeper.roleProblem')).not.toBeNull();
+    expect(view.getTextContent()).toContain(t('crews.memberNotShared'));
+    expect(view.findAllByType(Item).find(item => item.props.testID === 'crew.row.keeper')!.props.title).toBe(t('crews.session'));
+});
+
 it('says which Role is gone or turned off, and only the lead’s own stops Start', async () => {
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const render = (value: CrewArtifactV1, roleEntries = ROLES, rolesStatus: 'ready' | 'loading' = 'ready') => renderScreen(<CrewEditor api={api} roleEntries={roleEntries}

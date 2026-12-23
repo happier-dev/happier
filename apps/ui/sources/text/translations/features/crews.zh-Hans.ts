@@ -136,6 +136,8 @@ export const zhHansCrews = {
     memberRoleOff: ({ name }) => `${name} 已关闭，此成员不会启动`,
     leadRoleGone: '负责人的角色已不可用，此小队无法启动',
     memberRoleGone: '此角色已不可用，此成员不会启动',
+    leadNotShared: '负责人的设置未与你共享，此小队无法启动',
+    memberNotShared: '未与你共享，此成员不会启动',
     leadPresetGone: ({ name }: { name: string }) => `领队的预设“${name}”不可用，此小队无法启动`,
     memberPresetGone: ({ name }: { name: string }) => `预设“${name}”不可用，此成员不会启动`,
     chooseSetup: '选择其他设置',
