@@ -1738,6 +1738,9 @@ export async function sendSessionMessage(
     && protectedAdmission?.request.v === 1
     && (protectedAdmission.request.producer === 'cli' || protectedAdmission.request.producer === 'happierApp'
       || protectedAdmission.request.producer === 'voiceInput'
+      // Only a Send the person pressed in the plugin's own mounted UI carries present-user execution.
+      || (protectedAdmission.request.producer === 'pluginSession' && params.executionAuthority === 'present_user'
+        && !protectedAdmission.request.actionRequestAttributionV1)
       || (protectedAdmission.request.producer === 'sessionAction' && params.executionAuthority === 'present_user'
         && protectedAdmission.request.caller?.kind === 'host' && !protectedAdmission.request.sourceSession
         && !protectedAdmission.request.actionRequestAttributionV1))) {

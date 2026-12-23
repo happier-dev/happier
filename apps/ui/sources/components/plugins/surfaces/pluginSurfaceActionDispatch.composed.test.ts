@@ -8227,6 +8227,34 @@ it.each([
     }
 });
 
+it.each([true, false])('sends a hosted card’s feedback as the person who pressed Send (active=%s)', async active => {
+    const lifetime = clientAccountLifetime('feedback-home');
+    const pluginId = 'happier.design';
+    const surface = surfaceContext(pluginId);
+    const presses: unknown[] = [];
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { sessionId: sessionId!, serverId: lifetime.scope.serverId } }),
+        sessionSendMessage: async request => {
+            presses.push(request.context?.presentUserSessionSend);
+            return { status: 'accepted', localId: 'feedback' };
+        },
+    }));
+    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+        callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
+        hostAction: { execute: executor.execute, context: {
+            serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user',
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.input.handoff': ['plugin'], 'session.message.send': ['plugin'] } }),
+        } },
+    });
+    onTestFinished(() => { api.dispose?.(); lifetime.retire(); });
+    const result = await api.handleRequest({ ...executeActionRequest({ action: 'session.input.handoff', input: {
+        v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions',
+            addresses: [{ serverId: lifetime.scope.serverId, sessionId: 'card-session' }] } }, delivery: 'send',
+        input: { text: 'Shorten this label' }, idempotencyKey: 'card-feedback',
+    } }), surface }, active ? { activeHostedWebUi: true } : undefined);
+    expect(presses, JSON.stringify(result)).toEqual([active ? 'card-session' : undefined]);
+});
+
 describe('client Action declared SessionTarget admission', () => {
     it.each([
         ['global daemon', false], ['Session daemon', false], ['global client', false], ['global account', false],

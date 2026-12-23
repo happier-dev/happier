@@ -45,6 +45,7 @@ import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/meta
 import type { ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { DaemonPluginStructuredMessageActionInvocationV1, DaemonPluginStructuredMessageActionMountedBinding } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { InteractionTransientRequesterV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { SessionInputHandoffInputV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
 import { MessageActionAvailableSnapshotV1Schema, type MessageActionAvailableSnapshotV1, type MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -2727,6 +2728,13 @@ async function executeHostAction(
     if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isPluginActionInputRecord(input.input)) {
         const pressed = input[claimPressedSessionSend]?.(input.input.sessionId, context.serverId ?? undefined);
         if (pressed) context = { ...context, presentUserSessionSend: pressed };
+    } else if (actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 && caller && isDirectActiveMountedUi(input, binding.context)) {
+        // The handoff's own Send to this Session is the press; the Machine keeps the person as its requester.
+        const choice = SessionInputHandoffInputV1Schema.safeParse(input.input).data?.sessionChoice;
+        const target = choice?.kind === 'existing' ? choice.session : undefined;
+        const sessionId = typeof target === 'string' ? target
+            : target && 'addresses' in target && target.addresses.length === 1 ? target.addresses[0]?.sessionId : undefined;
+        if (sessionId) context = { ...context, presentUserSessionSend: sessionId };
     }
     const lifetime = input.actionAccountLifetime;
     const selection = input.mountedSelectionSignal;

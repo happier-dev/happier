@@ -5,6 +5,8 @@ import { sendSessionMessage } from './sendSessionMessage';
 import { projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { buildTrustedHostSessionInputAdmissionV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SessionMessageContentSchema } from '@/api/types';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -458,6 +460,32 @@ describe('a message send after Stop', () => {
       expect(SessionMessageSendResultV1Schema.parse(result)).toMatchObject({ status: 'held', localId,
         code: 'session_input_target_unavailable', failureCause: { errorCode: 'held_by_person' } });
     }
+  });
+
+  it.each(['pressed', 'autonomous'] as const)('names the person only on a %s plugin Send', async intent => {
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'person' })).toString('base64url')}.fixture`, encryption: null };
+    const actionCaller = { kind: 'plugin', pluginId: 'happier.design', contributionLocalId: 'panel-card',
+      occurrenceId: 'design-card', sourceCustody: { kind: 'development', registeredRootId: 'registered-root' } } as const;
+    const admitted: unknown[] = [];
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, serverIdentityId: 'home',
+      mode: 'plain', ctx: null, machineAdmissionTransport: async request => {
+        const content = SessionMessageContentSchema.parse(SessionPendingEnqueueByMachineRequestV1Schema.parse(request).content);
+        if (content.t !== 'plain') throw new Error('Expected the plain Home fixture');
+        admitted.push(content.v);
+        return { status: 'accepted', localId: request.localId };
+      },
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: transport() },
+    });
+    await deps.sessionSendMessage({
+      context: { surface: 'plugin', authority: 'account_automation', actionCaller,
+        ...(intent === 'pressed' ? { presentUserSessionSend: sessionId } : {}) },
+      actionCaller, callerSurface: 'plugin', sessionId, message: 'Shorten this label', idempotencyKey: 'card-feedback',
+      reply: 'none', requestedAction: { v: 1, kind: 'send_now' },
+    });
+    expect(admitted).toHaveLength(1);
+    const cause = { actionRequestAttributionV1: { requester: { serverId: 'home', accountId: 'person' } } };
+    if (intent === 'pressed') expect(admitted[0]).toMatchObject({ meta: { happierInputRequestV1: cause } });
+    else expect(admitted[0]).not.toHaveProperty('meta.happierInputRequestV1.actionRequestAttributionV1');
   });
 
   it('retains a Workflow step input in Pending and returns the person hold', async () => {
