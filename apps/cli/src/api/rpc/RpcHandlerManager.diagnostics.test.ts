@@ -341,7 +341,8 @@ describe('RPC completion diagnostics', () => {
             if (lifetime === 'cancel') expect(result).toMatchObject({ errorCode: 'SOCKET_RPC_ABORTED',
                 failureCause: { errorCode: 'SOCKET_RPC_ABORTED' } });
             else expect(result).toEqual({ error: lifetime === 'deadline' ? 'RPC request timed out' : 'RPC target transport disconnected',
-                ...(lifetime === 'deadline' ? { errorCode: 'MACHINE_RPC_TIMEOUT' } : {}) });
+                ...(lifetime === 'deadline' ? { errorCode: 'MACHINE_RPC_TIMEOUT' } : {}),
+                failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: null, httpStatus: null } });
             expect(dispatched).toBe(false);
             expect(logger).toHaveBeenLastCalledWith('[RPC] Request completed', expect.objectContaining({
                 ...(lifetime === 'deadline' ? { outcomeCode: 'RPC_REQUEST_TIMEOUT' } : {}),
@@ -369,7 +370,7 @@ describe('RPC completion diagnostics', () => {
             expect(await rpc.handleRequest({ method: 'machine:demo', params: {},
                 machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
                     installationId: 'installation', role: 'manage', encryptionMode: 'plain' } }))
-                .toEqual({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN });
+                .toEqual({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
             expect(dispatched).toBe(false);
             expect(logger).toHaveBeenLastCalledWith('[RPC] Request completed', expect.objectContaining({
                 outcomeCode: RPC_ERROR_CODES.FORBIDDEN, admissionPredicate: 'machine_currentness',
@@ -384,7 +385,8 @@ describe('RPC completion diagnostics', () => {
         rpc.registerHandler('demo', () => {
             throw new Error('never-log-error', { cause: Object.assign(new Error('never-log-cause'), { code }) });
         });
-        expect(await rpc.handleRequest({ method: 'machine:demo', params: {} })).toEqual({ error: 'never-log-error' });
+        expect(await rpc.handleRequest({ method: 'machine:demo', params: {} })).toEqual({ error: 'never-log-error',
+            failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: null, httpStatus: null } });
         const completed = logger.mock.calls.at(-1)?.[1];
         expect(completed).toMatchObject({ failedPhase: 'handler', cancelled: false,
             phaseDurationsMs: expect.objectContaining({ handler: expect.any(Number) }) });
@@ -422,7 +424,8 @@ describe('RPC completion diagnostics', () => {
             context.signal.addEventListener('abort', () => reject(context.signal.reason), { once: true });
         }));
         expect(await rpc.handleRequest({ method: 'machine:demo.wait', params: {}, timeoutMs: 1 }))
-            .toEqual({ error: 'RPC request timed out', errorCode: 'MACHINE_RPC_TIMEOUT' });
+            .toEqual({ error: 'RPC request timed out', errorCode: 'MACHINE_RPC_TIMEOUT',
+                failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: null, httpStatus: null } });
         expect(logger.mock.calls).toEqual([['[RPC] Request completed', expect.objectContaining({ outcomeCode: 'RPC_REQUEST_TIMEOUT' })]]);
     });
 
@@ -444,7 +447,8 @@ describe('RPC completion diagnostics', () => {
                 throw Object.assign(new Error('never-log-sensitive-path'), { code });
             });
             expect(await rpc.handleRequest({ method: `machine:${RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST}`, params: {} }))
-                .toEqual({ error: 'never-log-sensitive-path' });
+                .toEqual({ error: 'never-log-sensitive-path',
+                    failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: code === 'RIPGREP_ABORTED' ? null : code, httpStatus: null } });
             expect(logger.mock.calls).toEqual([['[RPC] Request completed', expect.objectContaining({ outcomeCode: code })]]);
             expect(JSON.stringify(logger.mock.calls)).not.toContain('never-log');
         },
@@ -656,7 +660,7 @@ describe('RPC completion diagnostics', () => {
         rpc.registerHandler(RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE, () => ({ ok: true }));
         expect(await rpc.handleRequest({ method: `session:${RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE}`, params: {},
             transportResponseEnvelopeVersion: 1 })).toEqual({ v: 1, result: {
-            error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed',
+            error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed', effectAttempted: false,
         } });
         expect(logger.mock.calls).toEqual([['[RPC] Request completed', expect.objectContaining({
             outcomeCode: 'confidential_continuation_failed', callerClass: 'unadmitted', admissionPredicate: 'authorize_request',
