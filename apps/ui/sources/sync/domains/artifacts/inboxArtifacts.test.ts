@@ -8,7 +8,7 @@ import { createAccountNoticeArtifactFixture, createUsageNoticeArtifactFixture } 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createStore } from 'zustand/vanilla';
 import { createArtifactsDomain, type ArtifactsDomain } from '@/sync/store/domains/artifacts';
-import { patchInboxArtifactOrder, projectInboxArtifactItems, readInboxArtifactEntry } from './inboxArtifacts';
+import { countInboxArtifactRows, patchInboxArtifactOrder, projectInboxArtifactItems, readInboxArtifactEntry } from './inboxArtifacts';
 
 /** Count distinct retained rows per event-loop task; Promise/nextTick jobs do not yield the thread. */
 async function measureRetainedTaskWork<T>(work: (visit: (index: number) => void) => T | Promise<T>) {
@@ -42,6 +42,9 @@ function approvalArtifact(id: string, updatedAt: number): Extract<DecryptedArtif
         seq: updatedAt, createdAt: updatedAt, updatedAt };
 }
 
+const signInNotice = (signInId: string, readAt?: number) => ({ type: 'update' as const, page: undefined, signInId,
+    source: { kind: 'host' as const, topic: 'account_sign_in' as const }, ...(readAt ? { readAt } : {}) });
+
 describe('admitted Inbox Artifact projection', () => {
     it('separates Needs-you notices from unread Updates and follows reminder and notice changes', () => {
         const now = 10_000;
@@ -70,6 +73,23 @@ describe('admitted Inbox Artifact projection', () => {
             expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a'))
                 .toMatchObject({ count: 3, needsYouCount: 1 });
         } finally { clock.mockRestore(); }
+    });
+
+    it('leaves the notice about this device\'s own sign-in out of the count until another device signs in', () => {
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        const own = createAccountNoticeArtifactFixture({ id: 'own', header: signInNotice('sign-in-own') });
+        store.getState().applyArtifacts([own]);
+        const read = () => projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a', null, 'sign-in-own').count;
+        expect(read()).toBe(0);
+        expect(countInboxArtifactRows([own], 'account-a', 'sign-in-own')).toBe(0);
+        store.getState().applyArtifacts([
+            createAccountNoticeArtifactFixture({ id: 'other', header: signInNotice('sign-in-other') }),
+        ]);
+        expect(read()).toBe(1);
+        expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a', null, 'sign-in-other').count).toBe(1);
+        store.getState().applyArtifacts([createAccountNoticeArtifactFixture({ id: own.id, headerVersion: own.headerVersion + 1,
+            bodyVersion: 2, header: signInNotice('sign-in-own', 1) })]);
+        expect(read()).toBe(1);
     });
 
     it('excludes scheduled recipient reminders from the badge until their next boundary without rewriting notices', () => {

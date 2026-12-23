@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useLaunchUsable } from '@/boot/launchCurtain';
 import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundaryRefresh';
 
@@ -35,13 +37,16 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const order = useStorage(state => state.artifactInboxOrder);
     const incomplete = useStorage(state => state.artifactIncompleteInboxArtifacts);
     const scope = useStorage(state => state.profileScope);
+    // The list leaves out the notice about this device's own sign-in, so the count does too.
+    const token = useOptionalAuth()?.credentials?.token;
+    const ownSignInId = React.useMemo(() => token ? readOwnSignInId(token) : null, [token]);
     // A page that changes no list member republishes none of the lists (nor the value when nothing moved).
     const published = React.useRef<InboxArtifactItems | null>(null);
     const [boundaryRevision, refreshBoundary] = React.useReducer((revision: number) => revision + 1, 0);
     const items = React.useMemo(() => {
-        published.current = projectInboxArtifactItems(order, scope?.accountId, published.current);
+        published.current = projectInboxArtifactItems(order, scope?.accountId, published.current, ownSignInId);
         return published.current;
-    }, [order, scope?.accountId, boundaryRevision, presented]);
+    }, [order, scope?.accountId, ownSignInId, boundaryRevision, presented]);
     useActivityBoundaryRefresh(presented ? items.nextBoundaryMs : null, refreshBoundary);
     const exhausted = useArtifactsLoaded('inboxOpen');
     const loaded = useStorage(state => state.isDataReady && isArtifactInventoryLoaded(state, 'inboxOpen'));
@@ -60,9 +65,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const accountId = scope?.accountId;
     const countWindow = React.useMemo(() => ({
         isSatisfied: (read: readonly DecryptedArtifact[]) =>
-            rowsWantedNow.current === 0 && countInboxArtifactRows(read, accountId) > BADGE_COUNT_MAX,
+            rowsWantedNow.current === 0 && countInboxArtifactRows(read, accountId, ownSignInId) > BADGE_COUNT_MAX,
         readFirstPageLimit: () => rowsWantedNow.current === 0 ? BADGE_COUNT_MAX + 1 : undefined,
-    }), [accountId]);
+    }), [accountId, ownSignInId]);
     const onSettled = React.useCallback((outcome: 'success' | 'failed') => {
         if (outcome === 'success') setSettledWindowScope(scope);
     }, [scope]);

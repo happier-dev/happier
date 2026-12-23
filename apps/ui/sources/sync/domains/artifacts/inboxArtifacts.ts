@@ -80,6 +80,8 @@ type NoticeItems = Readonly<{
     needsYou: number;
     reminders: InboxTree<ReminderKey, true>;
     needsYouReminders: InboxTree<ReminderKey, true>;
+    /** Unread notices about one sign-in, by its id: the device that made it doesn't count its own. */
+    unreadSignIns: InboxTree<string, AccountNoticeArtifactHeaderV1>;
     incomplete: number;
     indexed: number;
 }>;
@@ -92,7 +94,7 @@ type OrderState = Readonly<{
 }>;
 
 const EMPTY_NOTICES: NoticeItems = { all: null, open: null, usage: null, unread: 0, needsYou: 0,
-    reminders: null, needsYouReminders: null, incomplete: 0, indexed: 0 };
+    reminders: null, needsYouReminders: null, unreadSignIns: null, incomplete: 0, indexed: 0 };
 const EMPTY_ORDER: OrderState = { entries: null, approvals: null, notices: null, incomplete: 0, indexedApprovals: 0 };
 const ORDER_STATE = Symbol('Inbox admitted order');
 // A weak admission key preserves equal-time position across body revisions without scanning ties.
@@ -144,6 +146,7 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
         const needsYouReminders = reminderKey && needsYou ? adding
             ? setInboxTree(previous.needsYouReminders, reminderKey, true, compareReminders)
             : deleteInboxTree(previous.needsYouReminders, reminderKey, compareReminders) : previous.needsYouReminders;
+        const signInId = noticeHeader && unread ? noticeHeader.signInId : undefined;
         const next: NoticeItems = {
             all: entry.notice ? patch(previous.all, entry.notice) : previous.all,
             open: entry.notice && isOpenAccountNotice(entry.notice.header) ? patch(previous.open, entry.notice) : previous.open,
@@ -152,6 +155,9 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
             needsYou: previous.needsYou + (needsYou ? (adding ? 1 : -1) : 0),
             reminders,
             needsYouReminders,
+            unreadSignIns: !signInId || !noticeHeader ? previous.unreadSignIns
+                : adding ? setInboxTree(previous.unreadSignIns, signInId, noticeHeader, compareOwners)
+                    : deleteInboxTree(previous.unreadSignIns, signInId, compareOwners),
             incomplete: previous.incomplete + (ownerIncomplete ? (adding ? 1 : -1) : 0),
             indexed: previous.indexed + (ownerIncomplete && noticeHeader ? (adding ? 1 : -1) : 0),
         };
@@ -185,9 +191,10 @@ export function patchInboxArtifactOrder(order: readonly InboxArtifactEntry[],
 
 /**
  * How many of these rows the Inbox count includes, by the same rule as `projectInboxArtifactItems().count`:
- * every listed open request, plus the Account's own unread notices.
+ * every listed open request, plus the Account's own unread notices, without the one about this device's own sign-in.
  */
-export function countInboxArtifactRows(artifacts: readonly DecryptedArtifact[], accountId: string | null | undefined): number {
+export function countInboxArtifactRows(artifacts: readonly DecryptedArtifact[], accountId: string | null | undefined,
+    ownSignInId?: string | null): number {
     let count = 0;
     const nowMs = Date.now();
     for (const artifact of artifacts) {
@@ -195,6 +202,7 @@ export function countInboxArtifactRows(artifacts: readonly DecryptedArtifact[], 
         if (!entry) continue;
         if (entry.listedApproval) count += 1;
         else if (entry.noticeCountHeader && accountId && entry.artifact.ownerAccountId === accountId && isUnreadAccountNotice(entry.noticeCountHeader)
+            && (!ownSignInId || entry.noticeCountHeader.signInId !== ownSignInId)
             && readAccountNoticeReminderV1(entry.noticeCountHeader, nowMs)?.state !== 'scheduled') count += 1;
     }
     return count;
@@ -223,7 +231,7 @@ export type InboxArtifactItems = Readonly<{
  * indexed list views build only the rows a consumer reads and preserve unchanged list identity.
  */
 export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], accountId: string | null | undefined,
-    previous?: InboxArtifactItems | null): InboxArtifactItems {
+    previous?: InboxArtifactItems | null, ownSignInId?: string | null): InboxArtifactItems {
     const state = stateOf(order);
     const owner = accountId === undefined || accountId === null ? EMPTY_NOTICES
         : getInboxTree(state.notices, accountId, compareOwners) ?? EMPTY_NOTICES;
@@ -231,10 +239,12 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
     const nowMs = Date.now();
     const reminder = readNoticeReminderBoundary(notices.reminders, nowMs);
     const needsYouReminder = readNoticeReminderBoundary(notices.needsYouReminders, nowMs);
+    const ownSignIn = ownSignInId ? getInboxTree(notices.unreadSignIns, ownSignInId, compareOwners) : undefined;
+    const ownSignInCounted = ownSignIn && readAccountNoticeReminderV1(ownSignIn, nowMs)?.state !== 'scheduled' ? 1 : 0;
     const next: InboxArtifactItems = { artifacts: inboxTreeArray(state.entries, artifactOf),
         openApprovals: inboxTreeArray(state.approvals), accountNotices: inboxTreeArray(notices.all),
         openAccountNotices: inboxTreeArray(notices.open), openUsageNotices: inboxTreeArray(notices.usage),
-        count: inboxTreeSize(state.approvals) + notices.unread - reminder.scheduledUnread,
+        count: inboxTreeSize(state.approvals) + notices.unread - reminder.scheduledUnread - ownSignInCounted,
         needsYouCount: inboxTreeSize(state.approvals) + notices.needsYou - needsYouReminder.scheduledUnread,
         nextBoundaryMs: reminder.nextBoundaryMs,
         complete: state.incomplete === 0 && owner.incomplete === owner.indexed,

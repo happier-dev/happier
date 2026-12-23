@@ -33,6 +33,15 @@ export function readTokenSignInId(claims: Readonly<Record<string, unknown>>): st
     return typeof claims.sid === 'string' && claims.sid.length > 0 ? claims.sid : null;
 }
 
+/** The Home sign-in of an installed bearer; null for a legacy or opaque one. */
+export function readOwnSignInId(token: string): string | null {
+    try {
+        return readTokenSignInId(parseTokenPayload(token));
+    } catch {
+        return null;
+    }
+}
+
 /** A local lifetime discriminator for a credential already installed for a Home. */
 function fingerprintBearerScope(token: string): string {
     try {
