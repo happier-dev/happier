@@ -80,8 +80,8 @@ logs. Registered built-runtime publication remains supported.
 Do not create a dedicated stack merely because testing or QA involves stack services. When a human explicitly requests a dedicated, isolated, stable, controlled, snapshot-backed, or manual-restart QA stack, invoke `.agents/skills/happier-controlled-stack-qa`; that skill owns creation, session-wide reuse of one remembered stack, runtime selection, reload boundaries, borrowed Expo, and teardown. Additional or replacement stacks require an explicit human request.
 
 Launch disposable QA beds from the controller checkout. Use the lane name as
-the owner and a fresh label per launch. `start` runs the current `origin/v0.3`
-source. It returns routed HTTPS origins for Home and App and the source SHA.
+the owner and a fresh label per launch. `start` runs the controller's
+`refs/p03/generated-current` source (`origin/v0.3` when that ref is missing). It returns routed HTTPS origins for Home and App and the source SHA.
 
 ```bash
 bash apps/stack/scripts/qa/app-seat.sh start --owner=<lane> <label>

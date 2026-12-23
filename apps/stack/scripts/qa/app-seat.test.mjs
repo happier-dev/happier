@@ -138,7 +138,7 @@ test('seat placement leaves 10 GB of live host memory after the measured peak fo
       'for arg; do last=$arg; done',
       'case "$last" in',
       '  *"/proc/meminfo"*) case "$last" in *MemoryHigh*|*MemoryMax*|*memory-current*) exit 85;; esac; printf "linux\\n%s\\nnl4.test\\n%s\\n1.2\\n" "$MEM_AVAILABLE" "$CONTROLLER_HOST";;',
-      '  *"node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
+      '  *"node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "HSTACK_SEAT_GENERATED_CUT\\n"; read -r picked && [ "$picked" = current ] || exit 89; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
       '  *" app-seat \'prepare\' "*) printf "%s\\n" "$last" > "$TEST_PREPARE";;',
       '  *" app-seat \'fetch-base\' "*) :;;',
       '  *" app-seat \'start\' "*) printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
@@ -153,9 +153,14 @@ test('seat placement leaves 10 GB of live host memory after the measured peak fo
     autoHostMemoryFloorKiB: 75_000_000,
   }] }));
   const prepare = join(root, 'prepare');
+  const git = (...args) => execFileSync('git', ['-C', root, ...args]);
+  git('init', '--quiet');
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+  git('add', 'pnpm-workspace.yaml');
+  git('-c', 'user.name=Seat test', '-c', 'user.email=seat@example.invalid', 'commit', '--quiet', '-m', 'Workspace');
   const withEmergencyRoom = peakBytes => String((10_000_000_000 + peakBytes) / 1024);
   const env = {
-    ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
+    ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config, HAPPIER_STACK_REPO_DIR: root,
     TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
     CONTROLLER_HOST: execFileSync('hostname', { encoding: 'utf8' }).trim(),
     TEST_PREPARE: prepare,
@@ -701,7 +706,17 @@ test('QA seats advertise the published App ingress to Expo and preserve the Home
 test('one command starts a paired bed at the revision acquired by the worker and finds it by lane and label', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-bed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  execFileSync('git', ['init', '--quiet', root]);
+  const realGit = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  realGit('init', '--quiet');
+  realGit('config', 'user.name', 'Seat test');
+  realGit('config', 'user.email', 'seat@example.invalid');
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+  realGit('add', 'pnpm-workspace.yaml');
+  realGit('commit', '--quiet', '-m', 'Generated cut');
+  const generated = realGit('rev-parse', 'HEAD');
+  realGit('update-ref', 'refs/p03/generated-current', generated);
+  realGit('commit', '--quiet', '--allow-empty', '-m', 'Unrendered origin');
+  realGit('update-ref', 'refs/remotes/origin/v0.3', 'HEAD');
   const bin = join(root, 'bin');
   mkdirSync(bin);
   const commands = {
@@ -721,12 +736,17 @@ test('one command starts a paired bed at the revision acquired by the worker and
       `    env -u HAPPIER_COMMIT_GATE_ARRIVED_AT bash -c '
         node() {
           printf "worker arrival %s\\n" "\${HAPPIER_COMMIT_GATE_ARRIVED_AT-unset}" >&2
-          printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION"
+          printf "HSTACK_SEAT_GENERATED_CUT\\n"
+          read -r picked && [ "$picked" = "$TEST_EXPECTED_CUT" ] || exit 89
+          if [ "$picked" = current ]; then picked=$TEST_REVISION; fi
+          printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $picked"
         }
         eval "$1"
       ' app-seat-ssh "$last";;`,
       '  "node --input-type=module -e "*"\'viewer\' \'current\' "*"\'HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004\'"*)',
       '    cat "$TEST_REPLACEMENT_LAUNCHER" > "$TEST_ACTIVE_LAUNCHER" || exit 89',
+      '    printf "HSTACK_SEAT_GENERATED_CUT\\n"',
+      '    read -r picked && [ "$picked" = current ] || exit 89',
       '    printf "%s\\n" https://nl1.test:9480 19480 none "SOURCE $TEST_REVISION";;',
       '  "node --input-type=module -e "*"\'named\' \'home-cut\' "*)',
       '    cp "$TEST_NEXT_HOME_RELOAD" "$TEST_HOME_RELOAD"',
@@ -761,9 +781,10 @@ test('one command starts a paired bed at the revision acquired by the worker and
   const probes = join(root, 'probes');
   const env = {
     ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
-    HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), TEST_HOME_RELOAD: homeReload, TEST_NEXT_REVISION: nextRevision,
+    HAPPIER_STACK_REPO_DIR: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'),
+    TEST_HOME_RELOAD: homeReload, TEST_NEXT_REVISION: nextRevision,
     TEST_NEXT_HOME_RELOAD: nextHomeReload,
-    TEST_REVISION: revision, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
+    TEST_REVISION: revision, TEST_EXPECTED_CUT: generated, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
   delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
@@ -772,14 +793,18 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.match(start.stderr, /worker arrival unset/);
   assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
-  assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(revision)), [`SOURCE ${revision} overlay=none`]);
+  assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(generated)), [`SOURCE ${generated} overlay=none`]);
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
+  realGit('update-ref', '-d', 'refs/p03/generated-current');
+  env.TEST_EXPECTED_CUT = 'current';
   const originalArrival = '1797953238077';
   env.HAPPIER_COMMIT_GATE_ARRIVED_AT = originalArrival;
   const reoffer = flow('start', '--target=nl1', 'demo');
   delete env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   assert.equal(reoffer.status, 0, reoffer.stderr || reoffer.stdout);
   assert.ok(reoffer.stderr.includes(`worker arrival ${originalArrival}`), reoffer.stderr);
+  assert.match(reoffer.stderr, /generated-current.*absent/u);
+  assert.ok(reoffer.stdout.includes(`SOURCE ${revision} overlay=none`));
   // The remote launch returns only after the open controller script was edited.
   // Rewriting the scratch file preserves its inode, unlike an atomic rename.
   const activeLauncher = join(root, 'app-seat.sh');
@@ -787,7 +812,7 @@ test('one command starts a paired bed at the revision acquired by the worker and
   const launcherSource = readFileSync(launcher);
   writeFileSync(activeLauncher, launcherSource);
   writeFileSync(replacementLauncher, '#!/usr/bin/env bash\n' + '\n'.repeat(launcherSource.length) + 'exit 127\n');
-  for (const name of ['app-seat-placement.mjs', 'app-seat-admission.mjs', 'app-seat-worker.sh']) {
+  for (const name of ['app-seat-placement.mjs', 'app-seat-admission.mjs', 'app-seat-worker.sh', 'app-seat-home-cut.mjs']) {
     symlinkSync(join(dirname(launcher), name), join(root, name));
   }
   const viewer = spawnSync('bash', [

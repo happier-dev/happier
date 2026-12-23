@@ -149,7 +149,12 @@ test('a local serving ref move reloads only the two runtime roles while Metro fo
   await assert.rejects(resolveCommittedServingRevision({ repoDir, stackName }), { code: 'EREPODEVSERVINGREFUNAVAILABLE' });
   await git('update-ref', '--create-reflog', metroRef, incumbent);
   await git('update-ref', '--create-reflog', servingRef, incumbent);
-  const { rev, descriptor } = await resolveCommittedServingRevision({ repoDir, stackName });
+  const generatedRef = 'refs/p03/generated-current';
+  await git('update-ref', '--create-reflog', generatedRef, incumbent);
+  const warnings = [];
+  const { rev, descriptor } = await resolveCommittedServingRevision({ repoDir, stackName,
+    logger: { warn(message) { warnings.push(message); } } });
+  assert.deepEqual(warnings, []);
   const changes = [];
   const runtime = startDevReloadCoordinator({
     observeChanges: false,
@@ -173,6 +178,7 @@ test('a local serving ref move reloads only the two runtime roles while Metro fo
   changes.length = 0;
   const uiCommit = await commit();
   await git('update-ref', metroRef, uiCommit);
+  await git('update-ref', generatedRef, uiCommit);
   await waitFor(() => changes.length >= 2, 'Metro follows origin and the optional producer reconciles');
   assert.deepEqual(changes, [['metro-checkout', uiCommit], ['source-runtime', uiCommit]]);
   const servingCommit = await commit();
@@ -182,6 +188,8 @@ test('a local serving ref move reloads only the two runtime roles while Metro fo
   assert.deepEqual(changes, [
     ['metro-checkout', uiCommit], ['source-runtime', uiCommit], ['server', servingCommit], ['daemon', servingCommit],
   ]);
+  assert.equal(warnings.length, 1, 'a newer serving pin is accepted with one warning');
+  assert.ok(warnings[0].includes(generatedRef) && warnings[0].includes(servingCommit.slice(0, 10)));
 });
 
 test('committed startup prepares Protocol policy before service launch and refreshes it on advance', async t => {
@@ -309,7 +317,7 @@ test('committed mode fast-forwards its own worktree to the primary checkout\'s n
   assert.equal(await worktreeHead(), burst.at(-1));
 });
 
-test('repo-dev advances only when origin v0.3 publishes the commit', async t => {
+test('repo-dev Metro follows the generated ref when it appears and falls back to origin when it is missing', async t => {
   const { repoDir, git, commit } = await createRepo(t);
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-follow-origin-' });
   const worktreeDir = sandbox.path('committed');
@@ -328,6 +336,23 @@ test('repo-dev advances only when origin v0.3 publishes the commit', async t => 
   await git('update-ref', tracked, unpublished, start);
   await waitFor(async () => await readCommittedHead(worktreeDir) === unpublished, 'the published commit');
   assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), '2\n');
+
+  const verified = await commit();
+  const unrendered = await commit();
+  await git('update-ref', '--create-reflog', 'refs/p03/generated-current', verified);
+  await git('update-ref', tracked, unrendered, unpublished);
+  await waitFor(async () => await readCommittedHead(worktreeDir) === verified, 'the first generated publication');
+  const newest = await commit();
+  await git('update-ref', tracked, newest, unrendered);
+  await settle();
+  assert.equal(await readCommittedHead(worktreeDir), verified, 'origin alone cannot advance Metro beyond generated source');
+  await git('update-ref', 'refs/p03/generated-current', newest, verified);
+  await waitFor(async () => await readCommittedHead(worktreeDir) === newest, 'the next generated publication');
+
+  const fallback = await commit();
+  await git('update-ref', tracked, fallback, newest);
+  await git('update-ref', '-d', 'refs/p03/generated-current');
+  await waitFor(async () => await readCommittedHead(worktreeDir) === fallback, 'origin fallback after ref removal');
 });
 
 test('a restart moves a clean serving worktree to the newest published commit before anything builds', async t => {

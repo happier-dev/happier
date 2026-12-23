@@ -10,7 +10,7 @@ import {
 import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.mjs';
 import { namesCommit, parseBoardPosts } from '../../perf/break-attribution.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
-import { resolveHeadReflogPath, resolveSourceRevisionIdentity } from '../../build/source_revision.mjs';
+import { GENERATED_CURRENT_REF, resolveHeadReflogPath, resolveSourceRevisionIdentity } from '../../build/source_revision.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
 import { isRepoDevStack } from '../shared/runtime_mode.mjs';
 
@@ -31,7 +31,7 @@ export async function readCommittedHead(repoDir, ref = 'HEAD') {
 const REPO_DEV_SERVING_REF = 'refs/happier/repo-dev-serving';
 
 /** Repo-dev's local Server and daemon share a ref independent of Metro's worktree. */
-export async function resolveCommittedServingRevision({ repoDir, stackName }) {
+export async function resolveCommittedServingRevision({ repoDir, stackName, logger = console }) {
   if (!isRepoDevStack(stackName)) return null;
   const reflog = await resolveHeadReflogPath(repoDir, REPO_DEV_SERVING_REF);
   let rev;
@@ -42,32 +42,67 @@ export async function resolveCommittedServingRevision({ repoDir, stackName }) {
     throw Object.assign(new Error(`Set the repo-dev serving revision with git update-ref --create-reflog ${REPO_DEV_SERVING_REF} <commit>`, { cause }),
       { code: 'EREPODEVSERVINGREFUNAVAILABLE' });
   }
+  let compared;
+  const warnOnUnverifiedRevision = async revision => {
+    if (revision === compared) return;
+    compared = revision;
+    const generated = await resolveSourceRevisionIdentity({ repoDir, generatedFallbackRef: null, log: message => logger.warn?.(message) });
+    if (generated) {
+      try { await git(repoDir, ['merge-base', '--is-ancestor', revision, generated.revision]); }
+      catch (error) {
+        if (error.code !== 1) throw error;
+        logger.warn?.(`[committed:${stackName}] serving ${short(revision)} is outside ${GENERATED_CURRENT_REF} at ${short(generated.revision)}`);
+      }
+    }
+  };
+  await warnOnUnverifiedRevision(rev);
   return {
     rev,
     descriptor: {
       id: 'serving:ref', target: 'server', paths: [reflog], invalidatesGeneration: 'signature',
-      readSignatureAsync: () => readCommittedHead(repoDir, REPO_DEV_SERVING_REF),
+      async readSignatureAsync() {
+        const revision = await readCommittedHead(repoDir, REPO_DEV_SERVING_REF);
+        await warnOnUnverifiedRevision(revision);
+        return revision;
+      },
     },
   };
 }
 
 /**
- * Follows a selected ref and calls `advance(head)` after commits. Only that ref's reflog
- * triggers it (native file events, no poll). The existing reload coordinator
+ * Follows a selected ref and calls `advance(head)` after commits. Ref changes
+ * trigger it through native file events. The existing reload coordinator
  * coalesces: one advance runs at a time, and commits that land meanwhile produce
  * exactly one trailing advance to the then-newest HEAD. A refused advance leaves
  * the loaded revision in place; the first refusal after a success is reported, and
  * the next commit retries.
  */
-export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', loadedRevision, advance, report = async () => {},
+export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', generatedCurrent = false, loadedRevision, advance, report = async () => {},
   onState = async () => {}, isShuttingDown, logger = console, stackName = '' }) {
   let loaded = loadedRevision;
   let refusedHead = null;
+  let lastStatus;
   const label = stackName ? `[committed:${stackName}]` : '[committed]';
+  const readSelection = async () => {
+    if (!generatedCurrent) return await readCommittedHead(repoDir, ref);
+    const { revision, selectedRef } = await resolveSourceRevisionIdentity({ repoDir, generatedFallbackRef: ref, log: () => {} });
+    const origin = selectedRef === ref ? revision : await readCommittedHead(repoDir, ref);
+    const status = `${selectedRef}:${revision}:${origin}`;
+    if (status !== lastStatus) {
+      if (selectedRef === ref) logger.log(`${label} ${GENERATED_CURRENT_REF} is absent; following ${ref} at ${short(origin)}`);
+      else {
+        const times = await Promise.all([revision, origin].map(sha => git(repoDir, ['show', '-s', '--format=%ct', sha])));
+        const lag = Math.max(0, Number(times[1]) - Number(times[0]));
+        logger.log(`${label} following ${selectedRef} at ${short(revision)}, origin ${short(origin)}, lag ${lag}s`);
+      }
+      lastStatus = status;
+    }
+    return revision;
+  };
   const executor = {
     target: 'source-runtime',
     async build() {
-      const head = await readCommittedHead(repoDir, ref);
+      const head = await readSelection();
       if (head === loaded || head === refusedHead) return { skipped: true };
       logger.log(`${label} HEAD ${short(loaded)} -> ${short(head)}`);
       await onState({ phase: 'advancing', loaded, head });
@@ -90,9 +125,18 @@ export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', loaded
       return { skipped: true };
     },
   };
+  // Watch the existing common reflog directory so a missing generated ref can
+  // begin and end publishing without a Stack restart. Ignore other Git events.
+  const paths = [await resolveHeadReflogPath(repoDir, generatedCurrent ? 'refs' : ref)];
+  const changedLogs = new Set([ref, GENERATED_CURRENT_REF].flatMap(name => {
+    const [, ...parts] = name.split('/');
+    return parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+  }));
   const watcher = startDevReloadCoordinator({
-    descriptors: [{ id: 'committed-head', target: 'source-runtime', paths: [await resolveHeadReflogPath(repoDir, ref)] }],
-    executors: [executor], debounceMs: 500, pollIntervalMs: 0, recursive: false, isShuttingDown, logger,
+    descriptors: [{ id: 'committed-head', target: 'source-runtime', paths }],
+    executors: [executor], debounceMs: 500, pollIntervalMs: 0, recursive: generatedCurrent, isShuttingDown, logger,
+    ...(generatedCurrent ? { indexSources: false,
+      ignorePath: name => Boolean(name) && !changedLogs.has(String(name).replaceAll('\\', '/')) } : {}),
   });
   // Commits that landed while the Stack started move it on at once.
   void watcher.requestReload('source-runtime');
@@ -216,7 +260,9 @@ export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '
   const { sourceRepoDir } = await resolveCommittedSource(worktreeDir);
   await assertCleanCommittedWorktree(worktreeDir);
   if (advance) {
-    const head = await readCommittedHead(sourceRepoDir, followedRef(stackName));
+    const ref = followedRef(stackName);
+    const { revision: head } = await resolveSourceRevisionIdentity({ repoDir: sourceRepoDir,
+      ...(isRepoDevStack(stackName) ? { generatedFallbackRef: ref, log: message => logger.log(message) } : { rev: ref }) });
     if (head !== await readCommittedHead(worktreeDir)) await fastForwardWorktree(worktreeDir, head);
   }
   const loadedRevision = await readCommittedHead(worktreeDir);
@@ -234,14 +280,15 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
   const ref = followedRef(stackName);
+  const generatedCurrent = isRepoDevStack(stackName);
   let reportedGeneration;
   const report = refusal => board ? postCommittedAdvanceRefusal({ repoDir: sourceRepoDir, board, stackName, env, ...refusal }) : Promise.resolve();
   const record = state => runtimeStatePath ? recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase: state.phase,
     loaded: state.loaded ?? null, head: state.head ?? null, at: new Date().toISOString(),
     refusal: state.error ? { code: state.error.code ?? null } : null } }) : Promise.resolve();
   await record({ phase: 'following', loaded: loadedRevision, head: loadedRevision });
-  logger.log(`[committed:${stackName}] live mode on ${worktreeDir} at ${short(loadedRevision)}, following ${ref} in ${sourceRepoDir}`);
-  return await startCommittedHeadFollower({ repoDir: sourceRepoDir, ref, loadedRevision, stackName, isShuttingDown, logger,
+  logger.log(`[committed:${stackName}] live mode on ${worktreeDir} at ${short(loadedRevision)}, following ${generatedCurrent ? GENERATED_CURRENT_REF : ref} in ${sourceRepoDir}`);
+  return await startCommittedHeadFollower({ repoDir: sourceRepoDir, ref, generatedCurrent, loadedRevision, stackName, isShuttingDown, logger,
     onState: record,
     report,
     async advance(revision, loaded) {

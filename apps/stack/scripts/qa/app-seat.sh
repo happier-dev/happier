@@ -101,16 +101,18 @@ remote() {
   ssh "${ssh_args[@]}" "$ssh_host" "$command"
 }
 
-start_at_home_cut() {
-  coproc HOME_CUT { remote start "$@"; }
-  local worker_pid=$HOME_CUT_PID reply=${HOME_CUT[1]} output=${HOME_CUT[0]} marker cut
-  if ! IFS= read -r -u "$output" marker || [[ $marker != HSTACK_SEAT_HOME_CUT ]]; then
+start_at_source_cut() {
+  local expected=$1 selector=$2
+  shift 2
+  coproc SEAT_CUT { remote start "$@"; }
+  local worker_pid=$SEAT_CUT_PID reply=${SEAT_CUT[1]} output=${SEAT_CUT[0]} marker cut
+  if ! IFS= read -r -u "$output" marker || [[ $marker != "$expected" ]]; then
     exec {reply}>&-
     cat <&"$output" >/dev/null
     wait "$worker_pid" || return
-    fail 'Seat worker did not request the named Home cut'
+    fail 'Seat worker did not request its source cut'
   fi
-  if cut=$(node "$here/app-seat-home-cut.mjs" "$home_stack"); then
+  if cut=$(node "$here/app-seat-home-cut.mjs" "$selector"); then
     printf '%s\n' "$cut" >&"$reply"
   fi
   exec {reply}>&-
@@ -224,7 +226,9 @@ if [[ $current_source == false ]]; then
 fi
 start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "${home_env[@]}")
 if [[ -n "$home_stack" ]]; then
-  result=$(start_at_home_cut "${start_args[@]}")
+  result=$(start_at_source_cut HSTACK_SEAT_HOME_CUT "$home_stack" "${start_args[@]}")
+elif [[ $current_source == true ]]; then
+  result=$(start_at_source_cut HSTACK_SEAT_GENERATED_CUT --generated-current "${start_args[@]}")
 else
   result=$(remote start "${start_args[@]}" < "${bundle:-/dev/null}")
 fi

@@ -536,9 +536,15 @@ start_seat() {
   local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${11} acquired_ref=
   local repo="$target_home/app-seats/source.git" seat="$target_home/app-seats/$label" cleanup_args
   if [[ $revision == current && $base == current ]]; then
-    acquired_ref=$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-      git -c credential.helper= ls-remote --exit-code "$seat_upstream" refs/heads/v0.3)
-    read -r revision _ <<< "$acquired_ref"
+    # Resolve on the controller after the worker's existing startup grant.
+    printf 'HSTACK_SEAT_GENERATED_CUT\n'
+    IFS= read -r revision || fail 'No source revision returned by the controller'
+    if [[ $revision == current ]]; then
+      acquired_ref=$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+        git -c credential.helper= ls-remote --exit-code "$seat_upstream" refs/heads/v0.3)
+      read -r revision _ <<< "$acquired_ref"
+    fi
+    acquired_ref=$revision
   elif [[ $revision == home-cut && $base == home-cut ]]; then
     # This subprocess runs only after the finite startup grant.
     printf 'HSTACK_SEAT_HOME_CUT\n'

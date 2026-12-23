@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,6 @@ import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { createGzip, gunzipSync } from 'node:zlib';
 import { createHappierTempDir, removeHappierTempDirAsync } from '../../../../packages/cli-common/tempDirOwnership.mjs';
 import { BuildInputDriftError, mountInstalledNodeModules, unmountInstalledNodeModules } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
@@ -17,7 +16,9 @@ import { run } from '../utils/proc/proc.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/sourceBuildNodeArgs.mjs';
 import { extractRevision, isRevisionDependencyInput, prepareRevisionServerClientLayout, readRevisionServerClientRoots } from './source_revision_install.mjs';
 import { parseSourceOverlayPaths } from './source_overlay.mjs';
+import { canResolveSourceRevisions, readSourceRevisionGit as git, resolveSourceCommit } from './source_revision_selection.mjs';
 export { parseSourceOverlayPaths } from './source_overlay.mjs';
+export { canResolveSourceRevisions, GENERATED_CURRENT_REF } from './source_revision_selection.mjs';
 
 /**
  * QA source captures run one committed revision plus the paths a Stack
@@ -43,13 +44,6 @@ export { parseSourceOverlayPaths } from './source_overlay.mjs';
  */
 export const SOURCE_REVISION_DESCRIPTOR_VERSION = 2;
 
-const runGit = promisify(execFile);
-
-async function git(repoDir, args) {
-  const { stdout } = await runGit('git', ['-C', repoDir, ...args], { maxBuffer: 1 << 30, encoding: 'buffer' });
-  return stdout;
-}
-
 /** HEAD's reflog changes on every commit, checkout or reset of the checkout: the one
  * trigger for the rolling producer and for committed Stacks (committed_head_follower.mjs). */
 export async function resolveHeadReflogPath(repoDir, ref = 'HEAD') {
@@ -58,22 +52,6 @@ export async function resolveHeadReflogPath(repoDir, ref = 'HEAD') {
 
 function nulList(buffer) {
   return buffer.toString('utf8').split('\0').filter(Boolean);
-}
-
-/** Whether `repoDir` may select revisions from its own Git objects. Only the
- * controller's checkout may: execution-host mirrors never sync `.git`, and a
- * repository left in one (Sessions keep checkpoints there) holds unrelated
- * history. The controller marks its worker launches, but a direct command on
- * the mirror can also see that unrelated Git repository. The workspace file
- * must belong to Git's HEAD before this checkout can select revisions. */
-export async function canResolveSourceRevisions({ repoDir, env = process.env }) {
-  if (env.HAPPIER_STACK_SOURCE_MIRROR === '1' || !existsSync(join(repoDir, '.git'))) return false;
-  try {
-    return (await git(repoDir, ['cat-file', '-t', 'HEAD:pnpm-workspace.yaml'])).toString().trim() === 'blob';
-  } catch (error) {
-    if (error.code === 128) return false;
-    throw error;
-  }
 }
 
 export function gitBlobId(bytes) {
@@ -127,8 +105,10 @@ async function readCheckoutBytes(path) {
  * commit and the digest of the declared paths' current checkout bytes.
  * @returns {Promise<{ revision: string, overlayDigest: string | null, key: string, overlay: Record<string, string | null> }>}
  */
-export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', overlay = [] }) {
-  const revision = (await git(repoDir, ['rev-parse', '--verify', '--end-of-options', `${rev}^{commit}`])).toString().trim();
+export async function resolveSourceRevisionIdentity({ repoDir, rev, overlay = [], generatedFallbackRef, log = console.error }) {
+  const selection = await resolveSourceCommit({ repoDir, rev, generatedFallbackRef, log });
+  if (!selection) return null;
+  const { revision, selectedRef } = selection;
   const parsedOverlayPaths = parseSourceOverlayPaths(overlay);
   const resolvedPaths = await Promise.all(parsedOverlayPaths.map(async path => {
     const info = await lstat(join(repoDir, path)).catch(() => null);
@@ -157,7 +137,8 @@ export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', ove
     digests[sortedOverlayFiles[i]] = bytes ? sha256(bytes) : null;
   }
   const overlayDigest = overlayFiles.size ? sha256(JSON.stringify(Object.entries(digests))) : null;
-  return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }), overlay: digests };
+  return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }), overlay: digests,
+    ...(rev === undefined && generatedFallbackRef !== undefined ? { selectedRef } : {}) };
 }
 
 /** Attest a committed live checkout only while the producer's captured inputs

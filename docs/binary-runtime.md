@@ -2168,10 +2168,18 @@ its Session Hosts from an authored source tree by default. A Stack reload
 selects one committed revision plus its declared overlay and prepares the tree
 on each execution host. Daemon-hosted
 processes inherit the selected CLI entrypoint. Committed repo-dev also serves
-its Server and daemon from pinned source. Metro follows `origin/v0.3`. The
-Server and daemon prepare a replacement when the operator moves the local
+its Server and daemon from pinned source. Metro and its shared runtime and Web
+publications follow the rolling generator’s `refs/p03/generated-current` ref.
+The generator refreshes the ref about every 15 minutes, so an App fix reaches
+Metro that much later than origin. The follower logs both revisions and the time
+between their commit timestamps; a lag well past 15 minutes means the refresh
+needs attention.
+If the generated ref is missing, it logs the fallback to `origin/v0.3`.
+The Server and daemon prepare a replacement when the operator moves the local
 `refs/happier/repo-dev-serving` ref. Create the ref before the first full
-activation and move it to later commits with the same command.
+activation and move it to later commits with the same command. A serving
+revision outside the generated ref’s history produces a warning in the
+existing reload log.
 
 ```sh
 git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>
@@ -2193,6 +2201,11 @@ once for the revision, overlay and target inputs. Subsequent Stacks adopt
 the completed records without taking a build lease. The retention owner keeps
 the latest committed publication per service configuration available across
 repo-dev checkout builds.
+
+After startup admission, a default App or Home seat uses the controller’s generated
+revision and fetches that commit through the worker’s existing shallow source
+mirror. A missing ref keeps the worker’s `origin/v0.3` selection. An explicit
+commit or named Home keeps its selected source.
 
 Managed QA Stacks use the shared authored revision base by default. Reload
 with the desired `--rev` and `--overlay`, and reload again to apply changes
