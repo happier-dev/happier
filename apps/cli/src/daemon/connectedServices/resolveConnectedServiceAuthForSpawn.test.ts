@@ -285,6 +285,61 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     })).rejects.toMatchObject({ kind: 'reconnect_required' });
   });
 
+  it.each([
+    { outcome: 'adopts the stored credential', status: 'refreshed', accessToken: 'stored-access', credentialRevision: `csr_${'b'.repeat(22)}` },
+    { outcome: 'keeps its own credential', status: 'lease_not_acquired', accessToken: 'admitted-access', credentialRevision: `csr_${'a'.repeat(22)}` },
+  ] as const)('keeps the admitted credential and its revision paired when materialization $outcome', async ({ status, accessToken, credentialRevision }) => {
+    const now = 1_000_000;
+    const expiresAt = now + 60 * 60_000;
+    const buildRecord = (token: string) => buildConnectedServiceCredentialRecord({
+      now, serviceId: 'claude-subscription', profileId: 'work', kind: 'oauth', expiresAt,
+      oauth: { accessToken: token, refreshToken: 'refresh', idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE, tokenType: 'Bearer', providerAccountId: 'acct', providerEmail: null },
+    });
+    const encryption = { type: 'legacy', secret: new Uint8Array(32).fill(7) } as const;
+    const credentials = { token: 'happy-token', encryption } satisfies Credentials;
+    const ciphertext = sealAccountScopedBlobCiphertext({
+      kind: 'connected_service_credential', material: encryption, payload: buildRecord('admitted-access'), randomBytes,
+    });
+    const api = {
+      getConnectedServiceCredentialSealed: async () => ({
+        sealed: { format: 'account_scoped_v1', ciphertext },
+        metadata: { kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt },
+        revisionSemantics: 'revisioned',
+        credentialRevision: `csr_${'a'.repeat(22)}`,
+      }),
+    } as unknown as ApiClient;
+    const input = {
+      agentId: 'claude' as const, credentials, api, nowMs: () => now,
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'claude-subscription': { source: 'connected', profileId: 'work' },
+      } },
+    };
+    const admittedAuth = await admitConnectedServiceAuthForSpawn(input);
+    if (!admittedAuth) throw new Error('Expected a resolved credential');
+
+    await resolveConnectedServiceAuthForSpawn({
+      ...input, admittedAuth, materializationKey: 'session-1',
+      activeServerDir: await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-')),
+      baseDir: await mkdtemp(join(tmpdir(), 'happier-connected-services-test-')),
+      processEnv: await createIsolatedClaudeSourceEnv(),
+      credentialRefreshService: {
+        refreshConnectedServiceCredentialForSpawnPreflight: async () => ({
+          status,
+          credential: status === 'refreshed' ? buildRecord('stored-access') : null,
+          credentialRevision: `csr_${'b'.repeat(22)}`,
+          diagnostic: {
+            serviceId: 'claude-subscription', profileId: 'work', reason: 'spawn_preflight', status,
+            expiresAt, expiryAgeMs: now - expiresAt, refreshWindowMs: 600_000,
+          },
+        }),
+      },
+    });
+
+    expect(admittedAuth.recordsByServiceId.get('claude-subscription')).toMatchObject({ oauth: { accessToken } });
+    expect(admittedAuth.credentialRevisionsByServiceId.get('claude-subscription')).toBe(credentialRevision);
+  });
+
   it('fails before spawning when materialized Claude native OAuth is expired and cannot be refreshed', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
