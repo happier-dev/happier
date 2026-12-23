@@ -273,58 +273,141 @@ describe('connectHomeAtAddress', () => {
         }
     });
 
-    it('leaves the Home unsaved when the address changes during a native certificate commit', async () => {
+    it.each([
+        'before write', 'after entered write', 'before advertised commit', 'during failed advertised commit', 'listener stop failure',
+    ] as const)('settles the exact Home when cancellation or cleanup overlaps the native certificate write (%s)', async (scenario) => {
         vi.resetModules();
         const controller = new AbortController();
-        const commitEntered = Promise.withResolvers<void>();
+        const bindingWritten = Promise.withResolvers<void>();
         const finishCommit = Promise.withResolvers<void>();
+        const advertisedCommitStarted = Promise.withResolvers<void>();
+        const failAdvertisedCommit = Promise.withResolvers<void>();
+        const choseAdvertised = scenario === 'before advertised commit' || scenario === 'during failed advertised commit';
+        const previous = {
+            label: 'Original certificate', issuer: 'Fixture CA', expiresAt: null,
+            status: 'available', managed: false, locked: false,
+        } as const;
+        const candidate = { ...previous, label: 'Selected certificate' } as const;
+        const bindings = new Map<string, { id: string; display: typeof previous | typeof candidate }>([
+            [enteredUrl, { id: 'original-binding', display: previous }],
+        ]);
+        const trials = new Map<string, string>();
         vi.doMock('@/sync/runtime/homeClientCertificates/native', () => ({
             homeClientCertificateNative: {
-                async choose() {
-                    return { status: 'selected', binding: {
-                        label: 'Selected certificate', issuer: 'Fixture CA', expiresAt: null,
-                        status: 'available', managed: false, locked: false,
-                    } };
+                async choose(origin: string, attempt: string) {
+                    trials.set(attempt, origin);
+                    return { status: 'selected', binding: candidate };
                 },
-                async prepareBinding() { return { status: 'ready', bindingId: 'trial-binding' }; },
-                async startEndpoint() { return { handle: 'trial-listener', port: 49151, capability: 'local-only' }; },
+                async cancel(origin: string, attempt: string) {
+                    if (trials.get(attempt) === origin) trials.delete(attempt);
+                },
+                async readBinding(origin: string) { return bindings.get(origin)?.display ?? null; },
+                async prepareBinding(origin: string, attempt: string | null) {
+                    if (!attempt) {
+                        const binding = bindings.get(origin);
+                        return binding ? { status: 'ready', bindingId: binding.id } : { status: 'unbound' };
+                    }
+                    return trials.get(attempt) === origin
+                        ? { status: 'ready', bindingId: 'trial-binding' }
+                        : { status: 'failed', code: 'client_certificate_unavailable' };
+                },
+                async startEndpoint(origin: string) {
+                    return { handle: origin, port: origin === enteredUrl ? 49151 : 49152, capability: 'local-only' };
+                },
                 async isEndpointListening() { return true; },
-                async stopEndpoint() {},
-                async commitTrial() {
-                    commitEntered.resolve();
-                    await finishCommit.promise;
-                    return { status: 'committed', previousBindingId: null };
+                async stopEndpoint() {
+                    if (scenario === 'listener stop failure') throw new Error('device stop failed');
+                },
+                async commitTrial(origin: string, attempt: string) {
+                    if (trials.get(attempt) !== origin) return { status: 'failed', code: 'client_certificate_unavailable' };
+                    if (origin === canonicalUrl && scenario === 'during failed advertised commit') {
+                        advertisedCommitStarted.resolve();
+                        await failAdvertisedCommit.promise;
+                        return { status: 'failed', code: 'client_certificate_expired' };
+                    }
+                    const previousBindingId = bindings.get(origin)?.id ?? null;
+                    bindings.set(origin, { id: 'trial-binding', display: candidate });
+                    trials.delete(attempt);
+                    if (origin === enteredUrl) {
+                        bindingWritten.resolve();
+                        await finishCommit.promise;
+                    }
+                    return { status: 'committed', binding: candidate, previousBindingId };
                 },
             },
         }));
+        if (choseAdvertised) {
+            boundary.fetch.mockImplementation(async (url: RequestInfo | URL) => {
+                const target = new URL(String(url));
+                if (target.pathname === '/health') return response(200, { status: 'ok' });
+                if (target.pathname === '/v1/features') {
+                    return target.origin === canonicalUrl ? response(400) : response(200, featurePayload());
+                }
+                throw new Error(`Unexpected request: ${target}`);
+            });
+        }
         try {
             const { operation, before, profileFacts } = await owner();
             const { createHomeClientCertificateSelection } = await import('@/sync/runtime/homeClientCertificates/selection');
-            const selection = createHomeClientCertificateSelection({
-                origin: enteredUrl,
-                mode: 'connect',
-                nextAttemptId: () => 'trial',
-                native: (await import('@/sync/runtime/homeClientCertificates/native')).homeClientCertificateNative!,
+            const { readHomeClientCertificateBinding } = await import('@/sync/runtime/homeClientCertificates/runtime');
+            const { homeClientCertificateNative } = await import('@/sync/runtime/homeClientCertificates/native');
+            const createSelection = (origin: string) => createHomeClientCertificateSelection({
+                origin, mode: 'connect', nextAttemptId: () => origin, native: homeClientCertificateNative!,
             });
+            const selection = createSelection(enteredUrl);
+            const advertisedSelection = createSelection(canonicalUrl);
             await expect(selection.choose()).resolves.toBe('selected');
             const pending = operation.connectHomeAtAddress({
-                ...input({ signal: controller.signal, confirmCanonicalUrl: async () => false }),
+                ...input({ signal: controller.signal, confirmCanonicalUrl: async () => {
+                    if (scenario === 'before write') {
+                        controller.abort();
+                        selection.discard();
+                    }
+                    return choseAdvertised;
+                } }),
                 certificateAttempt: selection.getSnapshot().certificateAttempt,
+                chooseCertificateForCanonicalAddress: async () => {
+                    await expect(advertisedSelection.choose()).resolves.toBe('selected');
+                    return advertisedSelection.takeCertificateAttempt();
+                },
             });
             const settlement = pending.then(
                 result => ({ kind: 'settled', result } as const),
                 error => ({ kind: 'rejected', error } as const),
             );
-            await expect(Promise.race([
-                commitEntered.promise.then(() => ({ kind: 'commit-entered' })),
-                settlement,
-            ])).resolves.toEqual({ kind: 'commit-entered' });
-            controller.abort();
+            const observed = await Promise.race([bindingWritten.promise.then(() => ({ kind: 'binding-written' })), settlement]);
+            if (scenario === 'before write') {
+                expect(observed).toMatchObject({ kind: 'rejected', error: { name: 'AbortError' } });
+                await expect(readHomeClientCertificateBinding(enteredUrl)).resolves.toEqual(previous);
+                expect(profileFacts()).toEqual(before);
+                return;
+            }
+            expect(observed).toEqual({ kind: 'binding-written' });
+            if (scenario === 'during failed advertised commit') {
+                finishCommit.resolve();
+                await expect(Promise.race([
+                    advertisedCommitStarted.promise.then(() => 'advertised-commit-started'), settlement,
+                ])).resolves.toBe('advertised-commit-started');
+            }
+            if (scenario !== 'listener stop failure') {
+                controller.abort();
+                selection.discard();
+                advertisedSelection.discard();
+            }
             finishCommit.resolve();
-            await expect(settlement).resolves.toMatchObject({ kind: 'rejected', error: { name: 'AbortError' } });
-            expect(profileFacts()).toEqual(before);
+            failAdvertisedCommit.resolve();
+            await expect(readHomeClientCertificateBinding(enteredUrl)).resolves.toEqual(candidate);
+            await expect(settlement).resolves.toMatchObject({
+                kind: 'settled', result: { kind: 'connected', profile: { serverIdentityId: homeIdentity } },
+            });
+            expect(profileFacts()).toContainEqual(expect.objectContaining({
+                serverIdentityId: homeIdentity, addressSelection: expect.objectContaining({ enteredUrl, useCanonical: false }),
+            }));
+            await expect(readHomeClientCertificateBinding(canonicalUrl)).resolves.toBeNull();
+            expect(trials.size).toBe(0);
         } finally {
             finishCommit.resolve();
+            failAdvertisedCommit.resolve();
             vi.doUnmock('@/sync/runtime/homeClientCertificates/native');
         }
     });

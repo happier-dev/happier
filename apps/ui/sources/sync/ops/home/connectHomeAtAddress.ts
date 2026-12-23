@@ -6,7 +6,7 @@ import {
     type EndpointReachabilityRemediation,
 } from '@/components/serverReachability/remediation';
 import { observeAuthenticatedServerFeaturesFresh, primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, readServerFeaturesCertificateFailure } from '@/sync/api/capabilities/serverFeaturesClient';
-import { adoptHomeProfileWithCredentials } from '@/sync/domains/server/adoptHomeProfile';
+import { adoptHomeProfileWithCredentials, type AdoptHomeProfileWithCredentialsInput } from '@/sync/domains/server/adoptHomeProfile';
 import { readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
@@ -31,6 +31,7 @@ import {
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { log } from '@/log';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string }>;
@@ -86,8 +87,8 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 
 /**
  * Connects a manually entered or supplied Home address without changing device focus. Every
- * check and confirmation finishes before profile adoption, which is the single commit point.
- * Profile adoption checks the signal inside its mutation authority. Once committed, the profile is connected.
+ * check and confirmation finishes before writing a certificate binding or profile. After a
+ * successful native binding write, settle its captured profile even if the caller has left.
  */
 export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<ConnectHomeAtAddressResult> {
     throwIfAborted(input.signal);
@@ -241,15 +242,7 @@ async function connectAtPreparedAddress(
     }
 
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
-    // A linked Home can establish its exact HTTPS address without establishing
-    // the link's descriptor. Retain the verified address as the device's choice.
-    const exactLinkedHttpsAddress = advisoryDescriptor && advertisedUrl === enteredUrl
-        && resolveHomeClientCertificateOrigin(enteredUrl);
-    const choseBetweenAddresses = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
-    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
-        && (exactLinkedHttpsAddress || choseBetweenAddresses)
-        ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
-        : undefined;
+    let migration: Pick<AdoptHomeProfileWithCredentialsInput, 'credentials' | 'descriptor'> | undefined;
     throwIfAborted(input.signal);
     if (existing && learnedIdentity) {
         const previousUrl = existing.canonicalServerUrl ?? existing.serverUrl;
@@ -309,23 +302,39 @@ async function connectAtPreparedAddress(
                     return { kind: 'unreachable', remediation: null };
                 }
                 if (canonicalChanged) {
-                    await saveVerifiedCertificates(input, enteredUrl, certificates);
-                    const profile = await adoptHomeProfileWithCredentials({
+                    migration = {
                         descriptor: descriptor ?? { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: learnedIdentity },
                         credentials,
-                        source: existing.source ?? input.source ?? 'manual',
-                        preserveUserLabel: true,
-                        ...(addressSelection ? { addressSelection } : {}),
-                        descriptorAuthority: 'current_connection_observation',
-                        shouldCancel: () => input.signal?.aborted === true,
-                    });
-                    return { kind: 'connected', profile };
+                    };
                 }
             }
-            if (canonicalChanged && existing.homeConnectionDescriptor) return { kind: 'unreachable', remediation: null };
+            if (!migration && canonicalChanged && existing.homeConnectionDescriptor) return { kind: 'unreachable', remediation: null };
         }
     }
-    await saveVerifiedCertificates(input, enteredUrl, certificates);
+    const settlement = await saveVerifiedCertificates(input, enteredUrl, certificates);
+    if (settlement.keepEnteredAddress) useCanonical = false;
+    const signal = settlement.committed ? undefined : input.signal;
+    // A linked Home can establish its exact HTTPS address without establishing
+    // the link's descriptor. Retain the verified address as the device's choice.
+    const exactLinkedHttpsAddress = advisoryDescriptor && advertisedUrl === enteredUrl
+        && resolveHomeClientCertificateOrigin(enteredUrl);
+    const choseBetweenAddresses = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
+    // The answer persists only as a selection against the Home's portable identity.
+    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
+        && (exactLinkedHttpsAddress || choseBetweenAddresses)
+        ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
+        : undefined;
+    if (migration) {
+        const profile = await adoptHomeProfileWithCredentials({
+            ...migration,
+            source: existing?.source ?? input.source ?? 'manual',
+            preserveUserLabel: true,
+            ...(addressSelection ? { addressSelection } : {}),
+            descriptorAuthority: 'current_connection_observation',
+            ...(signal ? { shouldCancel: () => signal.aborted } : {}),
+        });
+        return { kind: 'connected', profile };
+    }
     const saved = await adoptHomeProfile({
         descriptor: existing?.homeConnectionDescriptor ?? advisoryDescriptor ?? {
             serverUrl: canonicalServerUrl,
@@ -337,7 +346,7 @@ async function connectAtPreparedAddress(
         preserveUserLabel: true,
         ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
         ...(addressSelection ? { addressSelection } : {}),
-    }, input.signal);
+    }, signal);
     // The admitted endpoint already returned a public feature snapshot. Share it with
     // the profile's consumers only when they will use that same endpoint.
     if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
@@ -425,18 +434,33 @@ async function saveVerifiedCertificates(
     input: ConnectHomeAtAddressInput,
     enteredUrl: string,
     certificates: HomeAddressCertificateTrials,
-): Promise<void> {
+): Promise<Readonly<{ committed: boolean; keepEnteredAddress: boolean }>> {
     throwIfAborted(input.signal);
+    let committed = false;
     if (input.certificateAttempt) {
         const failure = await commitVerifiedHomeClientCertificate(enteredUrl, input.certificateAttempt);
-        if (failure) throw new HomeClientCertificateTransportError(failure.code);
-        throwIfAborted(input.signal);
+        if (failure) {
+            throwIfAborted(input.signal);
+            throw new HomeClientCertificateTransportError(failure.code);
+        }
+        committed = true;
     }
     if (certificates.advertised) {
+        // Once the entered binding is durable, the unfinished suggested address
+        // can still be abandoned. The entered address already proved this Home.
+        if (committed && input.signal?.aborted) return { committed, keepEnteredAddress: true };
         const { address, attempt } = certificates.advertised;
         const failure = await commitVerifiedHomeClientCertificate(address, attempt);
-        if (failure) throw new HomeClientCertificateTransportError(failure.code);
+        if (failure) {
+            if (committed) {
+                log.log(`[homeClientCertificate] Kept the verified entered address after the suggested certificate commit failed: ${failure.code}`);
+                return { committed, keepEnteredAddress: true };
+            }
+            throwIfAborted(input.signal);
+            throw new HomeClientCertificateTransportError(failure.code);
+        }
         certificates.advertised = null;
-        throwIfAborted(input.signal);
+        committed = true;
     }
+    return { committed, keepEnteredAddress: false };
 }
