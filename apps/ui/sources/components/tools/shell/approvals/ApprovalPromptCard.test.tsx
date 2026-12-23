@@ -953,6 +953,28 @@ describe('ApprovalPromptCard', () => {
         expect(home.requestsFor('/v1/artifacts/approval-1').filter(request => request.input !== null)).toEqual([]);
     });
 
+    it('offers a guest the decision on what they asked, without the right to answer the owner\'s permissions', async () => {
+        const artifact = buildDiscussionRequesterApprovalArtifact({
+            id: 'approval-1', serverId: homeId, serverIdentityId: 'srv_stable-home-a',
+            botSessionId: 'session-1', executionAccountId: 'session-owner', requesterAccountId: 'account-1',
+            summary: 'Update document',
+        });
+        if (typeof artifact.body !== 'string') throw new Error('Expected requester approval body');
+        const approval = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+        await seedApproval(approval);
+
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={approvalArtifact(homeId)} approval={approval} sessionId="session-1"
+            canApprovePermissions={false} disabledReason="notGranted" chrome="inline"
+        />, createApprovalTestSource());
+
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBeFalsy();
+            expect(screen.findByTestId('approval-prompt-approve')).toBeTruthy();
+        });
+        expect(screen.getTextContent()).not.toContain('session.sharing.permissionApprovalsDisabledNotGranted');
+    });
+
     it('offers requester-bound decisions after the requester restores the Home under another local profile id', async () => {
         const artifact = buildDiscussionRequesterApprovalArtifact({
             id: 'approval-1', serverId: 'creator-local-home-profile', serverIdentityId: 'srv_stable-home-a',

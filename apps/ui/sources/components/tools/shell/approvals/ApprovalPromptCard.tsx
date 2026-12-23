@@ -114,13 +114,16 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
 
 /**
  * Runtime permission prompts need a live process; artifact decisions use the same access grant without that
- * lifecycle restriction, so a stopped Session never takes the person's answer away.
+ * lifecycle restriction, so a stopped Session never takes the person's answer away. A request only its own
+ * requester may decide doesn't use that grant: it lets a person answer the owner's requests, not their own.
  */
 function resolveArtifactDecisionAccess(
     props: Pick<ApprovalPromptCardProps<ApprovalRequest>, 'canApprove' | 'canApprovePermissions' | 'disabledReason'>,
     sourceHasActions: boolean,
     interaction: Readonly<{ canApproveActions?: boolean; canApprovePermissions: boolean }>,
+    viewerIsRequester = false,
 ): Readonly<{ canApprove: boolean; disabledReason: TranscriptPermissionDisabledReason | undefined }> {
+    if (viewerIsRequester) return { canApprove: sourceHasActions, disabledReason: undefined };
     const presentationAllowsApproval = props.disabledReason === 'inactive'
         ? props.canApprove !== false
         : props.canApprovePermissions ?? props.canApprove ?? true;
@@ -209,7 +212,7 @@ function usePromptAutomaticChecksPresentation(
 function useRequesterDecisionPresentation(
     approval: ApprovalRequest | TargetActionApprovalRequestV1,
     serverId: string | null,
-): Readonly<{ withheld: boolean; waitingText: string | null }> {
+): Readonly<{ viewerIsRequester: boolean; withheld: boolean; waitingText: string | null }> {
     const subject: ApprovalRequesterConfirmationV1 | undefined = isTargetActionApproval(approval)
         ? approval.requesterConfirmation
         : approval.v === 2 ? approval.requesterConfirmation : undefined;
@@ -220,6 +223,7 @@ function useRequesterDecisionPresentation(
         'sentence',
     ) ?? resolveUnknownAccountActorName('sentence');
     return {
+        viewerIsRequester: Boolean(subject && requesterMayDecide),
         withheld: Boolean(subject && !requesterMayDecide),
         waitingText: subject ? t('detailPages.approval.requester.thread.waiting', { name: requester }) : null,
     };
@@ -239,7 +243,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const decisionRecorded = recordedArtifactId === props.artifact.id;
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
-    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction);
+    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
@@ -437,7 +441,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const cannotRun = readApprovalCannotRunReason(approveAdmission);
     const sourceInteraction = transcriptSource.useInteraction();
     const requesterDecision = useRequesterDecisionPresentation(props.approval, approvalHome.serverId);
-    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction);
+    const { canApprove, disabledReason: approvalDisabledReason } = resolveArtifactDecisionAccess(props, transcriptSource.actions !== null, sourceInteraction, requesterDecision.viewerIsRequester);
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
