@@ -1,3 +1,4 @@
+import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
@@ -5,6 +6,7 @@ import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1.js';
@@ -123,17 +125,21 @@ const RUN_START_BASE = {
   ioMode: 'request_response',
 } as const;
 
-function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only'; crewId?: string }>) {
+function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only'; crewId?: string; model?: false;
+  connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission, crewId } = fields();
+      const { agentTargetKey, permission, crewId, model, connectedAccounts, secret } = fields();
       const record = ProfileRecordV1Schema.parse({
-        v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+        v: 1, id: presetId, enabled: true, promptStack: [],
+        secretBindings: secret ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
         definition: { kind: 'inline', profile: {
           v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checklist', createdAt: 1, updatedAt: 1,
           ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
+          ...(connectedAccounts ? { connectedAccounts } : {}),
+          ...(secret ? { envVarRequirements: [{ name: 'DEPLOY_KEY', kind: 'secret', required: true }] } : {}),
           ...(agentTargetKey ? { preferredAgentTargetKey: agentTargetKey,
-            preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } },
+            ...(model === false ? {} : { preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } } }),
             ...(permission ? { defaultPermissionModeByTargetKey: { [agentTargetKey]: permission } } : {}) } : {}),
         } },
       });
@@ -149,6 +155,7 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
 
 it.each([
   { name: 'Preset only', target: true, permission: true, expected: 'read_only' },
+  { name: 'a Preset without a model', target: true, permission: true, model: false, expected: 'read_only' },
   { name: 'explicit caller fields', target: true, permission: true, explicit: true, expected: 'default' },
   { name: 'Preset missing permission', target: true, permission: false, issue: 'permissionMode' },
   { name: 'Preset missing backend target', target: false, permission: false, explicitPermission: 'read_only', issue: 'backendTarget' },
@@ -166,6 +173,7 @@ it.each([
       agentTargetKey: testCase.target ? agentTargetKey : undefined,
       permission: testCase.permission ? 'read-only' : undefined,
       ...('crewId' in testCase ? { crewId: testCase.crewId } : {}),
+      ...('model' in testCase ? { model: testCase.model } : {}),
     })),
     roleActionExecute: async () => ({ roleId: 'session-role', role: BUILT_IN_ROLES_V1.builder,
       shared: false, viewOnly: false, migratedFromV0_2: false }),
@@ -212,11 +220,16 @@ it.each([
   expect(result).toMatchObject({ ok: true, result: { runId: 'run_1' } });
   const [sessionId, request] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
   expect(sessionId).toBe('s1');
-  expect(ExecutionRunStartRequestSchema.parse(request)).toMatchObject({
+  // The API-token route signs this request as strict JSON, which has no undefined values.
+  if (testCase.name === 'Preset only') expect(() => createCanonicalJsonSigningInput(request)).not.toThrow();
+  const admitted = ExecutionRunStartRequestSchema.parse(request);
+  expect(admitted.childSelection).toBe('model' in testCase ? 'agentDefault' : undefined);
+  expect(admitted).toMatchObject({
     launchProfileId: presetId,
     backendTarget: parseBackendTargetKeyV2(explicit ? explicitTargetKey : agentTargetKey),
     permissionMode: testCase.expected,
-    ...(explicit ? { modelId: 'explicit-model' } : { modelSelection: { agentTargetKey, modelId: 'preset-model' } }),
+    ...(explicit ? { modelId: 'explicit-model' }
+      : 'model' in testCase ? {} : { modelSelection: { agentTargetKey, modelId: 'preset-model' } }),
   });
 });
 
@@ -326,6 +339,150 @@ it.each([
     ...(permissionMode === undefined ? {} : { permissionMode }),
   }, UI_CALLER)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
   expect(requests).toMatchObject([{ permissionMode: expected }]);
+});
+
+it.each([
+  { actionId: 'subagents.delegate.start', named: undefined, expected: 'read_only' },
+  { actionId: 'voice_agent.start', named: undefined, expected: 'read_only' },
+  { actionId: 'subagents.delegate.start', named: 'workspace_write', expected: 'workspace_write' },
+  { actionId: 'subagents.delegate.start', named: undefined, expected: 'read_only', workflow: true },
+] as const)('$actionId keeps the Preset\'s read-only choice unless the caller names one ($named, Workflow $workflow)', async testCase => {
+  const { actionId, named, expected } = testCase;
+  const presetId = 'read-only-preset';
+  let presetReads = 0;
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId, () => {
+    presetReads++;
+    return { agentTargetKey: START_TARGET_KEY, permission: 'read-only' };
+  }) });
+  const executor = createActionExecutor(deps);
+  const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
+  const result = await executor.execute(actionId, {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], launchProfileId: presetId, instructions: 'Do the work',
+    ...(named ? { permissionMode: named } : {}),
+  }, 'workflow' in testCase
+    ? { ...account, surface: 'agent', authority: 'account_automation', defaultSessionId: 's1', callerPermissionMode: 'yolo',
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' } },
+      executionRunWorkflowRunId: 'workflow-1', agentStartWorkDepth: 1 }
+    : UI_CALLER);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call => call[1])).toMatchObject([{
+    launchProfileId: presetId, permissionMode: expected, modelSelection: { modelId: 'preset-model' },
+  }]);
+  expect(presetReads).toBe(1);
+});
+
+it('shows the Preset\'s read-only choice in the review a person confirms before delegating', async () => {
+  const presetId = 'read-only-preset';
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only' })) });
+  const result = await createActionExecutor(deps).execute('subagents.delegate.start', {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], launchProfileId: presetId, instructions: 'Do the work',
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
+    actionRequestId: 'start', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'subagents.delegate.start': { approvalRequiredSurfaces: ['ui'] } } }) });
+  expect(result).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required',
+    details: { review: { actionArgs: { launchProfileId: presetId, permissionMode: 'read_only' } } } });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+});
+
+it('delegates to a Role without an Agent of its own on the Session\'s Agent', async () => {
+  const deps = createDeps();
+  const result = await createActionExecutor(deps).execute('subagents.delegate.start', {
+    sessionId: 's1', roleId: 'helper', instructions: 'Do the work',
+  }, UI_CALLER);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: 'run_1' } }] } });
+  // The Session host fills in its own Agent, as for `execution.run.start` with only a Role.
+  const [, request] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
+  expect(request).toMatchObject({ roleId: 'helper', intent: 'delegate' });
+  expect(request.backendTarget).toBeUndefined();
+});
+
+it('refuses one Preset for several Agents instead of leaving it out', async () => {
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort('one-agent', () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only' })) });
+  expect(await createActionExecutor(deps).execute('subagents.delegate.start', { sessionId: 's1', launchProfileId: 'one-agent',
+    backendTargetKeys: [START_TARGET_KEY, 'agent:happier.agent.claude/claude'], permissionMode: 'read_only', instructions: 'Do the work',
+  }, UI_CALLER)).toMatchObject({ ok: false, errorCode: 'execution_run_profile_requires_single_engine' });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+});
+
+it.each([
+  { preset: { secret: 'personal' as const }, started: true },
+  { preset: { connectedAccounts: [{ purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'auth' },
+    choice: { account: 'own' } }] }, started: false },
+])('keeps or refuses what a Preset without an Agent sets up for a Role Run (started $started)', async ({ preset, started }) => {
+  const deps = createDeps({
+    profileActionExecute: createRunPresetActionPort('any-agent', () => preset),
+    roleActionExecute: async () => ({ roleId: 'helper', shared: false, viewOnly: false, migratedFromV0_2: false,
+      role: { ...BUILT_IN_ROLES_V1.builder, runsAs: { kind: 'background_run', intent: 'delegate' }, engine: undefined } }),
+    sessionStatusGet: async () => ({ session: { id: 's1', machineId: 'm1' } }),
+    readCrewRunSetupConnectedServiceFacts: async () => ({ purposes: [], resources: [] }),
+  });
+  const { backendTarget: _backendTarget, ...base } = RUN_START_BASE;
+  const result = await createActionExecutor(deps).execute('execution.run.start', { ...base, presetId: 'any-agent', roleId: 'helper' },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+  if (started) expect(vi.mocked(deps.executionRunStart!).mock.calls[0]?.[1], JSON.stringify(result)).toMatchObject({
+    secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: { ref: 'saved-key' } } } });
+  else {
+    expect(result).toMatchObject({ ok: false, errorCode: 'connected_services_default_unavailable' });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+  }
+});
+
+const PRESET_ACCOUNT_SERVICE = { pluginId: 'test.accounts', localId: 'auth' };
+const PRESET_ACCOUNT_PURPOSE = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'auth' };
+
+it.each([
+  { actionId: 'execution.run.start', sessionId: 's1' },
+  { actionId: 'execution.run.start', sessionId: null },
+  { actionId: 'subagents.delegate.start', sessionId: 's1' },
+] as const)('$actionId (Session $sessionId) uses the account and Saved Secret its Preset names, or refuses', async ({ actionId, sessionId }) => {
+  const presetId = 'client-work';
+  const account = { service: PRESET_ACCOUNT_SERVICE, accountId: 'client-account' };
+  const start = async (preset: Readonly<{ connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' }>,
+    options: Readonly<{ reader?: false; caller?: Record<string, unknown> }> = {}) => {
+    const deps = createDeps({
+      profileActionExecute: createRunPresetActionPort(presetId, () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', ...preset })),
+      sessionStatusGet: async () => ({ session: { id: 's1', machineId: 'm1' } }),
+      personalSavedSecretActionExecute: async () => ({ secrets: [{ secretId: 'stored', name: 'Deploy key', kind: 'apiKey',
+        secretRef: formatSharedSavedSecretRefV1('stored'), updatedAt: 7 }] }),
+      ...(options.reader === false ? {} : { readCrewRunSetupConnectedServiceFacts: async ({ machineId }) => {
+        expect(machineId).toBe('m1');
+        return { purposes: [{ purpose: PRESET_ACCOUNT_PURPOSE, service: PRESET_ACCOUNT_SERVICE, teamResource: null, target: null }], resources: [] };
+      } }),
+    });
+    const result = await createActionExecutor(deps).execute(actionId, {
+      sessionId, presetId: actionId === 'execution.run.start' ? presetId : undefined, instructions: 'Do the work',
+      ...(actionId === 'execution.run.start' ? { intent: 'agent', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }
+        : { launchProfileId: presetId, backendTargetKeys: [START_TARGET_KEY] }),
+      ...options.caller,
+    }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'm1' });
+    return { result, requests: vi.mocked(deps.executionRunStart!).mock.calls.map(call => ExecutionRunStartRequestSchema.parse(call[1])) };
+  };
+  const personal = [{ purpose: PRESET_ACCOUNT_PURPOSE, choice: { account: 'personal', target: { kind: 'account', account } } }];
+
+  const named = await start({ connectedAccounts: personal });
+  expect(named.result, JSON.stringify(named.result)).toMatchObject({ ok: true });
+  expect(JSON.stringify(named.requests[0]?.connectedServices)).toContain('client-account');
+
+  // The caller's own choice replaces the Preset's account.
+  const native = await start({ connectedAccounts: personal }, { caller: { connectedServices: null } });
+  expect(native.requests).toHaveLength(1);
+  expect(JSON.stringify(native.requests)).not.toContain('client-account');
+
+  for (const refused of [
+    await start({ connectedAccounts: personal }, { reader: false }),
+    await start({ connectedAccounts: [{ purpose: PRESET_ACCOUNT_PURPOSE, choice: { account: 'team', resourceId: 'withdrawn' } }] }),
+    await start({ secret: 'deleted' }),
+  ]) {
+    expect(refused.requests).toEqual([]);
+    expect(JSON.stringify(refused.result)).toMatch(/connected_services_default_unavailable|resource_unavailable|provider_secret_missing/u);
+  }
+
+  for (const [secret, reference] of [['personal', { ref: 'saved-key' }],
+    ['stored', { ref: formatSharedSavedSecretRefV1('stored'), revision: 7 }]] as const) {
+    const started = await start({ secret });
+    expect(started.result, JSON.stringify(started.result)).toMatchObject({ ok: true });
+    expect(started.requests).toMatchObject([{ secretReferenceOverlay: { v: 1, bindings: { DEPLOY_KEY: reference } } }]);
+  }
 });
 
 it.each([undefined, 'read_only', 'yolo'] as const)('retains the admitted caller ceiling for Voice with %s', async permissionMode => {
@@ -809,6 +966,7 @@ it.each([undefined, 'caller-model'])('uses the Role model unless the caller name
 it.each(['execution.run.start', 'review.start', 'subagents.plan.start', 'subagents.delegate.start'] as const)(
   'refuses role-bound %s on a target without run-scoped binding support', async (actionId) => {
     const deps = createDeps({
+      profileActionExecute: createRunPresetActionPort('launch-profile', () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only' })),
       executionRunCheckProtocolV2: async () => ({ ok: false, errorCode: 'execution_run_protocol_unsupported', error: 'execution_run_protocol_unsupported' }),
       reviewEnginesList: async () => ({ items: [{ id: START_TARGET_KEY, enabled: true }] }),
     });
