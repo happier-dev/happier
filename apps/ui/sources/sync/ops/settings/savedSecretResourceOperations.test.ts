@@ -2814,7 +2814,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             account.materialRow(input.resourceId, 'plain', input.storedContent, 4);
             return Response.json({ resourceId: input.resourceId, revision: 4 });
         });
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: true }));
         await act(async () => { await hook.getCurrent().reload(); });
         const secret = hook.getCurrent().materializedSecrets[0];
         if (!secret) throw new Error('Expected actual opened resource material');
@@ -2891,7 +2891,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         }), 3);
         account.setPersistedMode('e2ee');
         account.setEffect(() => { throw new Error('No Plain write may be sent on an E2EE Account'); });
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: true }));
         await act(async () => { await hook.getCurrent().reload(); });
         const secret = hook.getCurrent().usableSecrets[0];
         if (!secret) throw new Error('Expected the owned Plain material');
@@ -2909,7 +2909,7 @@ describe('Saved Secret operations through their real Account and Action owners',
             resourceId: 'keyless-picker-resource', mode: 'plain', content: { v: 1, name: 'Existing key', kind: 'token', value: 'plain-resource-value' },
         }), 4);
         account.setPersistedMode('e2ee');
-        const picker = await renderHook(() => useSavedSecretCatalog({ scope: account.scope }));
+        const picker = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: true }));
         await act(async () => { await refreshSavedSecretCatalog(account.scope).catch(() => undefined); });
         expect(picker.getCurrent().usableSecrets).toMatchObject([{
             id: 'happier:shared-secret:v1:keyless-picker-resource', encryptedValue: { value: 'plain-resource-value' },
@@ -3582,7 +3582,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         account.materialRow('retained-key', 'plain', sealSavedSecretResourceStoredContentV1({
             resourceId: 'retained-key', mode: 'plain', content: { v: 1, name: 'Retained key', kind: 'token', value: 'private-value' },
         }), 4);
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: true }));
         await act(async () => { await hook.getCurrent().reload(); });
         expect(hook.getCurrent().entries).toEqual([expect.objectContaining({
             ref: 'happier:shared-secret:v1:retained-key', relationship: 'owner', ownerAccountId: account.scope.accountId,
@@ -3631,7 +3631,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Temporary key', kind: 'token' as const, value: 'dummy' } };
         account.materialRow('deleted-key', 'plain', content);
         account.materialRow('retained-key', 'plain', content);
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: true }));
         await act(async () => { await hook.getCurrent().reload(); });
         expect(hook.getCurrent().usableSecrets).toHaveLength(2);
         let deliverRead!: () => void;
@@ -3825,7 +3825,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         account.materialRow('private-key', 'plain', sealSavedSecretResourceStoredContentV1({
             resourceId: 'private-key', mode: 'plain', content: { v: 1, name: 'Private key', kind: 'token', value: 'private-value' },
         }), 1);
-        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope }));
+        const hook = await renderHook(() => useSavedSecretCatalog({ scope: account.scope, includeMaterial: true }));
         await act(async () => { await hook.getCurrent().reload(); });
         expect(hook.getCurrent().usableSecrets).toEqual([expect.objectContaining({
             id: 'happier:shared-secret:v1:private-key', encryptedValue: { _isSecretValue: true, value: 'private-value' },
@@ -4270,7 +4270,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         await refreshCatalogAndWaitForLegacyImport(account.scope);
         const hook = entry === 'private' ? await renderHook(() => useSavedSecretCatalog({ scope: account.scope })) : null;
         try {
-            if (hook) await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
+            if (hook) await vi.waitFor(() => expect(hook.getCurrent().entries).toHaveLength(1));
             const input = { resourceId: 'resource-a', expectedRevision: 3, nextValue: 'fixture-new', decryptDataKeyEnvelope: async () => null };
             const result = hook ? await hook.getCurrent().updateResource(input)
                 : await updateSavedSecretResource({ ...input, scope: account.scope });
@@ -4293,7 +4293,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         await refreshCatalogAndWaitForLegacyImport(account.scope);
         const hook = entry === 'private' ? await renderHook(() => useSavedSecretCatalog({ scope: account.scope })) : null;
         try {
-            if (hook) await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
+            if (hook) await vi.waitFor(() => expect(hook.getCurrent().entries).toHaveLength(1));
             account.setEncryptionReadResponse(path => path === '/v1/account/encryption'
                 ? Response.json({ error: 'private-response-marker' }, { status: 503 }) : undefined);
             const input = { resourceId: 'resource-a', expectedRevision: 3, nextValue: 'fixture-new', decryptDataKeyEnvelope: async () => null };
@@ -4320,7 +4320,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         await refreshCatalogAndWaitForLegacyImport(account.scope);
         const hook = entry === 'private' ? await renderHook(() => useSavedSecretCatalog({ scope: account.scope })) : null;
         try {
-            if (hook) await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
+            if (hook) await vi.waitFor(() => expect(hook.getCurrent().entries).toHaveLength(1));
             account.setEncryptionReadResponse(path => {
                 if (path === '/v1/account/encryption') throw Object.assign(new Error('private-message-marker'), {
                     code: 'private_code_marker', details: { reason: 'private_reason_marker' },
@@ -4347,7 +4347,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         await refreshCatalogAndWaitForLegacyImport(account.scope);
         const hook = entry === 'private' ? await renderHook(() => useSavedSecretCatalog({ scope: account.scope })) : null;
         try {
-            if (hook) await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
+            if (hook) await vi.waitFor(() => expect(hook.getCurrent().entries).toHaveLength(1));
             account.setMaterialReadStatus(500, 'internal');
             const input = { resourceId: 'resource-a', expectedRevision: 3, nextValue: 'fixture-new', decryptDataKeyEnvelope: async () => null };
             const update = () => hook ? hook.getCurrent().updateResource(input)
@@ -4392,7 +4392,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         await refreshCatalogAndWaitForLegacyImport(account.scope);
         const hook = entry === 'private' ? await renderHook(() => useSavedSecretCatalog({ scope: account.scope })) : null;
         try {
-            if (hook) await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
+            if (hook) await vi.waitFor(() => expect(hook.getCurrent().entries).toHaveLength(1));
             const input = { resourceId: 'resource-a', expectedRevision: 3, nextValue: 'fixture-new', decryptDataKeyEnvelope: async () => null };
             const result = hook ? await hook.getCurrent().updateResource(input)
                 : await updateSavedSecretResource({ ...input, scope: account.scope });
