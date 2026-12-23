@@ -12,6 +12,7 @@ import {
   getStackRuntimeStatePath,
   readStackRuntimeStateFile,
   readStackServerLifecycle,
+  observeStackRuntimeStartAdmission,
 } from './utils/stack/runtime_state.mjs';
 import { getEnvValueAny } from './utils/env/values.mjs';
 import { padRight, parsePrefixedLabel, stripAnsi } from './utils/ui/text.mjs';
@@ -829,7 +830,17 @@ async function main() {
     return tauriChild;
   };
 
-  child = spawnForwardedChild();
+  const launchExistingStack = stackName
+    && isTuiRestartableForwardedArgs(forwarded)
+    && !forwarded.includes('--restart');
+  const startAdmission = launchExistingStack
+    ? await observeStackRuntimeStartAdmission(getStackRuntimeStatePath(stackName), { stackName })
+    : null;
+  if (startAdmission?.status === 'owned') {
+    logOrch(`attached to running stack (ownerPid=${startAdmission.ownerPid})`);
+  } else {
+    child = spawnForwardedChild();
+  }
   let tauriChild = null;
   void spawnTauriChild();
 

@@ -16,6 +16,7 @@ import {
   recordStackRuntimeUpdate,
   restoreStackRuntimeExpoPublication,
   withStackRuntimeStartClaim,
+  observeStackRuntimeStartAdmission,
   recordStackRuntimeServerPids,
   recordStackRuntimeStopRequest,
   captureStackRuntimeStopSnapshot,
@@ -1217,4 +1218,19 @@ test('stack dev proxy runtime patch clears stale mode-specific metadata across d
     reloadGeneration: null,
     fallbackReason: null,
   });
+});
+
+test('opening controls for a stack with a live owner does not claim a new runtime', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hstack-runtime-inspect-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'stack.runtime.json');
+
+  assert.deepEqual(await observeStackRuntimeStartAdmission(statePath, { stackName: 'existing' }), { status: 'available' });
+  await recordStackRuntimeStart(statePath, { stackName: 'existing', ownerPid: process.pid });
+  const runtime = await readStackRuntimeStateFile(statePath);
+  assert.deepEqual(await observeStackRuntimeStartAdmission(statePath, { stackName: 'existing' }), {
+    status: 'owned',
+    ownerPid: process.pid,
+  });
+  assert.deepEqual(await readStackRuntimeStateFile(statePath), runtime);
 });
