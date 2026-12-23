@@ -508,7 +508,8 @@ describe('Store → My listings', () => {
     } finally {
       await database.close();
     }
-  });
+  // Starts the real Server and its database, like StoreAssetPackInstalled.
+  }, 120_000);
 
   it('edits gallery, cover and category metadata via store.listing.update_metadata without creating a version', async () => {
     const first = 'a'.repeat(64);
