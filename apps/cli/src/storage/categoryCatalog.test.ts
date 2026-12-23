@@ -1,6 +1,6 @@
 import { mkdtemp, mkdir, rm, writeFile, utimes, chmod, realpath, symlink } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -40,6 +40,22 @@ async function fixture() {
 }
 
 describe('Happier storage category catalog', () => {
+    it.skipIf(process.platform === 'win32')('looks up paths in use once per temporary folder, however many are in use', async () => {
+        const f = await fixture();
+        const folders = await Promise.all(Array.from({ length: 40 }, (_, index) => f.add(join(f.tempRoot, `happier-folder-${index}`))));
+        const elsewhere = Array.from({ length: 50 }, (_, index) => join(f.root, 'elsewhere', String(index)));
+        const relative = vi.spyOn(posix, 'relative');
+        try {
+            const snapshot = await createStorageCategoryCatalog({ ...f, readInUsePaths: () => ({ reliable: true,
+                // The process owner can also report names that are no absolute path.
+                paths: ['socket:[1]', ...elsewhere, join(folders[0], 'open-file')], cwdPaths: ['', folders[1]] }) }).discoverSnapshot();
+            const reasons = folders.map(folder => snapshot.items.find(item => item.path === folder)?.reason.code);
+            expect(reasons.slice(0, 2)).toEqual(['in_use', 'in_use']);
+            expect(reasons.slice(2)).not.toContain('in_use');
+            expect(relative.mock.calls.length).toBeLessThan(folders.length * elsewhere.length);
+        } finally { relative.mockRestore(); }
+    });
+
     it.each(['sessionFolders', 'temporary'] as const)('keeps readable %s siblings and Check when an ownership probe is denied', async categoryId => {
         const f = await fixture();
         const owner = createManagedSessionDirectories({ activeServerDir: f.activeServerDir });

@@ -3,10 +3,10 @@ import { MachineStoragePolicyV1Schema } from '@happier-dev/protocol/storage/stor
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
-import { createStoragePathComparator, realStoragePathWithAbsentSuffix, storagePathContains } from './storagePath';
+import { realStoragePathWithAbsentSuffix, storagePathContains } from './storagePath';
 import { ownData } from './categories/retainedData';
 import { temporary } from './categories/temporary';
-import { isPermissionError } from './categories/filesystem';
+import { indexStoragePathUse, isPermissionError } from './categories/filesystem';
 import type { StorageCategoryCatalogDeps, StorageCategoryContext, StorageCategoryDefinition, StoragePathUse, StorageProjectFacts } from './categories/types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -50,7 +50,7 @@ export function createStorageCategoryDiscovery(deps: StorageCategoryCatalogDeps,
             inventory,
         ]);
         const policy = deps.readPolicy?.() ?? DEFAULT_STORAGE_POLICY;
-        const base: StorageCategoryContext = { deps, now, pathComparator: createStoragePathComparator(), discoveryPaths,
+        const base: StorageCategoryContext = { deps, now, inUseIndex: indexStoragePathUse(inUse), discoveryPaths,
             unusedBefore: now - policy.suggestUnusedAfterDays * DAY_MS, logRetentionDays: policy.logRetentionDays,
             sessions: deps.readTrackedSessions?.() ?? [], projects: projectFacts.projects ?? [], projectsAvailable: projectFacts.status === 'ready',
             inUse: { ...inUse, paths: [...new Set(inUse.paths)], cwdPaths: [...new Set(inUse.cwdPaths)] },

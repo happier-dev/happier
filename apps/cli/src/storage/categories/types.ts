@@ -10,7 +10,7 @@ import type { createStorageWorktreeOperations, StorageWorktreeRemovalContext } f
 import type { SkillCachePaths } from '@/prompts/skills/store/skillStore';
 import type { createProjectWorkspaceRetirement } from '@/workspaces/projectWorkspaceRetirement';
 import type { ScmBackendRegistry } from '@/scm/registry';
-import type { StoragePathComparator } from '../storagePath';
+import type { indexStoragePathUse } from './filesystem';
 import type { AgentSessionsInventory } from '../agentSessions/inventory';
 
 export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
@@ -132,7 +132,6 @@ export type StorageCategoryContext = Readonly<{
     discoveryPaths?: readonly string[];
     requestedPaths?: readonly string[];
     agentSessionRoots?: readonly string[];
-    pathComparator: StoragePathComparator;
     deps: StorageCategoryCatalogDeps;
     now: number;
     unusedBefore: number;
@@ -147,6 +146,7 @@ export type StorageCategoryContext = Readonly<{
     temporaryFacts: readonly StorageTemporaryFact[];
     isolationFacts: readonly StorageIsolationFact[];
     inUse: StoragePathUse;
+    inUseIndex: ReturnType<typeof indexStoragePathUse>;
     discoveryIssues: StorageCategoryItem[];
 }>;
 export type StorageCategoryDefinition = Readonly<{

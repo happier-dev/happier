@@ -1,10 +1,10 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
-import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import type { HappierStorageCategoryIdV1, StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1';
-import type { StorageCategoryContext, StorageCategoryItem, StorageCategoryVerdict } from './types';
-import { physicalStoragePathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, storagePathContains, storagePathsEqual, storagePathDirname, storagePathLeaf, storagePathJoin, storagePathToFs } from '../storagePath';
+import type { StorageCategoryContext, StorageCategoryItem, StorageCategoryVerdict, StoragePathUse } from './types';
+import { createStoragePathIndex, physicalStoragePathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, storagePathContains, storagePathsEqual, storagePathDirname, storagePathLeaf, storagePathJoin, storagePathToFs } from '../storagePath';
 
 type PermissionProjection = (path: string) => void;
 export function unavailableDirectory(context: Pick<StorageCategoryContext, 'discoveryIssues'>, categoryId: HappierStorageCategoryIdV1): PermissionProjection {
@@ -70,9 +70,15 @@ export async function isCategoryPathInScope(path: string, scope?: readonly strin
 export function contains(root: string, path: string): boolean {
     return canonicalAbsolutePathsEqual(root, path) || isCanonicalAbsolutePathInsideRoot(root, path);
 }
-export function isInUse(path: string, context: StorageCategoryContext): boolean {
-    return context.inUse.paths.some(live => context.pathComparator.contains(path, live) || context.pathComparator.contains(live, path))
-        || (context.inUse.cwdPaths ?? []).some(cwd => context.pathComparator.contains(path, cwd) || context.pathComparator.contains(cwd, path));
+/** One index per read: every item asks it, so a busy computer's open files are not compared with each item. */
+export function indexStoragePathUse(use: StoragePathUse) {
+    // Process owners also report names that are not absolute paths; those can hold no item.
+    const index = (paths: readonly string[]) => createStoragePathIndex(
+        [...new Set(paths)].filter(path => path.startsWith('bytes:') || resolveCanonicalAbsolutePath(path) !== null), path => path);
+    return { paths: index(use.paths), cwds: index(use.cwdPaths ?? []) };
+}
+export function isInUse(path: string, context: Pick<StorageCategoryContext, 'inUseIndex'>): boolean {
+    return context.inUseIndex.paths.overlaps(path) || context.inUseIndex.cwds.overlaps(path);
 }
 export const check: StorageCategoryVerdict = { verdict: 'check', reason: { code: 'facts_unavailable' }, collectable: false };
 export const inUse: StorageCategoryVerdict = { verdict: 'keep', reason: { code: 'in_use' }, collectable: true, loses: [{ code: 'in_use' }] };

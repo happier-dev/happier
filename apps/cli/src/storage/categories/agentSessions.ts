@@ -29,10 +29,10 @@ function held(code: 'in_use' | 'facts_unavailable'): StorageCategoryVerdict {
     return { verdict: 'forbidden', reason: { code }, collectable: false };
 }
 
-function sessionVerdict(row: AgentSessionInventoryItem, paths: readonly string[], context: Pick<StorageCategoryContext, 'inUse' | 'pathComparator' | 'sessions'>): StorageCategoryVerdict {
+function sessionVerdict(row: AgentSessionInventoryItem, paths: readonly string[], context: Pick<StorageCategoryContext, 'inUseIndex' | 'sessions'>): StorageCategoryVerdict {
     if (context.sessions.some(session => session.running && session.agentId
         && areSameAgentRoutingIdentity(session.agentId, row.agentId) && session.nativeSessionId === row.remoteSessionId)
-        || paths.some(path => context.inUse.paths.some(live => context.pathComparator.contains(path, live) || context.pathComparator.contains(live, path)))) return held('in_use');
+        || paths.some(path => context.inUseIndex.paths.overlaps(path))) return held('in_use');
     // Standalone agents can reuse or open a log without daemon custody. A
     // quiet transcript cannot prove that the native owner has released it.
     return held('facts_unavailable');
@@ -53,7 +53,7 @@ async function inspect(path: string) {
 }
 
 export async function projectAgentSessionCategoryItem(row: AgentSessionInventoryItem,
-    context: Pick<StorageCategoryContext, 'inUse' | 'pathComparator' | 'sessions'>) {
+    context: Pick<StorageCategoryContext, 'inUseIndex' | 'sessions'>) {
     if (!row.paths?.[0]) return null;
     const paths = row.paths;
     const [primary, ...associated] = await Promise.all(paths.map(inspect));

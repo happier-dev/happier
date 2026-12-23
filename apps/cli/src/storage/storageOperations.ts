@@ -10,7 +10,7 @@ import {
     type DiskNodeV1, type StorageItemRefV1, type PileReviewV1, type TrashEntryV1, type StorageReadIssueV1,
     type PileApplyResultV1,
 } from '@happier-dev/protocol/storage/storageV1';
-import { createStoragePathComparator, storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
+import { storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
     physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowingLeaf, realStoragePathWithAbsentSuffix, createStoragePathIndex } from './storagePath';
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
 import type { createStorageCategoryCatalog, StorageCategoryItem } from './categoryCatalog';
@@ -30,6 +30,7 @@ import type { SizedStorageCategoryItem, StorageCategoryVerdict, StorageCleanupIt
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import type { AgentSessionInventoryItem } from './agentSessions/inventory';
+import { indexStoragePathUse } from './categories/filesystem';
 import { agentSessionStorageRef, projectAgentSessionCategoryItem } from './categories/agentSessions';
 
 type ActorOptions = Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>;
@@ -482,7 +483,7 @@ export function createStorageOperations(input: Readonly<{
         },
         async projectAgentSessionItems(rows: readonly AgentSessionInventoryItem[]): Promise<readonly Readonly<{ item: StorageItemV1; ref: StorageItemRefV1 } | null>[]> {
             const snapshot = await protectionSnapshot([], []);
-            const context = { inUse: snapshot.use, pathComparator: createStoragePathComparator(), sessions: deps.catalog.readTrackedSessions?.() ?? [] };
+            const context = { inUseIndex: indexStoragePathUse(snapshot.use), sessions: deps.catalog.readTrackedSessions?.() ?? [] };
             return Promise.all(rows.map(async row => {
                 const item = await projectAgentSessionCategoryItem(row, context);
                 if (!item) return null;

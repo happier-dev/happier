@@ -3,12 +3,11 @@ import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { directoriesAtDepth, newestChange } from './filesystem';
+import { directoriesAtDepth, indexStoragePathUse, newestChange } from './filesystem';
 import { sessionFolders } from './sessionFolders';
 import { caches } from './caches';
 import { logs } from './logs';
 import type { StorageCategoryContext } from './types';
-import { createStoragePathComparator } from '../storagePath';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -77,7 +76,7 @@ describe('W8-LOCAL-5: storage category discovery cost & bounded-parallel walk co
       unusedBefore: 50_000,
       logRetentionDays: 7,
       inUse: { reliable: true, paths: [] },
-      pathComparator: createStoragePathComparator(),
+      inUseIndex: indexStoragePathUse({ reliable: true, paths: [] }),
       sessions,
       projects: [],
       projectsAvailable: true,
@@ -202,7 +201,7 @@ describe('W8-LOCAL-5: storage category discovery cost & bounded-parallel walk co
       unusedBefore: 0,
       logRetentionDays: 7,
       inUse: { reliable: true, paths: [] },
-      pathComparator: createStoragePathComparator(),
+      inUseIndex: indexStoragePathUse({ reliable: true, paths: [] }),
       sessions: [],
       projects: [],
       projectsAvailable: true,
