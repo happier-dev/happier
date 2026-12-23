@@ -16,6 +16,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import * as healthSetupModule from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-services/src/manifest';
+import { HEALTH_CHECK_NOW_ACTION_REF } from '../../../../../../packages/plugins/machine-services/src/actionIds';
 import { HEALTH_SETUP_OPEN_ACTION_ID, createHealthCheckSourceInstanceIdV1 } from '../../../../../../packages/plugins/machine-services/src/healthSetup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -132,10 +133,14 @@ it.each(['current', 'wrong-observer'] as const)('runs a saved check through its 
                 catch (error) { failures.push(error); throw error; }
             } },
         }); });
+        // The alert defaults read has its own failure on this page when the observer is wrong.
+        const failuresBeforePress = (await mounted!.queryAllByRole('button', { name: 'Details' })).length;
         await act(async () => { await mounted!.press(await mounted!.getByRole('button', { name: 'Check now' })); });
         if (placement === 'wrong-observer') {
             expect(executed).toEqual([]);
-            await expect(mounted!.getByText('The check could not run. Try again when its Machine is available.')).resolves.toBeDefined();
+            // The person sees that this check failed, can open why, and can press again.
+            await expect(mounted!.getAllByRole('button', { name: 'Details' })).resolves.toHaveLength(failuresBeforePress + 1);
+            await expect(mounted!.getByRole('button', { name: 'Check now' })).resolves.toBeDefined();
             expect(failures).toContainEqual(expect.objectContaining({ diagnostics: expect.arrayContaining([
                 { code: 'plugin_mounted_caller_unavailable', severity: 'error' },
             ]) }));
@@ -143,7 +148,9 @@ it.each(['current', 'wrong-observer'] as const)('runs a saved check through its 
         }
         expect(failures).toEqual([]);
         await expect(mounted!.getByText('Down')).resolves.toBeDefined();
-        expect(executed.filter(value => value.actionId.endsWith('/health/http'))).toEqual([expect.objectContaining({
+        // The saved observer records the result itself, so one press is one call to it (7eb6022cd19).
+        const checkNow = `${HEALTH_CHECK_NOW_ACTION_REF.pluginId}/${HEALTH_CHECK_NOW_ACTION_REF.localId}`;
+        expect(executed.filter(value => value.actionId === checkNow)).toEqual([expect.objectContaining({
             machineId: observer, input: { sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject), checkId: 'http' },
             invocation: { kind: 'mountedPluginSurface', mountedBinding: expect.objectContaining({ pluginId,
                 contributionLocalId: 'health-setup', occurrenceId,
