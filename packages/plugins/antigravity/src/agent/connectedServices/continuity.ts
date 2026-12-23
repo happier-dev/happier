@@ -4,6 +4,7 @@ import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@
 import { ANTIGRAVITY_ADC_AUTH_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV, ANTIGRAVITY_NATIVE_TOKEN_FILE } from '../install/cliRuntime.js';
 
 const geminiAdc = GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1;
+export const ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID = 'happier.agent.antigravity/antigravity-account';
 const googleCloudEnvironmentKeys = [
   geminiAdc.vertexEnvironmentKey, geminiAdc.projectEnvironmentKey, geminiAdc.locationEnvironmentKey,
 ];
@@ -103,7 +104,7 @@ export const antigravityConnectedAccountLaunch: AgentConnectedAccountLaunchContr
           return { status: 'unavailable', reason: 'agy_provider_activity_required' };
         }
         const selection = selections.length === 1 ? selections[0] : undefined;
-        if (selection?.serviceId !== 'happier.agent.antigravity/antigravity-account'
+        if (selection?.serviceId !== ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID
           || !selection.credentialRevision?.trim()) {
           return { status: 'unavailable', reason: 'agy_exact_epoch_required' };
         }

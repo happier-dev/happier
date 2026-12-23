@@ -10,7 +10,6 @@ import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
-import { antigravityConnectedAccountLaunch } from '../connectedServices/continuity.js';
 import { ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS } from './preflight.js';
 import { resolvePermissionMode } from '../../../../../../apps/cli/src/agent/acp/runtime/publicSession/permissionMode';
 
@@ -185,6 +184,16 @@ it('classifies the native invalid API-key refusal and selects models from the na
   expect(options.definition?.auth).not.toHaveProperty('setupFailure');
 });
 
+it('distinguishes a plain native 429 from a subscription quota', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
+  expect(project?.('\n⚠ agent executor error: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []\n'))
+    .toMatchObject({ details: { usageLimit: { limitCategory: 'rate_limit', quotaScope: 'unknown', resetAtMs: null } } });
+  expect(project?.('\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h2m3s.\n'))
+    .toMatchObject({ details: { usageLimitEvidence: 'terminal_text',
+      usageLimit: { limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: 3_723_000 } } });
+});
+
 it.each([
   ['agent executor error: You have exhausted your quota on this model.', 'usage_limit', 'You have exhausted your quota on this model.'],
   // Observed live (agy acp, 2026-11-27).
@@ -205,7 +214,7 @@ it.each([
   const [{ options }] = await openAll({}) as [Opened];
   const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
   expect(project?.(`I will check.\n⚠ ${failure}\n`)).toMatchObject({
-    code: 'acp_turn_failed', message, details: { failureCause: { phase: 'turn', failureReason } },
+    message, details: { failureCause: { phase: 'turn', failureReason } },
   });
   expect(project?.(`The CLI said: ${failure}`)).toBeNull();
   expect(project?.(`⚠ ${failure}\nHere is how to fix it.`)).toBeNull();
@@ -232,78 +241,37 @@ it.each([
 });
 
 it.each([
-  ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h2m3s.', 'usage_limit', 'usage_limit', 3_723_000],
-  ['Verification required', 'validation', 'validation_failed', null],
-  ['Your account is blocked due to a Terms of Service violation.', 'account_disabled', 'disabled', null],
-  ["Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", 'plan', 'plan_invalid', null],
-  ['agent executor error: generating and executing: Error 400, Message: API key not valid., Status: INVALID_ARGUMENT, Details: [reason:API_KEY_INVALID]', 'auth_expired', 'auth_invalid', null],
-  ['Your AI credits balance is too low to continue.', 'usage_limit', 'usage_limit', null],
-  ['Our servers are experiencing high traffic right now, please try again in a minute.', 'capacity', 'capacity', null],
-  ['Sign-in update needed', 'auth_expired', 'auth_invalid', null],
-])('classifies the projected failure %j for the selected account', async (failure, kind, limitCategory, resetsInMs) => {
+  ['Your AI credits balance is too low to continue.', 'usage_limit', 'account'],
+  ["Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", 'plan_invalid', 'organization'],
+  ['Our servers are experiencing high traffic right now, please try again in a minute.', 'capacity', 'provider'],
+])('reports the scope and category of %j without a quota reset', async (failure, limitCategory, quotaScope) => {
   const [{ options }] = await openAll({}) as [Opened];
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(`\n⚠ ${failure}\n`);
-  const before = Date.now();
-  const classification = antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
-    target: { agentId: 'antigravity' }, error: diagnostic,
-    selection: { kind: 'group', serviceId: 'happier.agent.antigravity/antigravity-account', groupId: 'agy', activeProfileId: 'work' },
-  });
-  expect(classification).toMatchObject({ kind, limitCategory, serviceId: 'happier.agent.antigravity/antigravity-account', source: 'stable_provider_message' });
-  if (resetsInMs === null) expect(classification?.resetsAtMs).toBeNull();
-  else expect(classification?.resetsAtMs).toBeGreaterThanOrEqual(before + resetsInMs);
-  expect(antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
-    target: { agentId: 'antigravity' }, error: { code: 'acp_turn_failed', message: failure },
-    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
-  })).toBeNull();
+  expect(diagnostic).toMatchObject({ details: { usageLimit: { limitCategory, quotaScope, resetAtMs: null, retryAfterMs: null } } });
 });
 
-it.each([
-  ['Your AI credits balance is too low to continue.', 'account'],
-  ['Our servers are experiencing high traffic right now, please try again in a minute.', 'provider'],
-])('scopes the projected failure %j', async (failure, quotaScope) => {
-  const [{ options }] = await openAll({}) as [Opened];
-  const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(`\n⚠ ${failure}\n`);
-  expect(antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
-    target: { agentId: 'antigravity' }, error: diagnostic,
-    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
-  })).toMatchObject({ quotaScope });
-});
-
-it('carries the verification link agy prints as the classification action', async () => {
+it('retains the verification link agy prints', async () => {
   const [{ options }] = await openAll({}) as [Opened];
   const link = 'https://accounts.google.com/signin/continue?sarp=1&plt=abc';
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
     `\n⚠ Verification required. Please complete verification in your browser to continue. ${link}\n`);
-  expect(antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
-    target: { agentId: 'antigravity' }, error: diagnostic,
-    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
-  })).toMatchObject({ kind: 'validation', action: { kind: 'open_url', labelKey: 'verify_account', url: link } });
+  expect(diagnostic).toMatchObject({ details: { antigravityFailure: 'verification_required', antigravityFailureLink: link } });
 });
 
 it('offers only a Google account link agy prints as an action, since model output can imitate the failure line', async () => {
   const [{ options }] = await openAll({}) as [Opened];
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
     '\n⚠ Verify your account to continue. https://accounts.google.com.example.net/verify?x=1\n');
-  const classification = antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
-    target: { agentId: 'antigravity' }, error: diagnostic,
-    selection: { serviceId: 'happier.agent.antigravity/antigravity-account' },
-  });
-  expect(classification).toMatchObject({ kind: 'validation' });
-  expect(classification).not.toHaveProperty('action');
+  expect(diagnostic).toMatchObject({ details: { antigravityFailure: 'verification_required' } });
+  expect(diagnostic?.details).not.toHaveProperty('antigravityFailureLink');
 });
-
-const SERVICE = 'happier.agent.antigravity/antigravity-account';
-function classify(diagnostic: unknown) {
-  return antigravityConnectedAccountLaunch.continuity?.runtimeAuthAdapter?.classifyRuntimeAuthFailure?.({
-    target: { agentId: 'antigravity' }, error: diagnostic, selection: { serviceId: SERVICE } });
-}
 
 it('fails the turn as an unclassified provider error for any other terminal failure record', async () => {
   const [{ options }] = await openAll({}) as [Opened];
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n');
   expect(diagnostic).toMatchObject({ code: 'acp_turn_failed', message: 'Agent execution terminated due to error.',
     details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error' } } });
-  expect(classify(diagnostic)).toBeNull();
+  expect(diagnostic?.details).not.toHaveProperty('usageLimit');
   // A CLI notice sharing the rendering ends a finished turn (changelog literal).
   expect(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('Done.\n⚠ The Linear plugin needs you to sign in. Open /plugin to sign in.\n')).toBeNull();
 });
@@ -313,9 +281,9 @@ it('reads the quota reset from the Go-map details of the failure record', async 
   const before = Date.now();
   const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(
     '\n⚠ agent executor error: Error 429, Message: Individual quota reached., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo metadata:map[quotaResetDelay:4m42.5s] reason:QUOTA_EXHAUSTED]]\n');
-  const classification = classify(diagnostic);
-  expect(classification).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', retryAfterMs: 282_500 });
-  expect(classification?.resetsAtMs).toBeGreaterThanOrEqual(before + 282_500);
+  expect(diagnostic).toMatchObject({ details: { usageLimit: { limitCategory: 'usage_limit', retryAfterMs: 282_500,
+    resetAtMs: expect.any(Number) } } });
+  expect((diagnostic?.details as { usageLimit?: { resetAtMs?: number } })?.usageLimit?.resetAtMs).toBeGreaterThanOrEqual(before + 282_500);
 });
 
 it('fails a refused turn as a usage limit: agy maps only an exhausted quota to refusal', async () => {
@@ -323,7 +291,7 @@ it('fails a refused turn as a usage limit: agy maps only an exhausted quota to r
   const project = options.definition?.sessionUpdates?.projectTerminalEvidence;
   const diagnostic = project?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, { providerSessionId: null });
   expect(diagnostic).toMatchObject({ details: { failureCause: { phase: 'turn', failureReason: 'usage_limit' } } });
-  expect(classify(diagnostic)).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' });
+  expect(diagnostic).toMatchObject({ details: { usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown', resetAtMs: null } } });
   expect(project?.({ kind: 'prompt_response', stopReason: 'end_turn', meta: null }, { providerSessionId: null })).toBeNull();
 });
 
@@ -377,27 +345,29 @@ async function withConversationStore<T>(steps: ReadonlyArray<readonly [number, s
 
 it('classifies the error agy recorded for the failed turn in the profile conversation store', async () => {
   await withConversationStore([[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]], async (geminiHome) => {
-    const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
+    const [{ options }] = await openAll({ GEMINI_HOME: geminiHome, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }) as [Opened];
     const updates = options.definition?.sessionUpdates;
-    const before = Date.now();
-    const fromChunk = classify(updates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', { providerSessionId: 'native-session' }));
-    expect(fromChunk).toMatchObject({ kind: 'usage_limit', retryAfterMs: 282_500 });
-    expect(fromChunk?.resetsAtMs).toBeGreaterThanOrEqual(before + 282_500);
-    expect(classify(updates?.projectTerminalEvidence?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, { providerSessionId: 'native-session' })))
-      .toMatchObject({ kind: 'usage_limit', retryAfterMs: 282_500 });
+    const turn = { providerSessionId: 'native-session' };
+    const expectedLimit = { limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: 282_500,
+      connectedService: { serviceId: 'happier.agent.antigravity/antigravity-account' } };
+    const fromChunk = updates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', turn);
+    expect(fromChunk).toMatchObject({ details: { usageLimit: expectedLimit } });
+    expect(fromChunk?.details).not.toHaveProperty('usageLimitEvidence');
+    expect(updates?.projectTerminalEvidence?.({ kind: 'prompt_response', stopReason: 'refusal', meta: null }, turn))
+      .toMatchObject({ details: { usageLimit: expectedLimit } });
   });
 });
 
 it('offers the verification link agy recorded with the failed turn, and ignores an earlier turn\'s error', async () => {
   await withConversationStore([[14, 'user input'], [ERROR_STEP, RECORDED_VERIFICATION_ERROR]], async (geminiHome) => {
     const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
-    expect(classify(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Verification required\n', { providerSessionId: 'native-session' })))
-      .toMatchObject({ kind: 'validation', action: { kind: 'open_url', labelKey: 'verify_account', url: RECORDED_VERIFY_URL } });
+    expect(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Verification required\n', { providerSessionId: 'native-session' }))
+      .toMatchObject({ details: { antigravityFailureLink: RECORDED_VERIFY_URL } });
   });
   await withConversationStore([[ERROR_STEP, RECORDED_VERIFICATION_ERROR], [14, 'user input'], [15, 'answer']], async (geminiHome) => {
     const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
-    expect(classify(options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', { providerSessionId: 'native-session' })))
-      .toBeNull();
+    const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', { providerSessionId: 'native-session' });
+    expect(diagnostic?.details).not.toHaveProperty('antigravityFailureLink');
   });
 });
 

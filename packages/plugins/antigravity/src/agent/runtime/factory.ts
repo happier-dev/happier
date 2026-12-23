@@ -7,6 +7,7 @@ import type {
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID } from '../connectedServices/continuity.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { projectAntigravityAutoReview } from './autoReview.js';
 import { createAntigravityBackgroundContinuation } from './backgroundContinuation.js';
@@ -118,6 +119,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
         values: Object.fromEntries(Object.entries(values).filter(([key]) => key !== ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV)),
         unset: [...new Set([...unset, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV])],
       };
+  const connectedServiceId = connected && methodId === null ? ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID : undefined;
   return {
     connected, authenticationMethodId: methodId, geminiDir, launchEnvironment,
     options: {
@@ -147,12 +149,12 @@ export function resolveAntigravityLaunch(input: Readonly<{
         subagentActivity: createAntigravitySubagentActivity({ geminiDir }),
         sessionUpdates: {
           project: projectAntigravityAutoReview,
-          projectOutputDiagnostic: (text, turn) => projectAntigravityNativeFailure({ text, turnText: turn?.turnText,
+          projectOutputDiagnostic: (text, turn) => projectAntigravityNativeFailure({ text, turnText: turn?.turnText, connectedServiceId,
             readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})) }),
           projectTerminalEvidence: (evidence, turn) => evidence.kind === 'request_error'
             ? projectAntigravityMissingSession(evidence)
             : evidence.stopReason === 'refusal'
-            ? projectAntigravityNativeFailure({ refusal: true,
+            ? projectAntigravityNativeFailure({ refusal: true, connectedServiceId,
               readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})) })
             : null,
         },
