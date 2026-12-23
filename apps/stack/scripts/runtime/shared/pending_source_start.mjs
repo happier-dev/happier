@@ -108,14 +108,23 @@ export async function readPendingSourceRestart({ stackBaseDir }) {
   return (await readJsonIfExists(resolvePendingSourceStartPath(stackBaseDir)))?.restart ?? null;
 }
 
-export async function registerSourceRestartRunner({ stackBaseDir, requestId, runnerPid }) {
+/** `settlesRollback`: a foreground controller waits on its child's exit, not on
+ * readiness, so this readiness transition releases its incumbent pin. */
+export async function registerSourceRestartRunner({ stackBaseDir, requestId, runnerPid, settlesRollback = false }) {
   const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   await withJsonOwnerFileLock(async () => {
     const current = await readJsonIfExists(markerPath);
     if (current?.requestId !== requestId) throw supersededError();
     if (current.restart?.state === 'failed') throw Object.assign(new Error('Replacement runner exited before restart admission'), current.restart.failure);
-    await writeJsonAtomic(markerPath, { ...current, restart: { state: 'pending', runnerPid } });
+    await writeJsonAtomic(markerPath, { ...current, restart: { state: 'pending', runnerPid, ...(settlesRollback ? { settlesRollback: true } : {}) } });
   }, { lockPath: `${markerPath}.lock` });
+}
+
+/** A restart controller's child exit is a failed replacement only while this
+ * request is still current and its replacement has not reached readiness. */
+export async function isSourceRestartAwaitingReadiness({ stackBaseDir, requestId }) {
+  const current = await readJsonIfExists(resolvePendingSourceStartPath(stackBaseDir));
+  return current?.requestId === requestId && current.restart?.state !== 'ready';
 }
 
 export async function publishSourceRestartFailure({ stackBaseDir, requestId, runnerPid, failure }) {
@@ -136,6 +145,8 @@ export async function completeSourceRestart({ stackBaseDir, requestId, runnerPid
     if (current && (!requestId || current.requestId === requestId) && current.restart?.runnerPid === runnerPid
       && current.restart.state === 'pending') {
       await writeJsonAtomic(markerPath, { ...current, restart: { ...current.restart, state: 'ready' } });
+      // Retention reclaims the released incumbent at its next publication.
+      if (current.restart.settlesRollback) await settleSourceSelectionRollback({ stackBaseDir, reclaim: false });
     }
   }, { lockPath: `${markerPath}.lock` });
 }

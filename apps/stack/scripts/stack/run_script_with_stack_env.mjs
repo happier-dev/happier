@@ -61,7 +61,7 @@ import { parseSourceReloadRefusalLine } from '../runtime/shared/source_reload_re
 import { spawnBackgroundStackRunner } from './background_runner.mjs';
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { prepareSourceRuntimeReload, resolveSourceRuntimeReloadArguments } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
-import { beginPendingSourceStart, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
+import { beginPendingSourceStart, isSourceRestartAwaitingReadiness, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { isCommittedSourceMode } from '../runtime/shared/runtime_mode.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
@@ -1221,7 +1221,8 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               try {
                 preparedRestartRunner = spawnBackgroundStackRunner(join(rootDir, 'scripts', scriptPath), resolveChildArgs(), {
                   rootDir, env, background, logFd: handle?.fd ?? 'inherit',
-                  restart: { stackBaseDir: baseDir, requestId: pendingDevSource.requestId },
+                  restart: { stackBaseDir: baseDir, requestId: pendingDevSource.requestId,
+                    ...(!background && ownsSourceReloadRollback ? { settlesRollback: true } : {}) },
                 });
                 await preparedRestartRunner.ready;
               } finally { await handle?.close(); }
@@ -1900,7 +1901,12 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             wantsJson,
           });
         }
+        // A foreground child that reached readiness, or was retired by a newer
+        // start, ends after its replacement settled: that exit is not a failed reload.
+        const foregroundReplacementSettled = !background && preparedRestartRunner && pendingDevSource
+          && !await isSourceRestartAwaitingReadiness({ stackBaseDir: baseDir, requestId: pendingDevSource.requestId });
         if (retiredForSourceReload && ownsSourceReloadRollback && env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK !== '1'
+          && !foregroundReplacementSettled
           && error?.code !== 'ESOURCESTARTSUPERSEDED' && error && typeof error === 'object') {
           // The incumbent revision restarts with the same reuse arguments; the
           // replacement's prepared UI directory is not the incumbent's.

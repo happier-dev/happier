@@ -8,7 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { beginPendingSourceStart, releasePendingSourceSelection, readPendingSourcePreparation, emitSourcePreparationPhase, parseSourcePreparationPhaseLine, SOURCE_START_SUPERSEDED_MARKER } from './pending_source_start.mjs';
+import { beginPendingSourceStart, completeSourceRestart, isSourceRestartAwaitingReadiness, registerSourceRestartRunner, releasePendingSourceSelection, readPendingSourcePreparation, emitSourcePreparationPhase, parseSourcePreparationPhaseLine, SOURCE_START_SUPERSEDED_MARKER } from './pending_source_start.mjs';
+import { recordSourceSelectionRollback } from './source_selection_rollback.mjs';
 import { prepareSourceComponent } from '../../utils/dev/devReloadCoordinator.mjs';
 import { prepareSourceRuntimeReload } from '../launch/prepareSourceRuntimeReload.mjs';
 import { prepareDependencyConsumersForRefresh } from '../../utils/proc/dependency_consumers.mjs';
@@ -601,4 +602,49 @@ test('terminal stop revokes a queued source reload through its pending request',
   assert.equal(await readPendingSourcePreparation({ stackBaseDir: fixture.root }), null);
   if (!start.signal.aborted) await new Promise(resolve => start.signal.addEventListener('abort', resolve, { once: true }));
   assert.equal(start.signal.reason.code, 'ESOURCESTARTSUPERSEDED');
+});
+
+// SYSTEMIC-1115 2026-12-23 05:19Z: launcher B recorded its rollback and retired
+// foreground launcher A's ready child; A then restored B's record over B's selection.
+test('a foreground restart releases its rollback at readiness and its later exit never rolls back a successor', async t => {
+  const fixture = await createTempFixture(t);
+  const stackBaseDir = fixture.root;
+  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const rollbackPath = join(sourceRoot, 'rollback.json');
+  const selectServer = entrypoint => writeFile(join(sourceRoot, 'selected-server.json'), JSON.stringify({ entrypoint }));
+  const selectedServer = async () => JSON.parse(await readFile(join(sourceRoot, 'selected-server.json'), 'utf8')).entrypoint;
+  const a = await beginPendingSourceStart({ stackBaseDir, repoDir: fixture.root });
+  t.after(() => a.dispose());
+  await selectServer('incumbent');
+  await registerSourceRestartRunner({ stackBaseDir, requestId: a.requestId, runnerPid: 4242, settlesRollback: true });
+  await a.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir }));
+  await a.publishSelection(() => selectServer('a'));
+  // A child exit before readiness is a failed replacement: the incumbent comes back.
+  assert.equal(await isSourceRestartAwaitingReadiness({ stackBaseDir, requestId: a.requestId }), true);
+
+  await completeSourceRestart({ stackBaseDir, runnerPid: 4242 });
+  assert.equal(existsSync(rollbackPath), false, 'a ready foreground replacement releases its incumbent pin');
+  assert.equal(await isSourceRestartAwaitingReadiness({ stackBaseDir, requestId: a.requestId }), false);
+
+  const b = await beginPendingSourceStart({ stackBaseDir, repoDir: fixture.root });
+  t.after(() => b.dispose());
+  await b.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir }));
+  await b.publishSelection(() => selectServer('b'));
+  // B now retires A's child. A's controller consults the same marker and must not restore.
+  assert.equal(await isSourceRestartAwaitingReadiness({ stackBaseDir, requestId: a.requestId }), false);
+  assert.equal(await selectedServer(), 'b');
+  assert.equal(JSON.parse(await readFile(rollbackPath, 'utf8')).selections.server.entrypoint, 'a', 'B keeps its own pin');
+});
+
+test('a background restart keeps its rollback through Expo readiness for its controller\'s full readiness decision', async t => {
+  const fixture = await createTempFixture(t);
+  const stackBaseDir = fixture.root;
+  const start = await beginPendingSourceStart({ stackBaseDir, repoDir: fixture.root });
+  t.after(() => start.dispose());
+  await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+  await writeFile(join(stackBaseDir, 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint: 'incumbent' }));
+  await registerSourceRestartRunner({ stackBaseDir, requestId: start.requestId, runnerPid: 4343 });
+  await start.publishPreparation(() => recordSourceSelectionRollback({ stackBaseDir }));
+  await completeSourceRestart({ stackBaseDir, runnerPid: 4343 });
+  assert.equal(existsSync(join(stackBaseDir, 'source-runtime', 'rollback.json')), true);
 });
