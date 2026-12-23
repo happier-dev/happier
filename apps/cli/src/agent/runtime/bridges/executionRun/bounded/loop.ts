@@ -472,11 +472,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
       await flushEndedTurn();
     }
 
-    if (params.localInputId) backendCtrl.inputTurnOccurrenceId ??= randomUUID();
-    const exactTurnId = backendCtrl.inputTurnOccurrenceId && params.localInputId
-      ? `${backendCtrl.inputTurnOccurrenceId}-turn-${backendCtrl.turnEpoch + 1}`
-      : null;
-    if (params.localInputId && exactTurnId) {
+    const occurrenceId = params.localInputId ? (backendCtrl.inputTurnOccurrenceId ??= randomUUID()) : null;
+    const exactTurnId = occurrenceId ? `${occurrenceId}-turn-${backendCtrl.turnEpoch + 1}` : null;
+    if (params.localInputId && occurrenceId && exactTurnId) {
       backendCtrl.currentInputTurn = {
         turnId: exactTurnId,
         inputIds: [params.localInputId],
@@ -491,7 +489,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         args.runs!.set(runId, {
           ...run,
           inputTurns: {
-            occurrenceId: backendCtrl.inputTurnOccurrenceId,
+            occurrenceId,
             current: projectExecutionRunInputTurn(backendCtrl.currentInputTurn),
             ...(backendCtrl.lastInputTurn ? { last: projectExecutionRunInputTurn(backendCtrl.lastInputTurn) } : {}),
           },

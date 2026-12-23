@@ -22,7 +22,7 @@ import { buildPluginWorkflowMaterializationProjectionV2 } from '@/plugins/projec
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
-import type { Credentials } from '@/persistence';
+import type { StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -138,7 +138,7 @@ function createLaunchedSessionProjection(sessionId: string, options: SpawnSessio
   });
 }
 
-function mockAccountHttpReads(credentials: Credentials) {
+function mockAccountHttpReads(credentials: StoredCredentials) {
   const readCurrentness = vi.fn(createAccountEncryptionCurrentnessRequestFixture(credentials));
   const mockGet = (readOtherRoute?: (url: string) => Promise<{ status: number; data: unknown }>) =>
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -191,7 +191,7 @@ function installWorkflowPreparationRpc(
   });
 }
 
-function mockAbsentInitialInputAtHttpBoundary(credentials: Credentials) {
+function mockAbsentInitialInputAtHttpBoundary(credentials: StoredCredentials) {
   mockAccountHttpReads(credentials).mockGet(async url => {
     if (String(url).endsWith('/pending')) return { status: 200, data: { pending: [] } };
     if (String(url).includes('/messages/by-local-id/')) {
@@ -203,7 +203,7 @@ function mockAbsentInitialInputAtHttpBoundary(credentials: Credentials) {
 }
 
 describe('createSpawnedSession settlement', () => {
-  const credentials: Credentials = { token: 'token', encryption: null };
+  const credentials: StoredCredentials = { token: 'token', encryption: null };
   const { mockGet, readCurrentness } = mockAccountHttpReads(credentials);
   const providerConnectionId = ProviderConnectionIdSchema.parse('pc_work');
   const creationOutcome = {
@@ -2450,7 +2450,7 @@ describe('createSpawnedSession settlement', () => {
  * settlement contract every Replay ingress now inherits.
  */
 describe('createSpawnedSession replay-seeded creation', () => {
-  const credentials: Credentials = { token: 'token', encryption: null };
+  const credentials: StoredCredentials = { token: 'token', encryption: null };
   const { mockGet, readCurrentness } = mockAccountHttpReads(credentials);
   const replayMetadata = {
     forkV1: {

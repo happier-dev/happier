@@ -231,8 +231,8 @@ function calls(method: string) { return boundary.call.mock.calls.filter(([candid
 function composer() { return screen.findAllByType(SessionParticipantComposer); }
 
 async function selectRunDelivery(choice: string) {
-    const chip = screen.findByType(AgentInput).props.extraActionChips
-        ?.find(candidate => candidate.key === 'execution-run-requested-action');
+    const { extraActionChips }: React.ComponentProps<typeof AgentInput> = screen.findByType(AgentInput).props;
+    const chip = extraActionChips?.find(candidate => candidate.key === 'execution-run-requested-action');
     const section = chip?.collapsedOptionsPopover?.rootStep?.sections[0];
     const option = section?.kind === 'static' && section.options.find(candidate => candidate.id === choice);
     if (!option || !option.onSelect) throw new Error('Missing Run delivery choice');

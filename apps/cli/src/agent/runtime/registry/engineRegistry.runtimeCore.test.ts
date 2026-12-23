@@ -3014,13 +3014,11 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
             sessionDelivery: ['followUp'],
         });
         const open = vi.fn<NonNullable<AgentRuntime['sessions']>['open']>();
-        const registry = await resolveCliEngineRegistry({
-            contributes,
-            runtimeRegistry: completeLeaseRuntimeRegistryFixture(createRuntimeRegistry({
-                contributes, backendId, agentId, pluginId,
-                createRuntime: async () => ({ sessions: { open } }),
-            }), contributes),
-        });
+        resolveExecutablePluginRuntimeRegistryMock.mockResolvedValue(createRuntimeRegistry({
+            contributes, backendId, agentId, pluginId,
+            createRuntime: async () => ({ sessions: { open } }),
+        }));
+        const registry = await resolveCliEngineRegistry(await createInjectedRuntimeRegistryParams());
         const resolution = await registry.resolveForBackendId(backendId);
         if (!resolution) throw new Error('Expected the Agent runtime to resolve');
         const parentSession = createRuntimePlacementSessionClient('parent-session');
@@ -3367,7 +3365,7 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
             if (!unsupportedResume) throw new Error('Expected the external Agent Run host');
             const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unexpected Voice Run'); } });
             try {
-                const backendTarget = { kind: 'backend', backendId } as const;
+                const backendTarget = { kind: 'configuredAcpBackend', backendId } as const;
                 const finishRun = vi.fn<Parameters<typeof startExecutionRun>[0]['finishRun']>(async () => {});
                 const result = await startExecutionRun({
                     params: { sessionId: 'parent-session', backendTarget, intent: 'agent', permissionMode: 'read_only',

@@ -201,8 +201,8 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
             const target = registry.getRunTargetByRunKey(runId);
             if (!target || target.pid !== runnerPid) return { ok: true, current: false };
             const runner = await captureRunnerIdentity({ runId, runnerPid });
-            if ('failureCause' in runner) return { ok: false, failureCause: runner.failureCause };
-            if (!runner.isCurrent()) return { ok: true, current: false };
+            if (runner && 'failureCause' in runner) return { ok: false, failureCause: runner.failureCause };
+            if (!runner?.isCurrent()) return { ok: true, current: false };
             const selection = readPool(runner.requesterSessionBootstrap).readSelection();
             return { ok: true, current: isExecutionRunConnectedServiceGenerationCurrent({
                 runId, target, projection: {

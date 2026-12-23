@@ -1109,7 +1109,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     });
     // The daemon prepares another person's private Agent home; it is a separate process.
     requestRunMaterialization.mockImplementation(async input => ({ ok: true, result: {
-      activationId: input.activationId ?? 'requester-home', env: {}, connectedServicesBindings: input.connectedServices } }));
+      activationId: 'requester-home', env: {}, connectedServicesBindings: input.connectedServices } }));
     const harness = createHarness(false, true, undefined, sessionId, undefined, undefined, undefined, undefined, comments, installedAccountId);
     const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
     const resolvedBackend = readBackendTargetRefV2(backendTarget);

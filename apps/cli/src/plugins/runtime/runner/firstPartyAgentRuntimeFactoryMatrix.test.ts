@@ -441,7 +441,7 @@ function createAcpBoundaryContext(
         ui: undefined,
         protocols: Object.freeze({
             acp: {
-                open: async request => {
+                open: async (request: AgentSessionOpenRequest) => {
                     const session = createBoundarySession(request.sessionId);
                     sessions.push(session);
                     return session;

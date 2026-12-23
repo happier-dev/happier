@@ -24,6 +24,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
+import { asRecord } from '../../src/testkit/connectedServicesRecovery';
 import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
 import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, createIsolatedFakeClaudeControlShim, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -192,9 +193,10 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     await waitFor(async () => {
       const response = await fetchJson<unknown>(baseUrl + path, { headers: { Authorization: `Bearer ${member.auth.token}` } });
       expect(response.status).toBe(200);
-      return SessionMessagesPageV1Schema.parse(response.data).messages.some(({ content }) =>
-        content.t === 'plain' && content.v !== null && typeof content.v === 'object' && !Array.isArray(content.v)
-        && extractAssistantCandidateTextsFromDecryptedRecord(content.v).some(text => text.includes(requiredText)));
+      return SessionMessagesPageV1Schema.parse(response.data).messages.some(({ content }) => {
+        const record = content.t === 'plain' ? asRecord(content.v) : null;
+        return record !== null && extractAssistantCandidateTextsFromDecryptedRecord(record).some(text => text.includes(requiredText));
+      });
     }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: `guest reads Agent reply containing ${requiredText}` });
   };
   const send = async (execute: typeof member.executeAsPerson, message: string) => {
