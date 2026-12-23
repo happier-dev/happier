@@ -694,6 +694,14 @@ describe('a Session whose Agent account refused queued input: one message and on
             .toMatchObject({ recovery: null });
     });
 
+    it('says why a refused model change holds a message, never its raw code', async () => {
+        await useLanguage('en');
+        const code = formatSessionModelTransitionFailureCode('reconciliation_required');
+        const presented = presentSessionActivationFailure(null, issue({ code }));
+        expect(presented.message).toBe(t('session.modelTransitionFailure.cause.reconciliation_required'));
+        expect(presented.message).not.toContain(code);
+    });
+
     it('is said once: the Session-level answer carries the typed cause and the blocked row paints no notice', async () => {
         await useLanguage('en');
         const session = { activeAt: 100, pendingActivationAuthorization: failed, pendingActivationFailureDetails: reconnect };
