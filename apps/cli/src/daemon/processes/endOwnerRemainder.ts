@@ -13,6 +13,15 @@ export type OwnerRemainderCapture = Readonly<{
     scope?: 'owner' | 'subtree';
     processFailure?: SessionStopProcessFailure;
 }>;
+export type OwnerRemainderEndOptions = Readonly<{
+    /**
+     * Process trees this end leaves running (each pid and its descendants): a
+     * crashed runner's held primary Agent, which the respawned runner adopts. A
+     * shared containment fence is then not killed whole; the rest of the owner
+     * still ends by exact identity. Every later end without `spare` ends them.
+     */
+    spare?: readonly number[];
+}>;
 export type OwnerRemainderResult = Readonly<{
     status: 'complete' | 'incomplete' | 'unavailable';
     outcomes: ProcessTreeTerminationResult['outcomes'];
@@ -25,7 +34,7 @@ export type OwnerRemainderTargetedReadOptions = Readonly<{
 export type OwnerRemainderPort = Readonly<{
     capture(owner: ProcessOwnerRef, options?: OwnerRemainderTargetedReadOptions): Promise<OwnerRemainderCapture | undefined>;
     captureTree(owner: ProcessOwnerRef, root: Readonly<{ pid: number; start?: ProcessStartIdentity }>): Promise<OwnerRemainderCapture | undefined>;
-    end(owner: ProcessOwnerRef, captured?: OwnerRemainderCapture): Promise<OwnerRemainderResult>;
+    end(owner: ProcessOwnerRef, captured?: OwnerRemainderCapture, options?: OwnerRemainderEndOptions): Promise<OwnerRemainderResult>;
     /** Terminal close leaves nohup survivors alive, retaining evidence for LeftBehind. */
     observeEnd(owner: ProcessOwnerRef, captured?: OwnerRemainderCapture): Promise<OwnerRemainderResult>;
 }>;
@@ -185,8 +194,13 @@ export function createEndOwnerRemainder(input: Readonly<{
                 await firstPass(owner, reusableView);
             }
         },
-        async end(owner, captured) {
+        async end(owner, captured, options) {
             let departedCapturedTreeWithoutOtherMembers = false;
+            const sparedPids = (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>): ReadonlySet<number> => {
+                const spare = options?.spare ?? [];
+                return spare.length === 0 ? new Set<number>()
+                    : new Set([...spare, ...descendantsOf(indexCensus(snapshot.rows), spare).map(row => row.pid)]);
+            };
             let treeResult: OwnerRemainderResult | undefined;
             const withTreeResult = (result: OwnerRemainderResult): OwnerRemainderResult => {
                 // A later logical census cannot reconstruct ancestry missed at
@@ -215,7 +229,8 @@ export function createEndOwnerRemainder(input: Readonly<{
                 const key = processOwnerKey(owner);
                 if (captured?.scope === 'subtree') {
                     const live = liveCapturedTreePids(owner, view.roots, view.snapshot, captured.roots);
-                    const targets = captured.roots.filter(target => !live.has(target.pid));
+                    const spared = sparedPids(view.snapshot);
+                    const targets = captured.roots.filter(target => !live.has(target.pid) && !spared.has(target.pid));
                     // An exact pre-exit tree is physical custody, including
                     // Run-tagged descendants. Logical owner projection cannot
                     // erase it after reparenting, or transfer it to a new PID.
@@ -283,7 +298,9 @@ export function createEndOwnerRemainder(input: Readonly<{
                     capturedOwnership: captured?.ownership });
                 const attributedRows = ownership.filter(row => row.owner && processOwnerKey(row.owner) === key);
                 const independent = liveCapturedTreePids(owner, view.roots, view.snapshot, attributedRows);
-                const ownedRows = attributedRows.filter(row => !independent.has(row.pid));
+                const spared = sparedPids(view.snapshot);
+                // A spared member is outside every target, so no whole fence below includes it.
+                const ownedRows = attributedRows.filter(row => !independent.has(row.pid) && !spared.has(row.pid));
                 // Group/port-only evidence is a hint for the daemon's two-pass tracker, never kill authority.
                 const targets = ownedRows.filter(row => row.level !== 'unknown' && row.evidence.some(evidence =>
                     evidence.state === 'met' && ['fence', 'parent_chain', 'marker'].includes(evidence.kind)));
