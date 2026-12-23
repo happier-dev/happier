@@ -780,6 +780,21 @@ describe('Claude runtime auth service classification', () => {
     });
   });
 
+  it('excludes refresh credentials even when Windows uses different casing for their names', async () => {
+    const isolateClaudeRuntimeAuthEnv = readRuntimeAuthEnvIsolator(await import('./index.js'));
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      expect(isolateClaudeRuntimeAuthEnv({
+        Claude_Code_Oauth_Refresh_Token: 'refresh-secret',
+        Claude_Code_Oauth_Scopes: 'user:inference',
+        PLAYWRIGHT_BROWSERS_PATH: 'C:/cache',
+      })).toEqual({ PLAYWRIGHT_BROWSERS_PATH: 'C:/cache' });
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('isolates connected Claude subscription runtime env to the materialized config root', async () => {
     const isolateClaudeRuntimeAuthEnv = readRuntimeAuthEnvIsolator(await import('./index.js'));
     const env = {

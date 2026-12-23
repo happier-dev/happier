@@ -256,18 +256,16 @@ export function resolveClaudeRuntimeAuthEnvDiagnostic(
 
 export function isolateClaudeRuntimeAuthEnv<T extends Record<string, string | undefined>>(env: T): T {
   const allowedConnectedAuthKeys = resolveAllowedConnectedAuthEnvKeys(env);
-  if (allowedConnectedAuthKeys) {
-    for (const key of CLAUDE_AUTH_ISOLATION_ENV_KEYS) {
-      if (!allowedConnectedAuthKeys.has(key)) {
-        delete env[key];
-      }
+  const blockedKeys: readonly string[] = allowedConnectedAuthKeys
+    ? CLAUDE_AUTH_ISOLATION_ENV_KEYS.filter((key) => !allowedConnectedAuthKeys.has(key))
+    : CLAUDE_RUNTIME_REFRESH_SECRET_ENV_KEYS;
+  if (process.platform === 'win32') {
+    const blocked = new Set(blockedKeys);
+    for (const key of Object.keys(env)) {
+      if (blocked.has(key.toUpperCase())) delete env[key];
     }
-    stripConnectedServiceRuntimeMetadata(env);
-    return env;
-  }
-
-  for (const key of CLAUDE_RUNTIME_REFRESH_SECRET_ENV_KEYS) {
-    delete env[key];
+  } else {
+    for (const key of blockedKeys) delete env[key];
   }
   stripConnectedServiceRuntimeMetadata(env);
   return env;
