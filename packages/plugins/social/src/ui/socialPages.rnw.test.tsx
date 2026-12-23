@@ -2046,8 +2046,6 @@ describe('Growth → Social → New post', () => {
     const absent = await postsPage({ compose: true, plugins: NO_PLUGINS });
     expect(await absent.page.queryByRole('button', { name: 'Design visual' })).toBeUndefined();
     expect(byTestId('social.compose.designMissing')?.textContent).toContain('Happier Design isn\u2019t installed');
-    await enterText('Campaign tag', 'launch-1-43');
-    expect(byTestId('social.compose.keywordsMissing')?.textContent).toContain('Happier SEO isn\u2019t installed');
   });
 
   it('holds an attached Design image: edits its alt text, sends it with the draft, and removes it', async () => {
@@ -2348,16 +2346,19 @@ describe('Growth → Social → New post', () => {
     expect(sent).toEqual([expect.objectContaining({ campaign: 'lumen', keywordListIds: ['copy-list'] })]);
   });
 
-  it('distinguishes disabled Campaign Keyword Lists from a failed read that can be retried', async () => {
+  it.each([
+    ['disabled', 'denied', 'plugin_action_disabled'],
+    ['not installed', 'unavailable', 'plugin_surface_action_projection_unavailable'],
+  ] as const)('says a draft uses no Keyword Lists when Happier SEO is %s', async (_state, code, diagnostic) => {
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
       'action.spec.get': () => ({}),
       [SEO_ACTION_IDS.keywordsList]: () => {
-        throw new PluginError({ code: 'denied', diagnostics: [{ code: 'plugin_action_disabled', severity: 'warning' }] });
+        throw new PluginError({ code, diagnostics: [{ code: diagnostic, severity: 'warning' }] });
       },
     });
 
     await enterText('Campaign tag', 'lumen');
-    await vi.waitFor(() => expect(byTestId('social.compose.keywordsMissing')).not.toBeNull());
+    await vi.waitFor(() => expect(byTestId('social.compose.keywordsMissing')?.textContent).toContain('Happier SEO isn\u2019t installed'));
     expect(await page.queryByRole('button', { name: 'Retry loading Keyword Lists' })).toBeUndefined();
   });
 

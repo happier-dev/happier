@@ -292,7 +292,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [keywordSelection, setKeywordSelection] = useState<{ campaign: string; ids: readonly string[] }>();
   const host = usePluginHostApi();
   const tag = campaign.trim();
-  const [keywordLists, reloadKeywordLists] = useSocialRead(host, tag && props.seo === 'available' ? readCampaignKeywordLists : null);
+  const [keywordLists, reloadKeywordLists] = useSocialRead(host, tag ? readCampaignKeywordLists : null);
   const [when, setWhen] = useState<'now' | 'schedule'>('now');
   const scheduleTime = useSocialScheduleTime(clock.now + 3_600_000);
   const [busy, setBusy] = useState(false);
@@ -386,9 +386,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const known = props.campaigns.find((entry) => entry.tag === tag);
   const choices = keywordLists?.status === 'fulfilled' ? keywordLists.value : undefined;
-  const keywordListsUnavailable = props.seo === 'unavailable' || keywordLists?.status === 'rejected' && isPluginError(keywordLists.reason)
-    && (keywordLists.reason.code === 'plugin_action_not_found' || keywordLists.reason.code === 'plugin_action_disabled'
-      || keywordLists.reason.diagnostics?.some(({ code }) => code === 'plugin_action_not_found' || code === 'plugin_action_disabled') === true);
+  const keywordListsUnavailable = keywordLists?.status === 'rejected' && isPluginError(keywordLists.reason)
+    && [keywordLists.reason, ...keywordLists.reason.diagnostics ?? []].some(({ code }) =>
+      code === 'plugin_action_not_found' || code === 'plugin_action_disabled' || code === 'plugin_surface_action_projection_unavailable');
   const selectedKeywordLists = keywordSelection?.campaign === tag ? keywordSelection.ids : known?.keywordListIds ?? [];
   const attachedKeywordLists = keywordListsUnavailable ? [] : choices
     ? selectedKeywordLists.filter(id => choices.some(list => list.id === id)) : selectedKeywordLists;
@@ -758,7 +758,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             testID="social.compose.keywordsMissing"
             value={t(
               'plugins.social.compose.keywords.missing',
-              'Happier SEO Keyword Lists are unavailable, so this draft uses none.',
+              'Happier SEO isn\u2019t installed, so this draft uses no Keyword Lists.',
             )}
           />
         ) : null}
