@@ -24,9 +24,8 @@ export type TeamReferenceKindV1 = 'role' | 'preset' | 'crew' | 'workflow' | 'pro
 export type TeamArtifactReferenceV1 = Readonly<{ path: Path; what: TeamReferenceKindV1; title?: string; repair?: ReferenceRepair; document?: Readonly<{ id: string; kind: string; serverId?: string }> }>;
 type ReferenceEdit = 'prompt' | 'presetSetup' | 'crewSetup' | 'crewRole' | 'secretBinding';
 type ReferenceRepair = Readonly<{ omit: Path; edit?: ReferenceEdit }>;
-type Add = (path: Path, what: TeamReferenceKindV1, detail?: Readonly<{
-  id?: string; kind?: string; title?: string; repair?: ReferenceRepair; serverId?: string;
-}>) => void;
+type ReferenceDetail = Readonly<{ id?: string; kind?: string; title?: string; repair?: ReferenceRepair; serverId?: string }>;
+type Add = (path: Path, what: TeamReferenceKindV1, detail?: ReferenceDetail) => void;
 
 function addRole(add: Add, path: Path, roleId: string | null | undefined, repair?: ReferenceRepair) {
   if (roleId && !Object.hasOwn(BUILT_IN_ROLES_V1, roleId) && !roleId.startsWith('plugin:')) add(path, 'role', { id: roleId, kind: ROLE_ARTIFACT_KIND_V1, repair });
@@ -129,7 +128,7 @@ function addWorkflowDefinition(add: Add, path: Path, definition: Pick<WorkflowDe
 
 function collect(run: (add: Add) => void): TeamArtifactReferenceV1[] {
   const references: TeamArtifactReferenceV1[] = [];
-  run((path, what, { id, kind, title, repair, serverId } = {}) => {
+  run((path, what, { id, kind, title, repair, serverId }: ReferenceDetail = {}) => {
     const document = id && kind ? { id, kind, ...(serverId === undefined ? {} : { serverId }) } : undefined;
     references.push({ path, what, ...(title ? { title } : {}), ...(repair ? { repair } : {}), ...(document ? { document } : {}) });
   });
