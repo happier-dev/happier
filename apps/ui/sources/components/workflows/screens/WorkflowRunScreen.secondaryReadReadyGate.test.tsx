@@ -472,7 +472,12 @@ describe('WorkflowRunScreen secondary failure-locator read ready gate', () => {
         const failedListDeferred = createDeferred<{ invocations: readonly unknown[]; parentRevision: number }>();
 
         detailActions.getRun.mockResolvedValue(makeRunDetail(run, 'Deploy release'));
-        detailActions.markFailureSeen.mockResolvedValue({ runId: run.id, attentionSeenFailureAt: failedAt });
+        let runInStorage = run;
+        detailActions.listRuns.mockImplementation(async () => ({ runs: [runInStorage] }));
+        detailActions.markFailureSeen.mockImplementation(async () => {
+            runInStorage = { ...run, attentionSeenFailureAt: failedAt, failureUnseen: false };
+            return { runId: run.id, attentionSeenFailureAt: failedAt };
+        });
         detailActions.listInvocations.mockImplementation(async (input: Readonly<{ lifecycles?: readonly string[] }>) => {
             if (input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed') {
                 return failedListDeferred.promise;
@@ -517,6 +522,9 @@ describe('WorkflowRunScreen secondary failure-locator read ready gate', () => {
         expect(readContentProps()?.failurePresentation?.invocationId).toBe(failedStep.id);
         expect(readContentProps()?.errorLabel).toBeNull();
         expect(screen.findByTestId('workflow-run-see-failures')).not.toBeNull();
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => (
+            input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed'
+        ))).toHaveLength(1);
 
         await screen.pressByTestIdAsync('workflow-run-see-failures');
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failedStep.id));

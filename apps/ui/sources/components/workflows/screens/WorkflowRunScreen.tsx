@@ -490,6 +490,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const contentScopeKeyRef = React.useRef(contentScopeKey);
     contentScopeKeyRef.current = contentScopeKey;
     const [firstFailedInvocationResolution, setFirstFailedInvocationResolution] = React.useState<'loading' | 'resolved' | 'error'>('loading');
+    const firstFailedReadRef = React.useRef<AbortController | null>(null);
     const detail = cachedRow?.detail;
     const observedSource = detail?.acceptedContext?.source;
     const observedSourceArtifactId = cachedRow?.summary?.sourceArtifactId ?? (
@@ -737,6 +738,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         return () => { summaryInvalidationRef.current = null; unsubscribe(); };
     }, [accountLifetime, activeLifetime, accountScopeKey, activelyViewed, runId, demandedSourceArtifactId]);
 
+    React.useEffect(() => () => {
+        firstFailedReadRef.current?.abort();
+    }, [accountLifetime, activeLifetime, activelyViewed, contentIdentity, loadAttempt]);
+
     React.useEffect(() => {
         if (!activelyViewed || runId === null) return;
         const lifetime = accountLifetime;
@@ -767,6 +772,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         const isBackgroundRefresh = loadedDetail !== null && loadedDetail.contentIdentity === contentIdentity
             && getStorage().getState().workflowRunDetailsById[workflowRunStoreKey(runId, lifetime.scope)] !== undefined;
         let cancelled = false;
+        let failureReadOwnsController = false;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         setLoadProblem(null);
@@ -822,6 +828,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     setLoadState('ready');
                     return;
                 }
+                firstFailedReadRef.current?.abort();
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
                 let admissionHeld = isAdmissionHold(refreshedSummary);
@@ -969,14 +976,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 // so a loaded Run never turns into a failed screen.
                 failedPromise.catch(() => undefined);
                 const settleFirstFailedInvocation = async () => {
+                    // Once the pages land, refreshing the same revision's summary
+                    // leaves this lookup in charge of settling the failure link.
+                    failureReadOwnsController = true;
+                    firstFailedReadRef.current = controller;
+                    const isCurrent = () => !controller.signal.aborted && lifetime.isCurrent()
+                        && isContentIdentityCurrent(requestScopeKey)
+                        && (readStoredSummary()?.revision ?? null) === observedState.revision;
                     try {
                         const failedPage = await failedPromise;
-                        if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
+                        if (!isCurrent()) return;
                         getStorage().getState().setWorkflowRunFirstFailedInvocation({ runId, scope: lifetime.scope, invocation: failedPage });
                         setFirstFailedInvocationResolution('resolved');
                     } catch {
-                        if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
-                        setFirstFailedInvocationResolution('error');
+                        if (isCurrent()) setFirstFailedInvocationResolution('error');
+                    } finally {
+                        if (firstFailedReadRef.current === controller) firstFailedReadRef.current = null;
+                        retirement.dispose();
                     }
                 };
                 if (isBackgroundRefresh) {
@@ -1086,8 +1102,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
 
         return () => {
             cancelled = true;
-            controller.abort();
-            retirement.dispose();
+            if (!failureReadOwnsController) {
+                controller.abort();
+                retirement.dispose();
+            }
         };
         // `observedRevision`/`observedTerminal` are deliberately not dependencies:
         // they are read from the render that produced `pendingRefreshRevision`,
