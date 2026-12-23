@@ -4219,17 +4219,21 @@ describe('createOpenCodeServerRuntime', () => {
     expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.['resume-local-1']).toBe('msg_vendor_user_1');
   });
 
-  it('backfills the first resumed sendPrompt call so native diff collection can resolve the resumed user message id', async () => {
+  it.each([false, true])('backfills the first resumed user id for native diff (late inventory: %s)', async (lateInventory) => {
     const client = createFakeClient();
     const session = createFakeSession();
     session.__getMetadata().opencodeSessionId = 'ses_remote';
 
     let promptSent = false;
+    let userVisible = !lateInventory;
+    let publishUserAfterNextRead = false;
     client.sessionPromptAsync = vi.fn(async () => {
       promptSent = true;
     });
     client.sessionMessagesList = vi.fn(async () => {
-      if (!promptSent) {
+      const includeUser = promptSent && userVisible;
+      if (publishUserAfterNextRead) userVisible = true;
+      if (!includeUser) {
         return [
           {
             info: { id: 'msg_existing_1', role: 'assistant', time: { created: 1 } },
@@ -4264,6 +4268,7 @@ describe('createOpenCodeServerRuntime', () => {
       onThinkingChange: vi.fn(),
     }, {
       createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
     });
 
     await runtime.startOrLoad({ resumeId: 'ses_remote' });
@@ -4282,6 +4287,11 @@ describe('createOpenCodeServerRuntime', () => {
       directory: '/tmp',
       payload: { type: 'message.part.delta', properties: { sessionID: 'ses_remote', messageID: 'msg_asst_resume_1', partID: 'part_resume_1', delta: 'hi' } },
     });
+    if (lateInventory) {
+      await expect.poll(() => client.sessionMessagesList.mock.calls.filter(([input]) => input.sessionId === 'ses_remote').length)
+        .toBeGreaterThanOrEqual(3);
+      publishUserAfterNextRead = true;
+    }
     await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_remote', messageId: 'msg_asst_resume_1' });
 
     await expect(promptPromise).resolves.toBeUndefined();
@@ -10600,6 +10610,35 @@ describe('createOpenCodeServerRuntime', () => {
         ],
       ]),
     );
+  });
+
+  it('restarts pending idle settlement when a native execution becomes busy during the diff read', async () => {
+    const client = createFakeClient();
+    const diff = createDeferred<unknown[]>();
+    client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    const outcome = observePromiseSettlement(promptPromise);
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_before_new_execution' });
+      await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+      await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      diff.resolve([]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      diff.resolve([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
   });
 
   it('does not publish a cancelled turn diff or complete a replacement prompt', async () => {
