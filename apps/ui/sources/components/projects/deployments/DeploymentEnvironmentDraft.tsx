@@ -2907,7 +2907,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         <ItemList testID="project-deployments.draft">
           {header}
           {partialProgress ?? <>
-          {refusalBanner}
+          {refusalBanner ? <DraftRefusalInView refusal={refusal}>{refusalBanner}</DraftRefusalInView> : null}
           {reviewBody}
           {/* The Review replaces the form (PAGE-ACCEPT-176 R12-D6); the form stays mounted, so Back returns to what was typed. */}
           <View testID="project-deployments.draft.form" style={reviewBody ? styles.hiddenStep : null}>
@@ -2936,6 +2936,16 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
   },
 );
+
+/** The press can sit far below the page's top (a phone's pinned Save): each refused press brings its answer into view. */
+function DraftRefusalInView({ refusal, children }: Readonly<{ refusal: DeploymentActionOutcome | null; children: React.ReactNode }>) {
+  const hostRef = React.useRef<View>(null);
+  const scrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
+  const reveal = useEventCallback(() => revealInScrollSource(hostRef.current, scrollSource, { reducedMotion }));
+  React.useEffect(() => { if (refusal !== null) reveal(); }, [refusal, reveal]);
+  return <View ref={hostRef} testID="project-deployments.draft.refusal.host">{children}</View>;
+}
 
 const MORE_RAILPACK_FIELDS: readonly DeploymentRailpackFieldKey[] = ['root', 'framework'];
 
