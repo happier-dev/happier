@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 const scopeIdentifier = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));

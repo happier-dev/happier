@@ -1,4 +1,12 @@
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
+import {
+  AccountEncryptionMigrateRequestBindingDigestV1Schema,
+  type AccountEncryptionMigrateRequestBindingDigestV1,
+} from './encryptionMigrateBindingDigestV1.js';
+export {
+  AccountEncryptionMigrateRequestBindingDigestV1Schema,
+  type AccountEncryptionMigrateRequestBindingDigestV1,
+};
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
 import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
@@ -1916,12 +1924,6 @@ const ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_BINDING_DIGEST_V1_PREFIX =
   'aemrb1_';
 const ACCOUNT_ENCRYPTION_MIGRATE_PROOF_SIGNING_DOMAIN_V1 =
   'happier.account-encryption-migrate-proof.v1';
-
-export const AccountEncryptionMigrateRequestBindingDigestV1Schema = lazyZodSchema(() => z
-  .string().check(z.regex(/^aemrb1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)));
-export type AccountEncryptionMigrateRequestBindingDigestV1 = z.infer<
-  typeof AccountEncryptionMigrateRequestBindingDigestV1Schema
->;
 
 type AccountEncryptionMigrateRequestBindingParamsV1 = Readonly<{
   request: (

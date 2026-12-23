@@ -1,6 +1,6 @@
 // Pure calculation functions for viewport sizing: no platform APIs are read here; callers pass the facts.
 
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from './viewportClass';
 

@@ -35,7 +35,7 @@ import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/setti
 import type { SecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import { admitAccountWritePolicy, createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodePlainMachineStoredContent, isMachineDataEncryptionKeyTransferableV1, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
+import { admitMachineRowPlainMode, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { MachineContentKeyPreparationErrorV1, prepareMachineContentKeyV1, type MachinePublishedRowV1, type MachineContentKeyTransitionInputV1, type MachineContentKeyTransitionResultV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { createNativeCryptoWorker } from './nativeCryptoWorker/nativeCryptoWorker';

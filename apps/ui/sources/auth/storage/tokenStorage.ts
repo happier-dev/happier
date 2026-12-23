@@ -9,7 +9,7 @@ import * as zMini from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrateBindingDigestV1';
 import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/entry';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
 import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
@@ -35,10 +35,10 @@ import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/cr
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { Encryption, openPublicShareReviewEmailsWithAvailableKeys } from '@/sync/encryption/encryption';
-import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
+import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications';
+import { updateAndroidPreviewCredential } from '../../../modules/happier-activity-notifications/androidPreviewCredential';
 import {
     readDeviceLocalStorageString,
     removeDeviceLocalStorageString,

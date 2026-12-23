@@ -30,7 +30,7 @@ import { deploymentPreparationTranslations } from './deploymentPreparationTransl
 import { deploymentSettingsTranslations } from './deploymentSettingsTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN, DEPLOYMENT_RECEIPT_STATE_COPY_EN } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN, DEPLOYMENT_RECEIPT_STATE_COPY_EN } from '@happier-dev/deployment-protocol/v1/receiptTitle';
 import { pluginPublishTranslations } from './pluginPublishTranslations';
 import { botTemplateTranslations } from './botTemplateTranslations';
 import { botTemplateRecipientTranslations } from './botTemplateRecipientTranslations';

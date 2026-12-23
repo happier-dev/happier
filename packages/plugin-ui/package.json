@@ -70,6 +70,16 @@
       "types": "./dist/presentation/layout/pageMetrics.d.ts",
       "default": "./dist/presentation/layout/pageMetrics.js"
     },
+    "./presentation/viewportClass": {
+      "happier-source": "./src/presentation/layout/viewportClass.ts",
+      "types": "./dist/presentation/layout/viewportClass.d.ts",
+      "default": "./dist/presentation/layout/viewportClass.js"
+    },
+    "./presentation/webFocusableElements": {
+      "happier-source": "./src/presentation/interaction/webFocusableElements.ts",
+      "types": "./dist/presentation/interaction/webFocusableElements.d.ts",
+      "default": "./dist/presentation/interaction/webFocusableElements.js"
+    },
     "./presentation/controlMetrics": {
       "happier-source": "./src/presentation/controlMetrics.ts",
       "types": "./dist/presentation/controlMetrics.d.ts",

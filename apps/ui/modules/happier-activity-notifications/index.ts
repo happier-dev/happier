@@ -69,13 +69,4 @@ export function clearActivityNotificationContext(): void {
     nativeModule()?.clearContext();
 }
 
-/** Called under TokenStorage's Home mutation authority. Older native hosts have no slot to clear. */
-export function updateAndroidPreviewCredential(serverId: string, accountId: string | null, token: string | null): boolean {
-    try {
-        const module = nativeModule();
-        if (!module?.updateAndroidPreviewCredential) return token === null;
-        return module.updateAndroidPreviewCredential(serverId, accountId, token);
-    } catch {
-        return false;
-    }
-}
+export { updateAndroidPreviewCredential } from './androidPreviewCredential';
