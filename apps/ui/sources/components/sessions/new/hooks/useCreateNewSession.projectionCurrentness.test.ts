@@ -1057,6 +1057,30 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
         } finally { await hook.unmount(); }
     });
+    it.each(['none', 'review-profile'])('starts the Agent shown in the composer on a new computer, unless a start profile chooses it (%s)', async (profileId) => {
+        const selection = await createManagedDraft();
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: input => { managedAcquireRequests.push(input); return null; },
+            failure: () => ({ errorCode: 'policy_denied_field', error: 'policy_denied_field' }),
+        });
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const starts = profileId === 'none' ? '' : profileId;
+        // The last used Agent is on screen; nobody picked it for this draft.
+        const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
+            agentTarget: null, profileId: starts, permissionMode: 'default', connectedServices: null });
+        const hook = await mount(null, false, { managedMachineSelection: selection, authoringDraft,
+            selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'shown-agent', selectedProfileId: starts || null,
+            promptStore: createNewSessionPromptStore('Submitted work'),
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession(); });
+            expect(managedAcquireRequests).toHaveLength(1);
+            if (starts) expect(managedAcquireRequests[0]).not.toHaveProperty('agentStart.agentTarget');
+            else expect(managedAcquireRequests[0]).toMatchObject({ agentStart: { agentTarget } });
+        } finally { await hook.unmount(); }
+    });
     // Owner ruling 2026-12-05: the creation stands above the draft's composer; no Session exists until the machine is ready.
     it('keeps a refused creation on the draft with its ways forward, and Retry sends the same draft again', async () => {
         const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');

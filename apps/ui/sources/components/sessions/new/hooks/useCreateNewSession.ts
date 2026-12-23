@@ -441,6 +441,14 @@ function readCurrentLaunchFailure(failure: NewSessionLaunchFailure | null,
     return failure.profile === profile || isLaunchProfileReviewCurrent(failure.profile, profile) ? failure : null;
 }
 
+/** A start profile, Role or Crew chooses the Agent when the Start is admitted. */
+function startDefaultsSupplyAgent(start: Readonly<{
+    selectedProfileId: string | null; authoringDraft?: SessionAuthoringDraft | null;
+}>): boolean {
+    const choice = start.authoringDraft?.authoredAgentChoice?.kind;
+    return Boolean(start.selectedProfileId) || choice === 'role' || choice === 'crew';
+}
+
 export function useCreateNewSession(params: Readonly<{
     router: { push: (options: any) => void; replace: (path: any, options?: any) => void };
 
@@ -1088,6 +1096,16 @@ export function useCreateNewSession(params: Readonly<{
                     ...(!createsMachineOnly && !acquisition.managedId && submitted.authoringDraft ? {
                         agentStart: buildManagedAcquireAgentStartV1FromAuthoringDraft({
                             draft: { ...submitted.authoringDraft, organizationPlacement: preparedOrganizationPlacement,
+                                // The new computer has no memory of the Agent shown here, so the Start names it.
+                                agentTarget: submitted.authoringDraft.agentTarget
+                                    ?? (poolSuppliesLaunchRoute || startDefaultsSupplyAgent(submitted) ? null
+                                        : resolveAgentExecutionTargetForBackendTarget({
+                                            backendTarget: submitted.spawnBackendTarget ?? resolveNewSessionOperationalBackendTarget({
+                                                backendTarget: submitted.backendTarget ?? { kind: 'backend', backendId: submitted.agentType },
+                                                runtimeCarrierAgentId: submitted.runtimeCarrierAgentId,
+                                            }),
+                                            daemonMergedProjectionInputs: submitted.daemonMergedProjectionInputs,
+                                        })),
                                 sessionName: submittedSessionName,
                                 promptStack: submittedPromptStack, prompt: opts.inputTextOverride ?? '',
                                 displayText: opts.inputTextOverride ?? '' },
@@ -1866,9 +1884,7 @@ export function useCreateNewSession(params: Readonly<{
                 return;
             }
 
-            const startKind = current.authoringDraft?.authoredAgentChoice?.kind;
-            const inheritsStartDefaults = Boolean(current.selectedProfileId
-                || startKind === 'role' || startKind === 'crew');
+            const inheritsStartDefaults = startDefaultsSupplyAgent(current);
             // This history stores local Machine IDs, so its Account Settings
             // scope must be the Home where those IDs were selected.
             // A private folder is never a recent folder: only a chosen one is remembered.
