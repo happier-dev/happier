@@ -4,7 +4,8 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
 
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
-import { PLUGIN_MANIFEST, KILO_PLUGIN } from './manifest.js';
+import * as daemonEntry from './activate.js';
+import { PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Kilo plugin manifest', () => {
   it('uses the strict target manifest and declares its custom ACP handoff', () => {
@@ -26,6 +27,12 @@ describe('Kilo plugin manifest', () => {
             executables: [{ kind: 'systemTool', id: 'kilo-cli' }],
             envKeys: expect.arrayContaining(['KILO_PERMISSION']),
           },
+        }, {
+          id: 'kilo-cloud-issuer', capability: 'network',
+          scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://kilo.ai' }], methods: ['POST'] },
+        }, {
+          id: 'kilo-cloud-models', capability: 'network',
+          scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://ai-gateway.kilo.ai' }], methods: ['GET'] },
         }],
         optional: [],
       },
@@ -72,7 +79,7 @@ describe('Kilo plugin manifest', () => {
       destination: { kind: 'httpHeader', format: 'bearer' },
     } });
     if (!source) throw new Error('Missing Kilo credit balance source');
-    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: KILO_PLUGIN });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: daemonEntry });
     try {
       const parser = kit.registration('providers', 'kilo-gateway')?.usageParsers?.[source.parser];
       expect(ProviderUsageParseResultV1Schema.parse(parser?.({ balance: -0.5 })).meters).toMatchObject([

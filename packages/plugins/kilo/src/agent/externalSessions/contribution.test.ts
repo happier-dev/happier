@@ -35,6 +35,7 @@ async function registeredReader(root: string) {
       registerExternalSessionObservation: () => {},
     },
     providers: { registerUsageParser: () => {} },
+    connectedAccounts: { register: () => {} },
   } as Parameters<typeof KILO_PLUGIN.activate>[0]);
   expect(registered, 'Kilo must register a consumed native transcript reader').toHaveLength(1);
   const invocation = { signal: new AbortController().signal, maxSerializedBytes: 1_048_576,
