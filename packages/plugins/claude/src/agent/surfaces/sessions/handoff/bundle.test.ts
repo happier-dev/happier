@@ -709,6 +709,34 @@ describe('Claude handoff bundle leaf', () => {
         await expect(readFile(sentinelPath, 'utf8')).resolves.toBe('preserve');
     });
 
+    it('writes into the folder the person linked as the Claude projects folder', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-plugin-handoff-linked-projects-'));
+        const targetPath = join(root, 'workspace');
+        const configDir = join(root, '.claude-target');
+        const linkedProjects = join(root, 'dotfiles', 'claude-projects');
+        await mkdir(configDir, { recursive: true });
+        await mkdir(linkedProjects, { recursive: true });
+        await symlink(linkedProjects, join(configDir, 'projects'), 'dir');
+        const transcript = '{"type":"assistant","text":"incoming"}\n';
+        const importOnce = () => importClaudeSessionBundle({
+            bundle: {
+                agentId: 'claude',
+                remoteSessionId: 'session-linked-projects',
+                transcriptBase64: Buffer.from(transcript, 'utf8').toString('base64'),
+            },
+            targetPath,
+            env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir },
+        });
+
+        await expect(importOnce()).resolves.toMatchObject({ providerSessionId: 'session-linked-projects' });
+        // The second move finds the first one's file through the same link.
+        await expect(importOnce()).resolves.toMatchObject({ providerSessionId: 'session-linked-projects' });
+
+        await expect(readFile(join(linkedProjects, resolveClaudeProjectId(targetPath), 'session-linked-projects.jsonl'), 'utf8'))
+            .resolves.toBe(transcript);
+        expect((await lstat(join(configDir, 'projects'))).isSymbolicLink()).toBe(true);
+    });
+
     it('rejects a symlinked Claude project directory before writing outside the config tree', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-plugin-handoff-parent-symlink-'));
         const targetPath = join(root, 'workspace');
@@ -736,7 +764,7 @@ describe('Claude handoff bundle leaf', () => {
             ok: false,
             code: 'target_identity_conflict',
             retryable: false,
-            diagnostics: [{ code: 'not_directory', details: { pathKind: 'session_dir' } }],
+            diagnostics: [{ code: 'root_mismatch', details: { pathKind: 'session_dir' } }],
         });
         await expect(access(outsideTranscriptPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect((await lstat(projectDir)).isSymbolicLink()).toBe(true);

@@ -521,7 +521,7 @@ type ClaudeFilePathAuthorization = Readonly<{
 type ClaudeAuthorizedFile = Readonly<{ filePath: string; stats: Stats }>;
 type ClaudeAuthorizedProjectDir = Readonly<{ projectPath: string }>;
 
-async function inspectClaudeProjectPath(params: Readonly<{
+export async function inspectClaudeProjectPath(params: Readonly<{
     projectsRoot: string;
     projectPath: string;
     signal?: AbortSignal;

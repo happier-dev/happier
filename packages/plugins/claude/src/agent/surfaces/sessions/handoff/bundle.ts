@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { access, link, lstat, mkdir, open, stat, unlink } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { join } from 'node:path';
 
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
-import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type {
     ClaudeHandoffExportDiagnosticV1,
     ClaudeHandoffTargetImportDiagnosticV1,
@@ -14,6 +13,8 @@ import { resolveClaudeConfigDir, resolveClaudeConfigDirEnvOverlay } from '../../
 import { hasClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
 import {
     classifyClaudeTranscriptLookupError,
+    inspectClaudeProjectPath,
+    inspectClaudeProjectsRoot,
     lookupClaudeJsonlSessionFile,
 } from '../external/files.js';
 import type { ClaudeExternalSessionSource } from '../external/source.js';
@@ -322,42 +323,18 @@ function isSameFileIdentity(before: Awaited<ReturnType<typeof lstat>>, after: Aw
         && before.mtimeMs === after.mtimeMs;
 }
 
+/** Import writes only where reading Claude's Sessions would look: the same two owners decide both. */
 async function assertExistingClaudeProjectParentsAreSafe(params: Readonly<{
     configDir: string;
     projectDir: string;
     signal?: AbortSignal;
 }>): Promise<void> {
-    // The configured Claude directory is the caller-selected trust root and may itself be a
-    // deliberate symlink. Descendants are native handoff-owned paths and must be real directories.
-    const configRoot = resolve(params.configDir);
-    const resolvedProjectDir = resolve(params.projectDir);
-    const projectRelativePath = relative(configRoot, resolvedProjectDir);
-    if (!isCanonicalAbsolutePathInsideRoot(configRoot, resolvedProjectDir)) {
-        throw new ClaudeTranscriptImportConflict('root_mismatch', 'session_dir');
-    }
-
-    let currentPath = configRoot;
-    for (const segment of projectRelativePath.split(sep)) {
-        throwIfAborted(params.signal);
-        if (!segment) continue;
-        currentPath = join(currentPath, segment);
-        const pathKind = currentPath === resolvedProjectDir ? 'session_dir' : 'claude_projects_dir';
-        let entry: Awaited<ReturnType<typeof lstat>>;
-        try {
-            entry = await lstat(currentPath);
-        } catch (error) {
-            if (isPluginError(error)) {
-                throw error;
-            }
-            if (readErrorCode(error) === 'ENOENT') {
-                return;
-            }
-            throw targetLookupConflict(error, pathKind);
-        }
-        throwIfAborted(params.signal);
-        if (!entry.isDirectory()) {
-            throw new ClaudeTranscriptImportConflict('not_directory', pathKind);
-        }
+    const root = await inspectClaudeProjectsRoot(params);
+    const inspected = 'code' in root ? root
+        : await inspectClaudeProjectPath({ projectsRoot: root.projectsRoot, projectPath: params.projectDir, signal: params.signal });
+    // A folder that does not exist yet is created by the import.
+    if ('code' in inspected && inspected.code !== 'transcript_missing') {
+        throw new ClaudeTranscriptImportConflict(inspected.code, inspected.pathKind);
     }
 }
 
