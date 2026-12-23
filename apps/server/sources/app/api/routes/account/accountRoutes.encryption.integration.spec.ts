@@ -758,7 +758,8 @@ describe("accountRoutes (encryption mode integration)", () => {
         ]);
         const rows = [
             { name: "keyless Plain", mode: "plain", publicKey: null, key: null, signature: null, reason: "plain_account" },
-            { name: "complete E2EE", mode: "e2ee", publicKey: binding.publicKey, key: binding.contentPublicKey, signature: binding.contentPublicKeySig, reason: null },
+            // A complete classical binding without PQ enrollment cannot receive keys from another Account yet.
+            { name: "complete E2EE", mode: "e2ee", publicKey: binding.publicKey, key: binding.contentPublicKey, signature: binding.contentPublicKeySig, reason: "encryption_setup_required" },
             { name: "missing signature", mode: "e2ee", publicKey: binding.publicKey, key: binding.contentPublicKey, signature: null, reason: "encryption_inconsistent" },
             { name: "missing content key", mode: "e2ee", publicKey: binding.publicKey, key: null, signature: binding.contentPublicKeySig, reason: "encryption_inconsistent" },
             { name: "invalid signature", mode: "e2ee", publicKey: binding.publicKey, key: binding.contentPublicKey, signature: tamperedSignature, reason: "encryption_inconsistent" },
@@ -786,16 +787,14 @@ describe("accountRoutes (encryption mode integration)", () => {
                     });
                     expect(response.statusCode, row.name).toBe(row.reason === "encryption_inconsistent" ? 400 : 200);
                     const body = response.json();
-                    expect(body.recipientEnvelopeReadiness, row.name).toEqual(row.reason === null
-                        ? { status: "available" }
-                        : { status: "unavailable", reason: row.reason });
+                    expect(body.recipientEnvelopeReadiness, row.name).toEqual({ status: "unavailable", reason: row.reason });
                     if (response.statusCode === 400) {
                         expect(body, row.name).toEqual({
                             error: "migration-required",
                             recipientEnvelopeReadiness: { status: "unavailable", reason: row.reason },
                         });
                     }
-                    if (row.reason === null) expect(body).toHaveProperty("accountScopedWriteV2At", null);
+                    if (row.name === "complete E2EE") expect(body).toHaveProperty("accountScopedWriteV2At", null);
                     expect(body).not.toHaveProperty("binding");
                     expect(body).not.toHaveProperty("contentPublicKey");
                     expect(body).not.toHaveProperty("contentPublicKeySig");
@@ -992,7 +991,8 @@ describe("accountRoutes (encryption mode integration)", () => {
             expect(update.body.t).toBe("update-account");
             if (update.body.t !== "update-account") throw new Error("unexpected update");
             expect(AccountEncryptionCurrentnessResponseSchema.parse(update.body.encryptionCurrentness))
-                .toMatchObject({ mode: "e2ee", recipientEnvelopeReadiness: { status: "available" } });
+                // The repaired classical binding is current; without PQ enrollment the Account is not yet a recipient.
+                .toMatchObject({ mode: "e2ee", recipientEnvelopeReadiness: { status: "unavailable", reason: "encryption_setup_required" } });
         }
     });
 

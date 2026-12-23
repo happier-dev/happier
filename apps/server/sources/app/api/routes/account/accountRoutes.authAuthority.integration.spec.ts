@@ -396,8 +396,9 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
             expect(unenrolled.statusCode).toBe(200);
             expect(unenrolled.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "unavailable", reason: "encryption_setup_required" } });
             expect(unenrolled.json()).not.toHaveProperty("signedXWingRecipient");
+            // The ordinary read gives the same typed setup cause, so senders and the Session view agree.
             const legacy = await read(false);
-            expect(legacy.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "available" } });
+            expect(legacy.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "unavailable", reason: "encryption_setup_required" } });
             await db.account.update({ where: { id: account.id }, data: { pqSigningPublicKey: Buffer.alloc(1952, 1) } });
             const broken = await read(true);
             expect(broken.statusCode).toBe(200);

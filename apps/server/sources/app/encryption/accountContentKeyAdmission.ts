@@ -1,4 +1,5 @@
 import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
+import { accountPqUnenrolledFields, isAccountPqUnenrolledRow } from "./accountPqUnenrolled";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { publishRetainedWorkflowRunReadinessWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -250,10 +251,7 @@ function verifyStoredAccountContentKeyBinding(account: Readonly<{
 }
 
 const accountPqEnrollmentSelect = {
-    publicKey: true, status: true, encryptionMode: true,
-    pqSigningPublicKey: true, xWingContentPublicKey: true,
-    pqEnrollmentIncumbentSignature: true, pqEnrollmentPossessionSignature: true,
-    pqEnrollmentPredecessorInstallations: true, pqRecoveryRotationProofV1: true,
+    publicKey: true, status: true, encryptionMode: true, ...accountPqUnenrolledFields,
 } as const;
 
 type AccountPqEnrollmentRow = Prisma.AccountGetPayload<{ select: typeof accountPqEnrollmentSelect }>;
@@ -318,8 +316,7 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
         const proof = await verifyAccountPqCurrentBindingOnce({ binding, possessionSignature }, expected);
         return proof ? { status: "rotated" as const, expected, proof, mode: account.encryptionMode } : null;
     }
-    if (pqSigningPublicKey === null && xWingContentPublicKey === null && pqEnrollmentIncumbentSignature === null
-        && pqEnrollmentPossessionSignature === null && pqEnrollmentPredecessorInstallations === null) {
+    if (isAccountPqUnenrolledRow(account)) {
         return { status: "unenrolled" as const, expected, mode: account.encryptionMode };
     }
     if (!pqSigningPublicKey || !xWingContentPublicKey) return null;

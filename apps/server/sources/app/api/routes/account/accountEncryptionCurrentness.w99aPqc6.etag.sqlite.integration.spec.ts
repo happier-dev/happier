@@ -54,7 +54,7 @@ describe('W99A-PQC-6 Server GET /v1/account/encryption/currentness real ETag / 3
         ]);
     });
 
-    it('reads Account once for unenrolled currentness and preserves distinct seal refusals without a PQ signing key', async () => {
+    it('reads Account once for unenrolled currentness, reports it as not ready to receive keys, and preserves distinct seal refusals', async () => {
         const account = await db.account.create({
             data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' },
         });
@@ -78,7 +78,8 @@ describe('W99A-PQC-6 Server GET /v1/account/encryption/currentness real ETag / 3
             const first = await read(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
             expect(first.result.statusCode).toBe(200);
             const body = AccountEncryptionCurrentnessResponseSchema.parse(first.result.json());
-            expect(body.recipientEnvelopeReadiness).toEqual({ status: 'available' });
+            // Other Accounts can seal a Session key only to an enrolled recipient, so the viewer's typed cause is setup.
+            expect(body.recipientEnvelopeReadiness).toEqual({ status: 'unavailable', reason: 'encryption_setup_required' });
             expect(body.pqEnrollmentAvailable).toBeUndefined();
             expect(body.signedXWingRecipient).toBeUndefined();
             expect(body.recipientEd25519Pk).toBeUndefined();
