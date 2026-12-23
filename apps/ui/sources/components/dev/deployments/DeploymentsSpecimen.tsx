@@ -5,7 +5,7 @@ import {
   createDeploymentReadControllerV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
-import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import type { DeploymentUiDomainDnsPreviewInput } from '@/components/projects/deployments/deploymentActions';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -783,6 +783,13 @@ function specimenRestore(restore: string) {
   };
 }
 
+const SPECIMEN_OWNER = { accountId: 'account-ada', displayName: 'Ada' };
+/** What saving Variables answers about other people's computers, by `?deploy=save-sent|save-hidden`. */
+const SPECIMEN_SECRET_SAVES: Readonly<Record<string, Readonly<{ recipients: readonly DeploymentSecretRecipientV1[] }>>> = {
+  'save-sent': { recipients: [{ machineId: 'machine-ada', owner: SPECIMEN_OWNER }] },
+  'save-hidden': { recipients: [{ machineId: 'machine-ada', owner: SPECIMEN_OWNER }, { machineId: 'machine-hidden', owner: null }] },
+};
+
 /**
  * The Action owner's answers, by `?deploy=`: `unsupported` (the own-server producer cannot build), `denied`,
  * `offline`, `started` (accepted, the rail shows it) or `conflict`. A held review is not drawn here: it opens
@@ -869,7 +876,9 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
     // Variables Save answers as a held review would not: the fixture accepts, so the page shows the saved state.
     setBindings: async (input: Readonly<{ environmentId: string; expectedRevision: number }>) => {
       await pause();
-      return { ok: true as const, environmentId: input.environmentId, revision: input.expectedRevision + 1 } as never;
+      const save = SPECIMEN_SECRET_SAVES[deploy];
+      return { ok: true as const, environmentId: input.environmentId, revision: input.expectedRevision + 1,
+        ...(save ? { secretRecipients: save.recipients } : {}) } as never;
     },
     // Delete / Unlink reach the review; the fixture refuses, so the sheet shows its refusal line.
     deleteEnvironment: async () => {

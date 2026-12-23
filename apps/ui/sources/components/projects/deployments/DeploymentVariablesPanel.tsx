@@ -62,6 +62,7 @@ import { buildCredentialsSecretRoute } from '@/components/settings/connectedServ
 import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import type { DeploymentSecretControlTarget } from './DeploymentWithdrawnSecretControl';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
+import { describeSecretsSent } from './deploymentSecretRecipients';
 import { DeploymentEnvironmentDomainSelect } from './DeploymentEnvironmentDomainSelect';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
@@ -460,6 +461,7 @@ export const DeploymentVariablesPanel = React.memo(
       setProviderSave(null);
       try {
         const result = await draft.save();
+        if (result?.ok && result.secretRecipients) setOutcome({ kind: 'saved', secretRecipients: result.secretRecipients });
         if (result) {
           if (result.ok && result.providerVariables) {
             setProviderSave({ lifetime: props.lifetime, environmentId: props.environmentId, result: result.providerVariables });
@@ -603,6 +605,7 @@ export const DeploymentVariablesPanel = React.memo(
               props.review.pendingId === outcome.artifactId
             }
             onOpenReview={props.review.open}
+            serverId={props.scope?.serverId}
           />
         ) : null}
         {props.providerTargetLinkId && provider.loading && !provider.value ? <SurfaceStateCard size="line" kind="loading"
@@ -1573,9 +1576,14 @@ function SaveOutcome(
     outcome: DeploymentActionOutcome;
     pending: boolean;
     onOpenReview: () => void;
+    serverId: string | undefined;
   }>,
 ) {
   const { outcome } = props;
+  const recipients = outcome.kind === 'saved' ? outcome.secretRecipients : [];
+  const recipientNames = useMachineDisplayNamesById(recipients.map(recipient => recipient.machineId), { serverId: props.serverId });
+  const secretsSent = describeSecretsSent(recipients, recipientNames);
+  if (secretsSent) return <SurfaceStateCard testID="project-deployments.environment.variables.sent" size="line" kind="empty" iconName="lock" title={secretsSent} />;
   if (outcome.kind === 'approval') {
     if (!props.pending) return null;
     return (

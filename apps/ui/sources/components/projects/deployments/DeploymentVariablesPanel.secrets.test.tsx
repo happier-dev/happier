@@ -236,6 +236,45 @@ it('opens withdrawn binding recovery on the affected Environment Home', async ()
   }
 });
 
+const ada = { accountId: 'ada-account', displayName: 'Ada' };
+/** Saves one added variable; the answer is what `deployments.bindings.set` returns or throws. */
+async function saveVariable(answer: () => Record<string, unknown>) {
+  const { DeploymentBindingsSetResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+  const { screen, scope } = await mount(true, undefined, undefined, undefined, { readEnvironment: vi.fn(),
+    setBindings: (async (input: { environmentId: string; expectedRevision: number }) => DeploymentBindingsSetResultV1Schema.parse({
+      ok: true, environmentId: input.environmentId, revision: input.expectedRevision + 1, ...answer() })) as never });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const machine = createMachineFixture({ id: 'team-server' });
+  await act(async () => storage.setState({
+    machineListByServerId: { [scope.serverId]: [{ ...machine, metadata: { ...machine.metadata!, displayName: 'build-01' } }] },
+    machineListStatusByServerId: { [scope.serverId]: 'idle' } }));
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.add');
+  await vi.waitFor(() => expect(screen.findHostByTestId('project-deployments.environment.variables.add.fact')).not.toBeNull());
+  const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+  const menu = screen.findAllByType(DropdownMenu).find(node => node.props.items?.some((item: { id: string }) => item.id === 'fact'))!;
+  await act(async () => menu.props.onSelect('fact'));
+  await act(async () => screen.changeTextByTestId('project-deployments.environment.variables.add.name', 'PREVIEW_URL'));
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.add.save');
+  await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
+  await act(async () => { await Promise.resolve(); });
+  return screen;
+}
+
+it.each([
+  ['a computer of another person', [{ machineId: 'mine', owner: 'you' }, { machineId: 'team-server', owner: ada }], 'Secrets were sent to build-01 (Ada).'],
+  ['one whose name is not readable here', [{ machineId: 'elsewhere', owner: ada }], 'Secrets were sent to a computer of Ada.'],
+  ['computers the person can’t see', [{ machineId: 'team-server', owner: ada }, { machineId: 'h1', owner: null }, { machineId: 'h2', owner: null }],
+    'Secrets were sent to build-01 (Ada) and 2 computers you can’t see.'],
+  ['only their own', [{ machineId: 'mine', owner: 'you' }], null],
+  ['nothing new', undefined, null],
+] as const)('says after a save which computers received the secrets: %s', async (_case, secretRecipients, line) => {
+  const screen = await saveVariable(() => secretRecipients ? { secretRecipients } : {});
+  await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.variables.save')).toBeNull());
+  const text = screen.getTextContent();
+  if (line) expect(text).toContain(line); else expect(text).not.toContain('Secrets were sent');
+});
+
 it('keeps the Variables page to variables: no Machine services or API token rows under the table', async () => {
   const { screen } = await mount();
   expect(screen.findByTestId('project-deployments.environment.variables.services')).toBeNull();

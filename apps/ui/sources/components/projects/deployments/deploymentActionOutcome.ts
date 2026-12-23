@@ -6,7 +6,7 @@ import { readDeploymentTemplateInstantiationPartialV1 as readDeploymentPartialRe
 export { readDeploymentPartialResult };
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
-import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -57,6 +57,8 @@ export type DeploymentActionOutcome =
   | Readonly<{ kind: 'approval'; artifactId: string }>
   | Readonly<{ kind: 'started' }>
   | Readonly<{ kind: 'cancelled' }>
+  /** A saved change that sent secrets: the page says whose computers received them. */
+  | Readonly<{ kind: 'saved'; secretRecipients: readonly DeploymentSecretRecipientV1[] }>
   | Readonly<{
       kind: 'refused';
       reason: DeploymentRefusalReason;
@@ -222,7 +224,7 @@ export function useDeploymentPress(
     isLastPress: (controlKey: string) => lastOptions.current?.controlKey === controlKey };
 }
 
-type SettledChange = Readonly<{ ok: true; previewEnrollment?: DeploymentPreviewEnrollmentV1;
+type SettledChange = Readonly<{ ok: true; previewEnrollment?: DeploymentPreviewEnrollmentV1; secretRecipients?: readonly DeploymentSecretRecipientV1[];
   healthCoverage?: DeploymentDomainHealthCoverageV1 }> | Extract<ReceiptResult, { ok: false }>;
 
 /**
@@ -251,10 +253,12 @@ export function useDeploymentChangePress(
     setOutcome(null);
     setFollowup(null);
     let next: DeploymentActionOutcome | null = null;
+    let saved: DeploymentActionOutcome | null = null;
     try {
       const result = await run();
       if (!result.ok) next = readDeploymentActionResult(result);
       else {
+        if (result.secretRecipients) saved = { kind: 'saved', secretRecipients: result.secretRecipients };
         const enrollment = result.previewEnrollment ?? result.healthCoverage;
         if (enrollment?.status === 'unavailable') setFollowup(enrollment);
       }
@@ -264,7 +268,7 @@ export function useDeploymentChangePress(
     }
     busy.current = false;
     setRunning(false);
-    setOutcome(next);
+    setOutcome(next ?? saved);
     if (next === null) onSettled();
     return next === null;
   }, [review, onSettled]);

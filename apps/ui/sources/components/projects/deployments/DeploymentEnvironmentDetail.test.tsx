@@ -139,6 +139,28 @@ it('lets a refused backup press request a fresh review from its failure banner',
   expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
 });
 
+it('says where a settings change that saved sent secrets', async () => {
+  const answers = [
+    async () => ({ ok: true as const, secretRecipients: [{ machineId: 'team-server', owner: { accountId: 'ada', displayName: 'Ada' } }] }),
+    async () => ({ ok: true as const, secretRecipients: [{ machineId: 'mine', owner: 'you' as const }] }),
+  ];
+  const settled = vi.fn();
+  function BuildMachine() {
+    const change = useDeploymentChangePress(null, settled);
+    return <>
+      <SectionActionButton testID="build.choose" title="Builds on" destination onPress={() => change.press(answers.shift()!)} />
+      {change.outcome ? <DeployOutcomeBanner controller={change.banner} machine="Studio" copy="setting" /> : null}
+    </>;
+  }
+  const screen = await renderScreen(<BuildMachine />);
+  await screen.pressByTestIdAsync('build.choose');
+  expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+  await screen.pressByTestIdAsync('build.choose');
+  expect(screen.getTextContent()).not.toContain('Secrets were sent');
+  // Both saved: the page re-reads what the change moved.
+  expect(settled).toHaveBeenCalledTimes(2);
+});
+
 it('keeps an unconfirmed settings write on the setting that submitted it', async () => {
   const openRecovery = vi.fn();
   const screen = await renderScreen(<DeployOutcomeBanner machine={null} copy="setting" controller={{

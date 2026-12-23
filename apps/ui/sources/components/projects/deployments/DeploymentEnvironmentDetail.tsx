@@ -21,7 +21,8 @@ import type {
   DeploymentReadControllerV1,
   DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
-import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { describeSecretsSent } from './deploymentSecretRecipients';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -2132,6 +2133,8 @@ function RailpackOverrideRecovery(props: Readonly<{
   </>;
 }
 
+const NO_SECRET_RECIPIENTS: readonly DeploymentSecretRecipientV1[] = Object.freeze([]);
+
 /**
  * What the last Deploy, Roll back or Cancel press led to, in one banner: a review still open, accepted work, or a
  * refusal. `placement="inline"` draws it inside the pinned bar a phone pressed from.
@@ -2150,6 +2153,10 @@ export function DeployOutcomeBanner(
 ) {
   const { placement, controller } = props;
   const { outcome } = controller;
+  const recipients = outcome?.kind === 'saved' ? outcome.secretRecipients : NO_SECRET_RECIPIENTS;
+  const recipientNames = useMachineDisplayNamesById(recipients.map(recipient => recipient.machineId));
+  const secretsSent = describeSecretsSent(recipients, recipientNames);
+  if (secretsSent) return <SurfaceStateCard testID="project-deployments.outcome.secrets-sent" size="line" kind="empty" iconName="lock" title={secretsSent} />;
   if (!outcome || !hasDeploymentPressAttention(controller, props.copy)) return null;
   const rollback = props.copy === 'rollback';
   const cancel = props.copy === 'cancel';

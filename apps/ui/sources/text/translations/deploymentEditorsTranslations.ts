@@ -1,5 +1,10 @@
 import type { SupportedLanguage } from '../_all';
 
+export type SecretRecipientClosing = 'hidden' | 'hiddenMany';
+const deSecretRecipientClause: Readonly<Record<SecretRecipientClosing, string>> = {
+  hidden: ', den du nicht sehen kannst', hiddenMany: ', die du nicht sehen kannst',
+};
+
 /** Environment editors (Variables, Domains, Permissions): copy added by DEPLOY-COMPOSE-1107 lane L-C. */
 type DeploymentEditorsTranslations = Readonly<{
   definitionServices: string;
@@ -53,6 +58,11 @@ type DeploymentEditorsTranslations = Readonly<{
   referenceUnchecked: string;
   referenceChangedTitle: string;
   referenceChangedBody: string;
+  /** `last` names a closing recipient that German finishes after the verb. */
+  secretsSentTo: (params: { recipients: string; last?: SecretRecipientClosing }) => string;
+  secretRecipientNamed: (params: { machine: string; owner: string }) => string;
+  secretRecipientOf: (params: { owner: string; count: number }) => string;
+  secretRecipientHidden: (params: { count: number }) => string;
   referenceUncheckedTitle: string;
   /** The same fact inside a deploy's own review, which is already what applies it. */
   reviewAddressChanged: string;
@@ -534,6 +544,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Couldn’t check this address',
     referenceChangedTitle: 'An address this app uses has changed',
     referenceChangedBody: 'The running release still uses the old one. Deploy again to use the new one.',
+    secretsSentTo: ({ recipients }) => `Secrets were sent to ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `a computer of ${owner}` : `${count} computers of ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'a computer you can’t see' : `${count} computers you can’t see`,
     referenceUncheckedTitle: 'Some addresses couldn’t be checked',
     reviewAddressChanged: 'Address changed',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable isn’t used by the Compose file' : `${count} variables aren’t used by the Compose file`,
@@ -681,6 +695,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Не удалось проверить адрес',
     referenceChangedTitle: 'Адрес, который использует приложение, изменился',
     referenceChangedBody: 'Работающий релиз использует старый. Разверните заново, чтобы использовать новый.',
+    secretsSentTo: ({ recipients }) => `Секреты отправлены на: ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `компьютер пользователя ${owner}` : `компьютеры пользователя ${owner} (${count})`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'компьютер, который вы не видите' : `компьютеры, которые вы не видите (${count})`,
     referenceUncheckedTitle: 'Не удалось проверить некоторые адреса',
     reviewAddressChanged: 'Адрес изменился',
     composeBindingUnused: ({ count }) => `Переменные, которые файл Compose не использует: ${count}`,
@@ -827,6 +845,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Nie udało się sprawdzić adresu',
     referenceChangedTitle: 'Adres używany przez aplikację się zmienił',
     referenceChangedBody: 'Działające wydanie używa starego. Wdróż ponownie, aby użyć nowego.',
+    secretsSentTo: ({ recipients }) => `Sekrety wysłano na: ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `komputer użytkownika ${owner}` : `komputery użytkownika ${owner} (${count})`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'komputer, którego nie widzisz' : `komputery, których nie widzisz (${count})`,
     referenceUncheckedTitle: 'Nie udało się sprawdzić niektórych adresów',
     reviewAddressChanged: 'Adres się zmienił',
     composeBindingUnused: ({ count }) => `Zmienne, których plik Compose nie używa: ${count}`,
@@ -974,6 +996,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'No se pudo comprobar esta dirección',
     referenceChangedTitle: 'Ha cambiado una dirección que usa la app',
     referenceChangedBody: 'La versión en marcha usa la anterior. Vuelve a desplegar para usar la nueva.',
+    secretsSentTo: ({ recipients }) => `Se enviaron secretos a ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un equipo de ${owner}` : `${count} equipos de ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un equipo que no puedes ver' : `${count} equipos que no puedes ver`,
     referenceUncheckedTitle: 'No se pudieron comprobar algunas direcciones',
     reviewAddressChanged: 'La dirección ha cambiado',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable no se usa en el archivo Compose' : `${count} variables no se usan en el archivo Compose`,
@@ -1121,6 +1147,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Impossible de vérifier cette adresse',
     referenceChangedTitle: 'Une adresse utilisée par l’app a changé',
     referenceChangedBody: 'La version en cours utilise l’ancienne. Redéployez pour utiliser la nouvelle.',
+    secretsSentTo: ({ recipients }) => `Des secrets ont été envoyés à ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un ordinateur appartenant à ${owner}` : `${count} ordinateurs appartenant à ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un ordinateur que vous ne pouvez pas voir' : `${count} ordinateurs que vous ne pouvez pas voir`,
     referenceUncheckedTitle: 'Certaines adresses n’ont pas pu être vérifiées',
     reviewAddressChanged: 'Adresse modifiée',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable n’est pas utilisée par le fichier Compose' : `${count} variables ne sont pas utilisées par le fichier Compose`,
@@ -1268,6 +1298,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Impossibile controllare l’indirizzo',
     referenceChangedTitle: 'Un indirizzo usato dall’app è cambiato',
     referenceChangedBody: 'La release in esecuzione usa quello vecchio. Distribuisci di nuovo per usare quello nuovo.',
+    secretsSentTo: ({ recipients }) => `I segreti sono stati inviati a ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un computer di ${owner}` : `${count} computer di ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un computer che non puoi vedere' : `${count} computer che non puoi vedere`,
     referenceUncheckedTitle: 'Impossibile controllare alcuni indirizzi',
     reviewAddressChanged: 'Indirizzo cambiato',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variabile non è usata dal file Compose' : `${count} variabili non sono usate dal file Compose`,
@@ -1414,6 +1448,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Não foi possível verificar o endereço',
     referenceChangedTitle: 'Um endereço usado pela app mudou',
     referenceChangedBody: 'A versão em execução usa o antigo. Implante de novo para usar o novo.',
+    secretsSentTo: ({ recipients }) => `Segredos foram enviados para ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `um computador de ${owner}` : `${count} computadores de ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'um computador que você não pode ver' : `${count} computadores que você não pode ver`,
     referenceUncheckedTitle: 'Não foi possível verificar alguns endereços',
     reviewAddressChanged: 'Endereço alterado',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variável não é usada pelo Compose' : `${count} variáveis não são usadas pelo Compose`,
@@ -1561,6 +1599,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'No s’ha pogut comprovar l’adreça',
     referenceChangedTitle: 'Ha canviat una adreça que fa servir l’app',
     referenceChangedBody: 'La versió en marxa fa servir l’antiga. Torna a desplegar per fer servir la nova.',
+    secretsSentTo: ({ recipients }) => `S’han enviat secrets a ${recipients}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `un ordinador que pertany a ${owner}` : `${count} ordinadors que pertanyen a ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'un ordinador que no pots veure' : `${count} ordinadors que no pots veure`,
     referenceUncheckedTitle: 'No s’han pogut comprovar algunes adreces',
     reviewAddressChanged: 'Adreça canviada',
     composeBindingUnused: ({ count }) => count === 1 ? '1 variable no s’utilitza al fitxer Compose' : `${count} variables no s’utilitzen al fitxer Compose`,
@@ -1707,6 +1749,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'Adresse konnte nicht geprüft werden',
     referenceChangedTitle: 'Eine Adresse, die die App nutzt, hat sich geändert',
     referenceChangedBody: 'Das laufende Release nutzt noch die alte. Deploye erneut, um die neue zu nutzen.',
+    secretsSentTo: ({ recipients, last }) => `Secrets wurden an ${recipients} gesendet${last ? deSecretRecipientClause[last] : ''}.`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine} (${owner})`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `einen Rechner von ${owner}` : `${count} Rechner von ${owner}`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'einen Rechner' : `${count} Rechner`,
     referenceUncheckedTitle: 'Einige Adressen konnten nicht geprüft werden',
     reviewAddressChanged: 'Adresse geändert',
     composeBindingUnused: ({ count }) => count === 1 ? '1 Variable wird in der Compose-Datei nicht genutzt' : `${count} Variablen werden in der Compose-Datei nicht genutzt`,
@@ -1853,6 +1899,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: '无法检查此地址',
     referenceChangedTitle: '应用使用的某个地址已更改',
     referenceChangedBody: '运行中的版本仍使用旧地址。重新部署后才会使用新地址。',
+    secretsSentTo: ({ recipients }) => `密钥已发送到${recipients}。`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine}（${owner}）`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `${owner} 的一台电脑` : `${owner} 的 ${count} 台电脑`,
+    secretRecipientHidden: ({ count }) => count === 1 ? '一台你看不到的电脑' : `${count} 台你看不到的电脑`,
     referenceUncheckedTitle: '无法检查部分地址',
     reviewAddressChanged: '地址已更改',
     composeBindingUnused: ({ count }) => `Compose 文件未使用 ${count} 个变量`,
@@ -1999,6 +2049,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: '無法檢查此位址',
     referenceChangedTitle: '應用程式使用的某個位址已變更',
     referenceChangedBody: '執行中的版本仍使用舊位址。重新部署後才會使用新位址。',
+    secretsSentTo: ({ recipients }) => `密鑰已傳送到${recipients}。`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine}（${owner}）`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `${owner} 的一台電腦` : `${owner} 的 ${count} 台電腦`,
+    secretRecipientHidden: ({ count }) => count === 1 ? '一台你看不到的電腦' : `${count} 台你看不到的電腦`,
     referenceUncheckedTitle: '無法檢查部分位址',
     reviewAddressChanged: '位址已變更',
     composeBindingUnused: ({ count }) => `Compose 檔案未使用 ${count} 個變數`,
@@ -2145,6 +2199,10 @@ export const deploymentEditorsTranslations = {
     referenceUnchecked: 'このアドレスを確認できませんでした',
     referenceChangedTitle: 'アプリが使うアドレスが変更されました',
     referenceChangedBody: '実行中のリリースは古いアドレスを使っています。新しいアドレスを使うには、もう一度デプロイします。',
+    secretsSentTo: ({ recipients }) => `シークレットの送信先: ${recipients}。`,
+    secretRecipientNamed: ({ machine, owner }) => `${machine}（${owner}）`,
+    secretRecipientOf: ({ owner, count }) => count === 1 ? `${owner}のコンピューター` : `${owner}のコンピューター${count}台`,
+    secretRecipientHidden: ({ count }) => count === 1 ? 'あなたには表示されないコンピューター' : `あなたには表示されない${count}台のコンピューター`,
     referenceUncheckedTitle: '一部のアドレスを確認できませんでした',
     reviewAddressChanged: 'アドレスが変更されました',
     composeBindingUnused: ({ count }) => `Compose ファイルで使われていない変数: ${count}`,
