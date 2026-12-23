@@ -163,6 +163,16 @@ export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
     }
   }, [account, checkout]);
 
+  // The Home credits the pack while this sheet waits: more pack minutes are the sign to read this checkout's receipt.
+  const packMinutes = minutes?.packMinutes ?? null;
+  const seenPackMinutes = React.useRef(packMinutes);
+  React.useEffect(() => {
+    if (busy) return;
+    const seen = seenPackMinutes.current;
+    seenPackMinutes.current = packMinutes;
+    if (seen !== null && packMinutes !== null && packMinutes > seen) void checkAgain();
+  }, [busy, checkAgain, packMinutes]);
+
   const { onClose, onResume } = props;
   const finish = React.useCallback(() => {
     onClose();

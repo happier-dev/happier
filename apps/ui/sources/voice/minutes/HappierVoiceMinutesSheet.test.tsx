@@ -37,7 +37,7 @@ vi.mock('@/utils/url/openExternalUrl', () => ({
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
-const { resetAccountPlanResourceForTests } =
+const { invalidateAccountPlan, resetAccountPlanResourceForTests } =
   await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 const { HappierVoiceMinutesSheet } = await import('./HappierVoiceMinutesSheet');
@@ -190,7 +190,7 @@ describe('HappierVoiceMinutesSheet', () => {
     // A separate credit changes the Account balance while this checkout is still pending.
     left = 20;
     await press(screen, 'voice-minutes-check-again');
-    expect(refreshRequests()).toMatchObject([{ input: { checkoutId } }]);
+    expect(refreshRequests()[0]).toMatchObject({ input: { checkoutId } });
     expect(screen.findAllByTestId('voice-minutes-added')).toHaveLength(0);
     expect(screen.findAllByTestId('voice-minutes-not-yet')).not.toHaveLength(0);
 
@@ -206,6 +206,25 @@ describe('HappierVoiceMinutesSheet', () => {
 
     await press(screen, 'voice-minutes-finish');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the added minutes by itself when the Home says the purchase arrived', async () => {
+    const account = await seedCloudHome();
+    let paid = false;
+    homes.answer(serverId, '/v1/voice/balance', { select: () => ({ body: balance(paid ? 75 : 0) }) });
+    homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
+    homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: checkoutUrl, checkoutId } });
+    homes.answer(serverId, 'POST /v1/billing/refresh', {
+      select: () => ({ body: { ok: true, checkoutReceipt: paid ? { status: 'settled', purchasedMinutes: 75 } : { status: 'pending' } } }),
+    });
+    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={vi.fn()} account={account} />);
+    await press(screen, 'voice-minutes-pay');
+    expect(screen.findAllByTestId('voice-minutes-pending')).not.toHaveLength(0);
+
+    paid = true;
+    await act(async () => invalidateAccountPlan(serverId));
+
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.addedTitle', { minutes: 75 })));
   });
 
   it('surfaces a refused checkout and offers a fresh checkout', async () => {
