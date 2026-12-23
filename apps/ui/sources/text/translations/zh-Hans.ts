@@ -18047,14 +18047,8 @@ settingsSession: {
         removeRelayConfirmTitle: '移除 Home？',
         removeRelayConfirmBody: '这会将它从此设备上已保存的 Home 中移除。',
 	    homeAddressStep: {
-	      checking: '正在检查主站…',
 	      title: '你的 Home 地址',
 	      pairingHelp: '也可以使用配对链接。',
-	    },
-	    connectComputerStep: {
-	      title: ({ home }: { home: string }) => `将这台电脑连接到 ${home}`,
-	      desktop: '在桌面应用中继续',
-	      detectedAfterSignIn: '登录后，Happier 会自动找到这台电脑。',
 	    },
 	    customRelayUrlLabel: 'Home 地址',
     relayNameLabel: 'Home 名称',
@@ -18140,13 +18134,6 @@ settingsSession: {
               startFailed: '无法开始远程 SSH 设置。',
               continueFailed: '无法继续远程 SSH 设置。',
           },
-          confirmSwitchRelayTitle: '切换到此 Home？',
-          confirmSwitchRelaySubtitle: '这会让所选 Home 在此设备上生效。',
-          confirmSwitchRelayKeepTitle: '保留当前 Home',
-          confirmSwitchRelayKeepSubtitle: '暂不切换 Home，继续',
-          confirmSwitchRelaySwitchTitle: '切换到此 Home',
-          confirmSwitchRelaySwitchSubtitle: '你可能需要在新的 Home 上重新登录',
-          confirmSwitchRelayWarning: '你之后可以在“设置 → Homes”中更改 Home。',
       },
 
   review: {

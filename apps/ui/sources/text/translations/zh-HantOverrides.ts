@@ -15222,14 +15222,8 @@ settingsSession: {
 	        preAuthTitle: '你的 Home 應該放在哪裡？',
 	        preAuthBody: 'Home 會保存你的帳戶、工作階段與設定。之後還可以新增其他 Home。',
         homeAddressStep: {
-          checking: '正在檢查主站…',
           title: '你的 Home 位址',
           pairingHelp: '也可以使用配對連結。',
-        },
-        connectComputerStep: {
-          title: ({ home }: { home: string }) => `將這台電腦連線到 ${home}`,
-          desktop: '在桌面應用程式中繼續',
-          detectedAfterSignIn: '登入後，Happier 會自動找到這台電腦。',
         },
         customRelayUrlLabel: 'Home 位址',
         relayNameLabel: 'Home 名稱',
@@ -15315,13 +15309,6 @@ settingsSession: {
             startFailed: '無法開始遠端 SSH 設定。',
             continueFailed: '無法繼續遠端 SSH 設定。',
         },
-        confirmSwitchRelayTitle: '切換到此 Home？',
-        confirmSwitchRelaySubtitle: '這會讓所選 Home 在此裝置上生效。',
-        confirmSwitchRelayKeepTitle: '保留目前的 Home',
-        confirmSwitchRelayKeepSubtitle: '暫不切換 Home，繼續',
-        confirmSwitchRelaySwitchTitle: '切換到此 Home',
-        confirmSwitchRelaySwitchSubtitle: '你可能需要在新的 Home 上重新登入',
-        confirmSwitchRelayWarning: '你之後可以在「設定 → Homes」中更改 Home。',
     },
 
     review: {

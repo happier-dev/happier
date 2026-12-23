@@ -20,8 +20,6 @@ import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import type { WizardAction } from '../state/wizardTypes';
 import { t } from '@/text';
 import { Modal } from '@/modal';
-import { useAsyncCommand } from '@/hooks/ui/useAsyncCommand';
-import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 
 import { isSameServerUrl, normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
@@ -29,29 +27,21 @@ import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/select
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
-import { defaultHomeNameForAddress, getServerProfileById, listServerProfiles, removeServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, listServerProfiles, removeServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { canPickHomeCertificateForRepair } from '@/components/homes/add/homeCertificateRepairAction';
 import { log } from '@/log';
 import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
-import type { HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
-import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage, resolveHomeConnectLink } from '@/components/homes/add/homeConnectPresentation';
+import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { useEndpointReachabilityRemediationController } from '@/components/settings/server/hooks/useEndpointReachabilityRemediationController';
 import { canConnectHomeByAddress, resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { useFirstRunPersonalHome, useRequestPersonalHomeBootstrap } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 import { isLocalishServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
-import {
-    getEndpointReachabilityProvider,
-    resolveEndpointReachabilityRemediation,
-    type EndpointReachabilityRemediation,
-} from '@/components/serverReachability/remediation';
 import type { EmailPasswordAuthStepRequest } from '@/components/account/auth/emailPassword/EmailPasswordAuthStep';
 import type { OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
 import type { RelayAccessProviderId } from '@happier-dev/cli-common/relayAccess/catalog';
@@ -63,7 +53,6 @@ import { resolveWizardCapabilities } from '../capabilities/resolveWizardCapabili
 import { canSkipWizardStep, getWizardProgress } from '../state/wizardSelectors';
 import { createWizardState, wizardReducer } from '../state/wizardReducer';
 import type { WizardPlatform, WizardRelaySelection, WizardStepId } from '../state/wizardTypes';
-import { ConfirmSwitchRelayStep, type RelaySwitchDecision } from '../steps/ConfirmSwitchRelayStep';
 import { resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from '@/components/onboarding/restore/loginWays';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { useEndpointReadinessMap } from '../hooks/useEndpointReadinessMap';
@@ -108,7 +97,6 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     initialStepId?: WizardStepId;
     initialServerUrl?: string;
     onInitialServerUrlConnected?: () => void;
-    presentHomeCertificateRepair?: (repair: HomeClientCertificateRepair & Readonly<{ signal?: AbortSignal }>) => Promise<HomeCertificateAttempt | null>;
     onAbandonAuthentication?: () => void;
 
     /** Provider sign-in on the selected sign-in service. Never touches the focused Home. */
@@ -201,13 +189,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const loginLeadsWithLink = useLoginLeadsWithLink();
     const canScanQr = loginLeadsWithLink && canUseCurrentDeviceQrScanner();
 
-    const [urlDraft, setUrlDraft] = React.useState('');
-    const [homeAddressError, setHomeAddressError] = React.useState<string | null>(null);
-    const changeHomeAddress = React.useCallback((value: string) => {
-        setUrlDraft(value);
-        setHomeAddressError(null);
-    }, []);
-    const [relaySwitchDecision, setRelaySwitchDecision] = React.useState<RelaySwitchDecision>('switch');
     const [relayAccessTarget, setRelayAccessTarget] = React.useState<RelayAccessTaskTarget | null>(null);
     const relayAccessRunnerRef = React.useRef<RelayAccessControlOptions['runWithTarget']>(undefined);
     const relayAccessRemoteHostRef = React.useRef<RelayAccessControlOptions['remoteHost']>(undefined);
@@ -235,7 +216,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             canRunSystemTasks: props.isDesktopShell,
             relaySelection: buildDefaultRelaySelection(),
             relayAccessProviderId: null,
-            relaySwitchConfirmationPending: false,
             authIntent: 'standard',
         } as const;
 
@@ -308,10 +288,9 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
 
     const connectAndFocusHomeAddress = React.useCallback(async (
         serverUrl: string,
-        onFailure?: (message: string) => void,
     ): Promise<ServerProfile | null> => {
         homeAddressAttempt.current?.abort();
-        const showFailure = onFailure ?? ((message: string) => Modal.alert(t('common.error'), message));
+        const showFailure = (message: string) => Modal.alert(t('common.error'), message);
         const saved = listServerProfiles().find((profile) => (
             isSameServerUrl(profile.serverUrl, serverUrl)
             || (profile.canonicalServerUrl != null && isSameServerUrl(profile.canonicalServerUrl, serverUrl))
@@ -338,10 +317,9 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             signal.throwIfAborted();
             const origin = resolveHomeClientCertificateOrigin(serverUrl);
             if (origin && result.kind === 'unreachable' && result.certificateFailure
-                && (props.presentHomeCertificateRepair || canPickHomeCertificateForRepair(result.certificateFailure))) {
-                const presentRepair = props.presentHomeCertificateRepair
-                    ?? (await import('@/components/homes/add/HomeAddressDecisionQuestion')).presentHomeCertificateChoice;
-                const candidate = await presentRepair({ address: serverUrl, failure: result.certificateFailure, signal });
+                && canPickHomeCertificateForRepair(result.certificateFailure)) {
+                const { presentHomeCertificateChoice } = await import('@/components/homes/add/HomeAddressDecisionQuestion');
+                const candidate = await presentHomeCertificateChoice({ address: serverUrl, failure: result.certificateFailure, signal });
                 if (!candidate) return null;
                 try {
                     if (signal.aborted || !readHomeCertificateAttempt(candidate, origin)) return null;
@@ -369,17 +347,16 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         } finally {
             if (homeAddressAttempt.current === attempt) homeAddressAttempt.current = null;
         }
-    }, [props.onInitialServerUrlConnected, props.presentHomeCertificateRepair]);
+    }, [props.onInitialServerUrlConnected]);
 
     const applyWizardAdvanceResolution = React.useCallback(async (
         resolution: WizardAdvanceResolution,
-        onAddressFailure?: (message: string) => void,
     ): Promise<void> => {
         let connectedProfile: ServerProfile | null = null;
         for (const effect of resolution.effects) {
             switch (effect.type) {
                 case 'activateServerUrl':
-                    connectedProfile = await connectAndFocusHomeAddress(effect.serverUrl, onAddressFailure);
+                    connectedProfile = await connectAndFocusHomeAddress(effect.serverUrl);
                     if (!connectedProfile) return;
                     break;
                 case 'activateServerProfile':
@@ -399,12 +376,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                             }
                             : effect.relaySelection,
                     });
-                    break;
-                case 'clearRelayAccessDraft':
-                    relayAccessRunnerRef.current = undefined;
-                    relayAccessRemoteHostRef.current = undefined;
-                    setRelayAccessTarget(null);
-                    setRelayAccessShareUrl(null);
                     break;
             }
         }
@@ -542,23 +513,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         setWizardSkipOverride: handleWizardSkipChange,
     } = useWizardChromeOverrides(stepId);
 
-    React.useEffect(() => {
-        if (stepId !== 'relay_enter_url') {
-            return;
-        }
-        if (urlDraft.trim().length > 0) {
-            return;
-        }
-        const selectedRelayUrl = typeof state.context.relaySelection.serverUrl === 'string'
-            ? state.context.relaySelection.serverUrl.trim()
-            : '';
-        if (!selectedRelayUrl) return;
-        setUrlDraft(selectedRelayUrl);
-    }, [
-        state.context.relaySelection.serverUrl,
-        stepId,
-        urlDraft,
-    ]);
     const progress = getWizardProgress(state.context, stepId);
     const currentStepIndex = Math.max(0, progress.current - 1);
     const welcomeHasExplicitRelaySelection = stepId === 'welcome'
@@ -634,27 +588,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         });
     }, [activeServerSnapshotForLocalBind.activeLocalRelayUrl, activeServerSnapshotForLocalBind.serverUrl]);
 
-    const enteredHomeLink = React.useMemo(() => classifyPairingLink(urlDraft), [urlDraft]);
-    const relayEnterUrlEndpointForReadiness = React.useMemo(() => {
-        if (stepId !== 'relay_enter_url' || enteredHomeLink.kind !== 'unknown') {
-            return null;
-        }
-        const trimmed = urlDraft.trim();
-        return trimmed ? normalizeServerUrl(trimmed) : null;
-    }, [enteredHomeLink.kind, stepId, urlDraft]);
-
-    const confirmSwitchRelayEndpointForReadiness = React.useMemo(() => {
-        if (stepId !== 'confirm_switch_relay' || relaySwitchDecision !== 'switch') {
-            return null;
-        }
-        const relayUrl = resolveRelaySwitchUrl({
-            relayRuntimeUrl: state.context.relaySelection.serverUrl,
-            relayAccessShareUrl,
-            relayAccessTarget,
-        }) ?? '';
-        return relayUrl ? normalizeServerUrl(relayUrl) : null;
-    }, [relayAccessShareUrl, relayAccessTarget, relaySwitchDecision, state.context.relaySelection.serverUrl, stepId]);
-
     const { readinessByEndpoint: relayReadinessByEndpoint, retryEndpoint } = useEndpointReadinessMap({
         endpoints: [
             ...(stepId === 'relay_select'
@@ -664,10 +597,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                     ...(trueLocalRelayRuntimeBindUrl ? [trueLocalRelayRuntimeBindUrl] : []),
                 ]
                 : []),
-            ...(relayEnterUrlEndpointForReadiness ? [relayEnterUrlEndpointForReadiness] : []),
-            ...(confirmSwitchRelayEndpointForReadiness ? [confirmSwitchRelayEndpointForReadiness] : []),
         ],
-        enabled: stepId === 'relay_select' || stepId === 'relay_enter_url' || stepId === 'confirm_switch_relay',
+        enabled: stepId === 'relay_select',
     });
 
     const selectRelayChoice = React.useCallback((choiceId: WizardChoice['id']) => {
@@ -828,7 +759,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             return;
         }
 
-        setRelaySwitchDecision('switch');
         relayAccessRunnerRef.current = payload.runWithRelayAccessTarget;
         relayAccessRemoteHostRef.current = payload.relayAccessRemoteHost;
         setRelayAccessTarget(payload.relayAccessTarget);
@@ -888,28 +818,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' });
     }, [setupPolicy.relay.allowRelaySelection]);
 
-    const [homeAddressChecking, handleSaveCustomRelayUrl] = useAsyncCommand(async () => {
-        const trimmed = urlDraft.trim();
-        setHomeAddressError(null);
-        const destination = resolveHomeConnectLink(enteredHomeLink);
-        if (destination) {
-            await runGuardedNavigation(() => homeRouter.push(destination as never));
-            return;
-        }
-        if (destination === null) {
-            setHomeAddressError(t('homesJourneys.notAHomeLink'));
-            return;
-        }
-        await applyWizardAdvanceResolution(resolveWizardAdvance(
-            state,
-            wizardStepRegistry,
-            {
-                type: 'saveCustomRelayUrl',
-                relayUrl: trimmed,
-            },
-        ), setHomeAddressError);
-    });
-
     const showBack = stepId !== 'welcome';
     const showSkip = stepId !== 'relay_select'
         && canSkipWizardStep(state.context, stepId)
@@ -924,10 +832,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         );
 
     const stepDefinition = getWizardStepDefinition(stepId);
-    const handoffHomeUrl = state.context.relaySelection.serverUrl;
-    const title = stepId === 'background_service_handoff' && handoffHomeUrl
-        ? t('setupOnboarding.connectComputerStep.title', { home: defaultHomeNameForAddress(handoffHomeUrl) })
-        : t(stepDefinition.titleKey);
+    const title = t(stepDefinition.titleKey);
     const subtitle = stepDefinition.subtitleKey ? t(stepDefinition.subtitleKey) : null;
 
     const primaryLabel =
@@ -935,9 +840,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             ? t('setupOnboarding.letsStart')
             : stepId === 'desktop_handoff'
                 ? t('setupOnboarding.webDesktopOnlyPrimary')
-                : stepId === 'relay_enter_url'
-                    ? t(homeAddressChecking ? 'setupOnboarding.homeAddressStep.checking' : 'homesJourneys.connect')
-                    : t('common.continue');
+                : t('common.continue');
 
     const selectedRelayFooterUrl = React.useMemo(() => {
         if (stepId !== 'relay_select') return null;
@@ -1034,66 +937,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         stepId,
     ]);
 
-    const activeReachabilityRemediationEndpoint = React.useMemo(() => {
-        if (stepId === 'relay_enter_url') {
-            return relayEnterUrlEndpointForReadiness;
-        }
-        if (stepId === 'confirm_switch_relay' && relaySwitchDecision === 'switch') {
-            return confirmSwitchRelayEndpointForReadiness;
-        }
-        return null;
-    }, [confirmSwitchRelayEndpointForReadiness, relayEnterUrlEndpointForReadiness, relaySwitchDecision, stepId]);
-
-    const activeProbe = activeReachabilityRemediationEndpoint
-        ? relayReadinessByEndpoint.get(activeReachabilityRemediationEndpoint)?.probeResult
-        : undefined;
-    const [diagnosedRemediation, setDiagnosedRemediation] = React.useState<{
-        endpoint: string;
-        probe: NonNullable<typeof activeProbe>;
-        remediation: EndpointReachabilityRemediation;
-    } | null>(null);
-    React.useEffect(() => {
-        if (!activeReachabilityRemediationEndpoint || !activeProbe || activeProbe.status === 'ready') return;
-        const controller = new AbortController();
-        void resolveEndpointReachabilityRemediation({
-            endpointUrl: activeReachabilityRemediationEndpoint,
-            readiness: activeProbe,
-            isDesktopShell: props.isDesktopShell,
-            signal: controller.signal,
-        }).then((remediation) => {
-            if (controller.signal.aborted) return;
-            setDiagnosedRemediation(remediation
-                ? { endpoint: activeReachabilityRemediationEndpoint, probe: activeProbe, remediation }
-                : null);
-        });
-        return () => controller.abort();
-    }, [activeReachabilityRemediationEndpoint, activeProbe, props.isDesktopShell]);
-    const activeReachabilityRemediation = diagnosedRemediation
-        && diagnosedRemediation.endpoint === activeReachabilityRemediationEndpoint
-        && diagnosedRemediation.probe === activeProbe
-        ? diagnosedRemediation.remediation
-        : null;
-
-    const isActiveReachabilityRemediationPending = React.useMemo(() => {
-        if (!activeReachabilityRemediationEndpoint) {
-            return false;
-        }
-        if (getEndpointReachabilityProvider(activeReachabilityRemediationEndpoint) !== 'tailscale') {
-            return false;
-        }
-        const readiness = relayReadinessByEndpoint.get(activeReachabilityRemediationEndpoint);
-        return readiness == null || readiness.status === 'checking';
-    }, [activeReachabilityRemediationEndpoint, relayReadinessByEndpoint]);
-    const {
-        error: reachabilityRemediationError,
-        taskSnapshot: tailscaleEnsureReadySnapshot,
-        onAction: handleReachabilityRemediationAction,
-    } = useEndpointReachabilityRemediationController({
-        remediation: activeReachabilityRemediation,
-        endpoint: activeReachabilityRemediationEndpoint,
-        onRetryEndpoint: retryEndpoint,
-    });
-
     // Saved Homes are chosen in the Account Service continuation. A managed Home may be policy-locked here.
     const relaySelectionHasNoCard = state.context.relaySelection.choiceId === 'customUrl'
         && relayProfileId != null
@@ -1111,23 +954,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 )
             )
         ))
-        || (
-            stepId === 'relay_enter_url'
-            && (
-                homeAddressChecking
-                || activeReachabilityRemediation != null
-                || isActiveReachabilityRemediationPending
-            )
-        )
-        || (
-            stepId === 'confirm_switch_relay'
-            && relaySwitchDecision === 'switch'
-            && (
-                activeReachabilityRemediation != null
-                || isActiveReachabilityRemediationPending
-                || (tailscaleEnsureReadySnapshot != null && tailscaleEnsureReadySnapshot.result == null)
-            )
-        )
         || (stepId === 'host_relay_remote' && !normalizeServerUrl(String(state.context.relaySelection.serverUrl ?? '').trim()));
 
     const handleWelcomeAdvance = React.useCallback(() => {
@@ -1257,10 +1083,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
             return;
         }
-        setRelaySwitchDecision('switch');
-        dispatch({ type: 'wizard/setRelaySwitchConfirmationPending', pending: true });
-        dispatch({ type: 'wizard/goToStep', stepId: 'confirm_switch_relay' });
-    }, [connectAndFocusHomeAddress, dispatch, preparedPersonalHome]);
+        handleOpenConnectHome();
+    }, [connectAndFocusHomeAddress, dispatch, handleOpenConnectHome, preparedPersonalHome]);
 
     const handleRelayAccessProviderIdChange = React.useCallback((providerId: RelayAccessProviderId | null) => {
         dispatch({ type: 'wizard/setRelayAccessProviderId', providerId });
@@ -1290,8 +1114,11 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 ? () => handleWelcomeLogin()
                 : () => handleWelcomeAdvance();
         }
+        // Reaching the new Home from other devices is optional; the Home itself still opens next.
+        if (stepId === 'relay_access' || stepId === 'relay_access_prereqs') return handleRelayAccessAdvance;
         return () => dispatch({ type: 'wizard/advance' });
     }, [
+        handleRelayAccessAdvance,
         handleWelcomeAdvance,
         handleWelcomeLogin,
         showSkip,
@@ -1313,17 +1140,10 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 ? (welcomeHasKnownRelay ? undefined : handleWelcomeAdvance)
                 : stepId === 'auth_secret_key'
                     ? undefined
-                : stepId === 'relay_enter_url'
-                    ? handleSaveCustomRelayUrl
-                    : stepId === 'relay_select'
-                        ? handleAdvance
-                    : stepId === 'desktop_handoff'
-                        ? () => {
-                            dispatch({ type: 'wizard/setRelaySelection', relaySelection: { choiceId: 'thisComputer', serverUrl: null, relayProfileId: null, locked: false } });
-                            dispatch({ type: 'wizard/goToStep', stepId: 'relay_enter_url' });
-                        }
-                    : stepId === 'background_service_handoff'
-                        ? () => dispatch({ type: 'wizard/goToStep', stepId: state.context.authIntent === 'restore' ? 'auth_restore' : 'auth' })
+                : stepId === 'relay_select'
+                    ? handleAdvance
+                : stepId === 'desktop_handoff'
+                    ? handleOpenConnectHome
                         : stepId === 'host_relay_local'
                         ? startPersonalHome
                         : stepId === 'relay_access'
@@ -1340,7 +1160,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                                     await Modal.alert(t('common.error'), t('modals.invalidAuthUrl'));
                                     return;
                                 }
-                                setRelaySwitchDecision('switch');
                                 dispatch({
                                     type: 'wizard/setRelaySelection',
                                     relaySelection: {
@@ -1351,39 +1170,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                                     },
                                 });
                                 dispatch({ type: 'wizard/goToStep', stepId: 'relay_access' });
-                            }
-                        : stepId === 'confirm_switch_relay'
-                            ? async () => {
-                                const relayUrl = resolveRelaySwitchUrl({
-                                    relayRuntimeUrl: state.context.relaySelection.serverUrl,
-                                    relayAccessShareUrl,
-                                    relayAccessTarget,
-                                });
-                                if (!relayUrl) {
-                                    dispatch({ type: 'wizard/setRelaySwitchConfirmationPending', pending: false });
-                                    dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' });
-                                    return;
-                                }
-
-                                if (relaySwitchDecision === 'switch') {
-                                    const profile = await connectAndFocusHomeAddress(relayUrl);
-                                    if (!profile) return;
-                                    dispatch({
-                                        type: 'wizard/setRelaySelection',
-                                        relaySelection: {
-                                            choiceId: state.context.relaySelection.choiceId ?? 'customUrl',
-                                            serverUrl: profile.serverUrl,
-                                            relayProfileId: profile.id,
-                                            locked: false,
-                                        },
-                                    });
-                                } else {
-                                    const fallbackSelection = buildDefaultRelaySelection();
-                                    dispatch({ type: 'wizard/setRelaySelection', relaySelection: fallbackSelection });
-                                }
-
-                                dispatch({ type: 'wizard/setRelaySwitchConfirmationPending', pending: false });
-                                dispatch({ type: 'wizard/goToStep', stepId: state.context.authIntent === 'restore' ? 'auth_restore' : 'auth' });
                             }
                     : undefined;
 
@@ -1396,11 +1182,10 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const relaySelectionServerUrl = typeof state.context.relaySelection.serverUrl === 'string'
         ? state.context.relaySelection.serverUrl.trim()
         : null;
-    const confirmRelayUrl = resolveRelaySwitchUrl({
-        relayRuntimeUrl: relaySelectionServerUrl,
-        relayAccessShareUrl,
-        relayAccessTarget,
-    });
+    // A Home just made over SSH opens at the address its reach step settled on.
+    const madeHomeAddress = state.context.relaySelection.choiceId === 'remoteComputer'
+        ? resolveRelaySwitchUrl({ relayRuntimeUrl: relaySelectionServerUrl, relayAccessShareUrl, relayAccessTarget })
+        : null;
     const relayChoices: RelayChoiceItem[] = lockedRelayUrl
         ? [{
             id: `profile:${relayProfileId}`,
@@ -1513,25 +1298,13 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         allowRelaySelection: setupPolicy.relay.allowRelaySelection,
         canCreatePersonalHome,
         relaySelectBody,
-        urlDraft,
-        onUrlDraftChange: changeHomeAddress,
-        onHomeAddressSubmit: primaryDisabled ? undefined : handleSaveCustomRelayUrl,
-        homeAddressChecking,
-        homeAddressError,
         relaySelectionServerUrl,
-        confirmRelayUrl,
         serverProfileId: state.context.relaySelection.relayProfileId ?? null,
         relayAccessTarget: relayAccessTarget ?? defaultRelayAccessTarget,
         runWithRelayAccessTarget: relayAccessTarget ? relayAccessRunnerRef.current : undefined,
         relayAccessRemoteHost: relayAccessTarget ? relayAccessRemoteHostRef.current : undefined,
         lastKnownSnapshotRelayUrl: lastKnownSnapshotRelayUrlRef.current || '',
-        reachabilityRemediation: activeReachabilityRemediation,
-        reachabilityRemediationTaskSnapshot: tailscaleEnsureReadySnapshot,
-        reachabilityRemediationError,
-        onReachabilityRemediationAction: handleReachabilityRemediationAction,
         onRelayAccessShareUrlChange: handleRelayAccessShareUrlChange,
-        relaySwitchDecision,
-        onRelaySwitchDecisionChange: setRelaySwitchDecision,
         onWizardPrimaryChange: handleWizardPrimaryChange,
         onWizardBackChange: handleWizardBackChange,
         onWizardSkipChange: handleWizardSkipChange,
@@ -1561,7 +1334,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         onOpenRelaySelectionFromWelcome: handleOpenRelaySelectionFromWelcome,
         onOpenConnectHome: canConnectHomeByAddress(setupPolicy) ? handleOpenConnectHome : undefined,
         onBackToWelcome: handleBackToWelcome,
-        connectHomeInitialAddress: props.initialServerUrl,
+        connectHomeInitialAddress: madeHomeAddress ?? props.initialServerUrl,
         onConnectHomeReached: props.onInitialServerUrlConnected,
         onConnectHomeFocused: handleConnectHomeFocused,
         onOpenRelaySelectionFromAuth: handleOpenRelaySelectionPreservingSelection,

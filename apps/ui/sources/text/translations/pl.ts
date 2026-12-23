@@ -18211,14 +18211,8 @@ settingsSession: {
         removeRelayConfirmTitle: 'Usunąć Home?',
         removeRelayConfirmBody: 'To usunie go z zapisanych Home na tym urządzeniu.',
 	    homeAddressStep: {
-	      checking: 'Sprawdzanie Home…',
 	      title: 'Adres Twojego Home',
 	      pairingHelp: 'Możesz też użyć linku do parowania.',
-	    },
-	    connectComputerStep: {
-	      title: ({ home }: { home: string }) => `Połącz ten komputer z ${home}`,
-	      desktop: 'Kontynuuj w aplikacji komputerowej',
-	      detectedAfterSignIn: 'Po zalogowaniu Happier automatycznie znajdzie ten komputer.',
 	    },
 	    customRelayUrlLabel: 'Adres Home',
     relayNameLabel: 'Nazwa Home',
@@ -18304,13 +18298,6 @@ settingsSession: {
               startFailed: 'Nie udało się rozpocząć zdalnej konfiguracji SSH.',
               continueFailed: 'Nie udało się kontynuować zdalnej konfiguracji SSH.',
           },
-          confirmSwitchRelayTitle: 'Przełączyć na ten Home?',
-          confirmSwitchRelaySubtitle: 'Wybrany Home stanie się aktywny na tym urządzeniu.',
-          confirmSwitchRelayKeepTitle: 'Zachowaj obecny Home',
-          confirmSwitchRelayKeepSubtitle: 'Kontynuuj bez zmiany Home',
-          confirmSwitchRelaySwitchTitle: 'Przełącz na ten Home',
-          confirmSwitchRelaySwitchSubtitle: 'Może być konieczne ponowne zalogowanie w nowym Home',
-          confirmSwitchRelayWarning: 'Możesz później zmienić Home w Ustawienia → Homes.',
       },
 
   review: {

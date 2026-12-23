@@ -332,6 +332,36 @@ describe('first-run custom Home address connection', () => {
         expect(context?.props.accessibilityLabel).toBe('https://connected-home.example.test');
     });
 
+    it('opens the Home that `home create` made from the address it printed', async () => {
+        // The command's last line: "Personal Home ready at http://127.0.0.1:43123".
+        const printed = 'http://127.0.0.1:43123';
+        // Chromium lets a page served over HTTPS reach a Home on this computer.
+        Object.defineProperty(globalThis.navigator, 'userAgentData', { configurable: true, value: {} });
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: printed }, serverIdentity: { serverIdentityId: 'srv_created_here' } },
+        });
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url === `${printed}/health`) return Response.json({ status: 'ok' });
+            return url === `${printed}/v1/features` ? Response.json(features) : new Response(null, { status: 404 });
+        });
+        const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><OnboardingWizardSurface
+            layout="portrait" isDesktopShell={false} initialStepId="relay_select" authEntryOptions={authEntryOptions} /></AuthProvider>);
+        await act(async () => { screen.findByTestId('onboarding-wizard-relay:thisComputer')!.props.onPress(); });
+        await screen.pressByTestIdAsync('onboarding-wizard-primary');
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-desktop-handoff')).toBeTruthy());
+        await screen.pressByTestIdAsync('onboarding-wizard-primary');
+        await typeAndConnect(screen, printed);
+
+        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).toBeTruthy());
+        expect(listServerProfiles().find((profile) => profile.serverUrl === printed)?.serverIdentityId).toBe('srv_created_here');
+        Reflect.deleteProperty(globalThis.navigator, 'userAgentData');
+    });
+
     it.each(['typed', 'supplied'] as const)('connects a %s Directory-capable Home without selecting it as the sign-in service', async (entry) => {
         const endpointUrl = 'https://accounts.example.test';
         const features = createSignInServiceFeaturesResponse(endpointUrl);

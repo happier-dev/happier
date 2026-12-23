@@ -200,18 +200,10 @@ test.describe('ui e2e: web onboarding wizard', () => {
 
         await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
         await page.getByTestId('onboarding-wizard-primary').click();
-        await expect(page.getByTestId('onboarding-wizard-relay-url-input')).toHaveCount(1, { timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-relay-url-input').fill(home);
-        await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-primary').click();
-        const handoff = page.getByTestId('onboarding-wizard-background-service-handoff');
-        await expect(handoff).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-background-service-arrival')).toBeVisible();
-        await expect(page.getByTestId('onboarding-wizard-background-service-handoff-download-desktop')).toBeVisible();
-
-        const connect = page.getByTestId('onboarding-wizard-primary');
-        await expect(connect).toBeEnabled();
-        await connect.click();
+        await page.getByTestId('already-use-happier.home-address').fill(home);
+        await page.getByTestId('already-use-happier.home-connect').click();
+        const homeSignIn = page.getByTestId('already-use-happier.pane.home-sign-in');
+        await expect(homeSignIn).toBeVisible({ timeout: 120_000 });
         const signup = page.waitForResponse(response => {
             const url = new URL(response.url());
             return url.origin === new URL(home).origin
@@ -222,7 +214,7 @@ test.describe('ui e2e: web onboarding wizard', () => {
         let token: string | undefined;
         const errors: unknown[] = [];
         try {
-            await page.getByTestId('welcome-primary-start').click();
+            await homeSignIn.getByTestId('welcome-primary-start').click();
             ({ token } = await (await signup).json() as { token?: string });
             expect(Boolean(token), 'Home returned the new Account bearer').toBe(true);
             await expect(page.getByTestId('home-hub')).toBeVisible({ timeout: 120_000 });
@@ -263,32 +255,6 @@ test.describe('ui e2e: web onboarding wizard', () => {
             expect(box.width).toBeLessThan(viewport.width - 40);
             expect(box.x).toBeGreaterThan(10);
         }
-    });
-
-    test('web onboarding surfaces unreachable relay state and returns to relay selection to reconfigure', async ({ page }) => {
-        test.setTimeout(300_000);
-        await openRootAndGoToRelaySelect(page, 'mobile');
-
-        await expect(page.getByTestId('onboarding-wizard-relay:customUrl')).toHaveCount(1, { timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-relay:customUrl').click();
-        await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-primary').click();
-
-        const urlInput = page.getByTestId('onboarding-wizard-relay-url-input');
-        await expect(urlInput).toBeVisible({ timeout: 120_000 });
-        await urlInput.fill('http://127.0.0.1:59999');
-
-        await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-primary').click();
-
-        await expect(page.getByTestId('welcome-server-unavailable')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('welcome-configure-server')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('welcome-retry-server')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-relay-hint-line')).toContainText('127.0.0.1:59999', { timeout: 120_000 });
-
-        await page.getByTestId('welcome-configure-server').click();
-        await expect(page.getByTestId('onboarding-wizard-relay:thisComputer')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-primary')).toBeDisabled({ timeout: 120_000 });
     });
 
     test('web onboarding login with secret key instead navigates within the wizard', async ({ page }) => {

@@ -73,14 +73,6 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
                     relayAccessProviderId: action.providerId,
                 },
             };
-        case 'wizard/setRelaySwitchConfirmationPending':
-            return {
-                ...state,
-                context: {
-                    ...state.context,
-                    relaySwitchConfirmationPending: action.pending,
-                },
-            };
         case 'wizard/setAuthIntent':
             return {
                 ...state,

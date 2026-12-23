@@ -18664,14 +18664,8 @@ settingsSession: {
             removeRelayConfirmTitle: 'Home を削除しますか？',
             removeRelayConfirmBody: 'このデバイスの保存済み Home から削除されます。',
 	    homeAddressStep: {
-	      checking: 'ホームを確認しています…',
 	      title: 'Home のアドレス',
 	      pairingHelp: 'ペアリングリンクも使えます。',
-	    },
-	    connectComputerStep: {
-	      title: ({ home }: { home: string }) => `このコンピューターを ${home} に接続`,
-	      desktop: 'デスクトップアプリで続ける',
-	      detectedAfterSignIn: 'サインインすると、Happier がこのコンピューターを自動的に検出します。',
 	    },
 	    customRelayUrlLabel: 'Home アドレス',
     relayNameLabel: 'Home 名',
@@ -18757,13 +18751,6 @@ settingsSession: {
               startFailed: 'リモートSSHのセットアップを開始できませんでした。',
               continueFailed: 'リモートSSHのセットアップを続行できませんでした。',
           },
-          confirmSwitchRelayTitle: 'この Home に切り替えますか？',
-          confirmSwitchRelaySubtitle: '選択した Home がこのデバイスでアクティブになります。',
-          confirmSwitchRelayKeepTitle: '現在の Home を維持',
-          confirmSwitchRelayKeepSubtitle: '今は Home を切り替えずに続行',
-          confirmSwitchRelaySwitchTitle: 'この Home に切り替え',
-          confirmSwitchRelaySwitchSubtitle: '新しい Home で再度サインインが必要になる場合があります',
-          confirmSwitchRelayWarning: 'Home は後で「設定 → Homes」から変更できます。',
       },
 
   review: {

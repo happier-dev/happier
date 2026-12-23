@@ -4,12 +4,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 
 export const onboardingWizardSurfaceStylesheet = StyleSheet.create((theme) => ({
-    urlHint: {
-        ...Typography.default(),
-        fontSize: 16,
-        lineHeight: 24,
-        color: theme.colors.text.secondary,
-    },
     relayGroupTitle: {
         ...Typography.variant('body', 'semiBold'),
         color: theme.colors.text.secondary,

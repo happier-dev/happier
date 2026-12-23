@@ -45,7 +45,6 @@ function buildState(params: Readonly<{
             },
             relayAccessProviderId: null,
 
-            relaySwitchConfirmationPending: false,
             authIntent: params.authIntent ?? 'standard',
         },
         currentStepId: params.stepId,
@@ -182,49 +181,9 @@ describe('resolveWizardAdvance', () => {
         });
     });
 
-    it.each([
-        { platform: 'web' as const },
-        { platform: 'native' as const },
-    ])('resolves Phase-0 fixed this-computer URL handoff route on $platform', ({ platform }) => {
-        const result = resolveWizardAdvance(
-            buildState({
-                mode: 'onboarding',
-                stepId: 'relay_enter_url',
-                platform,
-                relaySelection: { choiceId: 'thisComputer' },
-            }),
-            wizardStepRegistry,
-            {
-                type: 'saveCustomRelayUrl',
-                relayUrl: 'https://local-relay.example.test',
-            },
-        );
-
-        expect(result).toEqual({
-            nextStepId: 'background_service_handoff',
-            effects: [
-                {
-                    type: 'activateServerUrl',
-                    serverUrl: 'https://local-relay.example.test',
-                    source: 'url',
-                },
-                { type: 'clearRelayAccessDraft' },
-                {
-                    type: 'setRelaySelection',
-                    relaySelection: {
-                        choiceId: 'thisComputer',
-                        serverUrl: 'https://local-relay.example.test',
-                        relayProfileId: null,
-                        locked: false,
-                    },
-                },
-            ],
-        });
-    });
-
     it('uses the registry fallback for ordinary onboarding advances', () => {
         const result = resolveWizardAdvance(
-            buildState({ mode: 'onboarding', stepId: 'background_service_handoff', platform: 'web', relaySelection: { choiceId: 'thisComputer', serverUrl: 'https://relay.example.test' } }),
+            buildState({ mode: 'onboarding', stepId: 'desktop_handoff', platform: 'web', relaySelection: { choiceId: 'thisComputer' } }),
             wizardStepRegistry,
             { type: 'primary', cloudRelay },
         );

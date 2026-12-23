@@ -8,9 +8,7 @@ export type WizardPlatform = 'web' | 'native' | 'desktop';
 export type WizardStepId =
     | 'welcome'
     | 'relay_select'
-    | 'relay_enter_url'
     | 'desktop_handoff'
-    | 'background_service_handoff'
     | 'host_relay_local'
     | 'host_relay_remote'
     | 'relay_access'
@@ -23,8 +21,7 @@ export type WizardStepId =
     | 'auth_email_password'
     | 'auth_oauth_browser_wait'
     | 'auth_certificate'
-    | 'connect_home'
-    | 'confirm_switch_relay';
+    | 'connect_home';
 
 export type WizardRelayChoiceId = 'cloud' | 'thisComputer' | 'remoteComputer' | 'customUrl';
 
@@ -43,7 +40,6 @@ export type WizardContext = Readonly<{
     canRunSystemTasks: boolean;
     relaySelection: WizardRelaySelection;
     relayAccessProviderId: RelayAccessProviderId | null;
-    relaySwitchConfirmationPending: boolean;
     authIntent: WizardAuthIntent;
 }>;
 
@@ -87,5 +83,4 @@ export type WizardAction =
     | Readonly<{ type: 'wizard/setResumeState'; resumeState: WizardResumeState | null }>
     | Readonly<{ type: 'wizard/setRelaySelection'; relaySelection: WizardRelaySelection }>
     | Readonly<{ type: 'wizard/setRelayAccessProviderId'; providerId: RelayAccessProviderId | null }>
-    | Readonly<{ type: 'wizard/setRelaySwitchConfirmationPending'; pending: boolean }>
     | Readonly<{ type: 'wizard/setAuthIntent'; authIntent: WizardAuthIntent }>;

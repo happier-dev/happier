@@ -5,24 +5,15 @@ import { View } from 'react-native';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Text } from '@/components/ui/text/Text';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { StepFieldGroup, StepFieldHelp, StepForm } from '@/components/onboarding/unauthShell/StepFormParts';
 import { t } from '@/text';
 
 import { normalizeServerUrl } from '@/sync/domains/server/activeServerSwitch';
 
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { ServerReachabilityRemediationCard } from '@/components/settings/server/sections/ServerReachabilityRemediationCard';
-import type {
-    EndpointReachabilityRemediation,
-    EndpointReachabilityRemediationAction,
-} from '@/components/serverReachability/remediation';
 import type { RelayAccessProviderId } from '@happier-dev/cli-common/relayAccess/catalog';
 import type { RelayAccessTaskTarget } from '@happier-dev/cli-common/systemTasks';
 import type { RelayAccessControlOptions } from '@/components/settings/server/relayAccess/useRelayAccessControl';
 import { RelayAccessPrerequisitesStep } from '@/components/onboarding/steps/relayAccess/RelayAccessPrerequisitesStep';
-import type { SystemTaskRunState } from '@/components/systemTasks/types';
 
 import { SecretKeyLoginEmbedded } from '@/components/onboarding/restore/SecretKeyLoginEmbedded';
 import { WelcomeDecisionPanel } from '../preAuth/WelcomeDecisionPanel';
@@ -45,7 +36,6 @@ import type { WelcomeAuthenticationMethod } from '../preAuth/composeWelcomeEntry
 
 import type { RemoteSshChecklistMode } from '../checklists/remoteSsh/types';
 import type { WizardStepId } from '../state/wizardTypes';
-import { ConfirmSwitchRelayStep, type RelaySwitchDecision } from '../steps/ConfirmSwitchRelayStep';
 
 import type { OnboardingWizardSurfaceStyles } from './OnboardingWizardSurface.styles';
 
@@ -79,12 +69,6 @@ const LazyLostAccessEmbedded = retryableLazy(() =>
         default: module.LostAccessEmbedded,
     })),
 );
-const LazyBackgroundServiceHandoff = retryableLazy(() =>
-    import('./OnboardingWizardBackgroundServiceHandoff').then((module) => ({
-        default: module.OnboardingWizardBackgroundServiceHandoff,
-    })),
-);
-
 type WizardPrimaryOverride = Readonly<{
     label: string;
     disabled: boolean;
@@ -138,28 +122,13 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
 
     relaySelectBody: React.ReactNode;
 
-    urlDraft: string;
-    onUrlDraftChange: (next: string) => void;
-    onHomeAddressSubmit?: () => Promise<void>;
-    homeAddressChecking: boolean;
-    homeAddressError: string | null;
-
     relaySelectionServerUrl: string | null;
-    confirmRelayUrl: string | null;
     serverProfileId: string | null;
     relayAccessTarget: RelayAccessTaskTarget;
     runWithRelayAccessTarget?: RelayAccessControlOptions['runWithTarget'];
     relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
     lastKnownSnapshotRelayUrl: string;
-    reachabilityRemediation: EndpointReachabilityRemediation | null;
-    reachabilityRemediationTaskSnapshot: SystemTaskRunState | null;
-    reachabilityRemediationError: string | null;
-    onReachabilityRemediationAction: (actionId: EndpointReachabilityRemediationAction['id']) => Promise<void>;
     onRelayAccessShareUrlChange: (shareUrl: string | null) => void;
-
-    relaySwitchDecision: RelaySwitchDecision;
-    onRelaySwitchDecisionChange: (next: RelaySwitchDecision) => void;
-
 
     onWizardPrimaryChange: (next: WizardPrimaryOverride | null) => void;
     onWizardBackChange: (next: WizardBackOverride | null) => void;
@@ -296,52 +265,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         );
     }
 
-    if (params.stepId === 'relay_enter_url') {
-        // The step's heading names the field, so the field carries that name for assistive technology only and
-        // the line under it says what happens next (the shared signed-out form anatomy).
-        return (
-            <StepForm>
-                <StepFieldGroup>
-                    <FieldTextInput
-                        testID={`${params.testIDPrefix}-relay-url-input`}
-                        monospace
-                        placeholderIsValue
-                        textAlign="center"
-                        placeholder={t('homesJourneys.homeAddressPlaceholder')}
-                        autoCapitalize="none"
-                        keyboardType="url"
-                        value={params.urlDraft}
-                        editable={!params.homeAddressChecking}
-                        onChangeText={params.onUrlDraftChange}
-                        returnKeyType="go"
-                        onSubmitEditing={() => { void params.onHomeAddressSubmit?.(); }}
-                        accessibilityLabel={t('setupOnboarding.homeAddressStep.title')}
-                    />
-                    {params.homeAddressError || params.reachabilityRemediationError ? (
-                        <StepFieldHelp tone="error">{params.homeAddressError ?? params.reachabilityRemediationError}</StepFieldHelp>
-                    ) : (
-                        <StepFieldHelp>{t('setupOnboarding.homeAddressStep.pairingHelp')}</StepFieldHelp>
-                    )}
-                </StepFieldGroup>
-                {params.reachabilityRemediation ? (
-                    <ServerReachabilityRemediationCard
-                        remediation={params.reachabilityRemediation}
-                        taskSnapshot={params.reachabilityRemediationTaskSnapshot}
-                        onAction={params.onReachabilityRemediationAction}
-                    />
-                ) : null}
-            </StepForm>
-        );
-    }
-
-    if (params.stepId === 'background_service_handoff') {
-        return (
-            <React.Suspense fallback={null}>
-                <LazyBackgroundServiceHandoff testIDPrefix={params.testIDPrefix} serverUrl={params.relaySelectionServerUrl ?? ''} />
-            </React.Suspense>
-        );
-    }
-
     if (params.stepId === 'host_relay_local') {
         return (
             <React.Suspense fallback={null}>
@@ -412,29 +335,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     onCancel={params.onHostRelayRemoteCancel}
                 />
             </React.Suspense>
-        );
-    }
-
-    if (params.stepId === 'confirm_switch_relay') {
-        return (
-            <>
-                <ConfirmSwitchRelayStep
-                    testIDPrefix={params.testIDPrefix}
-                    relayUrl={params.confirmRelayUrl ?? ''}
-                    decision={params.relaySwitchDecision}
-                    onDecisionChange={params.onRelaySwitchDecisionChange}
-                />
-                {params.reachabilityRemediation ? (
-                    <ServerReachabilityRemediationCard
-                        remediation={params.reachabilityRemediation}
-                        taskSnapshot={params.reachabilityRemediationTaskSnapshot}
-                        onAction={params.onReachabilityRemediationAction}
-                    />
-                ) : null}
-                {params.reachabilityRemediationError ? (
-                    <Text style={params.styles.urlHint}>{params.reachabilityRemediationError}</Text>
-                ) : null}
-            </>
         );
     }
 

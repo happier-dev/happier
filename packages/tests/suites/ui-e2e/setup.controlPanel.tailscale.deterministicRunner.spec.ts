@@ -147,7 +147,7 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
         await page.getByTestId('onboarding-wizard-relay-access-prereqs-url').fill('https://relay.example.test');
         await page.getByTestId('onboarding-wizard-primary').click();
 
-        await expect(page.getByTestId('onboarding-wizard-confirmSwitchRelay')).toHaveCount(1, { timeout: 120_000 });
+        await expect(page.getByTestId('welcome-decision-panel')).toHaveCount(1, { timeout: 120_000 });
     });
 
     test('starts deterministic Tailscale secure access from the relay-access step and advances on success', async ({ page }) => {
@@ -166,10 +166,10 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
         await continueWizardUntil(page, 'onboarding-wizard-relay-access-prereqs', 'system-task-progress-card');
         await expect(page.getByTestId('system-task-progress-card')).toHaveCount(1, { timeout: 120_000 });
         await expect(page.getByTestId('system-task-progress-checklist-step-done-tailscale-detect')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-confirmSwitchRelay')).toHaveCount(1, { timeout: 120_000 });
+        await expect(page.getByTestId('welcome-decision-panel')).toHaveCount(1, { timeout: 120_000 });
     });
 
-    test('routes remote relay hosting through the shared relay-access Tailscale flow before switch confirmation', async ({ page }) => {
+    test('routes remote relay hosting through the shared relay-access Tailscale flow to its filled-in address', async ({ page }) => {
         test.setTimeout(420_000);
 
         await setDevSystemTaskScenarios(page, {
@@ -200,7 +200,6 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
         await continueWizardUntil(page, 'onboarding-wizard-relay-access-prereqs', 'system-task-progress-card');
         await expect(page.getByTestId('system-task-progress-card')).toHaveCount(1, { timeout: 120_000 });
         await expect(page.getByTestId('system-task-progress-checklist-step-done-tailscale-detect')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-confirmSwitchRelay')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-confirmSwitchRelay')).toContainText('https://relay.tailnet.ts.net', { timeout: 120_000 });
+        await expect(page.getByTestId('already-use-happier.home-address')).toHaveValue('https://relay.tailnet.ts.net', { timeout: 120_000 });
     });
 });

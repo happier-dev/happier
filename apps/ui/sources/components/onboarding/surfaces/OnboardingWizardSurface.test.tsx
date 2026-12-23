@@ -1993,7 +1993,7 @@ describe('OnboardingWizardSurface', () => {
     it.each([
         ['web', 'web'],
         ['native', 'native'],
-    ] as const)('characterizes Phase-0 fixed %s this-computer URL handoff route', async (_label, platform) => {
+    ] as const)('opens the one Home address step from the %s this-computer handoff', async (_label, platform) => {
         const screen = await renderPreAuthRelayMatrix(platform);
 
         await pressOnboarding(screen, 'onboarding-wizard-relay:thisComputer');
@@ -2001,72 +2001,8 @@ describe('OnboardingWizardSurface', () => {
         expect(getOnboardingStepId(screen)).toBe('desktop_handoff');
 
         await pressOnboarding(screen, 'onboarding-wizard-primary');
-        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
-
-        const relayInput = screen.findByTestId('onboarding-wizard-relay-url-input');
-        expect(relayInput).toBeTruthy();
-        await act(async () => {
-            relayInput?.props.onChangeText?.(`https://${platform}.local-relay.example.test`);
-        });
-        let releaseProbe!: () => void;
-        let probeStarted = false;
-        const probe = new Promise<void>(resolve => { releaseProbe = resolve; });
-        const respond = runtimeFetchMock.getMockImplementation()!;
-        runtimeFetchMock.mockImplementation(async (input, init) => {
-            if (String(input) === `https://${platform}.local-relay.example.test/health`) {
-                probeStarted = true;
-                await probe;
-            }
-            return respond(input, init);
-        });
-        let submitted: Promise<void> | undefined;
-        act(() => { submitted = pressOnboarding(screen, 'onboarding-wizard-primary'); });
-        try {
-            await vi.waitFor(() => expect(probeStarted).toBe(true));
-            expect(screen.findByTestId('onboarding-wizard-primary')?.props.disabled).toBe(true);
-        } finally {
-            releaseProbe();
-            await submitted;
-        }
-
-        await vi.waitFor(() => expect(getOnboardingStepId(screen)).toBe('background_service_handoff'));
-
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-        expect(getOnboardingStepId(screen)).toBe('auth');
-    });
-
-    it('presents the certificate refusal for the entered Home port during handoff', async () => {
-        await setPreAuthMatrixPlatform('web');
-        await focusHomeAtAddress('https://api.happier.dev');
-        browser?.reconfigureUrl('https://app.happier.dev');
-        const address = 'https://handoff-cert.example.test:8443';
-        const respond = runtimeFetchMock.getMockImplementation()!;
-        runtimeFetchMock.mockImplementation(async (input, init) => {
-            const url = String(input);
-            if (url === `${address}/health`) return Response.json({ status: 'ok' });
-            if (url === `${address}/v1/features`) return new Response('Bad Request', { status: 400 });
-            return respond(input, init);
-        });
-        const presentHomeCertificateRepair = vi.fn(async () => null);
-        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const screen = await renderScreen(<OnboardingWizardSurface
-            layout="portrait" isDesktopShell={false} authEntryOptions={baseAuthOptions}
-            initialStepId="relay_select" presentHomeCertificateRepair={presentHomeCertificateRepair}
-        />);
-        const before = profiles.getActiveServerSnapshot();
-        await pressOnboarding(screen, 'onboarding-wizard-relay:thisComputer');
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
-        await act(async () => {
-            screen.findByTestId('onboarding-wizard-relay-url-input')?.props.onChangeText?.(address);
-        });
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-        expect(presentHomeCertificateRepair).toHaveBeenCalledExactlyOnceWith({
-            address, failure: { code: 'http_bad_request' }, signal: expect.any(AbortSignal),
-        });
-        expect(getOnboardingStepId(screen)).toBe('relay_enter_url');
-        expect(profiles.getActiveServerSnapshot()).toMatchObject({ serverId: before.serverId, serverUrl: before.serverUrl });
+        expect(getOnboardingStepId(screen)).toBe('connect_home');
+        expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe('');
     });
 
     it('still routes desktop users to the local relay hosting checklist when selecting "On this computer" and the local relay bind URL is reachable', async () => {
@@ -2127,85 +2063,6 @@ describe('OnboardingWizardSurface', () => {
         expect(screen.findByTestId('onboarding-wizard-desktop-handoff')).toBeTruthy();
     });
 
-    it.each([
-        ['web', 'web' as const],
-        ['native', 'ios' as const],
-    ])('routes %s users through background service handoff after saving a relay url from the "On this computer" handoff', async (_label, os) => {
-        reactNativeMockState.os = os;
-
-        await focusHomeAtAddress('https://api.happier.dev');
-        browser?.reconfigureUrl('https://app.happier.dev');
-
-        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const screen = await renderScreen(
-            React.createElement(OnboardingWizardSurface, {
-                layout: 'portrait',
-                isDesktopShell: false,
-                authEntryOptions: baseAuthOptions,
-                initialStepId: 'relay_select',
-            }),
-        );
-
-        const thisComputerRow = screen.findByTestId('onboarding-wizard-relay:thisComputer')!;
-        await act(async () => {
-            await thisComputerRow.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const continueToPlanButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await continueToPlanButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        expect(screen.findByTestId('onboarding-wizard-desktop-handoff')).toBeTruthy();
-
-        const handoffContinueButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await handoffContinueButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const relayInput = screen.findByTestId('onboarding-wizard-relay-url-input')!;
-        const answer = runtimeFetchMock.getMockImplementation()!;
-        expect(screen.findByTestId('onboarding-wizard-skip')).toBeNull();
-        let advertisedInstaller = false;
-        runtimeFetchMock.mockImplementation(async (input, init) => {
-            if (String(input) !== 'https://relay.local.test/v1/features') return answer(input, init);
-            if (advertisedInstaller) return new Response(null, { status: 503 });
-            advertisedInstaller = true;
-            return Response.json(createRootLayoutFeaturesResponse({
-                capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
-            }));
-        });
-        await act(async () => {
-            relayInput.props.onChangeText?.('https://relay.local.test');
-        });
-
-        const saveRelayButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await saveRelayButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 4, turns: 4 });
-
-        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-background-service-handoff')).not.toBeNull());
-        const backgroundServiceHandoff = screen.findByTestId('onboarding-wizard-background-service-handoff');
-        expect(backgroundServiceHandoff).not.toBeNull();
-        const command = screen.findByTestId('onboarding-wizard-background-service-arrival.code');
-        expect(command?.props.children).toContain('https://relay.local.test');
-        expect(screen.findByTestId('machine-arrival-card-status')).toBeNull();
-        expect(screen.findByTestId('onboarding-wizard-background-service-handoff-download-desktop')).not.toBeNull();
-        expect(screen.findByTestId('onboarding-wizard-lost-access')).toBeNull();
-
-        const advanceToAuthButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await advanceToAuthButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        expect(screen.findByTestId('onboarding-wizard-lost-access')).not.toBeNull();
-    });
-
     it('delegates local Home creation to the mounted Personal Home bootstrap without switching focus', async () => {
         const requestBootstrap = vi.fn();
         const focusBeforeAction = profiles.getActiveServerSnapshot();
@@ -2221,7 +2078,6 @@ describe('OnboardingWizardSurface', () => {
         await pressOnboarding(screen, 'onboarding-wizard-primary');
         expect(requestBootstrap).toHaveBeenCalledTimes(1);
         expect(profiles.getActiveServerSnapshot()).toMatchObject(focusBeforeAction);
-        expect(screen.findByTestId('onboarding-wizard-confirmSwitchRelay')).toBeNull();
     });
 
     it('routes web users selecting "On this computer" to the desktop handoff guidance step', async () => {
@@ -2288,86 +2144,6 @@ describe('OnboardingWizardSurface', () => {
         });
     });
 
-    it('routes remote relay hosting through relay access before prompting to switch', async () => {
-        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const screen = await renderScreen(
-            React.createElement(OnboardingWizardSurface, {
-                layout: 'portrait',
-                isDesktopShell: true,
-                authEntryOptions: implicitHomeAuthOptions,
-            }),
-        );
-
-        await pressOnboarding(screen, 'welcome-self-hosting');
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const remoteRow = screen.findByTestId('onboarding-wizard-relay:remoteComputer')!;
-        await act(async () => {
-            await remoteRow.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const continueToPlanButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await continueToPlanButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const remoteChecklistProps = screen.findByType(RemoteSshChecklistStep as never)?.props as {
-            onCompleted?: (payload: {
-                machineId: string | null;
-                relayRuntimeUrl: string | null;
-                relayAccessTarget?: {
-                    kind: 'ssh';
-                    ssh: {
-                        target: string;
-                        auth: 'agent' | 'keyfile' | 'password';
-                    };
-                } | null;
-                mode: string;
-            }) => void;
-            onRequestAdvance?: () => void;
-        } | undefined;
-        expect(remoteChecklistProps).toBeTruthy();
-
-        await act(async () => {
-            remoteChecklistProps?.onCompleted?.({
-                machineId: 'mach-remote',
-                relayRuntimeUrl: 'https://remote-relay.example.test',
-                relayAccessTarget: {
-                    kind: 'ssh',
-                    ssh: {
-                        target: 'root@remote.example.test',
-                        auth: 'agent',
-                    },
-                },
-                mode: 'remoteRelayHost',
-            });
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        await act(async () => {
-            screen.findByType(RemoteSshChecklistStep as never).props.onRequestAdvance?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        await vi.waitFor(() => expect(screen.findByType(LocalRelayAccessControlSection as never)).toBeTruthy());
-        expect((screen.findByType(LocalRelayAccessControlSection as never) as unknown as {
-            props: { target?: { kind: 'local' } | { kind: 'ssh'; ssh: { target: string; auth: 'agent' | 'keyfile' | 'password' } } };
-        }).props.target).toEqual({
-            kind: 'ssh',
-            ssh: {
-                target: 'root@remote.example.test',
-                auth: 'agent',
-            },
-        });
-        expect(screen.findByTestId('onboarding-wizard-confirmSwitchRelay')).toBeNull();
-
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-
-        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-confirmSwitchRelay')).toBeTruthy());
-    });
-
     it('retries local Home provisioning, then opens reachability and the selected Home welcome', async () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const { PersonalHomeBootstrapAdmission } = await import('@/components/personalHome/bootstrap/PersonalHomeBootstrapAdmission');
@@ -2419,7 +2195,7 @@ describe('OnboardingWizardSurface', () => {
         expect(attempts).toBe(2);
     });
 
-    it('adopts only the chosen SSH Home address through verified connection after relay access', async () => {
+    it.each(['onboarding-wizard-primary', 'onboarding-wizard-skip'])('opens a Home made over SSH at its chosen address, filled in, after relay access (%s)', async (leave) => {
         const upstream = 'https://remote-relay.example.test';
         const shareUrl = 'https://remote-share.example.test';
         const serverIdentityId = 'srv_installed_remote';
@@ -2494,143 +2270,16 @@ describe('OnboardingWizardSurface', () => {
         });
         await flushHookEffects({ cycles: 1, turns: 1 });
 
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        await pressOnboarding(screen, leave);
 
-        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-confirmSwitchRelay')).toBeTruthy());
-        const confirmBody = screen.findByTestId('onboarding-wizard-confirmSwitchRelay')!;
-        expect(String(confirmBody.props.relayUrl ?? screen.getTextContent())).toContain('remote-share.example.test');
+        expect(getOnboardingStepId(screen)).toBe('connect_home');
+        expect(screen.findByTestId('already-use-happier.home-address')?.props.value).toBe(shareUrl);
+        expect(profiles.listServerProfiles().some((profile) => profile.serverUrl === shareUrl)).toBe(false);
 
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-
-        await vi.waitFor(() => expect(getOnboardingStepId(screen)).toBe('auth'));
-        expectFocusedHome(shareUrl);
+        await pressOnboarding(screen, 'already-use-happier.home-connect');
+        await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).toBeTruthy());
         expect(profiles.listServerProfiles().find((profile) => profile.serverUrl === shareUrl)?.serverIdentityId).toBe(serverIdentityId);
         expect(getPendingSetupIntent()).toBeNull();
-    });
-
-    it('blocks switching to an unreachable tailscale relay until desktop remediation succeeds', async () => {
-        const previousFetchImpl = runtimeFetchMock.getMockImplementation();
-        let relayReachable = false;
-        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input);
-            if (
-                url.includes('https://remote-relay.example.ts.net')
-                && url.endsWith('/health')
-            ) {
-                return relayReachable
-                    ? new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
-                    : new Response(JSON.stringify({ ok: false }), { status: 404, headers: { 'content-type': 'application/json' } });
-            }
-            return previousFetchImpl
-                ? previousFetchImpl(input, init)
-                : new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
-        });
-        nativeTaskScene.inspectionResult = {
-            protocolVersion: 1,
-            taskId: 'inspect_tailscale',
-            ok: false,
-            error: { code: 'tailscale_not_installed', message: 'Tailscale is not installed' },
-        };
-        nativeTaskScene.nextResult = {
-            protocolVersion: 1,
-            taskId: 'task_prepare_tailscale_1',
-            ok: true,
-            data: {
-                tailscaleInstalled: true,
-                tailscaleLoggedIn: true,
-                authUrl: null,
-            },
-        };
-
-        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-        const screen = await renderScreen(
-            React.createElement(OnboardingWizardSurface, {
-                layout: 'portrait',
-                isDesktopShell: true,
-                authEntryOptions: implicitHomeAuthOptions,
-            }),
-        );
-
-        await pressOnboarding(screen, 'welcome-self-hosting');
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const remoteRow = screen.findByTestId('onboarding-wizard-relay:remoteComputer')!;
-        await act(async () => {
-            await remoteRow.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const continueToPlanButton = screen.findByTestId('onboarding-wizard-primary')!;
-        await act(async () => {
-            await continueToPlanButton.props.onPress?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        const remoteChecklistProps = screen.findByType(RemoteSshChecklistStep as never)?.props as {
-            onCompleted?: (payload: {
-                machineId: string | null;
-                relayRuntimeUrl: string | null;
-                relayAccessTarget?: {
-                    kind: 'ssh';
-                    ssh: {
-                        target: string;
-                        auth: 'agent' | 'keyfile' | 'password';
-                    };
-                } | null;
-                mode: string;
-            }) => void;
-            onRequestAdvance?: () => void;
-        } | undefined;
-
-        await act(async () => {
-            remoteChecklistProps?.onCompleted?.({
-                machineId: 'mach-remote',
-                relayRuntimeUrl: 'https://remote-relay.example.ts.net',
-                relayAccessTarget: {
-                    kind: 'ssh',
-                    ssh: {
-                        target: 'root@remote.example.test',
-                        auth: 'agent',
-                    },
-                },
-                mode: 'remoteRelayHost',
-            });
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        await act(async () => {
-            screen.findByType(RemoteSshChecklistStep as never).props.onRequestAdvance?.();
-        });
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
-        await vi.waitFor(() => expect(screen.findByType(LocalRelayAccessControlSection as never)).toBeTruthy());
-        await pressOnboarding(screen, 'onboarding-wizard-primary');
-        await flushHookEffects({ cycles: 4, turns: 4 });
-
-        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-confirmSwitchRelay')).toBeTruthy());
-        await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-reachability-remediation')).toBeTruthy());
-        expect(screen.findByTestId('onboarding-wizard-primary')?.props.disabled).toBe(true);
-
-        relayReachable = true;
-        const remediationButton = screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')!;
-        await act(async () => {
-            const handler = remediationButton.props.action ?? remediationButton.props.onPress;
-            await handler?.();
-        });
-        await flushHookEffects({ cycles: 6, turns: 6 });
-
-        expect(nativeTasks.bridge.start).toHaveBeenCalledWith({
-            protocolVersion: 1,
-            kind: 'tailscale.ensureReady.v1',
-            params: {
-                installPolicy: 'installIfMissing',
-                loginPolicy: 'interactive',
-                mode: 'normalUser',
-            },
-        });
-        expect(screen.findByTestId('onboarding-wizard-primary')?.props.disabled).toBe(false);
-
-        runtimeFetchMock.mockImplementation(previousFetchImpl ?? (async (input: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })));
     });
 
     it('shows the relay footer hint when Happier Cloud is selected', async () => {

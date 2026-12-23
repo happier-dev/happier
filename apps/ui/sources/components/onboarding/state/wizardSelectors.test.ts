@@ -11,7 +11,6 @@ const onboardingContext = {
     relaySelection: { choiceId: null, serverUrl: null, locked: false },
     relayAccessProviderId: null,
 
-    relaySwitchConfirmationPending: false,
     authIntent: 'standard' as const,
 };
 

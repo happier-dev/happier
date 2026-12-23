@@ -19,12 +19,6 @@ const onboardingVisible = (stepId: WizardStepId) => (context: WizardContext): bo
             return true;
         case 'host_relay_remote':
             return context.platform === 'desktop' && context.relaySelection.choiceId === 'remoteComputer';
-        // Only the web "this computer" handoff asks for its own Home's address here; every other
-        // address goes through the Welcome's connect step (`connect_home`).
-        case 'relay_enter_url':
-            return context.platform === 'web'
-                && context.relaySelection.choiceId === 'thisComputer'
-                && (context.relaySelection.serverUrl == null || String(context.relaySelection.serverUrl).trim() === '');
         case 'welcome':
             return true;
         default:
@@ -60,30 +54,6 @@ const wizardStepRegistryEntries = [
             return context.mode === 'onboarding'
                 && (context.platform === 'web' || context.platform === 'native')
                 && context.relaySelection.choiceId === 'thisComputer';
-        },
-    },
-    {
-        id: 'relay_enter_url',
-        titleKey: 'setupOnboarding.homeAddressStep.title',
-        subtitleKey: 'homesJourneys.byAddressHelp',
-        kind: 'choice',
-        surface: 'onboarding',
-        canSkip: false,
-        visibleWhen: onboardingVisible('relay_enter_url'),
-    },
-    {
-        id: 'background_service_handoff',
-        titleKey: 'setupOnboarding.connectComputerTitle',
-        subtitleKey: 'setupOnboarding.connectComputerSubtitle',
-        kind: 'choice',
-        surface: 'onboarding',
-        canSkip: true,
-        visibleWhen: (context) => {
-            const url = typeof context.relaySelection.serverUrl === 'string' ? context.relaySelection.serverUrl.trim() : '';
-            return context.mode === 'onboarding'
-                && (context.platform === 'web' || context.platform === 'native')
-                && context.relaySelection.choiceId === 'thisComputer'
-                && url.length > 0;
         },
     },
     {
@@ -235,20 +205,6 @@ const wizardStepRegistryEntries = [
             return context.platform === 'desktop'
                 && context.canRunSystemTasks
                 && (context.relaySelection.choiceId === 'thisComputer' || context.relaySelection.choiceId === 'remoteComputer');
-        },
-    },
-    {
-        id: 'confirm_switch_relay',
-        titleKey: 'setupOnboarding.confirmSwitchRelayTitle',
-        subtitleKey: 'setupOnboarding.confirmSwitchRelaySubtitle',
-        kind: 'setup',
-        surface: 'onboarding',
-        canSkip: false,
-        visibleWhen: (context) => {
-            const url = typeof context.relaySelection.serverUrl === 'string' ? context.relaySelection.serverUrl.trim() : '';
-            return context.mode === 'onboarding'
-                && context.relaySwitchConfirmationPending
-                && url.length > 0;
         },
     },
 ] satisfies ReadonlyArray<WizardStepDefinition>;

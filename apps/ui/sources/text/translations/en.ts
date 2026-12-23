@@ -20816,14 +20816,8 @@ const enSetupOnboarding = {
   removeRelayConfirmBody:
     'This removes it from your saved Homes on this device.',
   homeAddressStep: {
-    checking: 'Checking Home…',
     title: 'Your Home’s address',
     pairingHelp: 'A pairing link works too.',
-  },
-  connectComputerStep: {
-    title: ({ home }: { home: string }) => `Connect this computer to ${home}`,
-    desktop: 'Continue in the desktop app',
-    detectedAfterSignIn: 'After you sign in, Happier finds this computer by itself.',
   },
   customRelayUrlLabel: 'Home address',
   relayNameLabel: 'Home name',
@@ -20831,16 +20825,6 @@ const enSetupOnboarding = {
   changeRelayAction: 'Use a different Home address',
   continueToAuth: 'Continue with selected Home',
   continueWithLocalRelayAction: 'Continue with this local Home',
-  confirmSwitchRelayTitle: 'Switch to this Home?',
-  confirmSwitchRelaySubtitle:
-    'This will make the selected Home active on this device.',
-  confirmSwitchRelayKeepTitle: 'Keep current Home',
-  confirmSwitchRelayKeepSubtitle: 'Continue without switching Homes right now',
-  confirmSwitchRelaySwitchTitle: 'Switch to this Home',
-  confirmSwitchRelaySwitchSubtitle:
-    'You may need to sign in again on the new Home',
-  confirmSwitchRelayWarning:
-    'You can change your Home later in Settings → Homes.',
   postAuthTitle: 'Finish setting up this machine',
   postAuthBody:
     'You are signed in. Continue with the local setup flow to make this machine ready for the selected Home.',

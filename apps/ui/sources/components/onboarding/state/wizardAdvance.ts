@@ -12,17 +12,12 @@ export type WizardCloudRelay = Readonly<{
 
 export type WizardAdvanceRegistry = readonly Pick<WizardStepDefinition, 'id' | 'visibleWhen'>[];
 
-export type WizardAdvanceEvent =
-    | Readonly<{
-        type: 'primary';
-        isDesktopShell?: boolean;
-        activeServerMatchesSelectedRelay?: boolean;
-        cloudRelay?: WizardCloudRelay | null;
-    }>
-    | Readonly<{
-        type: 'saveCustomRelayUrl';
-        relayUrl: string;
-    }>;
+export type WizardAdvanceEvent = Readonly<{
+    type: 'primary';
+    isDesktopShell?: boolean;
+    activeServerMatchesSelectedRelay?: boolean;
+    cloudRelay?: WizardCloudRelay | null;
+}>;
 
 export type WizardAdvanceEffect =
     | Readonly<{
@@ -37,8 +32,7 @@ export type WizardAdvanceEffect =
     | Readonly<{
         type: 'setRelaySelection';
         relaySelection: WizardRelaySelection;
-    }>
-    | Readonly<{ type: 'clearRelayAccessDraft' }>;
+    }>;
 
 export type WizardAdvanceResolution = Readonly<{
     nextStepId: WizardStepId | null;
@@ -69,7 +63,7 @@ function getNextVisibleStepId(
 
 function resolveRelaySelectAdvance(
     state: WizardState,
-    event: Extract<WizardAdvanceEvent, { type: 'primary' }>,
+    event: WizardAdvanceEvent,
 ): WizardAdvanceResolution {
     const selection = state.context.relaySelection;
 
@@ -134,42 +128,11 @@ function resolveRelaySelectAdvance(
     return { nextStepId: 'auth', effects: [] };
 }
 
-/** The web "this computer" handoff: the address of the Home this computer runs, then its background service. */
-function resolveSaveCustomRelayUrl(
-    event: Extract<WizardAdvanceEvent, { type: 'saveCustomRelayUrl' }>,
-): WizardAdvanceResolution {
-    const relayUrl = trimmed(event.relayUrl);
-    return {
-        nextStepId: 'background_service_handoff',
-        effects: [
-            {
-                type: 'activateServerUrl',
-                serverUrl: relayUrl,
-                source: 'url',
-            },
-            { type: 'clearRelayAccessDraft' },
-            {
-                type: 'setRelaySelection',
-                relaySelection: {
-                    choiceId: 'thisComputer',
-                    serverUrl: relayUrl,
-                    relayProfileId: null,
-                    locked: false,
-                },
-            },
-        ],
-    };
-}
-
 export function resolveWizardAdvance(
     state: WizardState,
     registry: WizardAdvanceRegistry,
     event: WizardAdvanceEvent,
 ): WizardAdvanceResolution {
-    if (event.type === 'saveCustomRelayUrl') {
-        return resolveSaveCustomRelayUrl(event);
-    }
-
     if (state.currentStepId === 'relay_select') {
         return resolveRelaySelectAdvance(state, event);
     }

@@ -18298,14 +18298,8 @@ settingsSession: {
         removeRelayConfirmTitle: "Удалить Home?",
         removeRelayConfirmBody: "Он будет удалён из сохранённых Home на этом устройстве.",
 	    homeAddressStep: {
-	      checking: 'Проверяем Дом…',
 	      title: 'Адрес вашего Home',
 	      pairingHelp: 'Также подойдёт ссылка для сопряжения.',
-	    },
-	    connectComputerStep: {
-	      title: ({ home }: { home: string }) => `Подключите этот компьютер к ${home}`,
-	      desktop: 'Продолжить в приложении для компьютера',
-	      detectedAfterSignIn: 'После входа Happier автоматически найдёт этот компьютер.',
 	    },
 	    customRelayUrlLabel: "Адрес Home",
     relayNameLabel: "Имя Home",
@@ -18391,13 +18385,6 @@ settingsSession: {
       startFailed: "Не удалось начать удалённую настройку SSH.",
       continueFailed: "Не удалось продолжить удалённую настройку SSH.",
     },
-    confirmSwitchRelayTitle: "Переключиться на этот Home?",
-    confirmSwitchRelaySubtitle: "Выбранный Home станет активным на этом устройстве.",
-    confirmSwitchRelayKeepTitle: "Оставить текущий Home",
-    confirmSwitchRelayKeepSubtitle: "Продолжить, не меняя Home сейчас",
-    confirmSwitchRelaySwitchTitle: "Переключиться на этот Home",
-    confirmSwitchRelaySwitchSubtitle: "Возможно, потребуется снова войти в новом Home",
-    confirmSwitchRelayWarning: "Сменить Home можно позже в разделе Настройки → Homes.",
   },
 
   review: {

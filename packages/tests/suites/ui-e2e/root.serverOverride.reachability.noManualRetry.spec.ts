@@ -62,12 +62,12 @@ test.describe('ui e2e: server override reachability', () => {
     await gotoDomContentLoadedWithPathFallback(page, url, '/');
 
     const reachHomeWelcome = async () => {
-      const homeAddress = page.getByTestId('onboarding-wizard-relay-url-input');
+      const homeAddress = page.getByTestId('already-use-happier.home-address');
       await expect(page.getByTestId('welcome-primary-start').or(homeAddress).first()).toBeVisible({ timeout: 120_000 });
       if (await homeAddress.isVisible()) {
         const showcaseSkip = page.getByTestId('onboarding-showcase-story-skip');
         if (await showcaseSkip.isVisible()) await showcaseSkip.click();
-        await page.getByTestId('onboarding-wizard-primary').click();
+        await page.getByTestId('already-use-happier.home-connect').click();
       }
     };
     await reachHomeWelcome();
