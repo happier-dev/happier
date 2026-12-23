@@ -45,7 +45,7 @@ describe('deployment refusals in the App language', () => {
             DeploymentFailureRecoveryV1Schema.parse(projectDeploymentFailureRecoveryV1(secretRecipient ? { secretRecipient } : {}, code)));
         await speak('de');
         expect(refused('installation_key_unbound', 'build-01')).toMatchObject({ nextAction: { destination: 'machines' },
-            remedy: 'Aktualisiere Happier auf build-01 oder starte es dort neu und versuch es dann erneut. Es wurde nichts dorthin gesendet.' });
+            remedy: expect.stringMatching(/build-01.*Wiederherstellungsschlüssel.*kopple/) });
         expect(refused('secret_recipient_review_required', 'Ada')).toMatchObject({ nextAction: { destination: 'variables' },
             remedy: 'Damit würden Secrets an einen Rechner von Ada gesendet. Es wurde nichts gesendet. Speichere die Variablen selbst, um das zu erlauben.' });
         expect(refused('secret_recipient_review_required')?.remedy).toMatch(/^Damit würden Secrets an den Rechner einer anderen Person/);

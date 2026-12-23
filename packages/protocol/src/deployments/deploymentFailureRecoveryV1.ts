@@ -87,7 +87,7 @@ function namedRecovery(sentence: DeploymentRecoveryNamedSentenceV1, ...args: Par
 const dockerSocketRemedy = (endpoint: string) =>
     `Docker refused access to ${endpoint}. Grant Docker socket access to the Happier service user on the executing Machine.`;
 
-const unboundRecipientRemedy = (machine: string) => `Update or restart Happier on ${machine}, then try again. Nothing was sent to it.`;
+const unboundRecipientRemedy = (machine: string) => `Update or restart Happier on ${machine}, then try again. If it still fails, open Happier on a device where you signed in with your recovery key, or pair the computer again. Nothing was sent to it.`;
 const unreviewedRecipientRemedy = (computer: string) =>
     `This would send secrets to ${computer}. Nothing was sent. Save the variables yourself to allow it.`;
 

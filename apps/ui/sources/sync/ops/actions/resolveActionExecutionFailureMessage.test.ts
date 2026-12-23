@@ -124,6 +124,16 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.sessionNotFound'));
     });
 
+    it('says how to repair a computer whose key is not confirmed yet, for any Action', () => {
+        const failure = (recovery: string) => ({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
+            details: { machineId: 'machine-7', recovery } });
+        const shown = resolveActionExecutionFailureMessage(failure('restart_daemon'), 'Request failed.');
+        expect(shown).toContain('recovery key');
+        expect(shown).toContain('pair the computer again');
+        // Telemetry setup has its own repair and keeps its caller's sentence.
+        expect(resolveActionExecutionFailureMessage(failure('telemetry_setup'), 'Request failed.')).toBe('Request failed.');
+    });
+
     it('names the missing Session behind choices that come from a Session (walkthrough Narrator)', () => {
         const reason = resolveActionExecutionErrorMessage({ errorCode: 'session_not_selected' }, '', { closedCodesOnly: true });
         expect(reason).not.toBe('');

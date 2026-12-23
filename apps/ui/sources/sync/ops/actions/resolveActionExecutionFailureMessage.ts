@@ -531,7 +531,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         case 'database_cancelled':
             return t(`plugins.database.failure.${code}`);
     }
-    const deploymentRefusal = code === 'template_domain_required' ? readDeploymentRefusalRecoveryText(code, record.details) : null;
+    // Telemetry setup repairs its own unconfirmed key; the shared sentence is about a computer.
+    const deploymentRefusal = code === 'template_domain_required'
+        || (code === 'installation_key_unbound' && asRecord(record.details)?.recovery !== 'telemetry_setup') ? readDeploymentRefusalRecoveryText(code, record.details) : null;
     if (deploymentRefusal) return deploymentRefusal.remedy;
     // The Home refused the target Machine as offline (its admission's typed availability diagnostic, carried as the
     // HTTP refusal body or as the diagnostic itself): say so instead of a bare "Request failed."
