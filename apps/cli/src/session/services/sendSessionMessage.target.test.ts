@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import nacl from 'tweetnacl';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
   sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema,
   withParticipantRecipientV1 } from '@happier-dev/protocol';
@@ -35,10 +36,15 @@ import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/
 import { configuration } from '@/configuration';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
 import { projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
+import { SessionMessageReplyCapabilityV1Schema, SessionMessageReplyReadResultV1Schema,
+  SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema,
+  SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 // HTTP and fetch are the real process boundaries; authoring, crypto envelopes,
 // Session resolution, capability parsing and Pending transport stay real.
-const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn() }));
 const sockets = vi.hoisted(() => ({ createUserScopedSocket: vi.fn(), createSessionScopedSocketConnection: vi.fn() }));
 let observationSocket: EventEmitter;
 const rpc = vi.hoisted(() => ({ callSessionRpc: vi.fn() }));
@@ -98,10 +104,7 @@ function mockRunReads(inputTurns: readonly unknown[]) {
     return { ok: true, data: { run: run() } };
   });
   const socketState = () => projectExecutionRunSessionUpdateState(ExecutionRunPublicStateSchema.parse(run()));
-  return { firstRead, emitSiblingUpdate: () => {
-    observationSocket.emit('ephemeral', { type: 'execution-run-updated', sessionId,
-      run: { ...socketState(), runId: 'run-b', sidechainId: 'sidechain-b' } });
-  }, advance: () => {
+  return { firstRead, advance: () => {
     readIndex += 1;
     observationSocket.emit('ephemeral', { type: 'execution-run-updated', sessionId, run: socketState() });
   } };
@@ -167,7 +170,14 @@ describe('target Session input authoring through HTTP', () => {
     const pending: Array<{ localId: string; content: { t: 'plain'; v: unknown } }> = [];
     const admitted: UserMessage[] = [];
     const userSocket = createApiSessionSocketStub();
-    const runtimeSocket = createApiSessionSocketStub({ emitWithAck: (event) => {
+    const runtimeSocket = createApiSessionSocketStub({ emitWithAck: (event, payload) => {
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        const { localId, decision } = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+        expect(decision.kind).toBe('admit');
+        return SessionPendingAdmissionSettlementResponseV1Schema.parse({
+          v: 1, result: { status: 'accepted', localId },
+        });
+      }
       if (event !== 'pending-materialize-next') return { ok: true };
       const next = pending.shift();
       return next ? { ok: true, didMaterialize: true, didWrite: true,
@@ -175,6 +185,9 @@ describe('target Session input authoring through HTTP', () => {
         deliveryState: { mode: 'provider', unresolved: true },
         message: { id: `message-${next.localId}`, seq: admitted.length, localId: next.localId,
           messageRole: 'user', content: next.content, providerAction: 'send',
+          inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+            v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+          }),
           requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 42, updatedAt: 42 },
       } : { ok: true, didMaterialize: false };
     } });
@@ -256,7 +269,7 @@ describe('target Session input authoring through HTTP', () => {
       expect(await session.materializeNextPendingMessageSafely()).toMatchObject({ type: 'materialized', localId: 'external-default' });
       expect(state.messageQueue.size()).toBe(1);
       expect((await state.messageQueue.waitForMessagesAndGetAsString())?.mode.permissionMode).toBe('default');
-      expect(admitted.map(message => message.meta?.permissionMode)).toEqual(['read-only', 'default']);
+      expect(admitted.map(message => message.meta?.permissionMode)).toEqual(['read-only', undefined]);
     } finally { await session.close(); }
   });
   it.each([
@@ -430,7 +443,15 @@ describe('target Session input authoring through HTTP', () => {
     } });
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     const machineInputs: ReturnType<typeof SessionPendingEnqueueByMachineRequestV1Schema.parse>[] = [];
-    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({
+      features: { workflows: { enabled: true } }, capabilities: { session: { pendingInput: { protocolVersion: 3 } } },
+    }))));
+    http.request.mockImplementation(async ({ url }) => {
+      expect(new URL(url).pathname).toBe(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
+      return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+    });
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: createLocalMachineActionTransportFixture('machine-a'),
       machineAdmissionTransport: async (request, options) => {
         expect(options?.callerInputAuthorization?.binding.requestId).toBe('alias-send');
@@ -467,7 +488,9 @@ describe('target Session input authoring through HTTP', () => {
     await deps.sessionSendMessage({ context: cliActionContext, sessionId, message: 'Use defaults',
       localId: 'ordinary-after-alias', requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none', timeoutSeconds: 1 });
     expect(machineInputs).toHaveLength(1);
-    expect(http.post.mock.calls.map(([, body]) => body.content.v.meta.permissionMode)).toEqual(['default']);
+    expect(http.post.mock.calls).toHaveLength(1);
+    expect(http.post.mock.calls[0]?.[1]).toMatchObject({ localId: 'ordinary-after-alias' });
+    expect(http.post.mock.calls[0]?.[1].content.v.meta).not.toHaveProperty('permissionMode');
   });
 
   it('suppresses a recovery continuation superseded during Session lookup before Pending admission', async () => {
@@ -528,6 +551,7 @@ describe('target Session input authoring through HTTP', () => {
   beforeEach(() => {
     http.get.mockReset();
     http.post.mockReset();
+    http.request.mockReset();
     sockets.createUserScopedSocket.mockReset();
     sockets.createSessionScopedSocketConnection.mockImplementation(() => {
       const socket = Object.assign(new EventEmitter(), {
@@ -538,6 +562,8 @@ describe('target Session input authoring through HTTP', () => {
     });
     rpc.callSessionRpc.mockReset();
     http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/messages/reply-capability')) return { status: 200,
+        data: SessionMessageReplyCapabilityV1Schema.parse({ v: 1, protocolVersions: [1] }) };
       if (url.endsWith('/v1/machines/machine-a')) return { status: 200, data: { machine: {
         id: 'machine-a', kind: 'persistent', active: true, managedMachineRef: null,
         revokedAt: null, replacedByMachineId: null,
@@ -611,37 +637,42 @@ describe('target Session input authoring through HTTP', () => {
     } } } });
   });
 
-  it.each(['failed', 'timeout'] as const)('returns the recorded failed turn or observer timeout through the public waiting Send Action (%s)', async (outcome) => {
-    const retainedCredentials = { ...credentials, accountE2eeCustody: 'historical' as const };
+  it.each(['failed', 'timeout'] as const)('returns the original failure or timeout through the public waiting Send Action (%s)', async (outcome) => {
     const read = http.get.getMockImplementation()!;
-    const user = { id: 'input-message', seq: 1, localId: 'input-a', createdAt: 1, updatedAt: 1,
-      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Reply OK' } } } };
+    const reply = SessionMessageReplyReadResultV1Schema.parse({ v: 1, status: 'available', progress: {
+      v: 1, mode: 'wait', disposition: 'observing', ...(outcome === 'failed' ? { outcome: { kind: 'failed' } } : {}),
+    } });
     http.get.mockImplementation(async (url: string) => {
-      if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: outcome === 'failed' ? user : null } };
+      if (url.endsWith('/messages/by-local-id/input-a/reply')) return { status: 200, data: reply };
+      if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: null } };
       if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
-      if (url.includes('/messages')) return { status: 200, data: { messages: [user,
-        { id: 'failed', seq: 2, localId: null, createdAt: 2, updatedAt: 2,
-          content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'opencode',
-            data: { type: 'turn_failed', id: 'native-turn-1' } } } } },
-        { id: 'ready', seq: 3, localId: null, createdAt: 3, updatedAt: 3,
-          content: { t: 'plain', v: { role: 'agent', content: { type: 'event', data: { type: 'ready' } } } } },
-      ] } };
-      if (url.includes('/turns')) return { status: 200, data: { turns: [] } };
       const result = await read(url);
-      if (url.endsWith(`/v2/sessions/${sessionId}`)) Object.assign(result.data.session, {
-        active: true, latestTurnStatus: 'failed', latestTurnStatusObservedAt: 2,
-        pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
-      });
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) Object.assign(result.data.session, { active: true });
       return result;
     });
-    const deps = createCliActionDeps({ token: credentials.token, credentials: retainedCredentials, sessionId, mode: 'plain', ctx: null });
+    const observe = vi.fn(async (body: { kind: string }) => {
+      expect(body.kind).toBe('inline');
+      if (reply.status !== 'available') throw new Error('Expected the original reply progress');
+      return { status: 200, data: SessionMessageReplyMutationResultV1Schema.parse({
+        v: 1, ok: true, progress: { ...reply.progress, disposition: 'inline' },
+      }) };
+    });
+    http.post.mockImplementation(async (url: string, body) => url.endsWith('/messages/by-local-id/input-a/reply')
+      ? observe(body) : { status: 200, data: { didWrite: true, terminal: false } });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
     const result = await deps.sessionSendMessage!({ context: cliActionContext, sessionId,
       localId: 'input-a', message: 'Reply OK', requestedAction: { v: 1, kind: 'enqueue' }, reply: 'wait', timeoutSeconds: 1 });
-    if (outcome === 'failed') expect(result).toEqual({ status: 'failed', code: 'session_input_turn_failed', localId: 'input-a' });
-    else expect(result).toMatchObject({ ok: false, errorCode: 'timeout' });
+    if (outcome === 'failed') {
+      expect(result).toEqual({ status: 'failed', code: 'session_input_turn_failed', localId: 'input-a' });
+      expect(observe).toHaveBeenCalledOnce();
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'session_reply_timeout',
+        details: { admission: { status: 'accepted', localId: 'input-a' } } });
+      expect(observe).not.toHaveBeenCalled();
+    }
   });
 
-  it.each(['plain', 'e2ee'] as const)('settles Send when native completion precedes assistant delivery without a busy edge (%s)', async mode => {
+  it.each(['plain', 'e2ee'] as const)('reads the exact answer after native completion without a busy edge (%s)', async mode => {
     const ctx = { encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy' as const };
     const content = (value: unknown) => SessionMessageContentSchema.parse(mode === 'plain'
       ? { t: 'plain', v: value }
@@ -651,41 +682,76 @@ describe('target Session input authoring through HTTP', () => {
     const assistant = { id: 'assistant-message', seq: 37, localId: null, createdAt: 1794322921815, updatedAt: 1794322921815,
       content: content({ role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text: 'SWITCH_OK.' } } }) };
     let completed = false;
-    let connections = 0;
-    sockets.createSessionScopedSocketConnection.mockImplementation(() => {
-      const socket = Object.assign(new EventEmitter(), { connected: false, connect: () => {}, disconnect: () => {}, close: () => {} });
-      if (++connections === 2) setImmediate(() => {
-        completed = true;
-        socket.emit('update', { id: 'completed-update', seq: 36, createdAt: 1794322921749, body: {
-          t: 'update-session', id: sessionId, latestTurnStatus: 'completed', latestTurnStatusObservedAt: 1794322921749,
-          pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
-        } });
-      });
-      return { socket, transport: createSocketTransportAdapter(socket) };
-    });
+    let replyReads = 0;
+    const reply = () => SessionMessageReplyReadResultV1Schema.parse({ v: 1, status: 'available', progress: {
+      v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'native-turn-1',
+      ...(completed ? { outcome: { kind: 'answer', result: { sessionId, messageId: assistant.id } } } : {}),
+    } });
+    const read = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith('/messages/by-local-id/input-a/reply')) {
+        replyReads += 1;
+        return { status: 200, data: reply() };
+      }
+      if (parsed.pathname.endsWith('/messages/reply-capability')) return read(url);
       if (url.endsWith('/currentness')) return { status: 200, data: { mode, version: 1, updatedAt: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null } };
       if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: input } };
-      if (url.includes('/messages?')) return { status: 200, data: { messages: completed ? [input, assistant] : [input], hasMore: false } };
+      if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
+      if (url.includes('/messages?')) {
+        expect(parsed.searchParams.get('messageId')).toBe(assistant.id);
+        return { status: 200, data: { messages: [assistant], hasMore: false } };
+      }
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, active: true, encryptionMode: mode, share: null, dataEncryptionKey: null,
-        latestTurnStatus: 'completed', latestTurnStatusObservedAt: completed ? 1794322921749 : 1794322864589,
+        latestTurnStatus: 'completed', latestTurnStatusObservedAt: 1794322921749,
         pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
-        metadata: mode === 'plain' ? '{}' : encryptSessionPayload({ ctx, payload: {} }),
+        metadata: mode === 'plain' ? '{}' : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
       }) } };
-      throw new Error(`Unexpected completion read: ${url}`);
+      return read(url);
     });
-    const senderCredentials = mode === 'plain' ? { token: credentials.token, encryption: null } : credentials;
+    http.post.mockImplementation(async (url: string, body) => {
+      if (!url.endsWith('/messages/by-local-id/input-a/reply')) return { status: 200, data: { didWrite: true, terminal: false } };
+      expect(body).toEqual({ kind: 'inline' });
+      const current = reply();
+      if (current.status !== 'available') throw new Error('Expected the exact reply progress');
+      return { status: 200, data: SessionMessageReplyMutationResultV1Schema.parse({
+        v: 1, ok: true, progress: { ...current.progress, disposition: 'inline' },
+      }) };
+    });
+    const senderCredentials = mode === 'plain' ? { token: credentials.token, encryption: null }
+      : { ...credentials, accountE2eeCustody: 'active' as const };
+    const machineAdmissionTransport = vi.fn(async (raw: unknown) => {
+      const admitted = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+      expect(admitted).toMatchObject({ sessionId, targetMachineId: 'machine-a', localId: input.localId });
+      if (admitted.content.t !== 'encrypted') throw new Error('Expected protected input on the Machine');
+      expect(decryptSessionPayload({ ctx, ciphertextBase64: admitted.content.c })).toMatchObject({
+        role: 'user', content: { type: 'text', text: 'No tools. Reply SWITCH_OK.' },
+      });
+      return { status: 'accepted' as const, localId: admitted.localId };
+    });
     const deps = createCliActionDeps({ token: credentials.token, credentials: senderCredentials, sessionId,
-      ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx }) });
-    const result = await createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.message.send": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps }).execute('session.message.send', {
+      ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx, machineAdmissionTransport }) });
+    const pending = createActionExecutor({
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces } }),
+      ...deps,
+    }).execute('session.message.send', {
       sessionId, localId: input.localId, message: 'No tools. Reply SWITCH_OK.', reply: 'wait', timeoutSeconds: 1,
     }, { surface: 'mcp', authority: 'present_user', defaultSessionId: null });
-    expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
-    expect(completed).toBe(true);
-    expect(http.post).toHaveBeenCalledTimes(1);
+    await Promise.race([
+      vi.waitFor(() => expect(replyReads).toBeGreaterThanOrEqual(2)),
+      pending.then(result => { throw new Error(`Send settled before the exact reply read: ${JSON.stringify(result)}`); }),
+    ]);
+    completed = true;
+    observationSocket.emit('ephemeral', SessionMessageReplyPendingHintV1Schema.parse({
+      type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: input.localId,
+    }));
+    expect(await pending).toMatchObject({ ok: true, result: { status: 'replied', localId: input.localId,
+      outcome: { kind: 'answer', text: 'SWITCH_OK.', messageRef: { messageId: assistant.id } } } });
+    expect(http.post.mock.calls.filter(([url]) => String(url).endsWith('/pending'))).toHaveLength(mode === 'plain' ? 1 : 0);
+    expect(machineAdmissionTransport).toHaveBeenCalledTimes(mode === 'e2ee' ? 1 : 0);
   });
 
   it('keeps signed wait target reads and cancellation under the original requester', async () => {
@@ -705,7 +771,7 @@ describe('target Session input authoring through HTTP', () => {
     });
     expect(result).toMatchObject({ ok: false, code: 'cancelled' });
     expect(observedSignals.length).toBeGreaterThan(0);
-    expect(observedSignals.every(signal => signal === observer.signal)).toBe(true);
+    expect(observedSignals.every(signal => signal?.aborted === true)).toBe(true);
   });
 
   it.each(['complete', 'cancel'] as const)('keeps protected Send lookup under its caller lifecycle: %s', async outcome => {
@@ -1022,9 +1088,14 @@ describe('target Session input authoring through HTTP', () => {
     const result = await deps.sessionSendMessage!({ context: cliActionContext, sessionId, localId: 'blocked-run-input',
       message: 'Targeted input before the first turn', recipient, reply: 'wait', timeoutSeconds: 1,
       requestedAction: { v: 1, kind: 'enqueue' } });
-    expect(result).toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'session_input_target_unavailable',
+      details: { admission: { status: 'accepted', localId: 'blocked-run-input' } } });
     expect(pendingReads).toEqual([expect.stringContaining(`/execution-runs/${recipient.runId}/pending?includeDiscarded=true`)]);
-    expect(http.post).toHaveBeenCalledOnce();
+    expect(http.post.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      expect.stringContaining(`/execution-runs/${recipient.runId}/pending`),
+      expect.stringContaining('/messages/by-local-id/blocked-run-input/reply'),
+    ]);
+    expect(http.post.mock.calls[1]?.[1]).toEqual({ kind: 'release' });
     expect(rpc.callSessionRpc).not.toHaveBeenCalled();
   });
 
@@ -1064,7 +1135,9 @@ describe('target Session input authoring through HTTP', () => {
       credentials, idOrPrefix: sessionId, localId: 'input-a', message: 'Wait for this run input',
       recipient, wait: true, timeoutMs: 1_000,
     });
-    await run.firstRead;
+    await Promise.race([run.firstRead, pendingResult.then((result) => {
+      throw new Error(`Send settled before the exact Run read: ${JSON.stringify(result)}`);
+    })]);
     run.advance();
     const result = await pendingResult;
 
@@ -1177,48 +1250,58 @@ describe('target Session input authoring through HTTP', () => {
     expect(rpc.callSessionRpc).not.toHaveBeenCalled();
   });
 
-  it.each(['completed', 'failed', 'cancelled'] as const)('settles the exact admitted Run turn as %s even while the parent is inactive', async (state) => {
+  it.each(['terminal_no_result', 'failed', 'cancelled'] as const)('settles the exact admitted Run reply as %s even while the parent is inactive', async (kind) => {
+    let settled = false;
+    let replyReads = 0;
+    const reply = () => SessionMessageReplyReadResultV1Schema.parse({ v: 1, status: 'available', progress: {
+      v: 1, mode: 'wait', disposition: 'observing', ...(settled ? { outcome: { kind } } : {}),
+    } });
     const originalGet = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
-      if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
-        id: 'message-a', seq: 1, localId: 'input-a', sidechainId: 'sidechain-a',
-        createdAt: 1, updatedAt: 1, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wait for this run input' } } },
-      } } };
+      if (url.endsWith('/messages/by-local-id/input-a/reply')) {
+        replyReads += 1;
+        return { status: 200, data: reply() };
+      }
+      if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: null } };
+      if (url.includes('/pending')) return { status: 200, data: { pending: [] } };
       return originalGet(url);
     });
-    const run = mockRunReads([
-      { occurrenceId: 'occurrence-a', current: { turnId: 'turn-a', inputIds: ['input-a'], state: 'active' },
-        last: { turnId: 'sibling-turn', inputIds: ['sibling-input'], state: 'completed' } },
-      { occurrenceId: 'occurrence-a', last: { turnId: 'turn-a', inputIds: ['input-a'], state } },
-    ]);
+    http.post.mockImplementation(async (url: string, body) => {
+      if (!url.endsWith('/messages/by-local-id/input-a/reply')) return { status: 200, data: { didWrite: true, terminal: false } };
+      expect(body).toEqual({ kind: 'inline' });
+      const current = reply();
+      if (current.status !== 'available') throw new Error('Expected the exact Run reply progress');
+      return { status: 200, data: SessionMessageReplyMutationResultV1Schema.parse({
+        v: 1, ok: true, progress: { ...current.progress, disposition: 'inline' },
+      }) };
+    });
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
     const pendingResult = deps.sessionSendMessage({
-      context: cliActionContext,
-      sessionId, localId: 'input-a', message: 'Wait for this run input', recipient, reply: 'wait', timeoutSeconds: 1,
-      requestedAction: { v: 1, kind: 'steer_if_active' },
+      context: cliActionContext, sessionId, localId: 'input-a', message: 'Wait for this run input',
+      recipient, reply: 'wait', timeoutSeconds: 1, requestedAction: { v: 1, kind: 'steer_if_active' },
     });
-    await run.firstRead;
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const initialReads = rpc.callSessionRpc.mock.calls.length;
+    await Promise.race([
+      vi.waitFor(() => expect(replyReads).toBeGreaterThanOrEqual(1)),
+      pendingResult.then(result => { throw new Error(`Send settled before the exact Run reply read: ${JSON.stringify(result)}`); }),
+    ]);
+    const publish = (requestLocalId: string) => observationSocket.emit('ephemeral', SessionMessageReplyPendingHintV1Schema.parse({
+      type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId,
+    }));
+    const initialReads = replyReads;
     for (let index = 0; index < 5; index += 1) {
       observationSocket.emit('ephemeral', { type: 'activity', id: sessionId, active: true, activeAt: index + 1 });
-      run.emitSiblingUpdate();
+      publish('sibling-input');
       await new Promise<void>(resolve => setImmediate(resolve));
     }
-    const unrelatedReads = rpc.callSessionRpc.mock.calls.length - initialReads;
-    run.advance();
+    expect(replyReads).toBe(initialReads);
+    settled = true;
+    publish('input-a');
     const result = await pendingResult;
-    expect(unrelatedReads).toBe(0);
-    expect(rpc.callSessionRpc.mock.calls.length - initialReads - unrelatedReads).toBe(1);
-    if (state === 'completed') expect(result).toEqual({ status: 'accepted', localId: 'input-a' });
-    else expect(result).toEqual({
-      status: state,
-      localId: 'input-a',
-      code: state === 'failed'
-        ? 'session_input_turn_failed'
-        : 'session_input_turn_cancelled',
-    });
-    expect(http.post).toHaveBeenCalledTimes(1);
+    expect(replyReads - initialReads).toBe(1);
+    if (kind === 'failed') expect(result).toEqual({ status: 'failed', localId: 'input-a', code: 'session_input_turn_failed' });
+    else expect(result).toEqual({ status: 'replied', localId: 'input-a', outcome: { kind } });
+    expect(http.post.mock.calls.filter(([url]) => String(url).endsWith(`/execution-runs/${recipient.runId}/pending`))).toHaveLength(1);
+    expect(rpc.callSessionRpc).not.toHaveBeenCalled();
   });
 
   it.each([
