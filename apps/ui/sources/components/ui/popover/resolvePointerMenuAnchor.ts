@@ -23,5 +23,16 @@ export function resolvePressTriggerAnchor(event: unknown): PopoverAnchor | undef
     if (typeof target !== 'object' || target === null) return undefined;
     const measurable = target as Readonly<{ getBoundingClientRect?: unknown; measureInWindow?: unknown }>;
     if (typeof measurable.getBoundingClientRect !== 'function' && typeof measurable.measureInWindow !== 'function') return undefined;
-    return { kind: 'view', ref: { current: target as HTMLElement } };
+    return { kind: 'view', ref: { get current() { return resolveCurrentPressTrigger(target as HTMLElement); } } };
+}
+
+/**
+ * A page that lays itself out again (a pane folding at a narrower window) can replace the pressed control with a new
+ * one of the same `testID`. The surface that hangs from it, and focus when that closes, go to the one on screen.
+ */
+function resolveCurrentPressTrigger(pressed: HTMLElement): HTMLElement {
+    const testId = pressed.dataset?.testid;
+    if (pressed.isConnected !== false || !testId) return pressed;
+    const replacements = document.querySelectorAll<HTMLElement>(`[data-testid=${JSON.stringify(testId)}]`);
+    return Array.from(replacements).find(element => element.getBoundingClientRect().width > 0) ?? pressed;
 }

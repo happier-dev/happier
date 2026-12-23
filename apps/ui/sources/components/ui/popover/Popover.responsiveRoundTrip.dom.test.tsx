@@ -19,6 +19,7 @@ installPopoverCommonModuleMocks({
 });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { Popover } = await import('./Popover');
+const { resolvePressTriggerAnchor } = await import('./resolvePointerMenuAnchor');
 const { View } = await import('react-native');
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); viewport.width = 1440; viewport.height = 1000; });
@@ -79,6 +80,58 @@ describe('Popover responsive placement lifecycle', () => {
             await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="responsive-done"]')!.click(); });
             await settled();
             expect(portal()).toBeNull();
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
+    it('stays at the control it was pressed from when a reflow replaces that control, and inside the window when it is gone', async () => {
+        vi.useFakeTimers();
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        // The Share button of a wide page header, of a narrower one, and no Share button at all.
+        const openerRects: Record<number, DOMRect> = { 1440: new DOMRect(1266, 54, 76, 28), 900: new DOMRect(300, 54, 76, 28) };
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (!this.isConnected) return new DOMRect(0, 0, 0, 0);
+            return this.dataset.testid === 'page-share' ? openerRects[viewport.width]! : new DOMRect(0, 0, 464, 500);
+        });
+        function Harness() {
+            const [anchor, setAnchor] = React.useState<ReturnType<typeof resolvePressTriggerAnchor>>(undefined);
+            return <>
+                {viewport.width in openerRects
+                    ? <button key={viewport.width} data-testid="page-share" onClick={event => setAnchor(resolvePressTriggerAnchor(event))}>Share</button>
+                    : null}
+                <Popover open={anchor !== undefined} anchor={anchor} accessibilityLabel="Share" fit="shift"
+                    placement="bottom" maxHeightCap={600} maxWidthCap={480} edgePadding={8}
+                    portal={{ web: { target: 'body' }, matchAnchorWidth: false, anchorAlign: 'auto' }}>
+                    {({ maxHeight }) => <div data-testid="share-body" data-max-height={maxHeight} />}
+                </Popover>
+            </>;
+        }
+        const resizeTo = async (width: number, height: number) => {
+            viewport.width = width; viewport.height = height;
+            await act(async () => { root.render(<Harness />); });
+            await act(async () => { window.dispatchEvent(new Event('resize')); await vi.advanceTimersByTimeAsync(400); });
+        };
+        const panel = () => document.querySelector<HTMLElement>('[id^="popover-"]')!;
+        const left = () => Number.parseFloat(panel().style.left);
+        const roomForBody = () => Number(document.querySelector<HTMLElement>('[data-testid="share-body"]')!.dataset.maxHeight);
+        try {
+            await act(async () => { root.render(<Harness />); });
+            await act(async () => { container.querySelector('button')!.click(); await vi.advanceTimersByTimeAsync(400); });
+            const opened = { left: left(), room: roomForBody() };
+            expect(opened.left).toBeGreaterThan(720);
+            await resizeTo(900, 400);
+            expect(left()).toBeLessThan(400);
+            expect(roomForBody()).toBeLessThan(opened.room);
+            await resizeTo(1440, 1000);
+            expect({ left: left(), room: roomForBody() }).toEqual(opened);
+            await resizeTo(800, 400);
+            expect(left()).toBeGreaterThanOrEqual(0);
+            expect(left() + 464).toBeLessThanOrEqual(800);
+            expect(roomForBody()).toBeLessThanOrEqual(400);
         } finally {
             await act(async () => root.unmount());
             container.remove();

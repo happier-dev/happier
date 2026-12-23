@@ -1202,6 +1202,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         placement: placement === 'auto' || placement === 'auto-vertical' || placement === 'auto-horizontal' ? 'top' : placement,
     }));
     const [anchorRectState, setAnchorRectState] = React.useState<WindowRect | null>(null);
+    const placedAnchorRectRef = React.useRef<WindowRect | null>(null);
     const [boundaryRectState, setBoundaryRectState] = React.useState<WindowRect | null>(null);
     const [paneRectState, setPaneRectState] = React.useState<WindowRect | null>(null);
     const [contentRectState, setContentRectState] = React.useState<WindowRect | null>(null);
@@ -1313,9 +1314,12 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const safeAreaTop = useChromeSafeAreaInsets().top;
 
     const recompute = React.useCallback(async () => {
-        if (!open) return;
+        if (!open) {
+            placedAnchorRectRef.current = null;
+            return;
+        }
 
-        const measureOnce = async (): Promise<boolean> => {
+        const measureOnce = async (lastAttempt = false): Promise<boolean> => {
             const anchorNode = resolvedAnchorMode === 'view' ? (anchorRef.current as any) : null;
             // Placement, facing and clearance use the same window-space sample within this pass.
             let anchorWindowMeasurement: Promise<WindowRect | null> | undefined;
@@ -1476,6 +1480,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             if (!anchorRect && resolvedAnchorMode === 'view') {
                 anchorRect = await readAnchorWindowRect();
             }
+            // The control that opened it is gone from the page: the popover keeps its place there, inside the window as it is now.
+            if (!anchorRect && lastAttempt && shouldPortalWeb) anchorRect = placedAnchorRectRef.current;
 
             const measureNativePortalBoundary = async () => {
                 // IMPORTANT: Keep anchor + boundary in the same coordinate space.
@@ -1741,6 +1747,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             // the right content on the first pass.
             if (shouldPortalWeb) publishPlacedBody(nextComputed);
             setComputed((prev) => arePopoverRenderPropsEqual(prev, nextComputed) ? prev : nextComputed);
+            placedAnchorRectRef.current = anchorRect;
             setAnchorRectState((prev) => areWindowRectsEqual(prev, anchorRect) ? prev : anchorRect);
             setBoundaryRectState((prev) => areWindowRectsEqual(prev, effectiveBoundaryRect) ? prev : effectiveBoundaryRect);
             setPaneRectState((prev) => areWindowRectsEqual(prev, paneRect) ? prev : paneRect);
@@ -1780,7 +1787,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         // If the initial measurement returns invalid values, retry a couple times so we don't get stuck
         // with incorrect placement or invisible portal content.
         const measureWithRetries = async (attempt: number) => {
-            const ok = await measureOnce();
+            const ok = await measureOnce(attempt >= 5);
             if (ok) return;
             if (!isMountedRef.current) return;
             // Web portal anchors can transiently report 0x0 (or nearly 0x0) for a few frames after
@@ -1799,9 +1806,9 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     }, [anchorAlignVerticalOnPortal, anchorRef, anchorRectFromProp, bottomChromeClearance, boundaryRef, closeForHiddenAnchor, edgeInsets.horizontal, edgeInsets.top, edgeInsets.bottom, facingPaneRef, gap, keyboardBottomInsetProp, maxHeightCap, maxHeightCapProp, maxWidthCap, open, preferredRoom, placement, props.clearanceRef, horizontalBoundaryRef, props.fit, props.flip, spansPhone, safeAreaTop, props.placementMinSpace, publishPlacedBody, resolvedAnchorMode, shouldPortalNative, shouldPortalWeb, topBottomLayoutOnPortal, sizesToAnchorExplicitly, windowHeight, windowWidth, portalTarget]);
 
     React.useLayoutEffect(() => {
-        if (!open) return;
+        // Closing goes through it too: the next opening starts without a remembered place.
         recompute();
-    }, [open, recompute]);
+    }, [recompute]);
 
     React.useEffect(() => {
         if (!open) return;
