@@ -42,6 +42,7 @@ import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machin
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createScmRunActionHttpBoundary } from '@/dev/testkit/harness/scmActionTransport';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readHostActionDiscoveryDefinition } from '@happier-dev/protocol/actions/actionCatalog';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -124,7 +125,9 @@ const boundary = vi.hoisted(() => {
     const frames: Array<Readonly<{ serverUrl: string; event: string; payload: unknown }>> = [];
     const accountSockets: Array<Readonly<{ serverUrl: string; isConnected: () => boolean;
         trigger: (event: string, payload: unknown) => void }>> = [];
-    return { call: vi.fn<(method: string, input: unknown) => Promise<unknown>>(), requests, messages, frames, accountSockets };
+    /** The connection each issued request travelled on. */
+    const carriers = new Map<unknown, () => boolean>();
+    return { call: vi.fn<(method: string, input: unknown) => Promise<unknown>>(), requests, messages, frames, accountSockets, carriers };
 });
 vi.mock('socket.io-client', async () => {
     const { createSocketIoBoundaryStub, resolveSocketIoBoundaryHomeUrl } = await import('@/dev/testkit/mocks/socketIo');
@@ -148,6 +151,7 @@ vi.mock('socket.io-client', async () => {
             const separator = raw.method.indexOf(':');
             const method = raw.method.slice(separator + 1);
             boundary.requests.push({ serverUrl, targetId: raw.method.slice(0, separator), method, payload: raw.params });
+            if ('requestId' in raw) boundary.carriers.set(raw.requestId, () => socket.connected);
             return { ok: true, result: await boundary.call(method, raw.params) };
         });
         return socket;
@@ -176,7 +180,9 @@ let httpSessionAvailable = true;
 let machineIds: readonly string[] = ['m1'];
 let sessionMetadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
 let initialHistoryResponse: Promise<Response> | undefined;
-let pendingAdmissionResponse: Promise<void> | undefined;
+let messageAcceptance: Promise<void> | undefined;
+/** Messages the App handed to the Session's own Machine through Home. */
+const sentMessages: unknown[] = [];
 let pendingActionApproval: Readonly<{ artifactId: string; read: ReturnType<typeof createDeferred<Response>> }> | undefined;
 let sendReply: (input: ReturnType<typeof ExecutionRunSendRequestSchema.parse>) => Promise<unknown>;
 let loseRunSendReply: boolean;
@@ -185,7 +191,8 @@ let sidechainHistory: ReturnType<typeof SessionMessagesPageV1Schema.parse> | und
 const pendingRows: Array<Readonly<{
     localId: string; recipient: { kind: 'execution_run'; runId: string }; messageRole: 'user';
     content: ReturnType<typeof SessionStoredMessageContentSchema.parse>;
-    status: 'queued'; position: number; createdAt: number; updatedAt: number;
+    status: 'queued'; deliveryStatus?: Readonly<{ status: 'blocked'; reason: 'session_input_target_unavailable' }>;
+    position: number; createdAt: number; updatedAt: number;
 }>> = [];
 const mutationMethods = [SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
     SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, SESSION_RPC_METHODS.EXECUTION_RUN_SEND];
@@ -214,6 +221,11 @@ function wireResult() {
     return ExecutionRunGetResponseSchema.parse({ run: runState,
         ...(latestToolResult !== undefined ? { latestToolResult } : {}),
         ...(structuredMeta !== undefined ? { structuredMeta } : {}) });
+}
+/** A departed Account's request ends by its own cancel, or with the connection it travelled on: Home cancels what that carried. */
+function isWithdrawn(requestId: string) {
+    return boundary.carriers.get(requestId)?.() === false || boundary.frames.some(frame => frame.event === SOCKET_RPC_EVENTS.CANCEL
+        && frame.payload && typeof frame.payload === 'object' && Reflect.get(frame.payload, 'requestId') === requestId);
 }
 function calls(method: string) { return boundary.call.mock.calls.filter(([candidate]) => candidate === method); }
 function composer() { return screen.findAllByType(SessionParticipantComposer); }
@@ -350,7 +362,8 @@ beforeEach(async ({ task }) => {
     httpSessionAvailable = true;
     machineIds = ['m1'];
     initialHistoryResponse = undefined;
-    pendingAdmissionResponse = undefined;
+    messageAcceptance = undefined;
+    sentMessages.length = 0;
     pendingActionApproval = undefined;
     sidechainHistory = undefined;
     pendingRows.length = 0;
@@ -433,14 +446,6 @@ beforeEach(async ({ task }) => {
                 return sessionMetadata.handle(request.url, { method: request.method,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) }) ?? undefined;
             }
-            if (request.method === 'POST' && (request.path === '/v2/sessions/s1/pending'
-                || request.path === '/v2/sessions/s1/execution-runs/run_1/pending')) {
-                const body = request.body as Readonly<{ localId: string; requestedAction: unknown; recipient?: unknown }>;
-                if (pendingAdmissionResponse) return pendingAdmissionResponse.then(() => Response.json({
-                    requestedAction: body.requestedAction, pending: { localId: body.localId, recipient: body.recipient }, didWrite: true,
-                }));
-                return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId }, didWrite: true });
-            }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
                 if (request.url.searchParams.get('scope') === 'sidechain' && sidechainHistory) return Response.json(sidechainHistory);
@@ -460,9 +465,18 @@ beforeEach(async ({ task }) => {
         serverUrl: 'https://run-details-' + (sequence + 1) + '.test', serverIdentityId: portableIdentity!,
         accountId: 'account-1', machineId: 'm1',
         actionIds: walkthroughConversation
-            ? ['scm.diffSummary.result.read', 'scm.diffSummary.discuss', 'execution.run.get', 'execution.run.send']
-            : ['execution.run.get', 'execution.run.send', 'execution.run.action', EXECUTION_RUN_WAIT_ACTION_ID_V1],
-        execute(actionId, input) {
+            ? ['action.spec.get', 'session.message.send', 'scm.diffSummary.result.read', 'scm.diffSummary.discuss', 'execution.run.get', 'execution.run.send']
+            : ['action.spec.get', 'session.message.send', 'execution.run.get', 'execution.run.send', 'execution.run.action', EXECUTION_RUN_WAIT_ACTION_ID_V1],
+        async execute(actionId, input) {
+            if (actionId === 'session.message.send') {
+                const message = getActionSpec(actionId).inputSchema.parse(input) as Readonly<{ localId?: string }>;
+                sentMessages.push(message);
+                await messageAcceptance;
+                return { status: 'accepted', localId: message.localId ?? 'named-by-the-machine' };
+            }
+            // The Machine says which message input it takes before a structured message is sent.
+            if (actionId === 'action.spec.get') return { actionSpec: readHostActionDiscoveryDefinition(getActionSpec('session.message.send'),
+                { surface: 'ui', includeOutputSchema: false }) };
             const method = getActionSpec(actionId).bindings?.rpcMethod;
             if (!method) throw new Error(`Missing fixture RPC for ${actionId}`);
             return boundary.call(method, input);
@@ -1439,11 +1453,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             observeMachinePresenceForTest({ serverId, accountId: 'account-1' }, ['m1']);
             getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
             getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
-            const before = home.requests.filter(request => request.method === 'POST' && request.path === '/v2/sessions/s1/pending').length;
+            expect(sentMessages).toEqual([]);
             await act(async () => input.props.onChangeText('Ask the Session agent instead'));
             await screen.pressByTestIdAsync(sendId);
-            await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'POST'
-                && request.path === '/v2/sessions/s1/pending'), JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toHaveLength(before + 1));
+            await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toHaveLength(1));
+            expect(sentMessages[0]).toMatchObject({ sessionId: 's1', message: 'Ask the Session agent instead' });
+            expect(sentMessages[0]).not.toHaveProperty('recipient');
             expect(calls(RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS)).toHaveLength(1);
         }
     });
@@ -1473,7 +1488,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
         writeExistingSessionDraft({ scope, sessionId: 's1', runId: 'run_1', patch: { text: 'An unsent Run draft' } });
         const admission = createDeferred<void>();
-        pendingAdmissionResponse = admission.promise;
+        messageAcceptance = admission.promise;
         await mount(); await loaded();
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe('An unsent Run draft'));
         await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
@@ -1485,8 +1500,9 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         // Test Renderer has no mounted native editor to flush; deliver its public
         // send event with the live text while retaining the real admission path.
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Continue this conversation' }));
-        await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'POST'
-            && request.path === '/v2/sessions/s1/execution-runs/run_1/pending')).toHaveLength(1));
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+        expect(sentMessages[0]).toMatchObject({ sessionId: 's1', message: 'Continue this conversation',
+            recipient: { kind: 'execution_run', runId: 'run_1' } });
         await screen.unmount();
         await act(async () => admission.resolve());
         await vi.waitFor(() => expect(draftText()).toBe(''));
@@ -1495,12 +1511,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
         // A later edit belongs to the new mounted composer and survives an old admission.
         const laterAdmission = createDeferred<void>();
-        pendingAdmissionResponse = laterAdmission.promise;
+        messageAcceptance = laterAdmission.promise;
         const nextInput = screen.findAllByTestId('session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
         await act(async () => nextInput.props.onChangeText('Another submitted input'));
         await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Another submitted input' }));
-        await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'POST'
-            && request.path === '/v2/sessions/s1/execution-runs/run_1/pending')).toHaveLength(2));
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(2));
         await screen.unmount();
         writeExistingSessionDraft({ scope, sessionId: 's1', runId: 'run_1', patch: { text: 'A newer unsent edit' } });
         await act(async () => laterAdmission.resolve());
@@ -1974,8 +1989,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
     it.each(['android', 'ios', 'web'] as const)('draws Resume at its padded label on %s, reached by hit area and never a drawn minimum', async (platform) => {
         runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
         const originalPlatform = Platform.OS;
+        const { serverUrl } = home.homes.home!;
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(serverUrl))!;
         try {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            // The person is signed in on this device: each platform keeps the sign-in in its own store.
+            await TokenStorage.setCredentialsForServerUrl(serverUrl, {}, credentials);
             await mount(); await loaded();
             const target = screen.findByTestId('session-run-details-resume');
             expect(target).not.toBeNull();
@@ -2347,10 +2366,9 @@ describe('Neighboring user Run Stop admission', () => {
             && Reflect.get(frame.payload, 'method') === `s1:${SESSION_RPC_METHODS.EXECUTION_RUN_STOP}`);
         if (!frame || !frame.payload || typeof frame.payload !== 'object') throw new Error('Stop must reach the real Socket before retirement');
         const requestId = SocketRpcRequestIdSchema.parse(Reflect.get(frame.payload, 'requestId'));
+        expect(isWithdrawn(requestId)).toBe(false);
         await act(async () => { await home.switchAccount('home', 'account-2'); await operation; });
-        expect(boundary.frames.filter(frame => frame.event === SOCKET_RPC_EVENTS.CANCEL)).toContainEqual({
-            serverUrl: home.homes.home!.serverUrl, event: SOCKET_RPC_EVENTS.CANCEL, payload: { requestId },
-        });
+        expect(isWithdrawn(requestId)).toBe(true);
         expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
         expect(vi.mocked(Modal.alert)).not.toHaveBeenCalled();
         expect(calls(RPC_METHODS.STOP_SESSION)).toEqual([]);
@@ -2386,8 +2404,8 @@ describe('Session Stop fallback Action policy', () => {
         // An in-place Ask is the native confirmation: a plain confirm, or the review card that carries the
         // Action's facts. Answer whichever the presenter chooses and count them as one confirmation.
         const reviews: string[] = [];
-        const present = Modal.show.bind(Modal);
-        const reviewPresentation = vi.spyOn(Modal, 'show').mockImplementation(config => {
+        const present = vi.mocked(Modal.show).getMockImplementation()!;
+        const reviewPresentation = vi.mocked(Modal.show).mockImplementation(config => {
             const id = present(config);
             const props = config.props;
             if (config.chrome?.testID === 'actions.confirmation-review.modal' && props
@@ -2398,7 +2416,7 @@ describe('Session Stop fallback Action policy', () => {
             }
             return id;
         });
-        onTestFinished(() => reviewPresentation.mockRestore());
+        onTestFinished(() => { reviewPresentation.mockImplementation(present); });
         const confirmations = () => vi.mocked(Modal.confirm).mock.calls.length + reviews.length;
         const original = boundary.call.getMockImplementation()!;
         boundary.call.mockImplementation(async (method, input) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST
@@ -2495,12 +2513,9 @@ describe('Session Stop fallback custody', () => {
             await screen.unmount();
             await vi.waitFor(() => expect(settled).toBe(true));
             const requestId = SocketRpcRequestIdSchema.parse(Reflect.get(issued.payload, 'requestId'));
-            expect(boundary.frames.filter(frame => frame.event === SOCKET_RPC_EVENTS.CANCEL)
-                .some(frame => frame.payload && typeof frame.payload === 'object' && Reflect.get(frame.payload, 'requestId') === requestId)).toBe(false);
+            expect(isWithdrawn(requestId)).toBe(false);
             await home.switchAccount('home', 'account-2');
-            await vi.waitFor(() => expect(boundary.frames.filter(frame => frame.event === SOCKET_RPC_EVENTS.CANCEL)).toContainEqual({
-                serverUrl: home.homes.home!.serverUrl, event: SOCKET_RPC_EVENTS.CANCEL, payload: { requestId },
-            }));
+            await vi.waitFor(() => expect(isWithdrawn(requestId)).toBe(true));
             expect(vi.mocked(Modal.alert).mock.calls.filter(([title]) => title === 'common.error')).toEqual([]);
             expect(calls(RPC_METHODS.STOP_SESSION)).toHaveLength(1);
             expect(calls(RPC_METHODS.KILL_SESSION)).toHaveLength(transport === 'runner' ? 1 : 0);
@@ -2510,10 +2525,6 @@ describe('Session Stop fallback custody', () => {
 
 describe('Teammate command Action admission', () => {
     beforeEach(() => vi.mocked(Modal.alert).mockClear());
-    function sentInputs() {
-        return home.requests.filter(request => request.method === 'POST'
-            && (request.path === '/v2/sessions/s1/pending' || request.path === '/v2/sessions/s1/messages'));
-    }
     it('delivers an Action-authored shutdown through the real scoped input sender', async () => {
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const execute = createFrontDoorActionExecute();
@@ -2522,12 +2533,10 @@ describe('Teammate command Action admission', () => {
             localId: 'shutdown-action-1' }, { serverId, expectedAccountId: 'account-1', surface: 'ui',
             authority: 'present_user', actionCaller: { kind: 'host' } });
         expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'shutdown-action-1' } });
-        expect(sentInputs()).toHaveLength(1);
-        expect(sentInputs()[0]!.body).toMatchObject({ localId: 'shutdown-action-1', requestedAction: { v: 1, kind: 'send_now' },
-            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Shutdown teammate alpha · qa-team' },
-                meta: { displayText: 'Shutdown teammate alpha · qa-team', happier: { kind: 'subagent_command.v1',
-                    payload: { kind: 'agent_team_member_delete', teamId: 'qa-team', memberId: 'alpha@qa-team', memberLabel: 'alpha' } } },
-            } } });
+        // The Session's Machine words the command for the Agent; the App hands it over unchanged.
+        expect(sentMessages).toHaveLength(1);
+        expect(sentMessages[0]).toMatchObject({ sessionId: 's1', kind: 'sessionSubagentCommand', localId: 'shutdown-action-1',
+            command: { kind: 'agent_team_member_delete', teamId: 'qa-team', memberId: 'alpha@qa-team', memberLabel: 'alpha' } });
     });
     async function mountCommandSurface(surface: 'member' | 'team') {
         const { SessionSubagentRow } = await import('@/components/sessions/agents/list/SessionSubagentRow');
@@ -2559,23 +2568,19 @@ describe('Teammate command Action admission', () => {
         const send = await mountCommandSurface(surface);
         await send();
         await vi.waitFor(() => expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage'));
-        expect(sentInputs()).toEqual([]);
+        expect(sentMessages).toEqual([]);
         expect(boundary.messages).toEqual([]);
     });
-    it.each(['member', 'team'] as const)('delivers admitted %s shutdown with its exact text and structured envelope', async surface => {
+    it.each(['member', 'team'] as const)('delivers admitted %s shutdown as its exact command', async surface => {
         const send = await mountCommandSurface(surface);
         await send();
-        await vi.waitFor(() => expect(sentInputs(), JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toHaveLength(1));
-        const input = sentInputs()[0]!;
-        expect(input.home).toBe('home');
-        expect(input.accountId).toBe('account-1');
-        expect(input.body).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' }, content: { t: 'plain', v: {
-            role: 'user', content: { type: 'text', text: surface === 'member' ? 'Shutdown teammate alpha · qa-team' : 'Delete team qa-team' },
-            meta: { happier: { kind: 'subagent_command.v1', payload: surface === 'member'
-                ? { kind: 'agent_team_member_delete', teamId: 'qa-team', memberId: 'alpha@qa-team', memberLabel: 'alpha' }
-                : { kind: 'agent_team_delete', teamId: 'qa-team' } },
-            },
-        } } });
+        await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toHaveLength(1));
+        const request = home.requests.find(({ method, path }) => method === 'POST' && path === '/v1/actions/session.message.send')!;
+        expect(request.home).toBe('home');
+        expect(request.accountId).toBe('account-1');
+        expect(sentMessages[0]).toMatchObject({ sessionId: 's1', kind: 'sessionSubagentCommand', command: surface === 'member'
+            ? { kind: 'agent_team_member_delete', teamId: 'qa-team', memberId: 'alpha@qa-team', memberLabel: 'alpha' }
+            : { kind: 'agent_team_delete', teamId: 'qa-team' } });
         expect(vi.mocked(Modal.alert)).not.toHaveBeenCalled();
     });
 });
