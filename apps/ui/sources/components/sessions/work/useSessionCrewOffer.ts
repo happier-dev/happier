@@ -5,6 +5,7 @@ import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/session
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { createCrewEditorActions } from '@/components/settings/crews/crewEditorActions';
 import { crewRoute, crewSettingsHref } from '@/components/settings/crews/crewCollectionRoutes';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
@@ -50,10 +51,11 @@ export function useSessionCrewOffer(input: Readonly<{
     sessionId: string;
     serverId: string | null;
     title: string;
+    session: ExistingSessionAuthoringSnapshotSession | null;
     roles: SessionRolesV1 | null;
     presented: boolean;
 }>): SessionCrewOffer | null {
-    const { sessionId, title, roles } = input;
+    const { sessionId, title, session, roles } = input;
     const resolution = useServerCredentialAccountScopeResolution(input.serverId);
     const scope = resolution.kind === 'bound' ? resolution.scope : null;
     const roster = roles?.crew;
@@ -71,7 +73,7 @@ export function useSessionCrewOffer(input: Readonly<{
     const saveAsNew = useEventCallback(() => {
         if (!scope) return;
         openDraft(opened && roster ? prepareCrewUpdateV1({ roster, crew: opened.crew, revision: opened.revision }).crew
-            : projectSessionCrewDraft({ title, roles }), scope);
+            : projectSessionCrewDraft({ title, roles, session }), scope);
     });
     const review = useEventCallback(() => {
         if (!scope || !roster || !source) return;

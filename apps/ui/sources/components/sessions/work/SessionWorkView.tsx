@@ -423,7 +423,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         />
     );
     const crewOffer = useSessionCrewOffer({
-        sessionId: props.sessionId, serverId: sessionServerId, roles: hasCrew ? roles : null, presented,
+        sessionId: props.sessionId, serverId: sessionServerId, session, roles: hasCrew ? roles : null, presented,
         title: session ? roles?.startedCrewRow?.title ?? sessionDisplayTitle(session, sessionServerId) : '',
     });
     const roleMenuActions = useSessionWorkMenuActions({

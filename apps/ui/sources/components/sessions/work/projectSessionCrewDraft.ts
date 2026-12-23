@@ -1,16 +1,31 @@
 import { readAuthoredCrewRowV1, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
+import { applySetupAuthoringSelection, EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
+import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import { buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
 import { projectCrewBranchDraft } from '@/components/settings/crews/crewRows';
 
-/** A reusable draft carries the authored roster and portable setup only. */
-export function projectSessionCrewDraft({ title, roles, setup }: Readonly<{
+/** The Agent, model, mode and effort this Session runs, as its lead's Setup. Permissions and accounts follow whoever starts the Crew. */
+function projectSessionLeadSetup(session: ExistingSessionAuthoringSnapshotSession): CrewRowV1['setup'] {
+    const { agentTarget, modelSelection, acpSessionModeId, sessionConfigOptionOverrides } =
+        buildNewSessionTempDataFromSessionConfiguration({ session, machineId: null });
+    if (!agentTarget) return undefined;
+    return { kind: 'custom', setup: applySetupAuthoringSelection(EMPTY_SESSION_SETUP, {
+        agentTarget, modelSelection, acpSessionModeId: acpSessionModeId ?? undefined,
+        sessionConfigOptionOverrides: sessionConfigOptionOverrides ?? undefined,
+    }, Date.now()) };
+}
+
+/** A reusable draft carries the authored roster and what the lead runs on, never notes or captured titles. */
+export function projectSessionCrewDraft({ title, roles, session }: Readonly<{
     title: string;
     roles: SessionRolesV1 | null;
-    setup?: CrewRowV1['setup'];
+    session: ExistingSessionAuthoringSnapshotSession | null;
 }>): CrewArtifactV1 {
     const roster = roles?.crew;
     const members = roster?.rows.map(readAuthoredCrewRowV1) ?? [];
+    const setup = session ? projectSessionLeadSetup(session) : undefined;
     const lead: CrewRowV1 = {
         rowId: roles?.startedCrewRow?.rowId ?? 'lead',
         label: roles?.startedCrewRow?.title ?? title,

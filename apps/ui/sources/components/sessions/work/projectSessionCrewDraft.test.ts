@@ -15,7 +15,7 @@ const roles = SessionRolesV1Schema.parse({ overrides: {}, sessionRoles: {}, note
 
 describe('save a Session branch as a Crew draft', () => {
     it('retains authored steps in the branch without siblings, captured titles or notes', () => {
-        const drafted = CrewArtifactV1Schema.parse(projectSessionCrewDraft({ title: 'Build in Production', roles }));
+        const drafted = CrewArtifactV1Schema.parse(projectSessionCrewDraft({ title: 'Build in Production', roles, session: null }));
         expect(drafted).toEqual({ name: 'Build in Production',
             lead: { rowId: 'build', as: 'session', label: 'Build', job: 'Implement changes' },
             members: [{ rowId: 'check', as: 'subagent', roleId: 'reviewer', job: 'Review changes' }],

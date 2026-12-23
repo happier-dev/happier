@@ -1,3 +1,4 @@
+import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import * as React from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -99,8 +100,14 @@ async function serveCrew(access: 'owner' | 'view' | 'gone' = 'owner') {
     return { store, served, serverId: served.homes.home!.id };
 }
 
+/** A lead that runs Claude on another Provider's model. */
+const claude = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+const glm = { agentTargetKey: claude, providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7' };
+const leadSession = createSessionFixture({ id: 'lead-session', metadata: { path: '/tmp/project', host: 'home', flavor: 'claude',
+    modelSelectionIntentV1: SessionModelSelectionIntentV1Schema.parse({ v: 1, updatedAt: 20, selection: glm }) } });
+
 function Panel(props: Readonly<{ serverId: string; roles: SessionRolesV1 | null; onActions: (actions: readonly ItemAction[]) => void }>) {
-    const offer = useSessionCrewOffer({ sessionId: 'lead-session', serverId: props.serverId, title: 'Ship 3.0', roles: props.roles, presented: true });
+    const offer = useSessionCrewOffer({ sessionId: 'lead-session', serverId: props.serverId, title: 'Ship 3.0', session: leadSession, roles: props.roles, presented: true });
     props.onActions(useSessionWorkMenuActions({ sessionId: 'lead-session', serverId: props.serverId, hasReports: false, crewOffer: offer }));
     return offer ? <SessionCrewLine offer={offer} /> : null;
 }
@@ -134,7 +141,9 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-save-open')).not.toBeNull());
         expect(panel.actions().map(action => [action.id, action.title])).toEqual([['crew.saveAsNew', t('crews.saveFromSession')]]);
         await panel.screen.pressByTestIdAsync('session-crew-save-open');
-        expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', lead: { label: 'Ship 3.0' }, members: [builder, scout] });
+        expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', lead: { label: 'Ship 3.0', setup: { kind: 'custom', setup: {
+            preferredAgentTargetKey: claude, preferredModelSelection: { ref: glm },
+        } } }, members: [builder, scout] });
     });
 
     it('counts the edits, reviews them from the line and the menu, and keeps the result until the next edit', async () => {
