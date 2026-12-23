@@ -405,6 +405,11 @@
       "import": "./processInstance.mjs",
       "default": "./processInstance.mjs"
     },
+    "./daemonEnvironment": {
+      "types": "./daemonEnvironment.d.mts",
+      "import": "./daemonEnvironment.mjs",
+      "default": "./daemonEnvironment.mjs"
+    },
     "./tempDirOwnership": {
       "types": "./tempDirOwnership.d.mts",
       "import": "./tempDirOwnership.mjs",
@@ -859,6 +864,8 @@
     "packageBuildOutputTargets.mjs",
     "processInstance.d.mts",
     "processInstance.mjs",
+    "daemonEnvironment.d.mts",
+    "daemonEnvironment.mjs",
     "tempDirOwnership.d.mts",
     "tempDirOwnership.mjs",
     "secureFileSync.d.mts",

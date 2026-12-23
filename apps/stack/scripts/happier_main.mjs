@@ -6,7 +6,7 @@ import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { configureStackQaCliCompileCache } from './utils/stack/cli_identities.mjs';
 import { getComponentDir, getRootDir, getStackName } from './utils/paths/paths.mjs';
 import { readPrefixServerSelection, resolveStackHappierCliHome, splitHstackHappierWrapperArgs } from './stack/stack_happier_passthrough_entrypoint.mjs';
-import { omitServerOnlyEnv } from '@happier-dev/cli-common/service';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { getPublicServerUrlEnvOverride, resolveStackCanonicalServerUrl, resolveStackServerEndpoint } from './utils/server/urls.mjs';
 import { resolveStackEnvPath } from './utils/paths/paths.mjs';
 import {

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DAEMON_SHARED_SERVER_ENV_NAMES, isServerOnlyEnvName } from '@happier-dev/protocol/serverConfig/serverOnlyEnvironment';
+import { DAEMON_SHARED_SERVER_ENV_NAMES, isServerOnlyEnvName } from '@happier-dev/cli-common/daemonEnvironment';
 import { describe, expect, it } from 'vitest';
 
 import { listServerSourceFiles, scanServerConfigReads } from './serverConfigCoverage';
@@ -17,7 +17,7 @@ describe('Server-only environment names', () => {
         expect(names.size).toBeGreaterThan(100);
         expect([...names].filter((name) => !isServerOnlyEnvName(name)
             && !DAEMON_SHARED_SERVER_ENV_NAMES.includes(name) && !name.startsWith('HAPPIER_FEATURE_')),
-        'add a new Server setting to the Protocol registry or serverOnlyEnvironment.ts').toEqual([]);
+        'add a new Server setting to the Protocol registry or packages/cli-common/daemonEnvironment.mjs').toEqual([]);
     });
 
     it('recognizes Windows spellings of a Server setting', () => {
@@ -31,7 +31,7 @@ describe('Server-only environment names', () => {
                 import { registerHooks } from 'node:module';
                 const loaded = [];
                 registerHooks({ load(url, context, next) { loaded.push(url); return next(url, context); } });
-                await import(${JSON.stringify(pathToFileURL(repoPath('packages/protocol/src/serverConfig/serverOnlyEnvironment.ts')).href)});
+                await import(${JSON.stringify(pathToFileURL(repoPath('packages/cli-common/daemonEnvironment.mjs')).href)});
                 console.log(JSON.stringify(loaded));
             `], { encoding: 'utf8' });
         expect(child.status, child.stderr).toBe(0);

@@ -1,6 +1,6 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { omitServerOnlyEnv } from '@happier-dev/cli-common/service';
+import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { readDaemonState } from '@/persistence';
 import { logger } from '@/ui/logger';

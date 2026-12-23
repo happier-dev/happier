@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { runRemoteDaemonSetupWithDeps, runRemoteServerSetupWithDeps } from './remote_cmd.mjs';
 
@@ -134,4 +139,34 @@ test('remote server setup forwards ssh trust flags to happier relay host install
     'HAPPIER_DB_PROVIDER=postgres',
     '--json',
   ]);
+});
+
+test('remote daemon setup leaves out Server settings when the compiled packages are out of date', {
+  skip: process.platform === 'win32',
+}, t => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-remote-stale-packages-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const capturePath = join(root, 'names.json');
+  writeFileSync(join(root, 'happier'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(Object.keys(process.env)));\n`, { mode: 0o755 });
+  // Compiled files of these two packages come from an old build: the registry it had, and no newer exports.
+  writeFileSync(join(root, 'stale-packages.mjs'), `
+    import { registerHooks } from 'node:module';
+    import { readFileSync } from 'node:fs';
+    registerHooks({ resolve(specifier, context, next) {
+      const [, name, subpath] = /^@happier-dev\\/(cli-common|protocol)\\/(.+)$/.exec(specifier) ?? [];
+      if (!name) return next(specifier, context);
+      const exported = JSON.parse(readFileSync(new URL(name + '/package.json', ${JSON.stringify(new URL('../../../packages/', import.meta.url).href)}), 'utf8')).exports;
+      const target = (exported['./' + subpath] ?? exported['./*']).default;
+      if (!target.startsWith('./dist/')) return next(specifier, context);
+      const source = subpath === 'serverConfig/registry' ? "export const SERVER_CONFIG = { DATABASE_URL: { key: 'DATABASE_URL' } };" : 'export {};';
+      return { url: 'data:text/javascript,' + encodeURIComponent(source), format: 'module', shortCircuit: true };
+    } });`);
+  const result = spawnSync(process.execPath, [
+    '--conditions=happier-source', '--import', fileURLToPath(new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+    '--import', join(root, 'stale-packages.mjs'),
+    fileURLToPath(new URL('./remote_cmd.mjs', import.meta.url)), 'daemon', 'setup', '--ssh', 'dev@example.test',
+  ], { encoding: 'utf8', env: { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}`, DATABASE_URL: 'fixture', OPENAI_API_KEY: 'fixture' } });
+  assert.equal(result.status, 0, result.stderr);
+  const names = JSON.parse(readFileSync(capturePath, 'utf8'));
+  assert.deepEqual(['DATABASE_URL', 'OPENAI_API_KEY'].filter(name => names.includes(name)), ['OPENAI_API_KEY']);
 });
