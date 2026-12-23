@@ -67,7 +67,7 @@ describe('RPC completion diagnostics', () => {
         const response = await rpc.handleRequest({ method: `machine:${method}`, params: {} });
         expect(response).toMatchObject(kind === 'invoke'
             ? { ok: false, error: { code: 'agent_isolation_unavailable', details } }
-            : { errorCode: 'agent_isolation_unavailable', details });
+            : { name: 'PluginError', code: 'agent_isolation_unavailable', retryable: false });
         expect(logger.mock.calls).toEqual([['[RPC] Request completed', expect.objectContaining({
             outcomeCode: 'agent_isolation_unavailable', capabilityFailure: details,
         })]]);
