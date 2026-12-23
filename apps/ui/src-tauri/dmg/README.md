@@ -1,25 +1,22 @@
 # DMG installer window styling
 
-Two owners, in this order:
+Both hosted and local Darwin release finalizers use the same headless layout.
 
-1. `tauri.conf.json` → `bundle.macOS.dmg`: background, window size, icon
-   positions. Tauri applies these while bundling. All release channels inherit
-   it (the preview/publicdev overlays define no `bundle` section).
-2. `scripts/pipeline/tauri/relayout-macos-dmg.mjs`, run by `build-tauri.yml`
-   right before notarization: re-applies that layout plus what Tauri cannot
-   express, then re-signs the DMG (Tauri signed the original).
+1. Tauri bundles the app, background, volume icon when available and Applications
+   link. The release build uses `CI=true`, which selects Tauri's `--skip-jenkins`
+   path and skips its Finder AppleScript.
+2. `scripts/pipeline/tauri/relayout-macos-dmg.mjs` mounts the image without
+   browsing or opening a window. The layout writer uses
+   `tauri.conf.json → bundle.macOS.dmg` for the background, window and icon
+   positions. It writes the mounted volume's `.DS_Store` with 88pt icons, 12pt
+   labels and off-window positions for the dot-files.
+3. The finalizer compresses and re-signs the image before notarization.
 
-What Tauri cannot express, and why the second step exists:
-
-- **Icon size.** Tauri never passes `--icon-size` to its DMG script, so icons
-  render at its default 128pt. The step sets **88pt** (text **12pt**).
-- **Hidden volume items.** Tauri parks "every item" off-window, but Finder's
-  "every item" skips invisible files, so `.background` and `.VolumeIcon.icns`
-  stay on top of the background for anyone who shows hidden files. The step
-  parks them by name, with Finder's hidden files shown for the duration
-  (`--show-hidden-files`, CI only: it restarts Finder).
-- **CI.** Tauri also skips its whole Finder pass when `CI=true`;
-  `TAURI_BUNDLER_DMG_IGNORE_CI=true` on the bundling step turns it back on.
+The writer uses Python 3 with the versions and wheel hashes pinned in
+`scripts/pipeline/tauri/dmg-layout-requirements.txt`. The two pure Python wheels
+are installed in the relayout scratch directory. The background alias is
+generated from the mounted image so it tracks that volume and its background
+file across a remount.
 
 ## Source of truth
 

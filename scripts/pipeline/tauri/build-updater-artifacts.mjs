@@ -420,6 +420,8 @@ export function resolveBaseTauriEnv({ environment, tauriTarget = '', signingKeyP
     // Preparation runs outside Tauri's hook, so forward the same target to hsetup.
     ...(tauriTarget ? { TAURI_ENV_TARGET_TRIPLE: tauriTarget } : {}),
     EXPO_UNSTABLE_WEB_MODAL: '1',
+    // The release relayout owns the DMG appearance. Override any inherited Finder opt-in.
+    ...(process.platform === 'darwin' ? { TAURI_BUNDLER_DMG_IGNORE_CI: 'false' } : {}),
     ...(process.platform === 'linux' ? resolveLinuxTauriBundlerEnvOverrides(baseEnv) : {}),
     ...(signingKeyPath ? { TAURI_SIGNING_PRIVATE_KEY: signingKeyPath } : {}),
     ...(signingKeyPassword ? { TAURI_SIGNING_PRIVATE_KEY_PASSWORD: signingKeyPassword } : {}),

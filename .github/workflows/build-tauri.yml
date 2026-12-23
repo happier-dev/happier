@@ -718,9 +718,6 @@ jobs:
       - name: Bundle and sign desktop updater artifacts
         env:
           CI: "true"
-          # Tauri skips the Finder layout step (background, icon positions) whenever
-          # CI=true unless this is set (tauri-bundler dmg/mod.rs, issue #592).
-          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
           APP_ENV: ${{ inputs.environment }}
           BUILD_VERSION: ${{ needs.resolve_source.outputs.build_version }}
           TAURI_TARGET: ${{ matrix.tauri_target }}
@@ -749,14 +746,14 @@ jobs:
             --tauri-target "${TAURI_TARGET}"
 
       - name: Re-lay-out the DMG window (macOS)
-        # Tauri cannot set the DMG icon size or hide the volume's dot-files; see
+        # Writes the window layout into the DMG without Finder; see
         # scripts/pipeline/tauri/relayout-macos-dmg.mjs. Must run before notarization,
         # and re-signs the DMG because Tauri already signed the original.
         if: runner.os == 'macOS'
         env:
           APPLE_SIGNING_IDENTITY: ${{ steps.apple_id.outputs.identity }}
         run: |
-          node scripts/pipeline/tauri/relayout-macos-dmg.mjs --ui-dir "apps/ui" --show-hidden-files
+          node scripts/pipeline/tauri/relayout-macos-dmg.mjs --ui-dir "apps/ui"
 
       - name: Notarize macOS artifacts (updater + DMG) (macOS)
         if: runner.os == 'macOS' && steps.signing.outputs.apple_ready == 'true'
