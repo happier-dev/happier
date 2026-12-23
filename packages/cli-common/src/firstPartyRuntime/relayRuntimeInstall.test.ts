@@ -1044,6 +1044,8 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
         homeDir,
         runServiceCommands: false,
         skipHealthCheck: true,
+        // The stand-in binary can't run.
+        runMigrationCommand: async () => undefined,
       });
 
       const defaults = resolveRelayRuntimeDefaults({
@@ -1087,6 +1089,8 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
         homeDir,
         runServiceCommands: false,
         skipHealthCheck: true,
+        // The stand-in binary can't run.
+        runMigrationCommand: async () => undefined,
       });
 
       const defaults = resolveRelayRuntimeDefaults({

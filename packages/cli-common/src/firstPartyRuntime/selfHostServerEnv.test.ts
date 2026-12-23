@@ -91,15 +91,11 @@ describe('resolveSelfHostServerMigrationPlan', () => {
     })).toEqual({ command: '/opt/happier/server/happier-server-migrate', args: [] });
   });
 
-  it('keeps ordinary sqlite migration at server startup unless auto-migrate is disabled', () => {
+  // A large SQLite upgrade can outlast the updater's wait for the new server, so it is a step of its own.
+  it.each(['1', '0', undefined])('runs the sqlite migration before the server starts (auto-migrate %s)', autoMigrate => {
     expect(resolveSelfHostServerMigrationPlan({
       serverBinaryPath: '/opt/happier/server/happier-server',
-      env: { HAPPIER_DB_PROVIDER: 'sqlite', HAPPIER_SQLITE_AUTO_MIGRATE: '1' },
-      platform: 'linux',
-    })).toBeNull();
-    expect(resolveSelfHostServerMigrationPlan({
-      serverBinaryPath: '/opt/happier/server/happier-server',
-      env: { HAPPIER_DB_PROVIDER: 'sqlite', HAPPIER_SQLITE_AUTO_MIGRATE: '0' },
+      env: { HAPPIER_DB_PROVIDER: 'sqlite', HAPPIER_SQLITE_AUTO_MIGRATE: autoMigrate },
       platform: 'linux',
     })).toEqual({ command: '/opt/happier/server/happier-server', args: ['--migrate-only'] });
   });

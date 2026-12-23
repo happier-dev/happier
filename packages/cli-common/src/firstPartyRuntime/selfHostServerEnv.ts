@@ -39,10 +39,6 @@ export function resolveSelfHostServerMigrationPlan(params: Readonly<{
         throw new Error(`[self-host] unsupported database provider: ${rawProvider || '<empty>'}`);
     }
     if (provider === 'sqlite') {
-        const rawAutoMigrate = String(
-            params.env.HAPPIER_SQLITE_AUTO_MIGRATE ?? params.env.HAPPY_SQLITE_AUTO_MIGRATE ?? '1',
-        ).trim().toLowerCase();
-        if (!isFalseEnvValue(rawAutoMigrate)) return null;
         return { command: params.serverBinaryPath, args: ['--migrate-only'] };
     }
 

@@ -88,6 +88,7 @@ describe('Personal Home exact candidate forward recovery through the installer',
       await mkdir(dirname(resolvePersonalHomeUpdateRecoveryPath(layout)), { recursive: true });
       writeFileSync(resolvePersonalHomeUpdateRecoveryPath(layout), JSON.stringify(record));
       let started = false;
+      const migrations: { args: readonly string[]; started: boolean }[] = [];
       let wrongIdentity = interruption === 'failed-readiness';
       processBoundary.run = (command, args) => {
         if (command === 'systemctl' && args.includes('restart')) {
@@ -105,6 +106,8 @@ describe('Personal Home exact candidate forward recovery through the installer',
         resolvePersonalHomeUpdateLayout: async () => layout,
         assertPersonalHomeStopped: async () => undefined,
         readPersonalHomeWasRunning: async () => false,
+        // The database upgrade ends before the service starts: its time never counts as an unhealthy Home.
+        runMigrationCommand: async ({ args }) => { migrations.push({ args, started }); },
       });
       if (interruption === 'legacy-candidate-less') {
         await expect(invoke()).rejects.toMatchObject({ code: 'personal_home_update_retry_required', recoveryAction: 'retry_prior_runtime' });
@@ -138,6 +141,7 @@ describe('Personal Home exact candidate forward recovery through the installer',
       const result = await invoke();
       expect(result).toEqual({ baseUrl: canonicalServerUrl, version: 'candidate-version' });
       expect(started).toBe(interruption !== 'committed');
+      if (interruption !== 'committed') expect(migrations[0]).toEqual({ args: ['--migrate-only'], started: false });
       expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(
         interruption === 'committed' ? candidateState : { ...candidateState, baseUrl: canonicalServerUrl });
       expect(await readFile(retainedDataPath, 'utf8')).toBe('acknowledged after candidate activation');
