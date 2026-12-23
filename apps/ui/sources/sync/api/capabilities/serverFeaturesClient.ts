@@ -1061,8 +1061,8 @@ async function waitForServerFeaturesSnapshot(
             const onStart = () => { startedRead = true; };
             const snapshot = await request(observer.signal, onStart);
             // A forced refresh can share a usable in-flight result. If it only joined
-            // an older transient failure, its requested refresh still needs to run.
-            if (force && !startedRead && !observer.signal.aborted && isServerFeaturesProbeRetryable(snapshot)) {
+            // an older failure, its requested refresh still needs to run.
+            if (force && !startedRead && !observer.signal.aborted && snapshot.status === 'error') {
                 return await request(observer.signal, onStart);
             }
             return snapshot;

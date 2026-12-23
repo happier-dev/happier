@@ -499,6 +499,29 @@ it('keeps the main-selection snapshot and render count stable across an identica
     }
 });
 
+it('reads the Home again when a Retry only joined a read that another Home answered', async () => {
+    const home = await upsertAndActivateServer({ serverUrl: 'https://retry-joins-refusal.example.test' });
+    await setServerProfileIdentityForUrl(home.serverUrl, 'srv_retry_saved');
+    const features = (serverIdentityId: string) => Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
+    const received = createDeferred<void>();
+    const refusedAnswer = createDeferred<Response>();
+    let reads = 0;
+    boundary.fetch.mockImplementation(async url => {
+        if (!String(url).endsWith('/v1/features')) return Response.json({ ok: true });
+        if (++reads > 1) return features('srv_retry_saved');
+        received.resolve();
+        return await refusedAnswer.promise;
+    });
+    const refused = getServerFeaturesSnapshot({ serverId: home.id, force: true });
+    await received.promise;
+    const retried = retryServerFeaturesSnapshot({ serverId: home.id });
+    refusedAnswer.resolve(features('srv_retry_other'));
+    // The identity is still compared strictly; only the Retry asks once more.
+    await expect(refused).resolves.toEqual({ status: 'error', reason: 'identity_conflict' });
+    await expect(retried).resolves.toMatchObject({ status: 'ready', serverIdentityId: 'srv_retry_saved' });
+    expect(reads).toBe(2);
+});
+
 it.each(['focused', 'endpoint'] as const)('keeps accepted stored-content requirements during a %s refresh or a refused sign-in, then applies conclusive incompatibility', async (projection) => {
     const home = await upsertAndActivateServer({ serverUrl: `https://requirements-${projection}.example.test` });
     const payload = (currentProtocolVersion: number) => createRootLayoutFeaturesResponse({ capabilities: {
