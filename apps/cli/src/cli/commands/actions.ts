@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
+import { loadSignedRootActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -543,7 +543,6 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}) };
   let invocation: Readonly<{ actionId: SignedRootActionId; input: unknown; requestId: string }>;
-  let contributedExecutionPlacement: ActionDefinitionV1['executionPlacement'];
   if (contributed) {
     const discoveryContext = { ...context, actionRequestId: requestId };
     const discovery = await executeAction(
@@ -588,7 +587,6 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
           ? discovery
           : await executeAction('action.spec.get', input, discoveryContext)),
       });
-      contributedExecutionPlacement = definition.executionPlacement;
       compiled = await compileDiscoveredActionFields(definition);
       if (hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
         await renderInvokeDefinitionHelp(definition, compiled);
@@ -622,7 +620,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     } catch (error) {
       if (error instanceof SavedSecretsInputReadApproval) {
         const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
-        await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: error.result, executionPlacement: 'account' });
+        await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: error.result });
         return;
       }
       throw error;
@@ -781,10 +779,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       classifyImmediateResult = isProjectWorkspaceSyncOpenActionV1(invocation.actionId);
     }
   }
-  if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
-    executionPlacement: localInvocation ? resolveActionExecutionPlacementForInput(
-      localInvocation.spec, resolvedInput, undefined, sessionMcp ? 'agent' : 'cli') : contributedExecutionPlacement,
-  })) return;
+  if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt })) return;
   // Observed operations already present their outcome. A direct Projects Open
   // refusal can arrive even with --wait, before an operation address exists.
   const refused = classifyImmediateResult ? await (await import('@/cli/actions/commandPresentation')).classifyActionCliResult(

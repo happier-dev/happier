@@ -1,5 +1,4 @@
 import chalk from 'chalk';
-import type { ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { printJsonEnvelope, type CliOperationRequestIdentity, type SessionControlExitCode } from '@/cli/output/jsonEnvelope';
@@ -23,20 +22,12 @@ export async function tryHandleApprovalRequestCreated(params: Readonly<{
   envelopeKind: string;
   json: boolean;
   result: unknown;
-  executionPlacement?: ActionExecutionPlacement;
   automationNotices?: ActionExecuteResult['automationNotices'];
   operationRequestIdentity?: CliOperationRequestIdentity;
   exitCode?: SessionControlExitCode;
 }>): Promise<boolean> {
   if (!isApprovalRequestCreatedResult(params.result)) {
     return false;
-  }
-
-  if (params.executionPlacement === 'session') {
-    const prerequisite = 'This action needs its originating daemon or agent session to run after approval. '
-      + 'A standalone CLI request without that origin cannot execute; request the action from that session instead.';
-    if (params.json) console.error(prerequisite);
-    else console.log(prerequisite);
   }
 
   if (params.json) {
