@@ -68,9 +68,10 @@ describe('a signed Session Action in a protected runner', () => {
       target: { kind: 'session', sessionId }, requestEnvelopeDigest: 'a'.repeat(43),
     } });
     const callerInputAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
-      // The e2ee wire credentials carry the data key but no content root.
-      credentials: { token: `${accountId}-token`, encryption: {
-        publicKey: Buffer.alloc(32, 7).toString('base64'), machineKey: Buffer.alloc(32, 8).toString('base64') } },
+      // A request carries the person's sign-in, never a key of their Account.
+      credentials: { token: `${accountId}-token` },
+      // On their own computer they also prove their Account key, which stays with the sender.
+      ...(accountId === 'owner' ? { accountProofKeys: { contentKey: new Uint8Array(32).fill(8) } } : {}),
       purpose: { kind: 'machine_rpc', method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
         params: tamper ? { ...params, target: { ...target, userMessageSeq: 1 } } : params },
       installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
