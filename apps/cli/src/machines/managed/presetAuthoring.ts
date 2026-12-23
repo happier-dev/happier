@@ -5,7 +5,10 @@ import { executeManagedMachinePresetCaptureV1, prepareManagedMachinePresetAuthor
   readMachinePresetCaptureSetupV1 } from '@happier-dev/cli-common/machines/managed';
 import { readCurrentAccountPluginExecutionDeclarations } from '@/plugins/runtime/accountPluginActivationSource';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { readOwnAccountXWingPublicKey, withResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -35,6 +38,17 @@ function createCliPresetAuthoringPorts(input: Readonly<{ credentials?: StoredCre
   return {
     custody: { accountId,
       readXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
+      sealOwnDataKey: async dataKey => {
+        if (!credentials.encryption) return undefined;
+        try {
+          return withResourceContentRoot(credentials.encryption, contentRoot => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+            dataKey, contentRoot, purpose: 'machine-preset', randomBytes,
+          }), 'base64'));
+        } catch (error) {
+          if (error instanceof PairingContentRelinkRequiredError) return undefined;
+          throw error;
+        }
+      },
       readWriterMode: async () => (await readAccountEncryptionCurrentnessForRead({ token: credentials.token, credentials,
         serverBaseUrl: serverUrl, signal })).mode,
       open: params => hydrator.openRecipientProjection({ ...params, signal }),

@@ -481,9 +481,9 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 projectFiles: request.projectFiles ?? presetProjectFiles,
                 ...(nativeSandbox ? { nativeSandbox } : {}) };
         }) satisfies AcquireSessionIsolationSandbox, {
-            preparePresetPlacement: ({ acquisition, binding, signal }: Parameters<NonNullable<
+            preparePresetPlacement: ({ acquisition, binding, signal, requireAccountAuthorship }: Parameters<NonNullable<
                 import('@/session/actions/cliActionDeps/types').SessionIsolationSandboxAcquisition['preparePresetPlacement']>>[0]) =>
-                withBoundDriver(params, signal, driver => driver.readSessionPresetPlacement(acquisition, binding, signal)),
+                withBoundDriver(params, signal, driver => driver.readSessionPresetPlacement(acquisition, binding, signal, requireAccountAuthorship)),
         }),
         acquireWorkflowPlacement: (async request => {
             const preparation = request.context.workflowPreparation;

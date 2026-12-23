@@ -50,6 +50,7 @@ export async function readCurrentAccountPluginIntent(input: AccountReadBinding &
 export async function readNamedAccountPluginIntentReads(input: AccountReadBinding & Readonly<{
     pluginIds: readonly string[];
     includeDeclarationIdentities?: boolean;
+    omitUiArchivesWithoutOwnerSeal?: true;
     /** The same Account lifetime fence used by the availability census. */
     isCurrent?: () => boolean;
     /** Declaration admission can retain verified siblings of a failed read. */
@@ -59,11 +60,13 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     for (let start = 0; start < pluginIds.length; start += PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE) {
         const named = pluginIds.slice(start, start + PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE);
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
-            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
-                pluginIds: named,
-                ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
-            }));
+        const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+        const response = await postAvailability(input, path, {
+            pluginIds: named,
+            ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
+            ...(input.omitUiArchivesWithoutOwnerSeal ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
+        });
+        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(response);
         const pageIds = new Set(named);
         if (page.intentReads.some(({ pluginId }) => !pageIds.has(pluginId))
             || page.failedPluginIds.some(pluginId => !pageIds.has(pluginId))) {

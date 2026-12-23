@@ -44,6 +44,26 @@ function fixture() {
 }
 
 describe('Environment backup occurrence projection', () => {
+    it.each([undefined, 'different-environment', 'requested'] as const)('checks the sealed identity on automatic Environment open (%s)', async sealedId => {
+        const f = fixture();
+        const host = { ...f.host, open: async (...args: Parameters<typeof f.host.open>) => {
+            const artifact = await f.host.open(...args);
+            if (!artifact) return null;
+            const environmentId = sealedId === 'requested' ? f.request.environmentId : sealedId;
+            return { ...artifact, encryptionMode: 'e2ee' as const, access: 'owner' as const, authoredBy: 'account' as const,
+                header: { ...artifact.header, environmentId } };
+        } };
+        const automatic = readDeploymentEnvironmentForHost({ ...f.request, context: { authority: 'account_automation' } }, host);
+        if (sealedId === 'requested') {
+            await expect(automatic).resolves.toMatchObject({ environment: { id: f.request.environmentId } });
+        } else {
+            await expect(automatic).rejects.toMatchObject({ errorCode: 'saved_content_authorship_required',
+                details: { savedContentKind: 'environment' }, effectAttempted: false });
+        }
+        await expect(readDeploymentEnvironmentForHost({ ...f.request, context: { authority: 'present_user' } }, host))
+            .resolves.toMatchObject({ environment: { id: f.request.environmentId } });
+    });
+
     it('resolves each occurrence from the current Environment and retains the actual destination policy', async () => {
         const f = fixture();
         expect(await readDeploymentEnvironmentForHost(f.request, f.host)).toMatchObject({

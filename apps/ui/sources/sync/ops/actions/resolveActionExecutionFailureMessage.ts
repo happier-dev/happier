@@ -14,7 +14,7 @@ import { formatApprovalDecisionFailureLabel } from '@/components/approvals/appro
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
-import { isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode, readActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
@@ -185,6 +185,23 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
     return null;
 }
 
+function describeSavedContentAuthorshipRefusal(code: unknown, details: unknown): string | null {
+    if (code !== SAVED_CONTENT_AUTHORSHIP_REQUIRED) return null;
+    const recovery = asRecord(details);
+    const keys = {
+        workflow: 'errors.workflowAuthorshipRequired',
+        environment: 'errors.environmentAuthorshipRequired',
+        preset: 'errors.presetAuthorshipRequired',
+        pluginArchive: 'errors.pluginArchiveAuthorshipRequired',
+    } as const satisfies Record<SavedContentAuthorshipKind, string>;
+    const kind = recovery?.savedContentKind;
+    if (typeof kind !== 'string' || !Object.hasOwn(keys, kind)) return null;
+    const message = t(keys[kind as SavedContentAuthorshipKind]);
+    return recovery?.finishDeviceUpdate === true
+        ? t('errors.savedContentAuthorshipUpdateFirst', { recovery: message })
+        : message;
+}
+
 const MACHINE_CODE_TOKEN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
 
 const accountSettingsRefusalMessageKeys = {
@@ -202,6 +219,8 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const record = asRecord(value);
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    const authorship = describeSavedContentAuthorshipRefusal(code, record.details);
+    if (authorship) return authorship;
     if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
     if (code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error
         && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {

@@ -7,6 +7,11 @@ import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/con
 import { deploymentBackupPolicyV1, type DeploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { deploymentUnavailableError } from './deploymentFailure';
+import { requireSavedContentAuthorship } from '@/api/encryption/resourceDataKey';
+import type { AccountArtifact } from '@/api/artifacts/accountArtifactStore';
+
+type OpenedEnvironmentArtifact = DeploymentArtifactDocumentV1 & Pick<AccountArtifact, 'authoredBy' | 'encryptionMode'>
+    & Partial<Pick<AccountArtifact, 'access'>> & Readonly<{ finishDeviceUpdate?: true }>;
 
 /** Environment detail whose private content artifact has been opened and verified non-null. */
 export type OpenedDeploymentEnvironmentDetailV1<
@@ -43,7 +48,7 @@ export async function readDeploymentEnvironmentForHost(
             context: ActionExecutorContext;
             linkCoordinatesForPlugin?: string;
         }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
-        open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+        open(artifactId: string, context: ActionExecutorContext): Promise<OpenedEnvironmentArtifact | null>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
     }>,
 ) {
@@ -54,6 +59,11 @@ export async function readDeploymentEnvironmentForHost(
     const opened = await host.open(detail.environment.contentArtifactId, request.context);
     const content = readDeploymentEnvironmentArtifactV1(detail.environment, opened);
     if (!content.ok) return refuseDeploymentArtifactRead(content);
+    if (request.context.authority === 'account_automation' && detail.environment.owner.kind === 'account'
+        && opened?.encryptionMode === 'e2ee' && opened.access === 'owner') {
+        requireSavedContentAuthorship(opened.header.environmentId === request.environmentId ? opened.authoredBy : undefined,
+            'environment', opened.finishDeviceUpdate);
+    }
     await host.assertCurrent(request.context);
     const backup = content.content.backup;
     const backupTarget = request.backupPolicy && backup && !('notNeeded' in backup)
@@ -87,7 +97,7 @@ export async function executeOpenedDeploymentEnvironmentGetForHost(
             linkCoordinatesForPlugin?: string;
             context: ActionExecutorContext;
         }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
-        open(artifactId: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+        open(artifactId: string, context: ActionExecutorContext): Promise<OpenedEnvironmentArtifact | null>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
     }>,
 ): Promise<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema> | ActionExecuteFailure | null> {

@@ -30,6 +30,7 @@ import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/se
 import { createWorkflowAccountRunActionOwner, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../../workflows/workflowRunKeyV1.js';
 import { WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedSnapshotV1 } from '../../workflows/workflowDefinitionV1.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
@@ -961,6 +962,38 @@ describe('shared Account workflow run owner', () => {
     const rebuilt = await prepareReview(host.approvalPreview);
     if (!carried || 'ok' in carried || !rebuilt || 'ok' in rebuilt) throw new Error('Expected both Workflow reviews');
     expect(computeActionReviewDigestV1(actionId, rebuilt)).toBe(computeActionReviewDigestV1(actionId, carried));
+  });
+
+  it.each(['ui', 'agent', 'api'] as const)('checks saved Workflow authorship at start from %s', async surface => {
+    const authorshipRequired = 'saved_content_authorship_required';
+    const saved = { definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
+      metadata: { title: 'Saved Wait' }, definition: validateWorkflowDefinition({ version: 1,
+        blocks: [{ kind: 'wait', id: 'hold', document: { text: 'Continue?', references: [], attachments: [] } }],
+      }).normalizedDefinition! };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+        throw new Error('Review must not write Run storage');
+      } }),
+      definitions: { get: async (request: { requireAccountAuthorship?: true; definitionId: string }) => {
+        if (request.requireAccountAuthorship) throw createActionExecuteFailureError({
+          ok: false, errorCode: authorshipRequired, error: 'Authorship required', effectAttempted: false,
+        });
+        return saved;
+      } },
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: {
+        project: { ...projectTarget, checkoutRootPath: projectTarget.directory },
+      } }),
+    });
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } });
+    const context: ActionExecutorContext = { surface, authority: surface === 'ui' ? 'present_user' : 'account_automation',
+      serverId: 'home', callerPermissionMode: 'default', externalActionTarget: { kind: 'machine', machineId: 'machine-a',
+        project: { machineId: 'machine-a', directory: '/repo' } } };
+    const review = owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    if (surface === 'ui') await expect(review).resolves.toHaveProperty('executeAdmittedAction');
+    else await expect(review).rejects.toMatchObject({ code: authorshipRequired });
   });
 
   it('holds a new checkout digest for person review before creating a Run', async () => {

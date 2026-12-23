@@ -122,6 +122,7 @@ export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<
 export type AccountResourceSealActorV1 = Readonly<{
   accountId: string;
   readXWingPublicKey?: () => Promise<Uint8Array | null | undefined>;
+  sealOwnDataKey?: (dataKey: Uint8Array) => Promise<string | undefined>;
 }>;
 
 /**
@@ -156,6 +157,13 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
       })).recipient
       : await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId });
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    const ownEnvelope = isOwnAccount && params.freshKey && params.purpose === 'machine-preset'
+      ? await params.actor?.sealOwnDataKey?.(params.resourceDataKey) : undefined;
+    if (ownEnvelope !== undefined) {
+      prepared.push({ recipientAccountId: accountId, encryptedDataKey: ownEnvelope,
+        recipientContentPublicKeyFingerprint: recipient.bindingFingerprint });
+      continue;
+    }
     prepared.push(await sealAccountRecipientDataKey({
       recipient: { kind: 'other', recipient },
       dataKey: params.resourceDataKey, purpose: params.purpose, randomBytes: params.randomBytes,

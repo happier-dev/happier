@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { createResourceDataKey, openResourceDataKey } from './resourceDataKey';
+import { createResourceDataKey, openResourceDataKey, requireOwnAccountSealRecipient } from './resourceDataKey';
 import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
@@ -8,6 +9,9 @@ import { deriveKey } from '@/utils/deriveKey';
 import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createRecoverySelectedResealHistoryReader, openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
 describe('resource data key envelopes', () => {
   const credentials = {
@@ -32,6 +36,45 @@ describe('resource data key envelopes', () => {
       .toEqual(born.dataKey);
     await expect(openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'machine', dataEncryptionKey: born.dataEncryptionKey }))
       .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+  });
+
+  it.each(['current', 'predecessor'] as const)('carries Account authorship after opening %s SELF custody', async custody => {
+    const saved = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
+    const read = { mode: 'e2ee' as const, purpose: 'artifact' as const, dataEncryptionKey: saved.dataEncryptionKey };
+    if (custody === 'current') {
+      const current = await openResourceDataKey({ ...read, credentials });
+      expect(current.mode === 'e2ee' ? current.authoredBy : undefined).toBe('account');
+      expect(current.dataKey).toEqual(saved.dataKey);
+      return;
+    }
+    const latest = { encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } };
+    const scope = { homeId: 'home', accountId: 'owner', locator: randomBytes(32) };
+    const capsule = sealAccountRecoveryHistoryV1({ scope, recoverySecret: latest.encryption.secret,
+      legacyContentKey: randomBytes(32), predecessorContentRoots: [deriveAccountContentRootV2(credentials.encryption.secret)],
+      legacySecretboxKey: credentials.encryption.secret, randomBytes });
+    const history = createRecoverySelectedResealHistoryReader(async () =>
+      openAccountRecoveryHistoryV1({ scope, contentRoot: deriveAccountContentRootV2(latest.encryption.secret), capsule }));
+    try {
+      const retained = await openResourceDataKey({ ...read, credentials: latest, history });
+      expect(retained.mode === 'e2ee' ? retained.authoredBy : undefined).toBe('account');
+      expect(retained.mode === 'e2ee' && retained.historical).toBe(true);
+      expect(retained.dataKey).toEqual(saved.dataKey);
+      await expect(openResourceDataKey({ ...read, credentials: latest }))
+        .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+    } finally { history.dispose(); }
+  });
+
+  it('opens a recipient-addressed resource without giving it Account authorship', async () => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountId = 'owner';
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId, recoverySecret: credentials.encryption.secret, randomBytes,
+    });
+    const accountRecipient = await requireOwnAccountSealRecipient({ credentials, homeId, accountId, signedXWingRecipient });
+    const saved = await createResourceDataKey({ accountRecipient, purpose: 'artifact', credentials, mode: 'e2ee' });
+    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'artifact', dataEncryptionKey: saved.dataEncryptionKey });
+    expect(opened.dataKey).toEqual(saved.dataKey);
+    expect(opened).not.toHaveProperty('authoredBy');
   });
 
   it('requests a relink when predecessor requester credentials need a SELF key', async () => {

@@ -97,7 +97,7 @@ export function createDeploymentBackupConfigureForHost(host: Host) {
                     return await host.resolveRequestHeaders(currentContext, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, transport)
                         ?? refuse('action_forbidden');
                 };
-                const created = await createDeploymentArtifactForHost({ artifacts: host.artifacts, owner: environment.environment.owner,
+                const created = await createDeploymentArtifactForHost({ artifacts: host.artifacts, owner: environment.environment.owner, environmentId,
                     assertCurrent: () => host.assertCurrent(currentContext), ...(artifactId ? { publication: 'create' as const } : {}),
                     content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.content.name },

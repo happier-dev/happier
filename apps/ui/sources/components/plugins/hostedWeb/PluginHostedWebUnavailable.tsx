@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -35,6 +36,7 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'artifact_source_ambiguous'
     | 'artifact_source_integrity_invalid'
     | 'artifact_source_unavailable'
+    | typeof SAVED_CONTENT_AUTHORSHIP_REQUIRED
     | 'plugin_ui_artifact_hosting_not_opted_in'
     | 'plugin_ui_artifact_hosting_unsupported'
     | 'plugin_ui_artifact_browser_e2ee_unavailable'
@@ -111,6 +113,7 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'artifact_source_ambiguous':
         case 'artifact_source_integrity_invalid':
         case 'artifact_source_unavailable':
+        case SAVED_CONTENT_AUTHORSHIP_REQUIRED:
         case 'plugin_ui_artifact_hosting_not_opted_in':
         case 'plugin_ui_artifact_hosting_unsupported':
         case 'plugin_ui_artifact_browser_e2ee_unavailable':

@@ -3,6 +3,7 @@ import {
     projectArmedWorkflowRunMaterialV1,
     type ProjectArmedWorkflowRunMaterialV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -59,6 +60,7 @@ export type ManagedMachinePresetE2eeCustodyV1 = Readonly<{
     openDataKey(envelope: string): Promise<Uint8Array | null>;
     openCurrentDataKey(envelope: string): Promise<Uint8Array | null>;
     readXWingPublicKey(): Promise<Uint8Array | undefined>;
+    sealOwnDataKey(dataKey: Uint8Array): Promise<string | undefined>;
     /** Run an in-memory same-DEK operation before this copied key is disposed. */
     withAccountKey<TResult>(operation: (params: Readonly<{ accountId: string; accountKey: Uint8Array }>) => TResult): TResult | null;
     dispose(): void;
@@ -187,6 +189,18 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
                 const publicKey = await encryption.readOwnAccountXWingPublicKey();
                 assertCurrent();
                 return disposed ? undefined : publicKey;
+            },
+            sealOwnDataKey: async dataKey => {
+                assertCurrent();
+                if (disposed) return undefined;
+                try {
+                    const sealed = await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'machine-preset' });
+                    assertCurrent();
+                    return disposed ? undefined : encodeBase64(sealed, 'base64');
+                } catch (error) {
+                    if (error instanceof PairingContentRelinkRequiredError) return undefined;
+                    throw error;
+                }
             },
             withAccountKey: operation => {
                 assertCurrent();

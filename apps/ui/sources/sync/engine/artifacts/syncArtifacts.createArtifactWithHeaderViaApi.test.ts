@@ -3,6 +3,7 @@ import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protoc
 import {
   ENCRYPTED_DATA_KEY_LEGACY_TAG,
   ENCRYPTED_DATA_KEY_OTHER_TAG,
+  ENCRYPTED_DATA_KEY_SELF_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -302,25 +303,28 @@ describe('createArtifactWithHeaderViaApi', () => {
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
       provenance: saved.provenance, dataKey: artifactDataKeys.get(id)!.dataKey })).rejects.toThrow();
   });
-  it('projects Workflow preview labels from generic write content rather than caller-supplied labels', async () => {
+  it.each(['plain', 'e2ee'] as const)('creates a personal %s Workflow with its authored preview and custody', async mode => {
+    const keyholder = mode === 'e2ee' ? await createArtifactOwnerFixture('personal-workflow') : null;
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const body = JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1,
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       blocks: [{ kind: 'step', id: 'review', document: { text: 'Actual authored step', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
     } });
     const request = async (path: string, init?: RequestInit) => {
-      if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+      if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && keyholder) return Response.json(keyholder.currentness);
       const input = JSON.parse(String(init?.body)) as ArtifactCreateRequest;
-      expect(decodePlainArtifactStoredContent(input.header)).toMatchObject({ previewSteps: ['Actual authored step'] });
-      return Response.json({ ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+      if (mode === 'plain') expect(decodePlainArtifactStoredContent(input.header)).toMatchObject({ previewSteps: ['Actual authored step'] });
+      else expect(readEncryptedDataKeyEnvelopeV1Base64Tag(input.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+      return Response.json({ ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0 });
     };
     const { createArtifactWithHeaderViaApi } = await import('./syncArtifacts');
     const added: DecryptedArtifact[] = [];
-    await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, artifactId,
+    await createArtifactWithHeaderViaApi({ ...(keyholder ?? { credentials: { token: 't' }, encryption: null }), artifactId, accountMode: mode,
       header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
         metadata: { title: 'Flow' }, previewSteps: ['Stale label'] }, body,
-      encryption: null, artifactDataKeys: new Map(), request, addArtifact: artifact => added.push(artifact) });
+      artifactDataKeys: new Map(), request, addArtifact: artifact => added.push(artifact) });
     expect(added[0]?.title).toBe('Flow');
     expect(added[0]?.rawHeader).toMatchObject({ metadata: { title: 'Flow' } });
   });
@@ -360,7 +364,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     let blob: ArtifactBlobStoredContentV1 | null = null;
     let beforeBlobRead: (() => Promise<void>) | undefined;
     const request = vi.fn(async (path: string, init?: RequestInit) => {
-      if (path === '/v1/account/encryption/currentness' && recipient) {
+      if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 && recipient) {
         return Response.json({ mode, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, ...recipient.projection });
       }
       if (path === '/v1/account/encryption') return new Response(JSON.stringify({ mode, updatedAt: 0 }));

@@ -13,7 +13,7 @@ import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDae
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -496,6 +496,7 @@ const PLUGIN_RUNTIME_KEYS = {
     targeted_contributions_timeout: 'pluginRuntime.transportUnavailable',
     targeted_contributions_error: 'pluginRuntime.transportUnavailable',
     artifact_source_unavailable: 'pluginRuntime.sourceUnavailable',
+    [SAVED_CONTENT_AUTHORSHIP_REQUIRED]: 'errors.pluginArchiveAuthorshipRequired',
     stale_surface: 'pluginRuntime.viewNotCurrent',
     artifact_not_current: 'pluginRuntime.viewNotCurrent',
     plugin_generation_stale: 'pluginRuntime.viewNotCurrent',

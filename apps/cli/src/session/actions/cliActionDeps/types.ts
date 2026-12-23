@@ -131,6 +131,7 @@ export type SessionIsolationSandboxAcquisition = AcquireSessionIsolationSandbox 
     acquisition: Extract<import('@happier-dev/protocol/machines/managed/actionsV1').ManagedAcquireInputV1,
       { selection: { kind: 'preset' } }>;
     binding: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>['binding'];
+    requireAccountAuthorship: boolean;
     signal?: AbortSignal;
   }>) => Promise<NonNullable<ActionExecutorContext['sessionCreationPresetPlacement']>>;
 }>;

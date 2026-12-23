@@ -1,4 +1,6 @@
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { decodeBase64 } from '@/encryption/base64';
@@ -296,6 +298,7 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
     currentness: AccountEncryptionCurrentnessResponse;
     serverId: string;
     accountId: string;
+    sealAsOwner: boolean;
     signal: AbortSignal;
 }>): Promise<Readonly<{
     encryptDataEncryptionKey: AccountArtifactEnvelopeKeySealer;
@@ -312,13 +315,23 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
         const credentials = input.authority.credentials;
         const homeId = resolvePortableServerIdentityForRoutingId(input.serverId);
         if (!homeId) return null;
-        const xWingPublicKey = await (await createEncryptionFromAuthCredentials(credentials)).readOwnAccountXWingPublicKey();
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const xWingPublicKey = await encryption.readOwnAccountXWingPublicKey();
         const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: input.currentness.signedXWingRecipient,
             homeId, own: xWingPublicKey ? { accountId: input.accountId, xWingPublicKey } : null });
         input.signal.throwIfAborted();
         return {
-            encryptDataEncryptionKey: async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',
-                randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),
+            encryptDataEncryptionKey: async dataKey => {
+                if (input.sealAsOwner) {
+                    try {
+                        return await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'artifact' });
+                    } catch (error) {
+                        if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
+                    }
+                }
+                return decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',
+                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64');
+            },
             expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
         };
     } catch {
@@ -553,6 +566,7 @@ export function createActivePluginAccountHostedArtifactReader(
             });
             if (currentnessAfterEnvelope) return unavailable(currentnessAfterEnvelope);
             if (!envelope) return unavailable('artifact_envelope_unavailable');
+            if (accountCurrentness.mode === 'e2ee' && envelope.authoredBy !== 'account') return unavailable(SAVED_CONTENT_AUTHORSHIP_REQUIRED);
             const body = typeof envelope.body.body === 'string'
                 ? decodePluginUiArtifactArchiveBodyV1(envelope.body.body)
                 : null;
@@ -717,6 +731,8 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 ? await resolveCurrentE2eeArtifactEnvelopeKeySealer({
                     authority,
                     currentness: accountCurrentness,
+                    // This publisher also uploads package assets, which do not use hosted UI archive admission.
+                    sealAsOwner: !('archive' in input),
                     serverId: input.accountLifetime.scope.serverId, accountId: input.accountLifetime.scope.accountId, signal: controller.signal,
                 })
                 : undefined;

@@ -19,7 +19,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import type { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
-import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { createDeploymentArtifactForHost, prepareDeploymentEnvironmentId } from './createArtifactForHost';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreateCopyForHost';
 import { deriveDeploymentEnvironmentCreateCommitmentV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -252,6 +252,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
                     content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
             const previewDataLinks = preview.dataTargetLinks ?? [];
+            const preparedEnvironmentId = prepareDeploymentEnvironmentId(context);
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {
                     const createContent = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
@@ -261,7 +262,8 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         const artifactId = binding && deploymentPreparationOperationForActionV1(binding.actionId) === 'create'
                             ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-                            artifacts, owner: projectOwner, publication: 'create', assertCurrent: () => host.assertCurrent(context), content: {
+                            artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
+                            publication: 'create', assertCurrent: () => host.assertCurrent(context), content: {
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,
                                 beforeWrite: () => host.assertCurrent(context),
@@ -285,7 +287,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                             ? Promise.resolve(undefined)
                             : createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, targetLinkContent, 'runtimeLink'),
                     ]);
-                    const prepared = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: input.serverId,
+                    const prepared = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: input.serverId, preparedEnvironmentId,
                         ...(input.projectSourceId === undefined ? {} : { projectSourceId: input.projectSourceId }),
                         ...(input.newProject === undefined ? {} : { newProject: input.newProject }),
                         requestKey: input.requestKey, protection: input.protection,

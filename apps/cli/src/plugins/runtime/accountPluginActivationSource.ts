@@ -298,7 +298,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                         throw new Error('plugin_account_execution_identity_mismatch');
                     }
                     const artifact = await runWithServerHttpBaseUrl(input.serverUrl, () => createCredentialedAccountArtifactStore(input.credentials)
-                        .openStoredEnvelope(response.artifact, { signal: input.signal }));
+                        .openStoredEnvelope(response.artifact, { signal: input.signal, requireAccountAuthorship: true }));
                     if (typeof artifact.body !== 'string') throw new Error('plugin_account_execution_artifact_invalid');
                     const opened = openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
                         header: artifact.header, body: decodePluginUiArtifactArchiveBodyV1(artifact.body) });

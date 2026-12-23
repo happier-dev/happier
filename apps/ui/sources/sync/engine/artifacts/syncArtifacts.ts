@@ -1,3 +1,4 @@
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -11,7 +12,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { doesApprovalInventoryKindMatchHeader, isArtifactRowClassified, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
+import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
     type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -1877,16 +1878,27 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         storedBody = encodePlainArtifactStoredContent(envelope);
     } else {
         const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
-        {
-            accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
+        accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
+        const purpose = resolveArtifactDataKeyPurposeV1(rawHeader.kind);
+        let ownerEnvelope: string | undefined;
+        if (accountRecipient?.kind === 'other' && rawHeader.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
+            && (!params.owner || (params.owner.kind === 'account' && params.owner.accountId === accountRecipient.recipient.recipientAccountId))) {
+            try {
+                ownerEnvelope = encodeBase64(await requireArtifactEncryption(encryption).sealOwnResourceDataKey(
+                    dataEncryptionKey, { custody: 'content-root', purpose },
+                ), 'base64');
+                ownerFingerprint = accountRecipient.recipient.bindingFingerprint;
+            } catch (error) {
+                if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
+            }
         }
-        const seal = accountRecipient ? await sealAccountRecipientDataKey({
-            dataKey: dataEncryptionKey, purpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind),
-            randomBytes: getRandomBytes, recipient: accountRecipient,
+        const seal = ownerEnvelope === undefined && accountRecipient ? await sealAccountRecipientDataKey({
+            dataKey: dataEncryptionKey, purpose, randomBytes: getRandomBytes, recipient: accountRecipient,
         }) : undefined;
-        const encryptedKey = seal?.encryptedDataKey ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
-            { suite: 'legacy', purpose: 'artifact' }), 'base64');
-        ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
+        const encryptedKey = ownerEnvelope ?? seal?.encryptedDataKey
+            ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
+                { suite: 'legacy', purpose: 'artifact' }), 'base64');
+        ownerFingerprint ??= seal?.recipientContentPublicKeyFingerprint;
 
         // Remember the key against the envelope the server will report back, so the
         // next list refresh recognises it as unchanged instead of re-opening it.

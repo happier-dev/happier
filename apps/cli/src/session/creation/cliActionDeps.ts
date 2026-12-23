@@ -326,7 +326,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     if (binding?.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !binding.sessionPresetAcquisition?.admission
       || !acquisition || !isManagedPresetAcquireInputV1(acquisition)) return undefined;
     return await params.acquireSessionIsolationSandbox?.preparePresetPlacement?.({
-      acquisition, binding, ...(context?.signal ? { signal: context.signal } : {}),
+      acquisition, binding, requireAccountAuthorship: context?.authority !== 'present_user',
+      ...(context?.signal ? { signal: context.signal } : {}),
     });
   };
   return {

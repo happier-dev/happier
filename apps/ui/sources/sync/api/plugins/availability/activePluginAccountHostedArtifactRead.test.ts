@@ -9,8 +9,11 @@ import {
 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityUiArtifactPublishActionInputV1Schema,
     PluginAvailabilityUiArtifactReadActionOutputV1Schema,
 } from '@happier-dev/protocol/plugins/availability';
 import {
@@ -21,6 +24,7 @@ import {
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createAccountArtifactStoredEnvelope } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { Encryption } from '@/sync/encryption/encryption';
 import * as platformDigest from '@/platform/digest';
@@ -32,6 +36,7 @@ import type { AccountStoredContentCompatibilityHeaderResolution } from '@/sync/h
 
 import {
     createActivePluginAccountHostedArtifactReader,
+    createActivePluginAccountHostedArtifactPublisher,
     createActivePluginAccountHostedArtifactSourceCandidate,
     createActivePluginAccountHostedArtifactTargetSourceCandidate,
     type ActivePluginAccountHostedArtifactReaderDependencies,
@@ -75,7 +80,7 @@ const artifactGraph = Object.freeze({
     hostUiApiRange: '^1.0.0',
 });
 
-async function createResponse(encryption?: Encryption, corruptBytes = false) {
+async function createResponse(encryption?: Encryption, corruptBytes = false, suite: 'legacy' | 'self' = 'self') {
     const archive = createPluginUiArtifactArchiveV1({
         pluginId: release.pluginId,
         artifactGraph,
@@ -88,7 +93,7 @@ async function createResponse(encryption?: Encryption, corruptBytes = false) {
         body: { body: JSON.stringify(corruptBytes ? { ...archive.body, files: archive.body.files.map(file => ({
             ...file, bytesBase64: encodeBase64(new Uint8Array(entryBytes.map((byte, index) => index === 0 ? byte ^ 1 : byte)), 'base64'),
         })) } : archive.body) },
-        ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }) } : {}),
+        ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key, { suite, purpose: 'artifact' }) } : {}),
     });
     if (!envelope) throw new Error('Expected test envelope');
     return PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({
@@ -110,11 +115,11 @@ async function createResponse(encryption?: Encryption, corruptBytes = false) {
     });
 }
 
-function createLifetime() {
+function createLifetime(accountScope = scope) {
     let current = true;
     const retireListeners = new Set<() => void>();
     const lifetime: ActiveServerAccountScopeLifetime = Object.freeze({
-        scope,
+        scope: accountScope,
         isCurrent: () => current,
         onRetire: (listener) => {
             retireListeners.add(listener);
@@ -129,6 +134,45 @@ function createLifetime() {
         },
     });
 }
+
+it('publishes the Account holder’s hosted plugin archive with their own seal', async () => {
+    const serverUrl = 'https://plugin-publication.example';
+    const homeId = 'srv_hosted_plugin_publication';
+    const profile = await upsertServerProfile({ serverUrl, name: 'Plugin publication' });
+    await setServerProfileIdentityForUrl(serverUrl, homeId);
+    const accountScope = { ...scope, serverId: profile.id };
+    const { lifetime } = createLifetime(accountScope);
+    const recoverySecret = new Uint8Array(32).fill(31);
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId, accountId: accountScope.accountId, recoverySecret,
+        randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+    });
+    const content = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: recoverySecret } });
+    const envelopes: string[] = [];
+    const publisher = createActivePluginAccountHostedArtifactPublisher({
+        captureLifetime: () => lifetime,
+        getServerSnapshot: () => ({ serverId: accountScope.serverId, serverUrl, generation: 1 }),
+        captureRequestAuthority: async () => ({ scope: accountScope,
+            credentials: { token: 'test-token', secret: encodeBase64(recoverySecret, 'base64url') },
+            request: async (_path, init) => {
+                const write = PluginAvailabilityUiArtifactPublishActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+                envelopes.push(write.artifact.dataEncryptionKey);
+                return Response.json({ outcome: 'created', link: { release: write.release, ...write.slot,
+                    accountArtifactId: write.accountArtifactId } });
+            },
+        }),
+        readAccountCurrentness: async () => ({ mode: 'e2ee', version: 1, updatedAt: 1,
+            signingKeyFingerprint: null, signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(content.contentPublicKeyFingerprint) }),
+        resolveStoredContentCompatibility: headers => ({ status: 'available',
+            declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, headers: new Headers(headers) }),
+    });
+    await expect(publisher.publish({ accountLifetime: lifetime, release, artifactGraph,
+        slot: { ...slot, artifactDigest, hostUiApiRange: artifactGraph.hostUiApiRange },
+        files: [{ relativePath: entryPath, bytes: entryBytes }] })).resolves.toMatchObject({ kind: 'published' });
+    expect(envelopes.map(readEncryptedDataKeyEnvelopeV1Base64Tag)).toEqual([ENCRYPTED_DATA_KEY_SELF_TAG]);
+});
 
 function createReader(params: Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
@@ -211,12 +255,15 @@ describe('active Account-hosted plugin Artifact reader', () => {
         let response = await createResponse(encryption);
         const request = vi.fn(async () => Response.json(response));
         const current = createReader({ lifetime, request, readAccountIdentity,
-            decryptDataEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }) });
+            decryptDataEncryptionKey: value => encryption.decryptEncryptionKey(value, { dataKeyPurpose: 'artifact' }) });
         const candidate = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader: current.reader });
         const sourceInput = { artifact: { pluginId: release.pluginId, contributionId: slot.contributionId,
             artifactId: slot.artifactId, tier: slot.tier, platform: slot.platform, digest: artifactDigest,
             hostUiApiRange: artifactGraph.hostUiApiRange, releaseVersion: release.version }, accountHostedArtifactId: accountArtifactId };
         await expect(candidate.fetch(sourceInput).then(source => openedFile(source, entryPath))).resolves.toEqual(entryBytes);
+
+        response = await createResponse(encryption, false, 'legacy');
+        await expect(current.reader.read(input(lifetime))).resolves.toEqual({ kind: 'unavailable', code: 'saved_content_authorship_required' });
 
         response = await createResponse(encryption, true);
         await expect(current.reader.read(input(lifetime))).resolves.toEqual({ kind: 'unavailable', code: 'artifact_archive_invalid' });
@@ -331,7 +378,7 @@ describe('active Account-hosted plugin Artifact reader', () => {
                 ...(e2ee ? {
                     readAccountIdentity: e2ee.readAccountIdentity,
                     decryptDataEncryptionKey: (value: Parameters<Encryption['decryptEncryptionKey']>[0]) =>
-                        e2ee.encryption.decryptEncryptionKey(value, { dataKeyPurpose: undefined }),
+                        e2ee.encryption.decryptEncryptionKey(value, { dataKeyPurpose: 'artifact' }),
                 } : {}),
             });
             const hashing = vi.spyOn(platformDigest, 'digest');

@@ -537,6 +537,7 @@ export type ManagedMachinePresetAuthorContentReplacementParamsV1 =
       accountKey?: Uint8Array;
       readXWingPublicKey?: AccountResourceSealActorV1['readXWingPublicKey'];
       openDataKey?: (envelope: string) => Promise<Uint8Array | null>;
+      sealOwnDataKey?: AccountResourceSealActorV1['sealOwnDataKey'];
       /** Server-owned current owner/member/custodian census. */
       recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
       homeId?: string | null;
@@ -585,7 +586,8 @@ export function replaceManagedMachinePresetAuthorContentV1(
       if (content === null) return null;
       return sealEncryptedPresetContentForRecipients(
         params.presetId, content, params.recipientCensus, params.randomBytes, params.homeId,
-        { accountId: params.accountId, readXWingPublicKey: params.readXWingPublicKey }, { allowPreparedRecipients: true },
+        { accountId: params.accountId, readXWingPublicKey: params.readXWingPublicKey, sealOwnDataKey: params.sealOwnDataKey },
+        { allowPreparedRecipients: true },
       );
     };
     if (params.openDataKey) {
@@ -880,6 +882,7 @@ export type ManagedMachinePresetContentEncryptionModeTransitionParamsV1 =
       accountId: string;
       targetContentPublicKey: Uint8Array | null;
       targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+      sealOwnDataKey?: (dataKey: Uint8Array) => Promise<string>;
       randomBytes: (length: number) => Uint8Array;
     }>
   | Readonly<{
@@ -928,13 +931,11 @@ export async function transitionManagedMachinePresetContentEncryptionModeV1(
       let envelope: ManagedMachinePresetRecipientV1['envelope'];
       {
         const target = params.targetAccountRecipient;
-        const sealed = await sealAccountRecipientDataKey({
-          recipient: target?.recipientAccountId === accountId.data ? { kind: 'other', recipient: target }
-            : { kind: 'unavailable', reason: 'encryption_setup_required' },
-          purpose: 'machine-preset', dataKey, randomBytes: params.randomBytes,
-        });
-        envelope = { encryptedDataKey: sealed.encryptedDataKey,
-          recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint };
+        if (target?.recipientAccountId !== accountId.data) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+        const encryptedDataKey = params.sealOwnDataKey ? await params.sealOwnDataKey(dataKey)
+          : (await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: target },
+              purpose: 'machine-preset', dataKey, randomBytes: params.randomBytes })).encryptedDataKey;
+        envelope = { encryptedDataKey, recipientContentPublicKeyFingerprint: target.bindingFingerprint };
       }
       return {
         content: sealEncryptedPresetContent(presetId, content, dataKey, params.randomBytes),

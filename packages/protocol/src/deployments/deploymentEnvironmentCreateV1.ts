@@ -24,6 +24,7 @@ const deploymentEnvironmentIntentCommitmentV1Schema = lazyZodSchema(() => z.stri
 /** P40 authored and prepared creation share these leaves without loading an Action catalog. */
 export const DeploymentEnvironmentCreateBaseInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema, requestKey: DeploymentIdentifierV1Schema, ...DeploymentArtifactContentReferenceV1Schema.shape,
+  preparedEnvironmentId: z.optional(z.uuid()),
   projectSourceId: z.optional(DeploymentIdentifierV1Schema), newProject: z.optional(DeploymentNewProjectV1Schema),
   protection: z.enum(['production', 'nonProduction']), purpose: z.enum(['standard', 'preview']),
   deployerMode: DeploymentEnvironmentPeopleModeV1Schema,

@@ -6,7 +6,7 @@ import type { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterAccountEncryptionMaterialSnapshot, readSignedRequesterContentRefusal, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -223,6 +223,7 @@ export function createCliWorkflowFamily(
         ...(options?.signal ? { signal: options.signal } : {}),
         prepareRecipients: false,
         includeSharedAudience: false,
+        ...(options?.requireAccountAuthorship ? { ownerAuthorshipRecovery: 'workflow' as const } : {}),
       }),
       readPublicLinkResource: (id, signal) => roleArtifactStore!.readKeyholdingContent(id, { signal }),
       readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
@@ -259,9 +260,9 @@ export function createCliWorkflowFamily(
       ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
       callMachineAction,
       readHostActionContract: createWorkflowHostActionContractReader({ ...params, credentials: params.credentials }, host.readLocalActionSpec),
-      readWorkflowDefinition: (ref, signal) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+      readWorkflowDefinition: (ref, signal, requireAccountAuthorship) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
         readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-        readArtifact: (definitionId, readSignal) => workflowDefinitions.read({ definitionId, ...(readSignal ? { signal: readSignal } : {}) }),
+        readArtifact: (definitionId, readSignal) => workflowDefinitions.read({ definitionId, signal: readSignal, requireAccountAuthorship }),
         ...(signal ? { signal } : {}),
       }),
     }) : null;
@@ -758,17 +759,19 @@ export function createCliWorkflowFamily(
           inputTypeDeps: createCommittedInputTypeDeps(),
           resolveMaterializationContext: async (args, target, readAgentStartContext) => {
             if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+            const startTarget = { ...target, signal: args.context.signal,
+              ...(resolveHostStampedAuthority(args.context) === 'account_automation' ? { requireAccountAuthorship: true as const } : {}) };
             if (pluginOrigin) {
-              return resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+              return resolveWorkflowMaterializer({ ...startTarget,
                 roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin, target.machineId) });
             }
             // A global plugin Action has a selected workspace but no Session whose role defaults it can inherit.
             if (args.context.surface !== 'agent'
               && (!args.context.actionCaller || args.context.actionCaller.kind === 'host'
                 || (args.context.actionCaller.kind === 'plugin' && !args.context.defaultSessionId))) {
-              if (!args.context.defaultSessionId) return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal });
+              if (!args.context.defaultSessionId) return await resolveWorkflowMaterializer(startTarget);
               const sessionId = args.context.defaultSessionId;
-              return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+              return await resolveWorkflowMaterializer({ ...startTarget,
                 roleSelection: async () => {
                   const { resolveWorkflowSessionConversation } = await import("@/daemon/workflows/invocationRecoveryObserver");
                   const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
@@ -786,7 +789,7 @@ export function createCliWorkflowFamily(
                   return projectWorkflowConversationRoleSelection(origin, target.machineId);
                 } });
             }
-            return resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+            return resolveWorkflowMaterializer({ ...startTarget,
               roleSelection: async () => {
                 const metadata = await readCurrentSessionMetadata();
                 const startContext = await readAgentStartContext();

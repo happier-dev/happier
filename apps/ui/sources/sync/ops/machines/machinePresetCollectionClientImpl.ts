@@ -591,44 +591,33 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         }
         const content = { ...privateContent, ...(controllerDisplayName == null ? {} : { controllerDisplayName }) };
         try {
-            if (input.current?.contentEncryptionMode === writerMode) {
-                if (writerMode === 'plain') {
-                    const envelope = await replaceManagedMachinePresetAuthorContentV1({
+            if (writerMode === 'plain') {
+                const envelope = input.current?.contentEncryptionMode === 'plain'
+                    ? await replaceManagedMachinePresetAuthorContentV1({
                         presetId: input.presetId, mode: 'plain', projection: input.current.recipientProjection, content,
-                    });
-                    return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
-                        content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
-                        : { kind: 'failed', code: 'content_unavailable' };
-                }
-                const reader = await resolveReaderKey(scope, input.signal);
-                if (!reader) return { kind: 'failed', code: 'content_unavailable' };
-                try {
-                    const envelope = await replaceManagedMachinePresetAuthorContentV1({
-                        presetId: input.presetId, mode: 'e2ee', projection: input.current.recipientProjection,
-                        content, accountId: reader.accountId, openDataKey: reader.openDataKey,
-                        readXWingPublicKey: reader.readXWingPublicKey, homeId: input.censusInput.homeId,
-                        recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
-                    });
-                    return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
-                        content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
-                        : { kind: 'failed', code: 'content_unavailable' };
-                } finally { reader.dispose(); }
+                    })
+                    : await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'plain', content });
+                return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
+                    content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
+                    : { kind: 'failed', code: 'content_unavailable' };
             }
-            const envelope = writerMode === 'plain'
-                ? await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'plain', content })
-                : await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'e2ee', content,
-                    homeId: input.censusInput.homeId, recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
-                    actor: { accountId: scope.accountId, readXWingPublicKey: async () => {
-                        const reader = await resolveReaderKey(scope, input.signal);
-                        try {
-                            return await reader?.readXWingPublicKey();
-                        } finally {
-                            reader?.dispose();
-                        }
-                    } },
-                });
-            return { kind: 'sealed', contentEncryptionMode: writerMode,
-                content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus };
+            const reader = await resolveReaderKey(scope, input.signal);
+            if (!reader) return { kind: 'failed', code: 'content_unavailable' };
+            try {
+                const actor = { accountId: reader.accountId, readXWingPublicKey: reader.readXWingPublicKey,
+                    sealOwnDataKey: input.censusInput.owner.kind === 'account' && input.censusInput.owner.accountId === reader.accountId
+                        ? reader.sealOwnDataKey : undefined };
+                const draft = { presetId: input.presetId, mode: 'e2ee' as const, content,
+                    homeId: input.censusInput.homeId, recipientCensus: [...census.recipients], randomBytes: getRandomBytes };
+                const envelope = input.current?.contentEncryptionMode === 'e2ee'
+                    ? await replaceManagedMachinePresetAuthorContentV1({
+                        ...draft, ...actor, projection: input.current.recipientProjection, openDataKey: reader.openDataKey,
+                    })
+                    : await sealManagedMachinePresetContentV1({ ...draft, actor });
+                return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
+                    content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
+                    : { kind: 'failed', code: 'content_unavailable' };
+            } finally { reader.dispose(); }
         } catch (error) {
             if (error instanceof core.$ZodError) return { kind: 'failed', code: 'invalid_parameters',
                 diagnosticDetail: JSON.stringify(actionInputValidationFailure(error), null, 2) };

@@ -30,6 +30,7 @@ import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/prot
 import { DeploymentEnvironmentContentV1Schema, DeploymentEnvironmentTemplateSetInputV1Schema, environmentSecretBindingIdentityV1, resolveDeploymentStoredDefinitionRevisionV1, createOwnServerEnvironmentConfigurationV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { prepareDeploymentEnvironmentId } from '../createArtifactForHost';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentTemplatePreparationErrorV1, prepareDeploymentTemplateInstantiationV1, resolveDeploymentCreationDefaultsV1, resolveDeploymentTemplateInstantiationBaselineRefV1 } from '@happier-dev/deployments';
 import type { StoredCredentials } from '@/persistence';
@@ -136,7 +137,7 @@ type Host = Readonly<{
     createContent(content: unknown, kind: string, context: ActionExecutorContext, authority: Readonly<{
         owner: DeploymentEnvironmentDetailV1['environment']['owner'];
         assertCurrent(): Promise<void>;
-    }>, slot: DeploymentPreparationContentSlotV1): Promise<DeploymentArtifactContentReferenceV1>;
+    }>, slot: DeploymentPreparationContentSlotV1, environmentId?: string): Promise<DeploymentArtifactContentReferenceV1>;
 }>;
 
 /** Semantic composition only. P40, P42 and the private template CAS retain every write. */
@@ -468,8 +469,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             const reviewedChild = context.hostReviewedChild;
             if (!reviewedChild) return failure('credential_scope_denied');
             const { input } = plan;
-            const createContent = (content: unknown, kind: string, slot: DeploymentPreparationContentSlotV1) =>
-                host.createContent(content, kind, context, plan.contentAuthority, slot);
+            const createContent = (content: unknown, kind: string, slot: DeploymentPreparationContentSlotV1, contentEnvironmentId?: string) =>
+                host.createContent(content, kind, context, plan.contentAuthority, slot, contentEnvironmentId);
             const bindings: EnvironmentVariableBindingInputV1[] = [...plan.prepared.bindings];
             const generatedSecretAudience = input.generatedSecretAudience
                 ?? buildCatalogAppTemplateBindings(plan.prepareInput.template).generatedSecretAudience;
@@ -556,7 +557,9 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 : { ...plan.content, template: { ...finalPrepared.template, definition: candidateDefinition } });
             phase = 'environment';
             effectIssued = true;
-            const artifact = await createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'environment');
+            const preparedEnvironmentId = input.environment.kind === 'existing'
+                ? input.environment.environmentId : prepareDeploymentEnvironmentId(context);
+            const artifact = await createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'environment', preparedEnvironmentId);
             if (input.environment.kind === 'existing') {
                 await commit('deployments.environments.update', { serverId: input.serverId, environmentId: input.environment.environmentId,
                     expectedRevision: input.environment.expectedRevision, ...artifact });
@@ -566,7 +569,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                     machines: [{ machineId: input.machineId, installationId: input.target.installationId }],
                 } : undefined;
                 await commit('deployments.environments.create', { serverId: input.serverId, projectSourceId: input.projectSourceId, newProject: input.newProject,
-                    requestKey: input.environment.requestKey, protection: input.environment.protection, purpose: input.environment.purpose,
+                    requestKey: input.environment.requestKey, preparedEnvironmentId, protection: input.environment.protection, purpose: input.environment.purpose,
                     deployerMode: input.environment.deployerMode,
                     ...(input.environment.deployerPrincipals === undefined ? {} : { deployerPrincipals: input.environment.deployerPrincipals }),
                     controllerMachineId: defaults.values.controllerMachineId ?? refuse('target_mismatch'),
@@ -698,7 +701,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
     async function commitTemplateMetadata(content: DeploymentEnvironmentDetailV1['content'], environmentId: string, revision: number,
         input: Pick<TemplatePreparationInput, 'serverId'>, context: ActionExecutorContext, authority: Parameters<Host['createContent']>[3], onDispatch?: () => void) {
         const body = DeploymentEnvironmentTemplateSetInputV1Schema.parse({ serverId: context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? input.serverId,
-            environmentId, expectedRevision: revision, ...await host.createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context, authority, 'templateMetadata') });
+            environmentId, expectedRevision: revision, ...await host.createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, context, authority, 'templateMetadata', environmentId) });
         const path = `/v1/deployments/environments/${encodeURIComponent(body.environmentId)}/template`;
         const headers = await host.headers(context, 'deployments.templates.instantiate', { method: 'POST', path, body });
         onDispatch?.();

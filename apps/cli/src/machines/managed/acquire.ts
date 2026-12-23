@@ -176,15 +176,17 @@ async function withManagedPresetDefinition<T>(input: ManagedMachineAcquisitionDr
     acquisition: Extract<ManagedAcquireInputV1, { selection: { kind: 'preset' } }>,
     hydrator: ManagedPresetHydrator, read: (preset: ManagedMachinePresetV1,
         opened: ManagedMachinePresetContentV1, open: ManagedPresetDefinitionOpener) => Promise<T>, signal?: AbortSignal,
-    admittedRoot?: ExternalActionExecutionAuthorizationV1['binding'], configuredPreset?: ManagedMachinePresetV1) {
+    admittedRoot?: ExternalActionExecutionAuthorizationV1['binding'], configuredPreset?: ManagedMachinePresetV1,
+    requireAccountAuthorship = false) {
     const scoped = admittedRoot?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? admittedRoot.sessionPresetAcquisition : undefined;
     const snapshot = scoped?.admission;
     if (scoped?.admission && (!isDeepStrictEqual(scoped.selection, acquisition.selection)
         || !isDeepStrictEqual(scoped.controller, acquisition.controller))) throw new ManagedMachineControllerError('request_conflict');
     const preset = snapshot ? { ...snapshot.preset, ...snapshot.presetContent }
         : configuredPreset ?? await readManagedAcquirePreset(input, acquisition.selection, signal);
-    if (preset.revision !== acquisition.selection.revision) throw new ManagedMachineControllerError('request_conflict');
-    return await hydrator.withPresetDefinition(preset, (opened, open) => read(preset, opened, open), signal);
+    if (preset.id !== acquisition.selection.id || preset.homeId !== acquisition.selection.homeId
+        || preset.revision !== acquisition.selection.revision) throw new ManagedMachineControllerError('request_conflict');
+    return await hydrator.withPresetDefinition(preset, (opened, open) => read(preset, opened, open), signal, { requireAccountAuthorship });
 }
 
 type ManagedPresetPreparation = Readonly<{
@@ -220,7 +222,7 @@ async function withManagedPresetPolicy(input: ManagedMachineAcquisitionDriverInp
             ...((admittedRoot?.sessionPresetAcquisition?.admission?.delegated ?? delegated) ? {} : { machineOverride: { retention: acquisition.retention,
                 wakeOnAcceptedMessage: acquisition.wakeOnAcceptedMessage } }) });
         return await accept(policy, { provisioner, open, configurationRevision: preset.configurationRevision ?? 0 });
-    }, options.signal, admittedRoot, options.configuredPreset);
+    }, options.signal, admittedRoot, options.configuredPreset, options.context?.authority === 'account_automation');
 }
 
 async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
@@ -230,6 +232,7 @@ async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
     hydrator: ManagedPresetHydrator;
     signal?: AbortSignal;
     preparation?: ManagedPresetPreparation;
+    requireAccountAuthorship?: boolean;
 }>): Promise<ManagedMachineFullV1> {
     const selection = params.acquisition.selection;
     if (selection.kind !== 'preset') {
@@ -248,11 +251,18 @@ async function openManagedPresetAdmissionWithHydrator(params: Readonly<{
     if (!matchesRevision) throw new ManagedMachineControllerError('request_conflict');
     const heldOpen = preparation ? (content: Parameters<ManagedPresetDefinitionOpener>[0]) =>
         preparation.open(content, admission.presetContent.recipients) : undefined;
-    const opened = await params.hydrator.openSnapshot(admission.machine, admission.presetContent, params.signal, heldOpen);
+    const saved = params.requireAccountAuthorship && !preparation
+        ? await readManagedAcquirePreset(params.input, selection, params.signal) : undefined;
+    if (saved && (saved.id !== selection.id || saved.homeId !== selection.homeId
+        || saved.revision !== selection.revision || saved.contentEncryptionMode !== admission.machine.preset.contentEncryptionMode)) {
+        throw new ManagedMachineControllerError('request_conflict');
+    }
+    const automatic = saved ? { owner: saved.owner } : undefined;
+    const opened = await params.hydrator.openSnapshot(admission.machine, admission.presetContent, params.signal, heldOpen, automatic);
     if (!opened.launch) throw new ManagedMachineControllerError('credential_unavailable');
     const provisioner = params.preparation?.provisioner ?? await qualifyManagedPresetAcquire(params.input, { launch: opened.launch });
     return await params.hydrator.prepareAdmissionAcquire(admission.machine, admission.presetContentOverride,
-        provisioner, params.signal, heldOpen);
+        provisioner, params.signal, heldOpen, automatic);
 }
 
 /** Opens and qualifies the private preset snapshot at its installed custodian. */
@@ -1318,7 +1328,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             }
         },
         async readSessionPresetPlacement(acquisition: Extract<ManagedAcquireInputV1, { selection: { kind: 'preset' } }>,
-            binding: ExternalActionExecutionAuthorizationV1['binding'], signal?: AbortSignal):
+            binding: ExternalActionExecutionAuthorizationV1['binding'], signal?: AbortSignal, requireAccountAuthorship = false):
             Promise<NonNullable<ActionExecutorContext['sessionCreationPresetPlacement']>> {
             if (binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !binding.sessionPresetAcquisition?.admission) {
                 throw new ManagedMachineControllerError('admission_unavailable');
@@ -1329,7 +1339,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const placement = readMachineProvisionerSessionPlacementV1(provisioner, opened.launch.choices);
                 // Legacy cloud and conditional local provisioners use the existing enrolled path.
                 return { provisioner, placement: placement ?? { kind: 'remote' } };
-            }, signal, binding);
+            }, signal, binding, undefined, requireAccountAuthorship);
         },
         async execute(action: ManagedMachineActionIdV1, body: unknown, options: ManagedMachineExecutionOptions): Promise<JsonValue | null> {
             const parsed = ManagedMachineActionInputSchemasV1[action].parse(body);
@@ -1793,7 +1803,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             }), ManagedAdmissionOutputV1Schema);
                             client.assertConnection(admitted.machine);
                             return await openManagedPresetAdmissionWithHydrator({ input, acquisition, admission: admitted,
-                                hydrator, signal: options.signal, ...(preparation ? { preparation } : {}) });
+                                hydrator, signal: options.signal, ...(preparation ? { preparation } : {}),
+                                requireAccountAuthorship: options.context?.authority === 'account_automation' });
                         };
                         const machine = needsPresetPolicy && isManagedPresetAcquireInputV1(acquisition)
                             ? await withManagedPresetPolicy(input, acquisition, hydrator, delegated,

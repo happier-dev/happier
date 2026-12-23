@@ -20,6 +20,7 @@ import {
 import { PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityCollectionWritersClaimActionInputV1Schema, PluginAvailabilityMaterializationsReadActionInputV1Schema, PluginAvailabilityMaterializationsReportActionInputV1Schema, PluginAvailabilityReleaseReadActionInputV1Schema, PluginAvailabilityReleasePublishActionInputV1Schema, PluginAvailabilityPackageAssetPublishActionInputV1Schema, PluginAvailabilityPackageAssetReadActionInputV1Schema, PluginAvailabilityPackageAssetRemoveActionInputV1Schema, PluginAvailabilityUiArtifactPublishActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1Schema, PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1Schema, PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactRemoveActionInputV1Schema, type PluginAvailabilityArtifactReadEnvelopeV1, type PluginAvailabilityIntentReadActionOutputV1, type PluginAvailabilityIntentsListActionOutputV1, type PluginAvailabilityIntentSetActionOutputV1, type PluginAvailabilityCollectionWritersClaimActionOutputV1, type PluginAvailabilityMaterializationsReadActionOutputV1, type PluginAvailabilityMaterializationsReportActionOutputV1, type PluginAvailabilityReleaseReadActionOutputV1, type PluginAvailabilityReleasePublishActionOutputV1, type PluginAvailabilityPackageAssetPublishActionOutputV1, type PluginAvailabilityPackageAssetReadActionOutputV1, type PluginAvailabilityPackageAssetRemoveActionOutputV1, type PluginAvailabilityUiArtifactPublishActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionOutputV1, type PluginAvailabilityUiArtifactBrowserFrameIssueActionInputV1, type PluginAvailabilityUiArtifactReadActionOutputV1, type PluginAvailabilityUiArtifactRemoveActionOutputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { PluginAvailabilityUiArtifactReadActionInputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { isPluginCollectionSchemaWideningV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -891,6 +892,11 @@ function slotCoordinates(slot: UiArtifactSlotCoordinates) {
         tier: slot.tier,
         platform: slot.platform,
     };
+}
+
+function needsHostedUiArtifactOwnerSeal(dataEncryptionKey: Uint8Array): boolean {
+    const tag = readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey);
+    return tag === ENCRYPTED_DATA_KEY_LEGACY_TAG || tag === ENCRYPTED_DATA_KEY_OTHER_TAG;
 }
 
 function decodeArtifactEnvelope(input: Readonly<{
@@ -1995,6 +2001,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         const input = params.selection.kind === "read" ? params.selection.input : undefined;
         const list = params.selection.kind === "list" ? params.selection.input : undefined;
         const omitDeclarations = input?.omitDeclarations === true || list?.omitDeclarations === true;
+        const omitUiArchivesWithoutOwnerSeal = list?.omitUiArchivesWithoutOwnerSeal === true;
         // Declarations are content-addressed: reads project digests from the
         // body-free storage summary; only named digests read the stored bodies.
         const bodyDigests = input?.declarationDigests;
@@ -2061,6 +2068,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                                     artifactId: true,
                                     artifactDigest: true,
                                     compatibility: true,
+                                    ...(omitUiArchivesWithoutOwnerSeal
+                                        ? { artifact: { select: { accountId: true, dataEncryptionKey: true } } } : {}),
                                     release: {
                                         select: {
                                             accountId: true,
@@ -2133,7 +2142,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 }),
                 ...(machineDeclarations.length > 0 ? { machineDeclarations } : {}),
                 ...(current.declarationBodies ? { declarationBodies: current.declarationBodies } : {}),
-                uiArtifacts: facts ? release!.uiArtifacts.map((row) => {
+                uiArtifacts: facts ? release!.uiArtifacts.flatMap((row) => {
                     const slot = facts.uiSlots.find((candidate) => (
                         candidate.contributionId === row.contributionId
                         && candidate.tier === row.tier
@@ -2142,7 +2151,9 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                     if (!slot || !isStoredLinkForDeclaredSlot(row, slot)) {
                         throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
                     }
-                    return linkFromRow(row, slot);
+                    if (omitUiArchivesWithoutOwnerSeal && row.artifact?.accountId === params.accountId
+                        && needsHostedUiArtifactOwnerSeal(row.artifact.dataEncryptionKey)) return [];
+                    return [linkFromRow(row, slot)];
                 }) : [],
                 packageAssets: facts && release
                     ? [packageAssetLinkFromRow(release, facts.packageAssetArchive)]
@@ -2908,26 +2919,27 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             });
 
             const existingLink = await resolveStoredSlotLinkTx(tx, release.id, input.slot);
+            const replaceOlderSeal = !rejoinOnly && existingLink !== null
+                && existingLink.artifactId !== input.accountArtifactId
+                && existingLink.artifact.accountId === params.accountId
+                && needsHostedUiArtifactOwnerSeal(existingLink.artifact.dataEncryptionKey)
+                && readEncryptedDataKeyEnvelopeV1Tag(artifact.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
             if (existingLink) {
                 if (!isStoredLinkForDeclaredSlot(existingLink, declaredSlot)) {
                     throw new PluginAvailabilityOperationError(
                         "plugin_release_content_conflict",
                     );
                 }
-                if (
-                    !await isStoredHostedArtifactRejoin({
+                if (!replaceOlderSeal) {
+                    if (!await isStoredHostedArtifactRejoin({
                         tx,
                         accountId: params.accountId,
                         artifactId: input.accountArtifactId,
                         link: existingLink,
                         envelope: artifact,
-                    })
-                ) {
-                    throw new PluginAvailabilityOperationError(
-                        "plugin_ui_artifact_conflict",
-                    );
+                    })) throw new PluginAvailabilityOperationError("plugin_ui_artifact_conflict");
+                    return { outcome: "rejoined", link: linkFromRow(existingLink, declaredSlot) };
                 }
-                return { outcome: "rejoined", link: linkFromRow(existingLink, declaredSlot) };
             }
 
             if (rejoinOnly) {
@@ -2942,6 +2954,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 throw new PluginAvailabilityOperationError(
                     "plugin_ui_artifact_conflict",
                 );
+            }
+            if (replaceOlderSeal) {
+                // Both the replacement bytes and classification commit in this transaction.
+                await tx.accountPluginUiArtifact.delete({ where: { artifactId: existingLink.artifactId } });
+                await tx.artifact.delete({ where: { id: existingLink.artifactId, accountId: params.accountId } });
             }
             await assertHostingCapacityTx({
                 tx,

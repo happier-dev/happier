@@ -343,10 +343,16 @@ export async function refreshOwnResourceKeyCopyV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
   commit: (input: ResourceRecipientKeyEnvelopeCommitInputV1) => Promise<ResourceRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
-}>): Promise<string> {
+} & ({ authoredBy: 'account'; sealOwnDataKey: (dataKey: Uint8Array) => Promise<string> }
+  | { authoredBy?: undefined; sealOwnDataKey?: never })>): Promise<string> {
   params.signal?.throwIfAborted();
   if (!await params.opensContent(params.dataKey)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-  const own = await sealAccountRecipientDataKey({ recipient: params.ownRecipient, purpose: params.purpose,
+  const recipient = params.ownRecipient.recipient;
+  const own = params.authoredBy === 'account' ? {
+    recipientAccountId: recipient.recipientAccountId,
+    recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+    encryptedDataKey: await params.sealOwnDataKey(params.dataKey),
+  } : await sealAccountRecipientDataKey({ recipient: params.ownRecipient, purpose: params.purpose,
     dataKey: params.dataKey, randomBytes: params.randomBytes });
   params.signal?.throwIfAborted();
   const result = await params.commit({ expectedDataEncryptionKey: params.openedDataEncryptionKey, recipientKeyEnvelopes: [own] });

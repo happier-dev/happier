@@ -1,6 +1,10 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { openManagedMachinePresetRecipientProjectionWithDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -35,7 +39,7 @@ import {
 import {
     sealEncryptedDataKeyEnvelopeV1,
     openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
     WorkflowDefinitionArtifactHeaderV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
@@ -274,6 +278,13 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (!migrated) throw new Error('Expected the personal preset replacement');
         const ownerEnvelope = migrated.replacement.recipients.find(row => row.accountId === 'account-a')?.envelope;
         if (!ownerEnvelope) throw new Error('Expected the target owner envelope');
+        await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+            presetId: 'private-preset', projection: { content: migrated.replacement.content,
+                recipientEnvelope: ownerEnvelope },
+            openDataKey: async envelope => readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG
+                ? (await targetEncryption.decryptEncryptionKey(envelope, { dataKeyPurpose: 'machine-preset' })) ?? null
+                : null,
+        })).resolves.toEqual(content.v);
         const reversed = await buildAccountEncryptionMigrationStorageDirectives({
             ...input, fromMode: 'e2ee', toMode: 'plain', sourceEncryption: targetEncryption, targetEncryption: null,
             sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
@@ -899,7 +910,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             readEncryptedDataKeyEnvelopeV1Base64Tag(item.dataEncryptionKey),
             readEncryptedDataKeyEnvelopeV1Base64Tag(item.provenanceDataEncryptionKey ?? ''),
             readEncryptedDataKeyEnvelopeV1Base64Tag(item.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? ''),
-        ]).toEqual([tag, tag, tag]);
+        ]).toEqual([ENCRYPTED_DATA_KEY_SELF_TAG, tag, tag]);
         const ownerKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
         expect(ownerKey).not.toBeNull();
         const privateKey = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!, { dataKeyPurpose: 'artifact-provenance' });
@@ -960,6 +971,38 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(plainStoredHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 3, bodyVersion: 5 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: plainHeader,
             revision: { headerVersion: 3, bodyVersion: 5 } })).toBe(true);
+    });
+
+    it('converts an existing personal Deployment Environment to an authenticated owner copy', async () => {
+        const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const { environment, content } = createDeploymentEnvironmentDetailV1();
+        const artifactId = environment.contentArtifactId;
+        const header = { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environmentId: environment.id, title: content.name };
+        const row = { id: artifactId, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+            header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }),
+            headerVersion: environment.contentHeaderVersion, bodyVersion: environment.contentBodyVersion,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [] };
+        const inputs = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [] };
+        const migrated = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'plain', toMode: 'e2ee',
+            sourceEncryption: null, targetEncryption, targetAccountRecipient: await targetRecipient(7), artifacts: [row],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            readArtifactRecipients: async () => ({ artifactId, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] }),
+        });
+        if (migrated.artifacts.action !== 'migrate') throw new Error('Missing Environment directive');
+        const item = migrated.artifacts.items[0]!;
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(item.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+        const key = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
+        if (!key) throw new Error('Missing Environment content key');
+        const encryption = new ArtifactEncryption(key);
+        const openedHeader = await encryption.decryptHeaderRaw(item.header);
+        expect(openedHeader).toMatchObject({ environmentId: environment.id });
+        const openedBody = await encryption.decryptBody(item.body);
+        if (!openedHeader || !openedBody) throw new Error('Missing opened Environment content');
+        expect(readDeploymentEnvironmentArtifactV1({ ...environment, contentHeaderVersion: row.headerVersion + 1,
+            contentBodyVersion: row.bodyVersion + 1 }, { artifactId, header: openedHeader,
+            body: openedBody.body, revision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1 } }))
+            .toMatchObject({ ok: true, content });
     });
 
     it('preserves unknown Artifact kinds and malformed required fields while canonicalizing readable Workflow headers across Account modes', async () => {

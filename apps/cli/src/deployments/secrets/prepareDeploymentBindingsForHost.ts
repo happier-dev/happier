@@ -304,7 +304,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         && (child.role === 'backup.bindings' || child.role === 'template.bindings' || telemetryChild || databaseReadAccessChild)
                         ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                             environmentId: input.environmentId }) : undefined;
-                const created = await createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, assertCurrent,
+                const created = await createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, environmentId: input.environmentId, assertCurrent,
                     ...(artifactId ? { publication: 'create' as const } : {}),
                     content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: candidate.content.name },

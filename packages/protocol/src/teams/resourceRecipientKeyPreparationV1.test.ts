@@ -9,9 +9,10 @@ import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCu
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { ResourceAccessRecipientCensusV1Schema, ResourceRecipientKeyEnvelopeCommitInputV1Schema } from './resourceGrantAccessV1.js';
-import { runResourceRecipientKeyPreparationV1, summarizeResourceRecipientReadinessV1 } from './resourceRecipientKeyPreparationV1.js';
+import { refreshOwnResourceKeyCopyV1, resolveVerifiedResourceRecipientV1, runResourceRecipientKeyPreparationV1, summarizeResourceRecipientReadinessV1 } from './resourceRecipientKeyPreparationV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { TaskRecipientReadinessV1Schema } from '../todos/taskResourceV1.js';
 
@@ -41,6 +42,28 @@ async function fixture() {
 }
 
 describe('shared resource key-holder preparation', () => {
+  it.each(['account', undefined] as const)('preserves Account authorship through an own-key refresh (%s)', async authoredBy => {
+    const { dataKey, ownerEnvelope, census } = await fixture();
+    const owner = census.recipients.find(row => row.recipientAccountId === 'owner')!;
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...owner, accountId: 'owner', homeId });
+    if (!recipient) throw new Error('Expected the verified owner');
+    const root = randomBytes(32);
+    const sealOwnDataKey = async (key: Uint8Array) =>
+      encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', contentRoot: root, dataKey: key, randomBytes }));
+    const refreshed = await refreshOwnResourceKeyCopyV1({ purpose: 'artifact', dataKey, openedDataEncryptionKey: ownerEnvelope, randomBytes,
+      ownRecipient: { kind: 'other', recipient }, opensContent: key => Buffer.from(key).equals(dataKey),
+      ...(authoredBy ? { authoredBy, sealOwnDataKey } : {}),
+      commit: async input => {
+        expect(input.expectedDataEncryptionKey).toBe(ownerEnvelope);
+        expect(input.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['owner']);
+        return { appliedRecipientAccountIds: ['owner'], skippedRecipientAccountIds: [] };
+      },
+    });
+    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(refreshed)).toBe(authoredBy ? ENCRYPTED_DATA_KEY_SELF_TAG : ENCRYPTED_DATA_KEY_OTHER_TAG);
+    if (authoredBy) expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(refreshed), contentRoot: root, purpose: 'artifact' }))
+      .toEqual(new Uint8Array(dataKey));
+  });
+
   it('commits nothing on an unchanged open and exactly the new recipient on a membership advance', async () => {
     const { dataKey, ownerEnvelope, census } = await fixture();
     const peer = census.recipients.find(recipient => recipient.recipientAccountId === 'peer')!;

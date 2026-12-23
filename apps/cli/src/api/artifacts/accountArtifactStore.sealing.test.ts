@@ -3,6 +3,7 @@ import fastify from 'fastify';
 import {
   ENCRYPTED_DATA_KEY_LEGACY_TAG,
   ENCRYPTED_DATA_KEY_OTHER_TAG,
+  ENCRYPTED_DATA_KEY_SELF_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
@@ -272,11 +273,27 @@ it('uses the Account Notice purpose on CLI create and ordinary read', async () =
   await expect(f.run(() => f.store.read('document', { prepareRecipients: false }))).resolves.toMatchObject({ body });
 });
 
-it('seals a hosted archive through the same admitted Account Artifact codec', async () => {
+it('seals an executable archive as authored by the publishing Account', async () => {
   const f = await fixture('e2ee');
   const content = { header: f.header, body: 'private hosted archive' };
   const envelope = await f.run(() => f.store.prepareStoredEnvelope(content));
   expect(readEncryptedDataKeyEnvelopeV1Base64Tag(envelope.dataEncryptionKey))
-    .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
-  await expect(f.run(() => f.store.openStoredEnvelope(envelope))).resolves.toEqual(content);
+    .toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+  await expect(f.run(() => f.store.openStoredEnvelope(envelope, { requireAccountAuthorship: true })))
+    .resolves.toEqual({ ...content, authoredBy: 'account' });
+});
+
+it('keeps an older encrypted archive readable but requires authorship for execution', async () => {
+  const f = await fixture('e2ee');
+  await expect(f.run(() => f.store.openStoredEnvelope(f.stored))).resolves.toMatchObject({ body: 'original' });
+  await expect(f.run(() => f.store.openStoredEnvelope(f.stored, { requireAccountAuthorship: true })))
+    .rejects.toMatchObject({ errorCode: 'saved_content_authorship_required', effectAttempted: false });
+});
+
+it('opens an executable archive on a plain Account', async () => {
+  const f = await fixture();
+  const content = { header: f.header, body: 'plain hosted archive' };
+  const envelope = await f.run(() => f.store.prepareStoredEnvelope(content));
+  await expect(f.run(() => f.store.openStoredEnvelope(envelope, { requireAccountAuthorship: true })))
+    .resolves.toEqual(content);
 });

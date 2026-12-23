@@ -1,12 +1,13 @@
 import { sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
 export type ResourceDataKey =
     | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
-    | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string }>;
+    | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string; authoredBy?: 'account' }>;
 
 export type ResourceDataKeySealer = (dataKey: Uint8Array) => Promise<Uint8Array | null>;
 export type ResourceDataKeyOpener = (encryptedDataKey: string) => Promise<Uint8Array | null>;
@@ -48,5 +49,6 @@ export async function openResourceDataKey(input: Readonly<{
     if (!input.dataEncryptionKey || !input.decryptDataEncryptionKey) return null;
     const dataKey = await input.decryptDataEncryptionKey(input.dataEncryptionKey);
     return dataKey?.length === ENCRYPTED_DATA_KEY_V1_BYTES
-        ? { mode: 'e2ee', dataKey, dataEncryptionKey: input.dataEncryptionKey } : null;
+        ? { mode: 'e2ee', dataKey, dataEncryptionKey: input.dataEncryptionKey,
+            ...(readEncryptedDataKeyEnvelopeV1Base64Tag(input.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG ? { authoredBy: 'account' } : {}) } : null;
 }

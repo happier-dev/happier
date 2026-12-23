@@ -131,6 +131,8 @@ export const PluginAvailabilityIntentsListActionInputV1Schema = lazyZodSchema(()
     .check(z.minLength(1), z.maxLength(PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE)))),
   /** The caller reads intent and release facts only: no declaration body or digest is projected or sent. */
   omitDeclarations: z.optional(z.literal(true)),
+  /** A root-holding publisher treats an older encrypted UI archive as pending publication. */
+  omitUiArchivesWithoutOwnerSeal: z.optional(z.literal(true)),
 }).check(z.superRefine((input, context) => {
   if (input.pluginIds !== undefined && (input.knownPluginIds !== undefined || input.cursor !== undefined)) {
     context.addIssue({ code: 'custom', path: ['pluginIds'], message: 'An exact named read is not a census page.' });

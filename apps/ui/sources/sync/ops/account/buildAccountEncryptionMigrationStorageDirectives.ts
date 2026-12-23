@@ -1,4 +1,5 @@
-import { resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { resolveArtifactDataKeyPurposeV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -576,7 +577,11 @@ export async function buildArtifactDirective(params: Readonly<{
                 randomBytes: getRandomBytes, replaceExisting: true }),
             header: await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
-            dataEncryptionKey: await sealOwnerKey(dataKey, dataKeyPurpose),
+            dataEncryptionKey: params.fromMode === 'plain'
+                && (header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1)
+                ? encodeBase64(await requireEncryption(params.targetEncryption, 'target Artifact storage')
+                    .sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: dataKeyPurpose }), 'base64')
+                : await sealOwnerKey(dataKey, dataKeyPurpose),
             revisions: await Promise.all(opened.revisions.map(async revision => ({
                 bodyVersion: revision.bodyVersion, expectedBody: revision.expectedBody,
                 body: await artifactEncryption.encryptBody(revision.body),
@@ -935,6 +940,9 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
                     { ...params.scope.scope, dataKeyPurpose: 'machine-preset', workClass: 'interactive' })
                 : null,
             targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
+            ...(params.toMode === 'e2ee' ? { sealOwnDataKey: async (dataKey: Uint8Array) =>
+                encodeBase64(await requireEncryption(params.targetEncryption, 'target Preset storage')
+                    .sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose: 'machine-preset' }), 'base64') } : {}),
             ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
         }) : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

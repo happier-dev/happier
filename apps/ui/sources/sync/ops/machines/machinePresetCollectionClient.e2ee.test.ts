@@ -4,6 +4,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
@@ -544,6 +545,8 @@ describe('machine preset content envelopes', () => {
             recipients: [{ accountId: 'owner', envelope: {
                 encryptedDataKey: expect.any(String), recipientContentPublicKeyFingerprint: expect.any(String),
             } }] });
+        const [ownerRow] = input?.recipients as Array<{ envelope: { encryptedDataKey: string } }>;
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(ownerRow.envelope.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
         expect(input).not.toHaveProperty('privateContent');
         expect(input).not.toHaveProperty('name');
         expect(input).not.toHaveProperty('launch');

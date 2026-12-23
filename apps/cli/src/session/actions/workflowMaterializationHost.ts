@@ -22,6 +22,7 @@ type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapsho
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
 type MachineTarget = WorkflowMaterializationMachineTargetV1 & Readonly<{
   caller?: ActionExecutorContext;
+  requireAccountAuthorship?: true;
   minSettingsVersion?: number | null;
   forceSettingsRefresh?: boolean;
 }>;
@@ -162,7 +163,9 @@ export async function readWorkflowMaterializationAccountSettings(input: Readonly
 
 /** Shared opened Account sources for direct, trigger and definition admissions. */
 export function createCredentialedWorkflowMaterializationHostV1(params: Omit<WorkflowMaterializationHostDeps,
-  'readRoleSelection' | 'readLaunchProfile'> & Readonly<{
+  'readRoleSelection' | 'readLaunchProfile' | 'readWorkflowDefinition'> & Readonly<{
+  readWorkflowDefinition: (...args: [...Parameters<WorkflowMaterializationHostDeps['readWorkflowDefinition']>,
+    requireAccountAuthorship?: true]) => ReturnType<WorkflowMaterializationHostDeps['readWorkflowDefinition']>;
   credentials: StoredCredentials;
   accountId?: string;
   serverHttpBaseUrl?: string;
@@ -233,8 +236,8 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => params.readHostActionContract!(actionId, machine))
           : params.readHostActionContract!(actionId, machine) } : {}),
         readWorkflowDefinition: (ref, signal) => params.serverHttpBaseUrl
-          ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => params.readWorkflowDefinition(ref, signal))
-          : params.readWorkflowDefinition(ref, signal),
+          ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => params.readWorkflowDefinition(ref, signal, target.requireAccountAuthorship))
+          : params.readWorkflowDefinition(ref, signal, target.requireAccountAuthorship),
         readRoleSelection: (roleId, signal) => {
           const read = async () => {
             await assertCurrent(signal);

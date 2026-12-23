@@ -11,7 +11,7 @@ export { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArt
 export { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DeploymentStepV1Schema, type DeploymentStepV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { DeploymentContentV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
-export const DeploymentEnvironmentArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1), title: z.string() });
+export const DeploymentEnvironmentArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1), title: z.string(), environmentId: z.optional(z.string()) });
 export const DeploymentTargetLinkArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1), title: z.string() });
 export const DeploymentReceiptArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1), title: z.string(),
     steps: z.optional(z.array(DeploymentStepV1Schema)) });

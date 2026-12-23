@@ -19,6 +19,7 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
     openSourceDataKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
     targetContentPublicKey: Uint8Array | null;
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
+    sealOwnDataKey?: (dataKey: Uint8Array) => Promise<string>;
 }>): Promise<AccountEncryptionMigrateManagedMachinePresetsDirectiveV1> {
     const replace = async (
         row: ManagedMachinePresetAccountEncryptionMigrationInventoryV1['presets'][number]
@@ -43,6 +44,7 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
                     source: { content: row.content, recipientEnvelope: null },
                     accountId: params.accountId, targetContentPublicKey: params.targetContentPublicKey,
                     ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
+                    ...(params.sealOwnDataKey ? { sealOwnDataKey: params.sealOwnDataKey } : {}),
                     randomBytes: getRandomBytes,
                 });
                 if (!replacement) throw new Error('managed_preset_migration_unavailable');

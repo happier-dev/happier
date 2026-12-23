@@ -252,7 +252,7 @@ async function readPresetRecipientAudienceCensusInTx(tx: Tx, context: PresetCont
     if (custodianAccountId !== null && !census.recipientAccountIds.includes(custodianAccountId)) {
         throw new ManagedMachineError('credential_unavailable');
     }
-    return { ...census, custodianAccountId };
+    return { ...census, custodianAccountId, selfRecipientAccountId: preset.owner.kind === 'account' ? preset.owner.accountId : undefined };
 }
 
 /** Every content or recipients CAS rechecks the live Team/custodian audience. */
@@ -268,7 +268,7 @@ async function validatePresetRecipientsInTx(tx: Tx, context: PresetContext,
         authorAccountId !== null && census.accountsById.has(authorAccountId) ? authorAccountId : null,
         census.custodianAccountId,
         preset.owner.kind === 'account' ? preset.owner.accountId : null,
-    ]);
+    ], census.selfRecipientAccountId);
     return skippedRecipientAccountIds.length ? { skippedRecipientAccountIds } : {};
 }
 
@@ -277,11 +277,13 @@ function validatePresetRecipientEnvelopeCensus(
     census: Awaited<ReturnType<typeof readSavedSecretAudienceRecipientEnvelopeCensusInTx>>,
     envelopes: readonly ResourceRecipientEnvelopeRow[],
     required: readonly (string | null)[],
+    selfRecipientAccountId?: string,
 ): string[] {
     const coverage = validateTeamResourceRecipientEnvelopeCoverageV1({
         expectedRecipientAccountIds: census.recipientAccountIds,
         envelopes,
         recipientsById: census.accountsById,
+        selfRecipientAccountId,
         requiredAccountIds: required.flatMap(id => id === null ? [] : [id]),
     });
     if (coverage.kind === 'rejected') throw new ManagedMachineError('credential_unavailable');
@@ -667,7 +669,7 @@ async function readManagedPresetSnapshotRecipientCensusInTx(tx: Tx, row: StoredM
         accountIds: [], teamIds: owner.kind === 'team' ? [owner.teamId] : [], groupIds: [], envelopes,
     });
     if (!census.recipientAccountIds.includes(row.custodianAccountId)) throw new ManagedMachineError('credential_unavailable');
-    return census;
+    return { ...census, selfRecipientAccountId: owner.kind === 'account' ? owner.accountId : undefined };
 }
 
 /** Existing controller report authority may rewrap only to the exact current owner audience. */
@@ -681,7 +683,7 @@ export async function validateManagedPresetSnapshotRecipientsInTx(tx: Tx, row: S
     const envelopes = readPresetRecipientEnvelopeRows(recipients);
     if (envelopes === null) throw new ManagedMachineError('credential_unavailable');
     const census = await readManagedPresetSnapshotRecipientCensusInTx(tx, row, recipients);
-    validatePresetRecipientEnvelopeCensus(census, envelopes, [row.custodianAccountId]);
+    validatePresetRecipientEnvelopeCensus(census, envelopes, [row.custodianAccountId], census.selfRecipientAccountId);
 }
 
 type AccountManagedMachinePresetEncryptionMigrationResult = Readonly<{

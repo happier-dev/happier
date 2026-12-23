@@ -23,6 +23,8 @@ export { readActionFailurePresentationV1, projectActionFailureForAgentV1, type A
 
 /** An older requester admission needs to be issued again before it can create an Ask. */
 export const REQUESTER_READMISSION_REQUIRED_REASON_V1 = 'requester_readmission_required';
+export const SAVED_CONTENT_AUTHORSHIP_REQUIRED = 'saved_content_authorship_required';
+export type SavedContentAuthorshipKind = 'workflow' | 'environment' | 'preset' | 'pluginArchive';
 
 /** Approval conflicts expose only the compared subject's fixed field names. */
 export const ApprovalRequestConflictFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({

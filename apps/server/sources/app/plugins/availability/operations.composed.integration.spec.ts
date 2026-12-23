@@ -18,6 +18,9 @@ import * as manifestDigest from "@happier-dev/protocol/plugins/manifest/digest";
 import * as availabilityProtocol from "@happier-dev/protocol/plugins/availability/v1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { unpackCollectionWriterClaimBodyV1 } from "@happier-dev/protocol/plugins/availability/collectionWriterClaimWire";
+import { sealOwnResourceDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -53,7 +56,7 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev
 import { db } from "@/storage/db";
 import * as prismaStorage from "@/storage/prisma";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
@@ -5137,6 +5140,59 @@ describe("plugin Availability operations", () => {
         })).rejects.toMatchObject({ code: "plugin_ui_artifact_conflict" });
         await expect(db.accountPluginUiArtifact.count()).resolves.toBe(occupied ? 1 : 0);
         await expect(db.artifact.count()).resolves.toBe(occupied ? 2 : 1);
+    });
+
+    it("refreshes an older hosted UI archive once the installed computer can publish its own seal", async () => {
+        const keys = tweetnacl.box.keyPair();
+        await seedAccountAndMachine({ encryptionMode: "e2ee", contentPublicKey: keys.publicKey });
+        const recoverySecret = tweetnacl.randomBytes(32);
+        await db.account.update({ where: { id: ACCOUNT_ID },
+            data: createSignedAccountContentBinding(keys.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) });
+        const enrollment = await enrollE2eeFixtureAccount(ACCOUNT_ID, recoverySecret);
+        const recipient = await requireOwnAccountSealRecipientV1({
+            homeId: enrollment.binding.homeId, signedXWingRecipient: enrollment,
+            own: { accountId: ACCOUNT_ID, xWingPublicKey: Buffer.from(enrollment.binding.xWingDraft11Pk, "base64url") },
+        });
+        const service = operations();
+        const fixture = createHostedReleaseFixture({ version: RELEASE.version, ordinal: 1 });
+        await publishHostedRelease(service, fixture);
+        await selectHostedRelease(service, fixture, null);
+        const envelope = (dataEncryptionKey: string) => {
+            return {
+                header: Buffer.from([1, 2, 3]).toString("base64"),
+                body: Buffer.from([4, 5, 6]).toString("base64"),
+                dataEncryptionKey,
+                expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
+            };
+        };
+        const old = envelope((await sealAccountRecipientDataKey({
+            recipient, purpose: 'artifact', dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+        })).encryptedDataKey);
+        const request = { release: fixture.ref, slot: fixture.slot };
+        await expect(service.publishUiArtifact({
+            accountId: ACCOUNT_ID, input: { ...request, accountArtifactId: fixture.uiArtifactId, artifact: old },
+        })).resolves.toMatchObject({ outcome: "created" });
+        const read = { accountId: ACCOUNT_ID, input: { pluginIds: [PLUGIN_ID], omitUiArchivesWithoutOwnerSeal: true } };
+        await expect(service.listIntentIds(read)).resolves.toMatchObject({ failedPluginIds: [], intentReads: [{ response: { uiArtifacts: [] } }] });
+        await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
+            .resolves.toMatchObject({ uiArtifacts: [{ accountArtifactId: fixture.uiArtifactId }] });
+
+        const authored = envelope(Buffer.from(sealOwnResourceDataKeyEnvelopeV1({
+            purpose: 'artifact', dataKey: tweetnacl.randomBytes(32),
+            contentRoot: deriveAccountContentRootV2(recoverySecret), randomBytes: tweetnacl.randomBytes,
+        })).toString("base64"));
+        const replacementId = randomUUID();
+        await expect(service.publishUiArtifact({
+            accountId: ACCOUNT_ID, input: { ...request, accountArtifactId: replacementId, artifact: authored },
+        })).resolves.toMatchObject({ outcome: "created", link: { accountArtifactId: replacementId } });
+        await expect(service.listIntentIds(read)).resolves.toMatchObject({
+            failedPluginIds: [], intentReads: [{ response: { uiArtifacts: [{ accountArtifactId: replacementId }] } }],
+        });
+        await expect(service.publishUiArtifact({
+            accountId: ACCOUNT_ID, input: { ...request, accountArtifactId: randomUUID(), artifact: old },
+        })).resolves.toMatchObject({ outcome: "rejoined", link: { accountArtifactId: replacementId } });
+        await expect(db.accountPluginUiArtifact.count()).resolves.toBe(1);
+        await expect(db.artifact.count()).resolves.toBe(1);
     });
 
     it.each([false, true])("rechecks current hosting intent when recovering a slot uniqueness race (withdrawn: %s)", async (withdrawn) => {

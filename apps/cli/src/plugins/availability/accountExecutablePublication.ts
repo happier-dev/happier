@@ -10,6 +10,7 @@ import { createPluginUiArtifactArchiveV1, encodePluginUiArtifactArchiveBodyV1 } 
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
+import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/install/ui/generatedArtifacts';
 import { resolveContainedPluginResourcePath } from '@/plugins/projection/resources/package/resolve';
 import type { PluginAccountExecutableSource } from '@/plugins/store/registry/currentState';
@@ -23,7 +24,10 @@ export async function publishInstalledAccountExecutables(
     sources: readonly PluginAccountExecutableSource[],
 ): Promise<void> {
     if (sources.length === 0) return;
-    const reads = await readNamedAccountPluginIntentReads({ ...binding, pluginIds: sources.map(source => source.release.ref.pluginId) });
+    const reads = await readNamedAccountPluginIntentReads({
+        ...binding, pluginIds: sources.map(source => source.release.ref.pluginId),
+        ...(hasResourceContentRoot(binding.credentials.encryption) ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
+    });
     const prepareEnvelope = createCredentialedAccountArtifactStore(binding.credentials).prepareStoredEnvelope;
     const pendingArtifacts = sources.flatMap((source) => {
         const { ref, archiveDigestSha256 } = source.release;

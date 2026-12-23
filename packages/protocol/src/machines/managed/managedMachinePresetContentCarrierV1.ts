@@ -1,4 +1,5 @@
 import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../../crypto/accountScopedCipherEnvelope.js';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SavedSecretResourceRecipientEnvelopeV1Schema } from '../../account/settings/savedSecretCatalogV1.js';
 
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
@@ -47,10 +48,18 @@ export type ManagedMachinePresetLaunchNameOverrideV1 = Readonly<
   z.infer<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>
 >;
 
+export const ManagedMachinePresetRecipientEnvelopeV1Schema = lazyZodSchema(() => z.union([
+  SavedSecretResourceRecipientEnvelopeV1Schema,
+  z.extend(SavedSecretResourceRecipientEnvelopeV1Schema, {
+    encryptedDataKey: z.string().check(z.refine(value =>
+      readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG, 'Expected one canonical SELF data-key envelope')),
+  }),
+]));
+
 /** Persisted recipient envelopes are Account-scoped; Machine recipients are not a valid shape. */
 export const ManagedMachinePresetRecipientV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.trim(), z.minLength(1)),
-  envelope: SavedSecretResourceRecipientEnvelopeV1Schema,
+  envelope: ManagedMachinePresetRecipientEnvelopeV1Schema,
 }));
 export type ManagedMachinePresetRecipientV1 = Readonly<z.infer<typeof ManagedMachinePresetRecipientV1Schema>>;
 
@@ -71,7 +80,7 @@ export type ManagedAdmissionPresetContentV1 = z.infer<typeof ManagedAdmissionPre
 /** GET/LIST presentation projection: disclose at most the requesting Account's envelope. */
 export const ManagedMachinePresetRecipientProjectionV1Schema = lazyZodSchema(() => z.strictObject({
   content: ManagedMachinePresetStoredContentCarrierV1Schema,
-  recipientEnvelope: z.nullable(SavedSecretResourceRecipientEnvelopeV1Schema),
+  recipientEnvelope: z.nullable(ManagedMachinePresetRecipientEnvelopeV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.content.t === 'plain' && value.recipientEnvelope !== null) {
     context.addIssue({ code: 'custom', message: 'Plain managed preset content cannot carry a reader envelope' });

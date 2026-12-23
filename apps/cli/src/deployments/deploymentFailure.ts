@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic, withActionFailureDiagnostic, withActionFailureCauseDiagnostic, type ActionFailureDiagnosticInput } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
@@ -247,7 +247,8 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
     const authoredRecovery = isRecord(normalizedDetails) && normalizedDetails.name === 'PluginError'
         && PluginDiagnosticRemediationV1Schema.safeParse(normalizedDetails.remediation).success;
     const failure: ActionExecuteFailure = { ...(normalized?.errorCode === errorCode ? normalizedMetadata : {}),
-        ok: false, errorCode, error: normalized?.errorCode === errorCode && authoredRecovery ? normalized.error : errorCode,
+        ok: false, errorCode, error: normalized?.errorCode === errorCode && (authoredRecovery || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
+            ? normalized.error : errorCode,
         ...(retainedDetails === undefined ? {} : { details: retainedDetails }),
         ...(cause === undefined ? {} : { failureCause: cause }) };
     return cause?.httpStatus === 503 ? projectConfirmedActionHttpRefusal(failure, cause.httpStatus) : failure;

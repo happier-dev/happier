@@ -90,7 +90,7 @@ export async function openAccountArtifactStoredEnvelope(input: Readonly<{
     mode: AccountArtifactStorageMode;
     envelope: AccountArtifactStoredEnvelope;
     decryptDataEncryptionKey?: AccountArtifactEnvelopeKeyOpener;
-}>): Promise<Readonly<{ header: ArtifactHeader; body: ArtifactBody }> | null> {
+}>): Promise<Readonly<{ header: ArtifactHeader; body: ArtifactBody; authoredBy?: 'account' }> | null> {
     try {
         const isPlain = isPlainArtifactDataKeyMarker(input.envelope.dataEncryptionKey);
         if (input.mode === 'plain') {
@@ -108,7 +108,7 @@ export async function openAccountArtifactStoredEnvelope(input: Readonly<{
             artifactEncryption.decryptHeader(input.envelope.header),
             artifactEncryption.decryptBody(input.envelope.body),
         ]);
-        return header && body ? Object.freeze({ header, body }) : null;
+        return header && body ? Object.freeze({ header, body, ...(key.authoredBy ? { authoredBy: key.authoredBy } : {}) }) : null;
     } catch {
         return null;
     }

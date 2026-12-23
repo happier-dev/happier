@@ -787,6 +787,72 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         expect(JSON.stringify(reopened.definition)).not.toContain(discussionId);
     });
 
+    it('saves a duplicate of an older encrypted Workflow with its own SELF key', async () => {
+        const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } =
+            await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+        const { readEncryptedDataKeyEnvelopeV1Base64Tag, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } =
+            await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1');
+        const accountId = 'account-a';
+        const homeId = 'srv_12345678901234567890123456789012';
+        const secret = new Uint8Array(32).fill(17);
+        const fixture = await addSealingAccountHomeForTests(home, { name: 'Encrypted editor',
+            serverUrl: 'https://encrypted-editor.test', serverIdentityId: homeId, accountId,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: encodeBase64(secret, 'base64url') } });
+        serverId = fixture.serverId;
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const scope = { serverId, accountId };
+        storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true, isSessionDraftsReady: true });
+        home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        const saved = savedDefinition();
+        await createWorkflowDefinition({ definitionId: saved.definitionId, definition: saved.definition, metadata: saved.metadata });
+        const stored = home.artifacts(serverId).read(saved.definitionId);
+        if (!stored?.dataEncryptionKey) throw new Error('Expected the original encrypted Workflow');
+        const encryption = await Encryption.create(secret);
+        const openingScope = { ...scope, dataKeyPurpose: 'artifact' as const };
+        const oldKey = await encryption.decryptEncryptionKey(stored.dataEncryptionKey, openingScope);
+        const recipient = await resolveVerifiedResourceRecipientV1({ ...fixture.currentness, homeId, accountId });
+        if (!oldKey || !recipient) throw new Error('Expected original Workflow key and recipient');
+        // A pre-upgrade writer uses the recipient envelope for the same well-formed Workflow bytes.
+        const oldSeal = await sealAccountRecipientDataKey({ dataKey: oldKey,
+            recipient: { kind: 'other', recipient }, purpose: 'artifact',
+            randomBytes: size => globalThis.crypto.getRandomValues(new Uint8Array(size)) });
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(oldSeal.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+        home.artifacts(serverId).replaceStoredRow({ ...stored, dataEncryptionKey: oldSeal.encryptedDataKey });
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        expect((await getWorkflowDefinition({ definitionId: saved.definitionId })).definition).toEqual(saved.definition);
+
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: saved.definitionId }} />,
+            { wrapper: EditorPaneWrapper });
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const editorBody = await waitForHomeGovernance(() => screen.findByType(WorkflowEditorBody));
+        const copyTo = editorBody.props.menuActions.find((action: { id: string }) => action.id === 'copyTo');
+        await act(async () => { copyTo.onSelect(); });
+        const personalDestination = 'artifact-copy-destination:yours';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(personalDestination)).not.toBeNull());
+        await screen.pressByTestIdAsync(personalDestination);
+        await screen.pressByTestIdAsync('artifact-copy-destination.copy');
+
+        const copied = await waitForHomeGovernance(() => {
+            const copies = home.artifacts(serverId).list().filter(row => row.id !== saved.definitionId);
+            const reason = visibleModals().find(modal => modal.type === 'alert');
+            expect(copies, reason?.message).toHaveLength(1);
+            return copies[0];
+        });
+        if (!copied?.dataEncryptionKey) throw new Error('Expected the encrypted copy');
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(copied.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+        const copyKey = await encryption.decryptEncryptionKey(copied.dataEncryptionKey, openingScope);
+        expect(copyKey).toBeInstanceOf(Uint8Array);
+        expect(copyKey).not.toEqual(oldKey);
+        expect((await getWorkflowDefinition({ definitionId: copied.id })).definition).toEqual(saved.definition);
+        oldKey.fill(0);
+        copyKey?.fill(0);
+    });
+
     it('saves a duplicated definition immediately and rejects a missing handoff instead of offering a blank replacement', async () => {
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: DEFINITION_ID }} />,
             { wrapper: EditorPaneWrapper });

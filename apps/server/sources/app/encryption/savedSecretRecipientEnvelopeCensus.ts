@@ -1,6 +1,6 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
-import { ENCRYPTED_DATA_KEY_OTHER_TAG,
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG,
     readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { readAccountResourceRecipientAdmissionsInTx, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from "./accountContentKeyAdmission";
@@ -319,6 +319,7 @@ export function readResourceRecipientEnvelopeRejectionV1(
     input: Readonly<{
         envelopes: readonly ResourceRecipientEnvelopeRow[];
         recipientsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
+        selfRecipientAccountId?: string;
     }>,
 ): ResourceRecipientEnvelopeRejectionV1 | null {
     const recipientIds = input.envelopes.map((envelope) => envelope.accountId);
@@ -328,7 +329,10 @@ export function readResourceRecipientEnvelopeRejectionV1(
         if (!recipient) return "unknown_recipient";
         const exactBinding = readResourceRecipientEnvelopeBinding(recipient);
         if (!exactBinding) return "key_unavailable";
-        const rejection = readResourceRecipientEnvelopeBindingRejectionV1(envelope, exactBinding);
+        const acceptsSelf = envelope.accountId === input.selfRecipientAccountId
+            && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
+        const rejection = readResourceRecipientEnvelopeBindingRejectionV1(envelope, acceptsSelf
+            ? { tag: ENCRYPTED_DATA_KEY_SELF_TAG, fingerprint: exactBinding.fingerprint } : exactBinding);
         if (rejection) return rejection;
     }
     return null;
@@ -363,6 +367,7 @@ export function readRequiredResourceRecipientEnvelopeRejectionV1(
         expectedRecipientAccountIds: readonly string[];
         envelopes: readonly ResourceRecipientEnvelopeRow[];
         recipientsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
+        selfRecipientAccountId?: string;
     }>,
 ): RequiredResourceRecipientEnvelopeRejectionV1 | null {
     const expected = new Set(input.expectedRecipientAccountIds);

@@ -14,11 +14,11 @@ import { MachinePoolIdV1Schema } from '../pools/v1.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import {
   SavedSecretResourceEnvelopeCensusRecipientV1Schema,
-  SavedSecretResourceRecipientEnvelopeV1Schema,
 } from '../../account/settings/savedSecretCatalogV1.js';
 import {
   ManagedMachinePresetStoredContentCarrierV1Schema,
   ManagedMachinePresetRecipientsV1Schema,
+  ManagedMachinePresetRecipientEnvelopeV1Schema,
   projectAdmittedManagedMachinePresetForRecipientV1,
 } from './managedMachinePresetContentCarrierV1.js';
 import {
@@ -83,7 +83,7 @@ function managedMachinePresetMigrationRecipientProjectionShape() {
   return {
     contentEncryptionMode: AccountEncryptionModeSchema,
     content: ManagedMachinePresetStoredContentCarrierV1Schema,
-    recipientEnvelope: z.nullable(SavedSecretResourceRecipientEnvelopeV1Schema),
+    recipientEnvelope: z.nullable(ManagedMachinePresetRecipientEnvelopeV1Schema),
   };
 }
 function refineManagedMachinePresetMigrationRecipientProjection(
@@ -167,7 +167,7 @@ export const AccountEncryptionMigrateManagedMachinePresetsDirectiveV1Schema = la
     presetId: id(),
     expectedContentEncryptionMode: AccountEncryptionModeSchema,
     expectedContent: ManagedMachinePresetStoredContentCarrierV1Schema,
-    expectedRecipientEnvelope: z.nullable(SavedSecretResourceRecipientEnvelopeV1Schema),
+    expectedRecipientEnvelope: z.nullable(ManagedMachinePresetRecipientEnvelopeV1Schema),
     replacement: ManagedMachinePresetMigrationReplacementV1Schema,
   })),
 }).check(z.superRefine((value, context) => {

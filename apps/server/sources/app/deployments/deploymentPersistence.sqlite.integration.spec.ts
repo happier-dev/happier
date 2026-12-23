@@ -637,7 +637,8 @@ describe('deployment storage real SQLite boundary', () => {
             definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } },
         });
         const linkContent = await artifactFor('deployment-target-link.v1', {});
-        const input = { ...environmentContent, serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
+        const preparedEnvironmentId = crypto.randomUUID();
+        const input = { ...environmentContent, serverId, preparedEnvironmentId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
             firstTargetLink: { ...linkContent, machines: [{ machineId: machine.id, installationId: machine.installationId! }] } };
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
@@ -665,10 +666,12 @@ describe('deployment storage real SQLite boundary', () => {
                     linkRepeatRequests.push(request.action);
                 }
             } });
+            const malformed = await create({ ...input, preparedEnvironmentId: 'not-an-environment-id' });
+            expect(malformed.statusCode, malformed.body).toBe(400);
             const created = await create(input).finally(stopObserving);
             expect(created.statusCode, created.body).toBe(200);
             const result = DeploymentEnvironmentCreateResultV1Schema.parse(created.json());
-            expect(result).toMatchObject({ ok: true, revision: 2 });
+            expect(result).toMatchObject({ ok: true, revision: 2, environmentId: preparedEnvironmentId });
             if (!result.ok) throw new Error(result.error);
             const row = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: result.environmentId } });
             expect(row.runtimeTargetLinkId).toBeTruthy();
@@ -677,6 +680,9 @@ describe('deployment storage real SQLite boundary', () => {
                     contentArtifactId: linkContent.contentArtifactId });
             const seq = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
             expect((await create(input)).json()).toEqual({ ...result, replayed: true });
+            const duplicate = await create({ ...input, requestKey: crypto.randomUUID() });
+            expect(duplicate.statusCode, duplicate.body).toBe(409);
+            expect(duplicate.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
             expect(await db.deploymentTargetLink.count({ where: { environmentId: row.id } })).toBe(1);
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(seq);
             const changedIntent = await create({ ...input, firstTargetLink: { ...input.firstTargetLink,

@@ -33,7 +33,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@ha
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { parseActionExecuteFailure, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
   resolveWorkflowApprovalProfileSelectionV1,
@@ -2128,7 +2128,8 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
     artifactStore: {
       ...artifactStore,
       // Trigger execution reads saved content. Artifact sharing owns recipient delivery.
-      read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false, allowHostedDeploymentRead: false }),
+      read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false, allowHostedDeploymentRead: false,
+        ownerAuthorshipRecovery: 'workflow' }),
     },
   });
   return resolveWorkflowDefinitionRefV1(params.target.ref, {
@@ -2330,6 +2331,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const thrown = error && typeof error === 'object' && !Array.isArray(error) ? asRecord(error) : {};
         const code = thrown.code;
         return refuse(stage, code === 'source_unavailable' || code === 'content_unavailable' || code === 'target_unavailable'
+          || code === SAVED_CONTENT_AUTHORSHIP_REQUIRED
           ? code : 'source_unavailable', undefined, thrown.details);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');

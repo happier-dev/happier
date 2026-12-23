@@ -17,6 +17,30 @@ For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.
 - [Encryption Transport and Wire Formats](encryption-wire.md)
 - [Server At-Rest Sealing](encryption-server.md)
 
+## Authorship of saved executable content
+
+Automatic execution of personal E2EE saved Workflows, Machine Presets and
+Deployment Environments requires a SELF data-key envelope that opens under the
+Account’s current content root or a verified predecessor root. The opened
+content must match the requested kind and identity. Finish updating the device
+if it lacks the content root. If proof is missing, open and save the Preset
+once, copy the Workflow using **Copy to → Yours** and use the copy, or create
+the Environment again. The creating device chooses the Environment ID
+before sealing the header. Older clients may omit the ID at creation.
+
+Root-holding writers use SELF for new personal content and new hosted plugin
+UI archives. Turning encryption on also uses SELF for the owner’s existing
+personal Workflows, Machine Presets and Deployment Environments. A paired
+device without the content root continues to use its existing seal. Plain
+Accounts and starts initiated by a person retain their
+existing admission paths. Released 0.2 Automations retain their existing
+migration and admission. Foreign and Team items retain their shared admission
+path.
+
+Hosted plugin loading also requires an authenticated SELF envelope for E2EE
+and compares the opened archive kind and logical graph ID with the selected
+link. An older genuine version of an item can be shown again.
+
 ## Account-mode invariant
 
 A plaintext Account operates without client E2EE material:

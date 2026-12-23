@@ -24,7 +24,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { formatExactTurnAutomationError } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
@@ -486,6 +486,9 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });
+    if (code === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowAuthorshipRequired',
+    });
     const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message;
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
 }
@@ -495,7 +498,9 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
  * reading first, then what stopped its Agent. Session causes belong here, never in the shared Action failure owner.
  */
 export function presentWorkflowStepFailure(failure: PluginUiActionFailureV1): PluginUiActionFailurePresentationV1 {
-    return presentActionExecutionFailure(failure, describeKnownWorkflowRunFailure(failure.errorCode)?.message);
+    const runFallback = failure.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED
+        ? undefined : describeKnownWorkflowRunFailure(failure.errorCode)?.message;
+    return presentActionExecutionFailure(failure, runFallback);
 }
 
 /**

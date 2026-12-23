@@ -2,8 +2,8 @@ import { ManagedMachinePresetRecipientCensusResultV1Schema, type ManagedMachineP
     MACHINE_PRESET_TEAM_KEY_PENDING, selectAdmittedMachinePresetReadProjectionV1,
     type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import axios from '@/api/client/credentialAxios';
-import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
-import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { resolveCliAccountContentStorageForIdentity, withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { hasResourceContentRoot, openResourceDataKey, readOwnAccountXWingPublicKey, requireSavedContentAuthorship, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { MachineSetupSourceFactsMapV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ManagedMachinePresetPreparationExecutionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
@@ -51,10 +51,16 @@ export type ManagedPresetDefinitionOpener = (content: ManagedMachinePresetStored
 type VerifiedPresetAccount = Readonly<{
     accountId: string;
     accountKey?: Uint8Array;
-    openDataKey?: (envelope: string) => Promise<Uint8Array | null>;
+    openDataKey?: (envelope: string, requireAuthorship?: boolean) => Promise<Uint8Array | null>;
 }>;
 
 type PresetContentCarrier = Readonly<{ content: unknown; recipients: readonly unknown[] }>;
+type AutomaticPresetAuthorship = Readonly<{ owner: ManagedMachinePresetV1['owner'] }>;
+
+function isOwnAutomaticPreset(owner: ManagedMachinePresetV1['owner'] | undefined, accountId: string): boolean {
+    return owner?.kind === 'account' && owner.accountId === accountId;
+}
+
 export type ManagedPresetContentCarrier = Readonly<{
     machine: ManagedMachineV1;
     presetContent?: PresetContentCarrier;
@@ -204,55 +210,67 @@ export function createManagedPresetHydrator(input: Readonly<{
         }
         const material = accountKeySnapshot(input.credentials);
         try {
-            let openDataKey: VerifiedPresetAccount['openDataKey'];
+            let currentness: Awaited<ReturnType<typeof readCurrentness>>;
             try {
-                const currentness = await readCurrentness();
-                {
-                    const storage = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: input.credentials, signal });
-                    if (storage.mode !== 'e2ee') throw new ManagedMachineControllerError('credential_unavailable');
-                    openDataKey = async envelope => {
-                        signal?.throwIfAborted();
-                        const key = await openResourceDataKeyEnvelope({ credentials: input.credentials,
-                            dataEncryptionKey: envelope, purpose: 'machine-preset' });
-                        if (signal?.aborted) {
-                            key?.fill(0);
-                            signal.throwIfAborted();
-                        }
-                        return key;
-                    };
-                }
+                currentness = await readCurrentness();
+                const storage = await resolveCliAccountContentStorageForIdentity({ currentness, credentials: input.credentials, signal });
+                if (storage.mode !== 'e2ee') throw new ManagedMachineControllerError('credential_unavailable');
             } catch (error) {
                 signal?.throwIfAborted();
                 if (error instanceof ManagedMachineControllerError) throw error;
                 throw new ManagedMachineControllerError('credential_unavailable');
             }
-            return await read({ accountId, accountKey: material?.accountKey, openDataKey });
+            return await withCliReadRecoveryHistory({ credentials: input.credentials, serverBaseUrl: input.serverUrl,
+                admittedCurrentness: currentness, signal }, async history => {
+                const openDataKey: NonNullable<VerifiedPresetAccount['openDataKey']> = async (dataEncryptionKey, requireAuthorship) => {
+                    signal?.throwIfAborted();
+                    const key = await openResourceDataKey({ credentials: input.credentials, mode: 'e2ee', dataEncryptionKey,
+                        purpose: 'machine-preset', ...(purpose === 'open' ? { history } : {}) }).catch(error => {
+                        if (error instanceof ResourceDataKeyUnavailableError) return null;
+                        throw error;
+                    });
+                    if (key?.mode !== 'e2ee') return null;
+                    try {
+                        signal?.throwIfAborted();
+                        if (requireAuthorship) requireSavedContentAuthorship(key.authoredBy, 'preset',
+                            !hasResourceContentRoot(input.credentials.encryption));
+                        return key.dataKey;
+                    } catch (error) {
+                        key.dataKey.fill(0);
+                        throw error;
+                    }
+                };
+                return await read({ accountId, accountKey: material?.accountKey, openDataKey });
+            });
         } finally {
             material?.accountKey.fill(0);
         }
     }
 
     function openVerifiedPresetContent(presetId: string, mode: 'plain' | 'e2ee',
-        content: ManagedMachinePresetStoredContentCarrierV1, recipients: readonly unknown[], account: VerifiedPresetAccount) {
+        content: ManagedMachinePresetStoredContentCarrierV1, recipients: readonly unknown[], account: VerifiedPresetAccount,
+        requireAuthorship = false) {
         if (mode === 'plain') return openManagedMachinePresetContentV1({ presetId, mode, content });
-        if (account.openDataKey) {
+        const { openDataKey } = account;
+        if (openDataKey) {
             return openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId,
                 projection: projectManagedMachinePresetForRecipientV1({ content, recipients, recipientAccountId: account.accountId }),
-                openDataKey: account.openDataKey });
+                openDataKey: envelope => openDataKey(envelope, requireAuthorship) });
         }
         return account.accountKey ? openManagedMachinePresetContentV1({ presetId, mode, content, recipients,
             accountId: account.accountId, accountKey: account.accountKey }) : null;
     }
 
     async function openContent(machine: ManagedOpaquePresetMachineV1, content: ManagedMachinePresetStoredContentCarrierV1,
-        recipients: readonly unknown[], signal?: AbortSignal): Promise<ManagedMachinePresetContentV1> {
+        recipients: readonly unknown[], signal?: AbortSignal, automatic?: AutomaticPresetAuthorship): Promise<ManagedMachinePresetContentV1> {
         // The persisted author mode belongs to the admitted snapshot; the
         // daemon's own current mode is only key-currentness evidence for E2EE.
         const mode = machine.preset.contentEncryptionMode;
         const opened = await withVerifiedAccount(mode, 'open', signal, account => {
             if (account.accountId !== machine.custodianAccountId) throw new ManagedMachineControllerError('credential_unavailable');
-            return openVerifiedPresetContent(machine.preset.id, mode, content, recipients, account);
-        });
+            return openVerifiedPresetContent(machine.preset.id, mode, content, recipients, account,
+                isOwnAutomaticPreset(automatic?.owner, account.accountId));
+        }, automatic?.owner);
         if (!opened?.launch) throw new ManagedMachineControllerError('credential_unavailable');
         return opened;
     }
@@ -260,20 +278,23 @@ export function createManagedPresetHydrator(input: Readonly<{
     /** The same custody boundary opens an exact saved revision before its first policy admission. */
     async function withPresetDefinition<T>(preset: ManagedMachinePresetV1,
         read: (opened: ManagedMachinePresetContentV1, open: ManagedPresetDefinitionOpener) => Promise<T>,
-        signal?: AbortSignal): Promise<T> {
+        signal?: AbortSignal, options?: Readonly<{ requireAccountAuthorship: boolean }>): Promise<T> {
         const mode = preset.contentEncryptionMode;
         return await withVerifiedAccount(mode, 'open', signal, async account => {
             const projection = selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
             if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) throw new ManagedMachineControllerError(projection);
-            const opened = await (account.openDataKey
-                ? openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: preset.id, projection, openDataKey: account.openDataKey })
+            const requireAuthorship = options?.requireAccountAuthorship === true && isOwnAutomaticPreset(preset.owner, account.accountId);
+            const { openDataKey } = account;
+            const opened = await (openDataKey
+                ? openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: preset.id, projection,
+                    openDataKey: envelope => openDataKey(envelope, requireAuthorship) })
                 : mode === 'plain'
                     ? openAdmittedManagedMachinePresetRecipientProjectionV1({ presetId: preset.id, mode, projection })
                     : account.accountKey === undefined ? null : openAdmittedManagedMachinePresetRecipientProjectionV1({
                         presetId: preset.id, mode, projection, accountId: account.accountId, accountKey: account.accountKey }));
             if (!opened?.launch) throw new ManagedMachineControllerError('credential_unavailable');
             const open: ManagedPresetDefinitionOpener = (content, recipients = preset.recipients) =>
-                openVerifiedPresetContent(preset.id, mode, content, recipients, account);
+                openVerifiedPresetContent(preset.id, mode, content, recipients, account, requireAuthorship);
             return await read(opened, open);
         }, preset.owner);
     }
@@ -368,10 +389,11 @@ export function createManagedPresetHydrator(input: Readonly<{
         withVerifiedAccount('e2ee', 'seal', signal, account => account.openDataKey?.(envelope) ?? null);
 
     async function openSnapshot(machine: ManagedOpaquePresetMachineV1, presetContent: PresetContentCarrier,
-        signal?: AbortSignal, heldOpen?: ManagedOpaquePresetContentOpenerV1): Promise<ManagedMachinePresetContentV1> {
+        signal?: AbortSignal, heldOpen?: ManagedOpaquePresetContentOpenerV1,
+        automatic?: AutomaticPresetAuthorship): Promise<ManagedMachinePresetContentV1> {
         const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content);
         if (!stored.success) throw new ManagedMachineControllerError('credential_unavailable');
-        const opened = heldOpen ? await heldOpen(stored.data) : await openContent(machine, stored.data, presetContent.recipients, signal);
+        const opened = heldOpen ? await heldOpen(stored.data) : await openContent(machine, stored.data, presetContent.recipients, signal, automatic);
         if (!opened?.launch) throw new ManagedMachineControllerError('credential_unavailable');
         const snapshot: LocalPresetSnapshot = { preset: machine.preset, content: stored.data, recipients: presetContent.recipients,
             opened, launch: opened.launch, ...(opened.setup ? { setup: opened.setup } : {}),
@@ -398,7 +420,7 @@ export function createManagedPresetHydrator(input: Readonly<{
      */
     async function prepareAdmissionAcquire(machine: ManagedOpaquePresetMachineV1, override: unknown,
         provisioner: Pick<MachineProvisionerContributionV1, 'id' | 'title'>, signal?: AbortSignal,
-        heldOpen?: ManagedPresetDefinitionOpener): Promise<ManagedMachineFullV1> {
+        heldOpen?: ManagedPresetDefinitionOpener, automatic?: AutomaticPresetAuthorship): Promise<ManagedMachineFullV1> {
         const snapshot = snapshots.get(machine.id);
         const structuralMachine = snapshot?.structural;
         if (!snapshot || !structuralMachine || !samePreset(snapshot.preset, machine.preset)) {
@@ -410,7 +432,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         if (parsedOverride === null) throw new ManagedMachineControllerError('credential_unavailable');
         const openedOverride = parsedOverride === undefined ? undefined
             : heldOpen ? await heldOpen(parsedOverride.content)
-                : await openContent(structuralMachine, parsedOverride.content, snapshot.recipients, signal);
+                : await openContent(structuralMachine, parsedOverride.content, snapshot.recipients, signal, automatic);
         const open: ManagedOpaquePresetContentOpenerV1 = content => {
             if (sameStrictJsonValue(content, snapshot.content)) return snapshot.opened;
             if (parsedOverride && openedOverride && sameStrictJsonValue(content, parsedOverride.content)) return openedOverride;

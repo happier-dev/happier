@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createHash, createHmac } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -21,6 +21,8 @@ import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 export type ResourceDataKey =
   | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
   | Readonly<{ mode: 'e2ee'; dataKey: Uint8Array; dataEncryptionKey: string; recipientFingerprint?: string;
+    /** The opened SELF envelope authenticated with this Account's current or predecessor root. */
+    authoredBy?: 'account';
     /** Opened with a replaced recovery key's custody: readable, never sealed under again. */
     historical?: true }>;
 
@@ -30,6 +32,28 @@ export class ResourceDataKeyUnavailableError extends Error {
     super('Resource encryption material is unavailable');
     this.name = 'ResourceDataKeyUnavailableError';
   }
+}
+
+const savedContentAuthorshipRecovery = {
+  workflow: "Happier can't confirm that you saved this Workflow. Copy it (Copy to → Yours) and use the copy.",
+  environment: "Happier can't confirm that you saved this Environment. Create it again.",
+  preset: "Happier can't confirm that you saved this Preset. Open it and save it once.",
+  pluginArchive: "Happier can't confirm that you published this plugin archive. Publish it again from your updated device.",
+} satisfies Record<SavedContentAuthorshipKind, string>;
+
+export function requireSavedContentAuthorship(
+  authoredBy: 'account' | undefined,
+  kind: SavedContentAuthorshipKind,
+  finishDeviceUpdate = false,
+) {
+  if (authoredBy === 'account') return;
+  throw createActionExecuteFailureError({
+    ok: false,
+    errorCode: SAVED_CONTENT_AUTHORSHIP_REQUIRED,
+    error: (finishDeviceUpdate ? 'Finish updating this device first. ' : '') + savedContentAuthorshipRecovery[kind],
+    details: { savedContentKind: kind, ...(finishDeviceUpdate ? { finishDeviceUpdate: true } : {}) },
+    effectAttempted: false,
+  });
 }
 
 type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Pick<TokenOnlyCredentials, 'encryptionUnavailable'>;
@@ -51,6 +75,10 @@ function requireEncryption(credentials: ContentEncryption): Pick<Credentials, 'e
   return { encryption: credentials.encryption };
 }
 
+export function hasResourceContentRoot(encryption: StoredCredentials['encryption']): boolean {
+  return encryption != null && (encryption.type === 'legacy' || encryption.contentRoot !== undefined);
+}
+
 export function withResourceContentRoot<T>(encryption: Credentials['encryption'], use: (root: Uint8Array) => T): T {
   if (encryption.type !== 'legacy') {
     if (!encryption.contentRoot) throw new PairingContentRelinkRequiredError();
@@ -62,6 +90,13 @@ export function withResourceContentRoot<T>(encryption: Credentials['encryption']
   } finally {
     root.fill(0);
   }
+}
+
+export function sealOwnResourceDataKey(encryption: Credentials['encryption'], purpose: ResourceSelfPurpose, dataKey: Uint8Array): string {
+  const envelope = withResourceContentRoot(encryption, contentRoot => sealOwnResourceDataKeyEnvelopeV1({
+    purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+  }));
+  return encodeBase64(envelope, 'base64');
 }
 
 /** A new resource owns a fresh DEK; plain resources require no Account key. */
@@ -92,10 +127,7 @@ export async function createResourceDataKey(params: Readonly<{
   }
   const dataKey = getRandomBytes(32);
   if (suite === 'self' && expectedContentPublicKeyFingerprint === undefined) {
-    const envelope = withResourceContentRoot(encryption, contentRoot => sealOwnResourceDataKeyEnvelopeV1({
-      purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
-    }));
-    return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
+    return { mode: 'e2ee', dataKey, dataEncryptionKey: sealOwnResourceDataKey(encryption, purpose, dataKey) };
   }
   if (encryption.type === 'rotatedContent') throw new ResourceDataKeyUnavailableError();
   const publicKey = encryption.type === 'dataKey' ? encryption.publicKey
@@ -104,12 +136,9 @@ export async function createResourceDataKey(params: Readonly<{
     && computeContentPublicKeyFingerprint(publicKey) !== expectedContentPublicKeyFingerprint) {
     throw new ResourceDataKeyUnavailableError();
   }
-  const envelope = suite === 'self'
-    ? withResourceContentRoot(encryption, contentRoot => sealOwnResourceDataKeyEnvelopeV1({
-      purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
-    }))
-    : sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey, predecessorPublicKey: publicKey, randomBytes: getRandomBytes });
-  return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
+  const dataEncryptionKey = suite === 'self' ? sealOwnResourceDataKey(encryption, purpose, dataKey)
+    : encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey, predecessorPublicKey: publicKey, randomBytes: getRandomBytes }), 'base64');
+  return { mode: 'e2ee', dataKey, dataEncryptionKey };
 }
 
 const nodeBoxDigest: XWingBoxDigest = {
@@ -290,14 +319,18 @@ export async function openResourceDataKey(params: Readonly<{
     return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
   }
   assertAccountContentKeysAvailable(params.credentials);
-  if (!params.dataEncryptionKey) throw new ResourceDataKeyUnavailableError();
-  const dataKey = await openResourceDataKeyEnvelope({
-    credentials: params.credentials, dataEncryptionKey: params.dataEncryptionKey, purpose: params.purpose,
-  });
-  if (dataKey) return { mode: 'e2ee', dataKey, dataEncryptionKey: params.dataEncryptionKey };
   const { credentials, dataEncryptionKey, purpose, history } = params;
-  const historical = history
+  if (!dataEncryptionKey) throw new ResourceDataKeyUnavailableError();
+  const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey);
+  if (!envelope) throw new ResourceDataKeyUnavailableError();
+  const current = openOwnResourceDataKeyEnvelope({ credentials, envelope, purpose });
+  const predecessor = !current && history
     ? await openPredecessorResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose, history }) : null;
-  if (!historical) throw new ResourceDataKeyUnavailableError();
-  return { mode: 'e2ee', dataKey: historical, dataEncryptionKey, historical: true };
+  const dataKey = current ?? predecessor;
+  if (!dataKey) throw new ResourceDataKeyUnavailableError();
+  return {
+    mode: 'e2ee', dataKey, dataEncryptionKey,
+    ...(readEncryptedDataKeyEnvelopeV1Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG ? { authoredBy: 'account' } : {}),
+    ...(predecessor ? { historical: true } : {}),
+  };
 }

@@ -45,7 +45,7 @@ import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
 import { ReviewGetResponseV1Schema } from '../../reviews/reviewListV1.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
-import { isPresentUserHostInvocation } from '../invocationAuthority.js';
+import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { usesAgentApprovalDefault } from '../actionApprovalPolicy.js';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveWorkflowOutsideStartSourceKindV1 } from '../approvalProfiles.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -301,15 +301,16 @@ type Storage = Readonly<{
 
 type WorkflowCheckpoint = ReturnType<typeof WorkflowCheckpointEnvelopeV1Schema.parse>;
 
+type SavedDefinitionRead = Readonly<{ definitionId: string; signal?: AbortSignal; requireAccountAuthorship?: true }>;
 type DefinitionReader = Readonly<{
-  get: (input: Readonly<{ definitionId: string; signal?: AbortSignal }>) => Promise<Readonly<{
+  get: (input: SavedDefinitionRead) => Promise<Readonly<{
     definitionId: string;
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
     definition: WorkflowDefinitionV1;
     metadata: ReturnType<typeof WorkflowRunAcceptedContextV1Schema.parse>['metadata'];
     savedBy?: WorkflowDefinitionSavedByV1;
   }>>;
-  read?: (input: Readonly<{ definitionId: string; signal?: AbortSignal }>) => Promise<Readonly<{
+  read?: (input: SavedDefinitionRead) => Promise<Readonly<{
     definitionId: string;
     revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
     definition: WorkflowDefinitionV1;
@@ -1318,6 +1319,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       && run.runId === roundRun.snapshot.run.id) === true;
   }
 
+  const readSavedDefinitionForStart = (definitionId: string, context: ActionExecutorContext) =>
+    (deps.definitions.read ?? deps.definitions.get)({ definitionId,
+      ...(context.signal ? { signal: context.signal } : {}),
+      ...(resolveHostStampedAuthority(context) === 'account_automation' ? { requireAccountAuthorship: true } : {}) });
+
   const readStartDefinition = async (args: WorkflowActionExecuteArgs<'workflow.run.start'>,
     inputSource: WorkflowActionExecuteArgs<'workflow.run.start'>['input']['source'],
     ingressContext: WorkflowIngressContextV1 | undefined,
@@ -1355,8 +1361,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     } else if (inputSource.kind === 'saved') {
       let saved: Awaited<ReturnType<DefinitionReader['get']>>;
       try {
-        saved = await (deps.definitions.read ?? deps.definitions.get)({ definitionId: inputSource.definitionId,
-          ...(args.context.signal ? { signal: args.context.signal } : {}) });
+        saved = await readSavedDefinitionForStart(inputSource.definitionId, args.context);
         if (!sameStrictJsonValue(saved.revision, inputSource.revision)) throw workflowError('currentness_conflict');
       } catch (sourceError) {
         args.context.signal?.throwIfAborted();
@@ -1575,8 +1580,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const preview = await materializeWorkflowTriggerActionDefinition({ definition: resolved.definition, inputs,
         project: admittedTarget, executionTarget, deferTargetAvailability: true, resolveWorkflow: async ref => {
           const child = await resolveWorkflowDefinitionRefV1(ref, { readPluginWorkflows: deps.readPluginWorkflows,
-            readArtifact: async artifactId => await (deps.definitions.read ?? deps.definitions.get)({ definitionId: artifactId,
-              ...(args.context.signal ? { signal: args.context.signal } : {}) }),
+            readArtifact: artifactId => readSavedDefinitionForStart(artifactId, args.context),
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
           if (!child) throw workflowError('source_unavailable');
           return child.definition;

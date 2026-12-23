@@ -24,6 +24,7 @@ import type { TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/mach
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { isSharedRequesterActionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -396,9 +397,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const open = async (id: string, context: ActionExecutorContext,
         authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context)) => {
         await assertCurrent(context);
-        return atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
+        const artifact = await atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
             includeSharedAudience: false, authorizationHeaders,
             allowHostedDeploymentRead: context.authority !== 'account_automation' }));
+        return artifact?.encryptionMode === 'e2ee' && !hasResourceContentRoot(host.credentials.encryption)
+            ? { ...artifact, finishDeviceUpdate: true as const }
+            : artifact;
     };
     const pendingDeploymentContent = (context: ActionExecutorContext) => ({
         // The Environment resource carries the sealed pending intent. Its
@@ -1617,7 +1621,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         async createContent(content, kind, context, owner, environmentId) {
             const binding = context.externalActionExecutionAuthorization?.binding;
-            const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner, publication: 'create',
+            const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner, environmentId, publication: 'create',
                 assertCurrent: async () => { context.signal?.throwIfAborted(); }, content: {
                     ...(binding ? { artifactId: createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId }) } : {}), header: { kind,
                     title: DeploymentEnvironmentContentV1Schema.parse(content).name }, body: JSON.stringify(content),
@@ -1644,13 +1648,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         readEnvironment: targetHostReaders.readEnvironment,
         readCreationDefaultInputs,
-        async createContent(content, kind, context, authority, slot) {
+        async createContent(content, kind, context, authority, slot, environmentId) {
             // A signed Template Apply or Environment Create root publishes create-only ids bound to its invocation.
             const binding = context.externalActionExecutionAuthorization?.binding;
             const operation = binding ? deploymentPreparationOperationForActionV1(binding.actionId) : undefined;
             const artifactId = binding && (operation === 'template' || operation === 'create')
                 ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
-            const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner: authority.owner,
+            const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner: authority.owner, environmentId,
                 ...(artifactId === undefined ? {} : { publication: 'create' as const }),
                 assertCurrent: async () => { context.signal?.throwIfAborted(); }, content: {
                     ...(artifactId === undefined ? {} : { artifactId }), header: { kind,
@@ -3510,7 +3514,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         content = nativeCandidate;
                     } else if (promotionReview && 'candidateDocument' in promotionReview) {
                         const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts,
-                            owner: destination.environment.owner, assertCurrent: assertContentOwnerCurrent, content: {
+                            owner: destination.environment.owner, environmentId: destination.environment.id,
+                            assertCurrent: assertContentOwnerCurrent, content: {
                             ...await candidateIdentity(request.input.environmentId, request.context, 'environment', metadata.environment, request.admittedTemplateSource),
                             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: destination.content.name },
                             body: JSON.stringify(candidateEnvironmentContent), signal: request.context.signal,

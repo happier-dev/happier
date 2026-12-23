@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
+import type { AccountResourceSealActorV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachinePresetActionInputSchemasV1, MachinePresetWireInputSchemasV1, type MachinePresetCaptureInputV1, type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetRecipientCensusResultV1,
@@ -100,6 +101,7 @@ export async function prepareManagedMachinePresetAuthoringV1(
   request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
   deps: Readonly<{
     custody: Pick<ManagedMachinePresetSavedSecretPromotionReaderV1, 'accountId' | 'open' | 'openE2eeDataKey' | 'readXWingPublicKey' | 'withE2eeAccountKey' | 'readRecipientCensus'> & Readonly<{
+      sealOwnDataKey?: AccountResourceSealActorV1['sealOwnDataKey'];
       readWriterMode(): Promise<ManagedMachinePresetV1['contentEncryptionMode'] | null>;
     }>;
     admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1;
@@ -160,13 +162,16 @@ export async function prepareManagedMachinePresetAuthoringV1(
     if (census.contentEncryptionMode === 'e2ee') {
       const draft = authored.v;
       let sealed: ManagedMachinePresetContentSealV1 | null;
+      const actor = { accountId: deps.custody.accountId, readXWingPublicKey: deps.custody.readXWingPublicKey,
+        sealOwnDataKey: target.owner.kind === 'account' && target.owner.accountId === deps.custody.accountId
+          ? deps.custody.sealOwnDataKey : undefined };
       try {
         if (incumbent?.contentEncryptionMode === 'e2ee') {
           const replacement = { presetId: input.id, mode: 'e2ee' as const,
             projection: projectManagedMachinePresetForRecipientV1({ content: incumbent.content,
               recipients: incumbent.recipients, recipientAccountId: deps.custody.accountId }),
             content: draft, homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes,
-            readXWingPublicKey: deps.custody.readXWingPublicKey };
+            ...actor };
           sealed = deps.custody.openE2eeDataKey
             ? await replaceManagedMachinePresetAuthorContentV1({ ...replacement, accountId: deps.custody.accountId,
               openDataKey: deps.custody.openE2eeDataKey })
@@ -174,7 +179,7 @@ export async function prepareManagedMachinePresetAuthoringV1(
         } else {
           sealed = await sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'e2ee', content: draft,
             homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes,
-            actor: { accountId: deps.custody.accountId, readXWingPublicKey: deps.custody.readXWingPublicKey } });
+            actor });
         }
       } catch { return failure('invalid_request'); }
       if (!sealed) return failure('content_unavailable');

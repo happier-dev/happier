@@ -308,7 +308,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         })
                         : undefined;
                 const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-                    artifacts, owner: prepared.owner, publication: 'create',
+                    artifacts, owner: prepared.owner, environmentId: prepared.input.environmentId, publication: 'create',
                     assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
                     content: { ...(candidateArtifactId ? { artifactId: candidateArtifactId } : {}),
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },

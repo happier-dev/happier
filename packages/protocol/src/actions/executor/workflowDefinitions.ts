@@ -65,6 +65,8 @@ export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   body?: ArtifactBodyV1 | null; bodyVersion?: number;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
+
+type WorkflowDefinitionRead = Readonly<{ definitionId: string; signal?: AbortSignal; requireAccountAuthorship?: true }>;
 export type WorkflowDefinitionArtifactReadResult = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
   /** A Team-owned row names its Team and has no owner Account. */
@@ -80,7 +82,7 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
 export type WorkflowDefinitionArtifactOperations = Readonly<{
   /** Scope of the Artifact transport, used only for exact-selection continuations. */
   readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
-  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
+  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean; requireAccountAuthorship?: true }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
   readPublicLinkResource?: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
@@ -238,8 +240,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       ...(artifact.provenance ? { savedBy: artifact.provenance.savedBy } : {}),
       ...(artifact.updatedAt === undefined ? {} : { savedAt: artifact.updatedAt }) };
   };
-  const read = async ({ definitionId, signal }: Readonly<{ definitionId: string; signal?: AbortSignal }>) => {
-    const artifact = await params.artifactStore.read(definitionId, signal ? { signal } : undefined);
+  const read = async ({ definitionId, signal, requireAccountAuthorship }: WorkflowDefinitionRead) => {
+    const artifact = await params.artifactStore.read(definitionId,
+      signal || requireAccountAuthorship ? { signal, requireAccountAuthorship } : undefined);
     if (!artifact) throw contentUnavailable('not_found');
     return parseReadArtifact(definitionId, artifact);
   };
@@ -259,7 +262,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   // A write receipt describes committed root content; execution discovery is a read concern.
   const receipt = (value: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
-  const get = async (input: Readonly<{ definitionId: string; signal?: AbortSignal }>, options?: Readonly<{ includeDestinations?: boolean }>) => {
+  const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean }>) => {
     const value = await read(input);
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, definition, ...(editability ? { editability } : {}),

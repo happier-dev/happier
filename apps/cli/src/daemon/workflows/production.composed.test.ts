@@ -4961,14 +4961,14 @@ describe('production workflow coordinator', () => {
     }
   });
 
-  it('opens the current encrypted trigger source without requiring recipient authoring access', async () => {
+  it.each(['self', 'legacy'] as const)('checks the %s owner seal before automatically opening a saved Workflow', async suite => {
     const machineKey = new Uint8Array(32).fill(7);
     const credentials = { token: 'token', encryption: {
-      type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey,
+      type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot: new Uint8Array(32).fill(17),
     } };
     const material = createCliAccountScopedCryptoMaterialSnapshot(credentials);
     if (!material) throw new Error('Expected the Account key snapshot');
-    const key = await createResourceDataKey({ mode: 'e2ee', suite: 'legacy', purpose: 'artifact', credentials });
+    const key = await createResourceDataKey({ mode: 'e2ee', suite, purpose: 'artifact', credentials });
     if (key.mode !== 'e2ee') throw new Error('Expected the encrypted Artifact fixture');
     const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, key.dataKey));
     const artifactUrl = `https://claim-home.example.test/v1/artifacts/${runId}`;
@@ -4989,13 +4989,19 @@ describe('production workflow coordinator', () => {
       throw new Error(`Unexpected source read ${url}`);
     });
     try {
-      await expect(resolveWorkflowTriggerClaimSource({
+      const read = resolveWorkflowTriggerClaimSource({
         target: { kind: 'workflow', ref: runId }, credentials,
         encryption: { kind: 'available',
           witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint },
           material },
-      })).resolves.toMatchObject({ kind: 'saved', revision: { headerVersion: 3, bodyVersion: 3 },
-        definition: { blocks: [{ id: onlyStep.id }] } });
+      });
+      if (suite === 'self') {
+        await expect(read).resolves.toMatchObject({ kind: 'saved', revision: { headerVersion: 3, bodyVersion: 3 },
+          definition: { blocks: [{ id: onlyStep.id }] } });
+      } else {
+        await expect(read).rejects.toMatchObject({ errorCode: 'saved_content_authorship_required',
+          details: { savedContentKind: 'workflow' }, effectAttempted: false });
+      }
       expect(get.mock.calls.map(([url]) => url)).toEqual([artifactUrl]);
     } finally {
       get.mockRestore();

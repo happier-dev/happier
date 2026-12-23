@@ -296,6 +296,14 @@ export function createDeploymentEnvironmentContentArtifactIdV1(input: Readonly<{
 export type DeploymentPreparationContentSlotV1 = 'environment' | 'runtimeLink' | 'templateMetadata' | 'bindings'
   | Readonly<{ templateDataTargetLinkId: string }>;
 
+/** An invocation that already has a stable preparation identity keeps its Environment ID on retry. */
+export function createDeploymentPreparationEnvironmentIdV1(input: Readonly<{
+  accountId: string; serverIdentityId: string; actionId: string; requestId: string; requestEnvelopeDigest: string;
+}>): string {
+  return publicationArtifactId(computeCanonicalDomainSeparatedHexDigest('happier-deployment-preparation-environment-id-v1',
+    [input.serverIdentityId, input.accountId, input.actionId, input.requestId, input.requestEnvelopeDigest]));
+}
+
 /** One signed Create or Template Apply owns exactly these create-only output identities. */
 export function createDeploymentPreparationContentArtifactIdV1(input: Readonly<{
   accountId: string; serverIdentityId: string; actionId: string; requestId: string; requestEnvelopeDigest: string;

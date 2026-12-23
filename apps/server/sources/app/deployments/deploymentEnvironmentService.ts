@@ -32,7 +32,7 @@ import { readSavedSecretResourcesForAccountInTx, validateSavedSecretResourceRefe
     acquireSavedSecretReferencePublicationAccountsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, fetchRepeatKeys, lockPostgresRepeatKeyInTx, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { getDbProviderFromEnv, isPrismaUniqueConstraintError } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
@@ -482,7 +482,7 @@ function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateAdmis
         || 'copyIntentCommitment' in input && Boolean(input.copyIntentCommitment);
     if (!('contentArtifactId' in input) || !hasCommitment) return deploymentIntentDigest(input);
     const { contentArtifactId: _contentArtifactId, contentHeaderVersion: _contentHeaderVersion,
-        contentBodyVersion: _contentBodyVersion, firstTargetLink, ...intent } = input;
+        contentBodyVersion: _contentBodyVersion, preparedEnvironmentId: _preparedEnvironmentId, firstTargetLink, ...intent } = input;
     if (!firstTargetLink) return deploymentIntentDigest(intent);
     const { contentArtifactId: _targetArtifactId, contentHeaderVersion: _targetHeaderVersion,
         contentBodyVersion: _targetBodyVersion, ...targetIntent } = firstTargetLink;
@@ -690,6 +690,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         actorAccountId, source.admission, input.referencedSavedSecretRevisions, [], authentication) : undefined;
     if (pending && !pending.ok) return pending;
     const row = await tx.deploymentEnvironment.create({ data: {
+        ...(input.preparedEnvironmentId === undefined ? {} : { id: input.preparedEnvironmentId }),
         projectSourceId: input.projectSourceId, createdByAccountId: actorAccountId,
         protection: input.protection, purpose: input.purpose, deployerMode: input.deployerMode,
         ...preview.relation,
@@ -699,7 +700,12 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
         referencedSavedSecretRevisions: pending?.captures ?? [],
         ...deploymentContentReference(input),
     }, include: { principals: deploymentEnvironmentPrincipalSelect,
-        previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } } } });
+        previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } } } }).catch((error: unknown) => {
+        if (input.preparedEnvironmentId !== undefined && isPrismaUniqueConstraintError(error)) {
+            throw new DeploymentEnvironmentCreationError(deploymentFailure('deployment_conflict'));
+        }
+        throw error;
+    });
     let revision = row.revision;
     let runtimeTargetLinkId: string | undefined;
     if (input.firstTargetLink) {
