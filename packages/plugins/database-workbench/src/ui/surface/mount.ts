@@ -7,7 +7,7 @@ import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
-import { useHostDatabaseWorkbench, usePluginHostReadiness, usePluginUiEphemeralSharedScope, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import { useHostDatabaseWorkbench, usePluginHostReadiness, usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui/hostApi';
 import {
   createWorkbenchInstance,
   type WorkbenchInstance,
@@ -105,7 +105,7 @@ type LinkedWorkbench =
   | { status: 'loading' }
   | (LinkedWorkbenchFailure & { retry(): void })
   | (LinkedWorkbenchReady & { client: WorkbenchClient; retry(): void; reopening: boolean;
-    openedAttempt?: number; refusal?: PluginUiResourceSnapshot['error'] });
+    openedAttempt?: number; refusal?: PluginError });
 
 export function useLinkedWorkbench(
   context: RenderContext, target: DatabaseTargetV1, display: WorkbenchTargetDisplay | undefined, pageLocation = true,

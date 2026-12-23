@@ -263,7 +263,7 @@ it('settles an established connection when reconnect refuses the saved reader', 
         drop.resolve({ supported: false, reason: 'error' });
         expect(await Promise.race([ended.promise, retriedRefusal.promise])).toMatchObject({
             subscription: 'ended', freshness: 'stale', pending: 'idle', value,
-            error: { code: 'read_role_invalid', retryable: false, details: { reason: 'provider_read_available' } },
+            error: { code: 'unavailable', diagnostics: ['read_role_invalid', 'provider_read_available'] },
         });
         expect(follow).toHaveBeenCalledTimes(2);
     } finally { release(); store.dispose(); }

@@ -907,14 +907,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         && (!replacing || (entry.watch !== null && entry.snapshot.value !== undefined)),
       stop: () => stopWatch(entry, false),
       publish: snapshot => publish(entry, snapshot),
-      fail: (error, retirePendingRead) => {
-        if (retirePendingRead) retireRead(entry);
-        publishResourceFailure(entry, error, 'ended');
-        if (retirePendingRead) {
-          settleRefreshWaiters(entry);
-          settleRefreshWaiters(entry, true);
-        }
-      },
+      fail: error => publishResourceFailure(entry, error, 'ended'),
       recover: (error, reopenWatch) => publishResourceFailure(entry, error, reopenWatch ? 'ended' : 'reconnecting', 'initial', () => {
         for (const resolve of entry.queuedRefreshWaiters) entry.refreshWaiters.add(resolve);
         entry.queuedRefreshWaiters.clear();

@@ -1,5 +1,4 @@
 import type { ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
-import { readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 
 import type { PluginUiResourceError, PluginUiResourceSnapshot } from './resourceStore.js';
 
@@ -11,7 +10,7 @@ export function settleResourceWatchTermination(input: Readonly<{
   canReplace: boolean;
   stop(): void;
   publish(snapshot: PluginUiResourceSnapshot): void;
-  fail(error: PluginUiResourceError, retirePendingRead?: true): void;
+  fail(error: PluginUiResourceError): void;
   recover(error: PluginUiResourceError, reopenWatch: boolean): void;
 }>): void {
   const { event, snapshot } = input;
@@ -31,14 +30,6 @@ export function settleResourceWatchTermination(input: Readonly<{
     ...(event.diagnostics.length > 0 ? { diagnostics: Object.freeze([...event.diagnostics]) } : {}),
     message: event.diagnostics.join(', ') || 'Plugin UI resource watch ended.',
   });
-  if (event.code === 'unavailable' && event.diagnostics.length === 2) {
-    const [code, reason] = event.diagnostics;
-    const details = readDatabaseProviderReadRecoveryDetailsV1(code, { reason });
-    if (details) {
-      input.fail({ ...error, code, details, retryable: false }, true);
-      return;
-    }
-  }
   if (event.code === 'expired_resource') {
     const readAuthorityRetired = event.diagnostics.includes('plugin_read_authority_retired');
     const reopenWatch = input.canReplace && (input.established || readAuthorityRetired);

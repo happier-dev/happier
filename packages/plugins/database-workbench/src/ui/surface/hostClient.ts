@@ -20,7 +20,6 @@ import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
 import type { WorkbenchClient } from '../models.js';
 import { WorkbenchOperationError } from '../operationError.js';
@@ -28,8 +27,6 @@ import { databaseOperationActions } from '../../operationActions.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import type { OneTimeConnection } from './oneTimeConnection.js';
 import { pendingOneTimeConnectionDemand } from '../../connectionDemand.js';
-
-type PluginUiResourceError = NonNullable<PluginUiResourceSnapshot['error']>;
 
 type HostOptions = Readonly<{
   /** Page mounts own a host location. */
@@ -79,7 +76,7 @@ export function createHostWorkbenchClient(
     descriptor: DatabaseDescriptorV1; connection: 'watch' | 'standalone';
   }>>;
   connectOnce(target: DatabaseTargetV1, takeCredential: () => OneTimeConnection | undefined, signal: AbortSignal): Promise<DatabaseDescriptorV1>;
-  pageReadRefusal(): PluginUiResourceError | undefined;
+  pageReadRefusal(): PluginError | undefined;
   subscribePageReadRefusal(listener: () => void): () => void;
   dispose(): void;
 }> {
@@ -88,13 +85,9 @@ export function createHostWorkbenchClient(
   const pageReadListeners = new Set<() => void>();
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>>();
   const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; attached: Promise<string>;
-    failed(): boolean; refusal(): PluginUiResourceError | undefined; subscriptionId(): string; dispose(): void }>>();
+    failed(): boolean; refusal(): PluginError | undefined; subscriptionId(): string; dispose(): void }>>();
   function notifyPageReadRefusal(targetKey: string) {
     if (targetKey === pageTargetKey) for (const listener of pageReadListeners) listener();
-  }
-  function toPluginError(error: PluginUiResourceError) {
-    return new PluginError({ code: error.code ?? 'action_failed', message: error.message, retryable: error.retryable,
-      details: error.details, failureCause: error.failureCause, effectAttempted: error.effectAttempted });
   }
   function releaseReadDemand(targetKey: string) {
     const held = demands.get(targetKey);
@@ -109,7 +102,7 @@ export function createHostWorkbenchClient(
     const input = projectNativeJsonValueForTransport({ operation: 'describe', target });
     let subscriptionId: string;
     let previous: DatabaseDemandSnapshotV1 | undefined;
-    let refusal: PluginUiResourceError | undefined;
+    let refusal: PluginError | undefined;
     let resolveReady!: (snapshot: DatabaseDemandSnapshotV1 | null) => void;
     let rejectReady!: (error: unknown) => void;
     const ready = new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
@@ -120,12 +113,28 @@ export function createHostWorkbenchClient(
     let rejectAttached!: (error: unknown) => void;
     const attached = new Promise<string>((resolve, reject) => { resolveAttached = resolve; rejectAttached = reject; });
     void attached.catch(() => {});
+    // Only a read-access refusal of the held watch replaces the page; any other failure keeps the mounted rows beside its own error.
+    function settleWatch(error?: PluginError) {
+      const next = error && readDatabaseProviderReadRecoveryDetailsV1(error.code, error.details) ? error : undefined;
+      if (next) rejectReady(next);
+      if (refusal === next) return;
+      refusal = next;
+      notifyPageReadRefusal(targetKey);
+    }
     const store = createPluginUiResourceStore({ client: {
       skipInitialReadOnLiveWatch: true,
       watchResource(resource, listener, requestOptions) {
         const selected = { ...requestOptions, input };
-        admission = hostApi.watchResource(resource, listener, selected);
+        admission = hostApi.watchResource(resource, event => {
+          if (event.kind === 'error') {
+            // A held watch names the refused code, then its recovery.
+            const [code = event.code, reason] = event.diagnostics;
+            settleWatch(new PluginError({ code, retryable: false, ...(reason === undefined ? {} : { details: { reason } }) }));
+          }
+          listener(event);
+        }, selected);
         return admission.then(handle => {
+          settleWatch();
           subscriptionId = handle.subscriptionId;
           resolveAttached(subscriptionId);
           changed();
@@ -163,14 +172,9 @@ export function createHostWorkbenchClient(
     }, snapshot => snapshot);
     function changed() {
       const snapshot = selected.getSnapshot();
-      if (snapshot.error) rejectReady(toPluginError(snapshot.error));
-      // Only a read-access refusal replaces the page; any other failure keeps the mounted rows beside its own error.
-      const currentRefusal = snapshot.subscription === 'ended'
-        && readDatabaseProviderReadRecoveryDetailsV1(snapshot.error?.code, snapshot.error?.details) ? snapshot.error : undefined;
-      if (refusal !== currentRefusal) {
-        refusal = currentRefusal;
-        notifyPageReadRefusal(targetKey);
-      }
+      if (snapshot.error) rejectReady(new PluginError({ code: snapshot.error.code ?? 'action_failed',
+        message: snapshot.error.message, retryable: snapshot.error.retryable, details: snapshot.error.details,
+        failureCause: snapshot.error.failureCause, effectAttempted: snapshot.error.effectAttempted }));
       const next = snapshot.value;
       if (!next) return;
       if ('oneTimeConnectionPending' in next) {
@@ -236,7 +240,7 @@ export function createHostWorkbenchClient(
     }) : held.ready);
     signal?.throwIfAborted();
     const refusal = held.refusal();
-    if (refusal) throw toPluginError(refusal);
+    if (refusal) throw refusal;
     if (snapshot) return { snapshot, subscriptionId: held.subscriptionId() };
   }
   async function readDemandSubscriptionId(target: DatabaseTargetV1, signal?: AbortSignal) {

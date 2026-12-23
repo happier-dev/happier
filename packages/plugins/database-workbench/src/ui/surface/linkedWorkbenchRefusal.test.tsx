@@ -6,7 +6,7 @@ import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiHostPresentationScope, PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
@@ -23,6 +23,10 @@ const digest = `sha256:${computeSha256HexDigest(text)}`;
 
 /** Only a described database's rail offers its saved queries; the unreached rail and the loading line never do. */
 const READY_ONLY = 'Saved queries';
+
+/** The line the App offers a surface whose Machine went offline; the page that names its Machine says it instead. */
+const HOST_OFFLINE_LINE = 'Offline · nothing cached yet';
+const hostOfflineNotice = { sentence: HOST_OFFLINE_LINE, claim: () => () => {} };
 
 async function settledText(expected: string, rounds = 40) {
   for (let index = 0; index < rounds; index += 1) {
@@ -42,7 +46,7 @@ async function openSavedConnection(handlers: Record<string, unknown>, subPath = 
         renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
         databaseWorkbench: { useActivityMachineOffline: (_serverId, machineId) => machineId === offlineMachine,
           activityResource: () => { throw new Error('No database is open'); }, lastLook: () => { throw new Error('No database is open'); } },
-      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      }}><PluginUiSurfaceNoticeContext.Provider value={offlineMachine === 'studio' ? hostOfflineNotice : null}>{renderPage(context)}</PluginUiSurfaceNoticeContext.Provider></PluginUiHostPresentationScope>,
     // The host hands the plugin the address after its `~run-on/<server>/<machine>/<installation>` qualifier.
     subPath,
     surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
@@ -113,6 +117,7 @@ it.each(['studio', 'another-machine'])('names the Machine only when it is the of
     expect(named).toBe(offline === 'studio');
     expect(text.split(' is offline')).toHaveLength(offline === 'studio' ? 2 : 1);
     expect(text.includes('billing.sqlite is reached through this Machine')).toBe(offline === 'studio');
+    expect(text).not.toContain(HOST_OFFLINE_LINE);
     // The rail names the file the address points at either way.
     expect(text).toContain('billing.sqlite');
     expect(text).not.toContain('This database');
