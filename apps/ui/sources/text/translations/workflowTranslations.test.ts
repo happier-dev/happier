@@ -33,8 +33,15 @@ const LOCALES = Object.keys(workflowTranslations) as Array<keyof typeof workflow
  */
 const NON_UNION_RUN_STATE_KEYS = ['pending', 'cancel_requested', 'completed', 'completed_with_failures'] as const;
 
-/** The canonical issue presenter names specific repairs without inventing wire issue codes. */
-const ISSUE_PRESENTATION_KEYS = ['emptyPrompt', 'emptyWaitPrompt', 'fieldMissing', 'fieldInvalid'] as const;
+/** Labels for the editor's repair action and specific issue presentations. */
+const ISSUE_PRESENTATION_KEYS = [
+    'chooseWorkflowAgent',
+    'resultInsideRepeat',
+    'emptyPrompt',
+    'emptyWaitPrompt',
+    'fieldMissing',
+    'fieldInvalid',
+] as const;
 
 type DuplicateKey = Readonly<{ scope: string; key: string; lines: readonly number[] }>;
 
