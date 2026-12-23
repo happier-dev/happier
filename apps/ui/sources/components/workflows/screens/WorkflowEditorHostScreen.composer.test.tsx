@@ -1102,11 +1102,15 @@ describe('editor workflow composer', () => {
         expect(screen.findByTestId('new-session-composer-input')).toBeNull();
         expect(screen.findByTestId('workflow-start-where-chip-folder')).not.toBeNull();
         const edited = '/edited/hunt-repository';
-        await act(async () => composer.props.onChangeDirectory(edited));
+        const changeDirectory = composer.props.onChangeDirectory;
+        if (!changeDirectory) throw new Error('Expected the Hunt review to allow editing its folder');
+        await act(async () => changeDirectory(edited));
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        expect(runStart.mock.calls.map(([request, project]) => ({ inputs: request.inputs, project }))).toEqual([
+        await vi.waitFor(() => expect(runStart.mock.calls.map(([request, project]) => ({ inputs: request.inputs, project }))).toEqual([
             { inputs: expect.objectContaining({ cwd: edited }), project: { machineId: 'machine-1', directory: edited } },
-        ]);
+        ]));
+        await screen.unmount();
     });
 
     it('opens a concrete habit seed with its trigger and exact session placement without writing', async () => {
