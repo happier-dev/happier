@@ -483,6 +483,7 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
     usageLimit: z.optional(SessionRuntimeUsageLimitDetailsV1Schema),
     teamCredential: z.optional(SessionRuntimeTeamCredentialDenialDetailsV1Schema),
     temporaryThrottle: z.optional(SessionRuntimeTemporaryThrottleDetailsV1Schema),
+    inputRejected: z.optional(z.literal(true)),
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
     agentProcessExitAfterSwitch: z.optional(SessionRuntimeAgentProcessExitAfterSwitchDetailsV1Schema),
   }));

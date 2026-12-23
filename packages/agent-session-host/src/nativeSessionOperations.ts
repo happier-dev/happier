@@ -58,7 +58,7 @@ import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js
 import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
-import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
+import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
 
@@ -2018,6 +2018,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         durationMs: Math.round(performance.now() - sendStartedAt),
                     });
                 } catch (error) {
+                    if (rejectedInputIds.has(correlation.inputId)) {
+                        throw createRuntimeTurnFailureAlreadySurfacedError({ message: error instanceof Error ? error.message : 'Native Agent refused the prompt' });
+                    }
                     if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
                         uncertainInputIds.add(correlation.inputId);
                         if (
@@ -2044,9 +2047,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     settleUnstartedUnknownSend(correlation.inputId);
                 }
                 if (result.status !== 'admitted') {
+                    if (rejectedInputIds.has(correlation.inputId)) {
+                        throw createRuntimeTurnFailureAlreadySurfacedError({ message: diagnosticMessage(result.diagnostic) });
+                    }
+                    if (activeTurnAuthority?.admitted.inputId === correlation.inputId) {
+                        activeTurnAuthority = null;
+                    }
                     if (
                         !acceptedInputIds.has(correlation.inputId)
-                        && !rejectedInputIds.has(correlation.inputId)
                         && !uncertainInputIds.has(correlation.inputId)
                     ) {
                         rejectedInputIds.add(correlation.inputId);
@@ -2060,14 +2068,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             retryable: result.retryable,
                         });
                         settleUnstartedTurn(correlation.inputId);
-                    }
-                }
-                if (result.status !== 'admitted') {
-                    if (
-                        activeTurnAuthority?.admitted.inputId
-                        === correlation.inputId
-                    ) {
-                        activeTurnAuthority = null;
+                        if (result.status === 'rejected') {
+                            throw new RuntimeInputRejectionError({
+                                kind: 'input-rejected', sessionId: expectedSessionId, emittedAtMs: Date.now(),
+                                inputIds: [correlation.inputId], diagnostic: result.diagnostic, retryable: result.retryable,
+                            });
+                        }
                     }
                     throw new Error(
                         `Native Agent runtime rejected prompt with status '${result.status}': ${

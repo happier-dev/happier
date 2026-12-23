@@ -10236,6 +10236,7 @@ localTailscale: {
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor にはお支払い方法が必要です。",
       providerCreditRequired: "プロバイダーが請求上の理由で拒否しました。プロバイダーで残高を追加するか、別のモデルを選んでください。",
+      inputRejected: "このメッセージは受け付けられませんでした。内容を変更して再送信してください。",
     },
     startFailure: {
       editAndResend: '編集して再送信',

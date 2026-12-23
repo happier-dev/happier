@@ -122,10 +122,11 @@ import type {
   CanonicalHostSessionRuntimeRunOptions,
   HostSessionRuntimeSessionSwapStrategy,
 } from '@/agent/runtime/session/loop/runHostSessionRuntime';
-import type {
-  RuntimeTurnCancelReason,
-  RuntimeTurnDisposeReason,
-  RuntimeTurnOperations,
+import {
+  RuntimeInputRejectionError,
+  type RuntimeTurnCancelReason,
+  type RuntimeTurnDisposeReason,
+  type RuntimeTurnOperations,
 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { RemoteOnlyTerminalDisplayProps } from './display/types';
 import { resolveStartingMode } from './resolveStartingMode';
@@ -1777,6 +1778,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       initialResumeId: initialResumeId || undefined,
       strictInitialResume: initialResumeId.length > 0,
       onPromptFailure: async (error, context) => {
+        if (error instanceof RuntimeInputRejectionError) {
+          await runtimeFailureTranscriptProjector(error.rejection);
+          return;
+        }
         await surfacePrimarySessionRuntimeIssue({
           provider: params.policyAgentId,
           cause: 'session_error',

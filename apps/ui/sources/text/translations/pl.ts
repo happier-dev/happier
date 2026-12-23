@@ -9767,6 +9767,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor wymaga metody płatności.",
       providerCreditRequired: "Dostawca odrzucił to z powodu rozliczeń. Doładuj tam środki albo wybierz inny model.",
+      inputRejected: "Ta wiadomość nie została przyjęta. Zmień ją i wyślij ponownie.",
     },
     startFailure: {
       editAndResend: 'Edytuj i wyślij ponownie',

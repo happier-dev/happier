@@ -717,7 +717,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
       if (!localInputId) args.onPublicStateUpdated?.(args.runId);
     }
-    const error = projectExecutionRunError(cause, failureContext);
+    const error = projectExecutionRunError(cause, { ...failureContext, inputRejected: true });
     return { ok: false as const, errorCode: error.code, error: error.message,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
   };

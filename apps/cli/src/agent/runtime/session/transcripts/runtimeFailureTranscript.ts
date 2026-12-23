@@ -10,10 +10,10 @@ import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
 
 type FailureMarkerReceipt = NonNullable<Extract<RuntimeTranscriptProjectionResult, { projected: true }>['terminalSourceMessage']>;
 
-type RuntimeFailureEvent = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' | 'input-rejected' }>;
-type RuntimeFailureProjectionSubject = Extract<AgentSessionRuntimeEvent, {
-  kind: 'transcript-message-committed' | 'turn-failed' | 'input-rejected';
-}>;
+type RuntimeFailureEvent = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>
+  | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sequence'>;
+type RuntimeFailureProjectionSubject = Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>
+  | RuntimeFailureEvent;
 type RuntimeFailureProjectionEvent = RuntimeFailureProjectionSubject | Readonly<{
   sessionId: string;
   kind: Exclude<AgentSessionRuntimeEvent['kind'], RuntimeFailureProjectionSubject['kind']>;
@@ -66,8 +66,9 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       && Boolean(event.diagnostic.message?.trim()) && lastAssistantMessage.text === event.diagnostic.message?.trim();
     if (event.kind === 'turn-failed') lastAssistantMessage = null;
     const failure = projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider);
-    const startupReason = projectNativeStartupFailureCauseMessage(failure.failureCause);
-    const issue = projectRuntimeIssueForServer(failure);
+    const inputRejected = event.kind === 'input-rejected';
+    const startupReason = inputRejected ? undefined : projectNativeStartupFailureCauseMessage(failure.failureCause);
+    const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
     const details = event.diagnostic.details;
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)
       && 'requestErrorCode' in details && typeof details.requestErrorCode === 'number' && Number.isSafeInteger(details.requestErrorCode)

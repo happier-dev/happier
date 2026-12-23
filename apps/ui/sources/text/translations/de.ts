@@ -9959,6 +9959,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         runtimeFailure: {
           cursorPaymentMethodRequired: "Cursor benötigt eine Zahlungsmethode.",
           providerCreditRequired: "Der Anbieter hat dies wegen der Abrechnung abgelehnt. Lade dort Guthaben auf oder wähle ein anderes Modell.",
+          inputRejected: "Diese Nachricht wurde nicht angenommen. Ändere sie und sende sie erneut.",
         },
         startFailure: {
           editAndResend: 'Bearbeiten und erneut senden',

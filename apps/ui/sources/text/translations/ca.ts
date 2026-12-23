@@ -9234,6 +9234,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         runtimeFailure: {
           cursorPaymentMethodRequired: "Cursor requereix un mètode de pagament.",
           providerCreditRequired: "El proveïdor ho ha rebutjat per la facturació. Afegeix-hi crèdit o tria un altre model.",
+          inputRejected: "No s’ha acceptat aquest missatge. Modifica’l i torna’l a enviar.",
         },
         startFailure: {
           editAndResend: 'Edita i torna a enviar',

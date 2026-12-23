@@ -6443,8 +6443,11 @@ Its nested object is closed. Workstation diagnostics may carry the optional
 `providerErrorMessage` field. The reader also accepts it in legacy records.
 Current transcript and runtime history writers omit it in both content modes
 and use host-authored recovery text. Cause codes, phase, request ID and
-retryability remain available where reported. The outer issue keeps
-its existing additive-open/drop read policy: absence remains valid. Older
+retryability remain available where reported. The optional outer
+`inputRejected: true` marks definite pre-acceptance refusals so Session readers
+can localize the closed recovery line. Detached Run sends carry the same fact
+as the existing Action failure reason `provider_rejected_before_acceptance`.
+The outer issue keeps its additive-open/drop read policy: absence remains valid. Older
 readers that accept the surrounding issue discard the leaf while retaining its
 code and safe preview; existing Agent-vocabulary adaptation is unchanged.
 This adds no authority, retry decision, lifecycle event, wire epoch or migration.

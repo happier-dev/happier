@@ -3671,7 +3671,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       'opencode',
       {
         type: 'message',
-        message: expect.stringContaining('OpenCode completed provider tool work'),
+        message: expect.stringContaining(kind === 'input-rejected'
+          ? 'This message was not accepted. Change it, then send again.' : 'Provider session failed'),
       },
       {
         localId: 'turn-1:runtime_issue',

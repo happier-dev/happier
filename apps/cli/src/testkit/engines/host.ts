@@ -133,9 +133,15 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   let answered = 0;
   const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
   let lastMessage = '';
-  const writeAgentRow = async (provider: unknown, body: { type?: unknown; message?: unknown }, ...rest: unknown[]) => {
-    if (body.type === 'message') lastMessage = String(body.message);
-    return await write(provider, body, ...rest);
+  const writeAgentRow = async (
+    provider: unknown, body: { type?: unknown; message?: unknown }, options?: { meta?: { runtimeIssueV1?: { inputRejected?: true } } },
+  ) => {
+    const receipt = await write(provider, body, options);
+    if (body.type === 'message') {
+      lastMessage = String(body.message);
+      if (options?.meta?.runtimeIssueV1?.inputRejected) outcomes.push({ status: 'failed', reason: lastMessage });
+    }
+    return receipt;
   };
   const write = async (...row: unknown[]) => ({ persisted: true, delivered: true, committedSequence: written.push(row) });
   // Home's boundary: how a turn ended is read from the turn record and message the Session writes for the person.
@@ -319,7 +325,7 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
     getPermissionRequestStore: () => asks.store });
   const send = async (message: string, options: Partial<Parameters<typeof host.send>[1]> = { localInputId: nextInput() }) => {
     const result = await host.send(runId, { message, ...options });
-    if (!result.ok) throw new Error(`${result.errorCode}: ${result.error}`);
+    if (!result.ok) throw new Error(`${result.errorCode}: ${result.error}`, { cause: result.failureCause });
   };
   const readTurn = () => {
     const run = host.getPublic(runId);

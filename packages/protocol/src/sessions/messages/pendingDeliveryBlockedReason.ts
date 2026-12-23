@@ -4,6 +4,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import type { PendingProviderAction } from '../pending/pendingProviderAction.js';
 import type { PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
 
+export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';
+
 export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'terminal_composer_draft',
   // Legacy/read-only: older rows may contain this, but current runtimes must keep capture-style
@@ -25,7 +27,7 @@ export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'invalid_prompt_text',
   'manual_user_handled',
   'attempt_expired_before_write',
-  'provider_rejected_before_acceptance',
+  PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
   'team_access_removed',
   'steering_unavailable',
   // Settlement-only signal. Current servers atomically requeue the same conditional-steer row;

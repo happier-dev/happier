@@ -43,6 +43,7 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE = {
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,
   failureCause?: Pick<NonNullable<SessionRuntimeIssueV1['failureCause']>, 'httpStatus' | 'phase' | 'providerErrorCode' | 'failureReason'>,
+  inputRejected?: true,
 ): string {
   if (source === 'agent_session_error' || source === 'agent_status_error') {
     if (failureCause?.httpStatus === 429 && failureCause.failureReason === 'rate_limit') {
@@ -55,5 +56,6 @@ export function presentSessionRuntimeIssueSourcePreview(
       return 'This content was flagged for possible cybersecurity risk.';
     }
   }
+  if (inputRejected) return 'This message was not accepted. Change it, then send again.';
   return SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source];
 }

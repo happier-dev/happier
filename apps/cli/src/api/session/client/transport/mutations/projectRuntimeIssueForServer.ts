@@ -23,14 +23,14 @@ export function projectRuntimeIssueForServer(issue: SessionRuntimeIssueV1): Sess
         ?? readSessionStartupFailurePreview(issue.code, null, issue.failureCause)
         ?? presentNativeSessionSignInPreview(issue)
         ?? (providerCause.success ? presentProviderCliRefusal(createProviderErrorV1(providerCause.data)).slice(0, 2).join(' ') : null)
-        ?? presentSessionRuntimeIssueSourcePreview(source, issue.failureCause);
+        ?? presentSessionRuntimeIssueSourcePreview(source, issue.failureCause, issue.inputRejected);
     if (source === issue.source && !issue.agentProcessExitAfterSwitch && !issue.failureCause?.providerErrorMessage
-        && (!issue.sanitizedPreview || issue.sanitizedPreview === staticPreview)) return issue;
+        && (issue.sanitizedPreview === staticPreview || (!issue.inputRejected && !issue.sanitizedPreview))) return issue;
     const { agentProcessExitAfterSwitch: _nativeExit, failureCause, ...publicIssue } = issue;
     const projected = {
         ...publicIssue,
         source,
-        ...(issue.sanitizedPreview || source !== issue.source ? { sanitizedPreview: staticPreview } : {}),
+        ...(issue.inputRejected || issue.sanitizedPreview || source !== issue.source ? { sanitizedPreview: staticPreview } : {}),
     };
     if (!failureCause) return projected;
     const { providerErrorMessage: _nativeMessage, ...publicCause } = failureCause;

@@ -5,6 +5,7 @@ import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnava
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { Modal } from '@/modal';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -310,6 +311,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A transport wrapper can say Forbidden while its producer names unavailable
     // infrastructure. Present that validated cause before the wrapper's generic copy.
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
+    if (cause && !('kind' in cause) && cause.nativeErrorReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE) {
+        return t('session.runtimeFailure.inputRejected');
+    }
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
     if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
     if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'

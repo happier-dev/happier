@@ -12,10 +12,11 @@ import type { SimulatedEngine } from './types';
 describeEngine('OpenCode', withOpenCodeEngine);
 
 const COMPLETED = { status: 'completed', reason: '' };
+const INPUT_REFUSAL = 'This message was not accepted. Change it, then send again.';
 const PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 /** The same engine, whose message `text` brings an uploaded picture: `send` of the conversation takes only text. */
-async function withPicture(engine: SimulatedEngine, text: string, recordRejection: (reason: string | undefined) => void): Promise<SimulatedEngine> {
+async function withPicture(engine: SimulatedEngine, text: string, recordRejection: (reason: string | undefined) => void, resultOnly = false): Promise<SimulatedEngine> {
   const path = '.happier/uploads/messages/input/picture.png';
   await mkdir(dirname(join(engine.cwd, path)), { recursive: true });
   await writeFile(join(engine.cwd, path), PICTURE);
@@ -32,7 +33,10 @@ async function withPicture(engine: SimulatedEngine, text: string, recordRejectio
         ...session,
         send: (request, options) => session.send(attach(request), options),
         watch: (listener) => session.watch(event => {
-          if (event.kind === 'input-rejected') recordRejection(event.diagnostic?.message);
+          if (event.kind === 'input-rejected') {
+            recordRejection(event.diagnostic?.message);
+            if (resultOnly) return;
+          }
           listener(event);
         }),
       };
@@ -67,25 +71,35 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }
   }));
 
-  for (const by of ['server', 'model'] as const) {
-    it(`takes plain messages after the ${by} refused one with a picture`, () => withOpenCodeEngine(async engine => {
+  const refusalCases = [{ by: 'server' }, { by: 'model' },
+    ...(surface === 'Session' ? [{ by: 'server' as const, resultOnly: true }] : [])] as const;
+  for (const refusal of refusalCases) {
+    const { by } = refusal;
+    const resultOnly = 'resultOnly' in refusal;
+    it(`takes plain messages after the ${by} refused one with a picture${resultOnly ? ' through its send result' : ''}`, () => withOpenCodeEngine(async engine => {
       const { vendor } = engine;
       const refusalReasons: Array<string | undefined> = [];
-      const conversation = await start(await withPicture(engine, 'Look at this', reason => refusalReasons.push(reason)), 'First message');
+      const conversation = await start(await withPicture(engine, 'Look at this', reason => refusalReasons.push(reason), resultOnly), 'First message');
       try {
         await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
         await vendor.finishTurn();
         expect(await conversation.outcome()).toEqual(COMPLETED);
         vendor.refuseFiles(by);
         if (surface === 'background Run' && by === 'server') {
-          await expect(conversation.send('Look at this')).rejects.toThrow(/^opencode_input_rejected:/);
+          await expect(conversation.send('Look at this')).rejects.toMatchObject({
+            message: `opencode_input_rejected: ${INPUT_REFUSAL}`,
+            cause: { nativeErrorReason: 'provider_rejected_before_acceptance' },
+          });
         } else {
           await conversation.send('Look at this');
           expect((await conversation.outcome()).status).toBe('failed');
         }
         if (surface === 'Session' && by === 'server') {
           expect(refusalReasons).toContainEqual(expect.stringContaining('The attached file is not supported.'));
-          expect(conversation.shown()).toContain('input rejected:');
+          expect(conversation.shown()).toContain(`input rejected: ${INPUT_REFUSAL}`);
+          expect(conversation.shown()).not.toContain('Provider session failed');
+          expect(conversation.shown()).not.toContain('"type":"turn_failed"');
+          expect(conversation.shown()).not.toContain('The attached file is not supported.');
         }
         expect(vendor.refusedFiles).toBe(1);
         await conversation.send('Without a picture');

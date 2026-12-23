@@ -5977,7 +5977,7 @@ describe('createPublicAcpSession', () => {
           },
         } });
         for (const event of events) await project(event);
-        expect(history).toMatchObject([{ body: { type: 'message', message: 'Test Agent input rejected: Provider session failed' },
+        expect(history).toMatchObject([{ body: { type: 'message', message: 'Test Agent input rejected: This message was not accepted. Change it, then send again.' },
           meta: { runtimeIssueCode: 'acp_input_rejected_before_effect', runtimeIssueRequestErrorCode: -32602 } }]);
         expect(JSON.stringify(history)).not.toContain('prompt rejected before effect');
         expect(history.some(row => row.body.type === 'turn_failed')).toBe(false);

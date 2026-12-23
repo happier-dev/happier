@@ -8260,6 +8260,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           runtimeFailure: {
             cursorPaymentMethodRequired: 'Cursor 需要付款方式。',
             providerCreditRequired: "提供者因帳單問題拒絕了此請求。請在提供者處儲值，或選擇其他模型。",
+            inputRejected: "這則訊息未被接受。請修改後重新傳送。",
           },
           startFailure: {
             editAndResend: '編輯並重新傳送',

@@ -554,8 +554,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
     const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
+    const inputRefusal = issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
+        ? t('session.runtimeFailure.inputRejected') : null;
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, localized])
-        : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? issue?.sanitizedPreview ?? null;
+        : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? inputRefusal ?? issue?.sanitizedPreview ?? null;
     const requestId = issue?.failureCause?.requestId;
     const httpStatus = issue?.failureCause?.httpStatus;
     const carrierFailure = issue?.failureCause?.carrierFailure;
@@ -563,7 +565,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
     const summary = issue ? (recoveryAction === 'choose_model' && issue.source !== 'team_credential'
         && issue.code !== 'agent_startup_model_reconciliation_failed' ? t('session.startFailure.modelUnavailable') : null)
-        ?? transitionTitle ?? localized ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
+        ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
@@ -580,7 +582,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : null),
+        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal),
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,

@@ -9927,6 +9927,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor requiere un método de pago.",
       providerCreditRequired: "El proveedor lo rechazó por facturación. Añade crédito allí o elige otro modelo.",
+      inputRejected: "No se aceptó este mensaje. Modifícalo y vuelve a enviarlo.",
     },
     startFailure: {
       editAndResend: 'Editar y reenviar',

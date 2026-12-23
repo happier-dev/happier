@@ -19,6 +19,8 @@ import { resolvePendingActivationBanner } from '@/components/sessions/pending/re
 import { shouldShowAbortButtonForSessionState } from '@/utils/sessions/sessionUtils';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
+import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
 
@@ -27,6 +29,22 @@ it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the pr
     const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1,
         sanitizedPreview: 'Provider session failed', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 402 } });
     expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
+});
+
+it('localizes a definite input refusal in the Session transcript and detached Run send', async () => {
+    const runtimeIssue = issue({ code: 'test_agent_refused_request', source: 'agent_session_error', inputRejected: true,
+        sanitizedPreview: 'This message was not accepted. Change it, then send again.' });
+    const runFailure = projectMachineActionRpcFailure({
+        ok: false, errorCode: runtimeIssue.code, error: 'The attached file is not supported.',
+        failureCause: { phase: 'execution.run.send', errorClass: 'Error', errorCode: null, httpStatus: 400,
+            nativeErrorReason: 'provider_rejected_before_acceptance' },
+    });
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const copy = t('session.runtimeFailure.inputRejected');
+        expect(presentSessionRuntimeIssue(runtimeIssue).transcriptSummary).toBe(copy);
+        expect(resolveActionExecutionErrorMessage(runFailure, 'Unknown failure')).toBe(copy);
+    }
 });
 
 it('explains the settled Run’s typed Team credential policy refusal', async () => {

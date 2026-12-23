@@ -10033,6 +10033,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     runtimeFailure: {
       cursorPaymentMethodRequired: "O Cursor requer um método de pagamento.",
       providerCreditRequired: "O provedor recusou por causa da cobrança. Adicione crédito lá ou escolha outro modelo.",
+      inputRejected: "Esta mensagem não foi aceita. Altere-a e envie novamente.",
     },
     startFailure: {
       editAndResend: 'Editar e reenviar',

@@ -10478,6 +10478,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor требует указать способ оплаты.",
       providerCreditRequired: "Провайдер отклонил запрос из-за оплаты. Пополните там баланс или выберите другую модель.",
+      inputRejected: "Это сообщение не было принято. Измените его и отправьте снова.",
     },
     startFailure: {
       editAndResend: 'Изменить и отправить снова',
