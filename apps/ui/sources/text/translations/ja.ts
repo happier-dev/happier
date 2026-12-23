@@ -10997,6 +10997,7 @@ localTailscale: {
           terminalHostUnreachable: 'ターミナルホストに到達できません',
           runtimeDisposedBeforeDelivery: '未送信：セッション停止',
           targetUnavailable: '選択したエージェント会話は利用できなくなりました。何も送信されていません。',
+          authorMustResend: 'アップデート後に送信されませんでした。書いた本人がもう一度送信するか、セッションの所有者が削除できます。',
           runtimeConfigBlocked: 'ランタイム設定が配信をブロックしています',
           invalidPromptText: 'メッセージ本文を配信できません',
           manualUserHandled: '処理済みとしてマーク',

@@ -10371,6 +10371,7 @@ export const zhHans: TranslationStructure = {
           terminalHostUnreachable: '终端主机不可访问',
           runtimeDisposedBeforeDelivery: '未发送：会话已停止',
           targetUnavailable: '所选代理对话已不可用。未发送任何内容。',
+          authorMustResend: '更新后未发送。作者可以重新发送，会话所有者也可以将其移除。',
           runtimeConfigBlocked: '运行时配置正在阻止递送',
           invalidPromptText: '消息文本无法递送',
           manualUserHandled: '已标记为已处理',

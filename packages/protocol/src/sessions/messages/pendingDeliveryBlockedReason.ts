@@ -13,6 +13,8 @@ export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'provider_unavailable_before_acceptance',
   'autonomous_check_in',
   'session_input_target_unavailable',
+  // Queued by 0.2 without a receipt by someone other than the Session's owner: only that person can send it again.
+  'author_must_resend',
   'ambiguous_terminal_delivery',
   'terminal_host_unreachable',
   'runtime_disposed_before_delivery',

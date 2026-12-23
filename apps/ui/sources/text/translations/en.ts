@@ -11619,6 +11619,7 @@ const enSession = {
       runtimeDisposedBeforeDelivery: 'Not sent: the session stopped',
       targetUnavailable:
         'The selected agent conversation is no longer available. Nothing was sent.',
+      authorMustResend: 'Not sent after an update. The person who wrote it can send it again, or the session owner can remove it.',
       runtimeConfigBlocked: 'Runtime configuration is blocking delivery',
       invalidPromptText: 'Message text cannot be delivered',
       manualUserHandled: 'Marked handled',

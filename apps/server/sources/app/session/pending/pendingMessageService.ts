@@ -2385,6 +2385,8 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
     | Readonly<{ ok: false; exchangeRoot?: { sessionId: string; localId: string };
         rejectionCode?: SessionInputAdmissionRejectionCodeV1;
         holdReason?: 'autonomous_check_in' | 'session_input_target_unavailable';
+        /** What the message's own row shows, when it says more than the reason the runner gets. */
+        blockedReason?: PendingDeliveryBlockedReason;
         failureCause?: ActionFailureCauseV1 }>
 > {
     // Settlement reads its admitted original, including materialized inputs.
@@ -3024,7 +3026,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 ? { ok: true }
                 // Only a receipt carries another person's authorship and permission limit into the turn.
                 : !admissionReceipt && params.decision.kind === "admit" && existing.authorAccountId !== actorUserId
-                ? { ok: false, holdReason: "session_input_target_unavailable",
+                ? { ok: false, holdReason: "session_input_target_unavailable", blockedReason: "author_must_resend",
                     failureCause: projectActionFailureCauseV1(undefined, "session.input.released_author") }
                 : await validateInputSettlementDomainFactsInTx({
                     tx,
@@ -3039,7 +3041,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 });
             if (!domainValidation.ok && domainValidation.holdReason) {
                 const blocked = pendingDeliveryStatusToPersistence({ status: 'blocked',
-                    reason: domainValidation.holdReason });
+                    reason: domainValidation.blockedReason ?? domainValidation.holdReason });
                 await tx.sessionPendingMessage.update({
                     where: { sessionId_localId: { sessionId, localId } },
                     data: { status: blocked.status, deliveryState: blocked.deliveryState,

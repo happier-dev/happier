@@ -336,6 +336,15 @@ describe('getPendingMessageVisualState', () => {
             },
         });
 
+        // Queued by 0.2 for another person: both the author and the Session's owner read what they can do.
+        expect(getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'author_must_resend',
+        })).deliveryBlockedPresentation).toEqual({
+            labelKey: 'session.pendingMessages.deliveryBlockedReasons.authorMustResend',
+            isUnknown: false,
+        });
+
         expect(getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'blocked',
             pendingDeliveryBlockedReason: 'conditional_steer_unavailable',

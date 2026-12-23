@@ -8963,6 +8963,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     terminalHostUnreachable: '終端主機無法連線',
                     runtimeDisposedBeforeDelivery: '未傳送：工作階段已停止',
                     targetUnavailable: '所選代理對話已無法使用。未傳送任何內容。',
+                    authorMustResend: '更新後未傳送。作者可以重新傳送，工作階段擁有者也可以將其移除。',
                     runtimeConfigBlocked: '執行階段設定正在阻止傳送',
                     invalidPromptText: '訊息文字無法傳送',
                     manualUserHandled: '已標記為已處理',

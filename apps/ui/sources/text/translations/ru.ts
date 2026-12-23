@@ -11237,6 +11237,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             terminalHostUnreachable: 'Хост терминала недоступен',
             runtimeDisposedBeforeDelivery: 'Не отправлено: сессия остановлена',
             targetUnavailable: 'Выбранный разговор с агентом больше недоступен. Ничего не отправлено.',
+            authorMustResend: 'Не отправлено после обновления. Автор может отправить сообщение ещё раз, а владелец сессии — удалить его.',
             runtimeConfigBlocked: 'Конфигурация runtime блокирует доставку',
             invalidPromptText: 'Текст сообщения нельзя доставить',
             manualUserHandled: 'Отмечено как обработанное',

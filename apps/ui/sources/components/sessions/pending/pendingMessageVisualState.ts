@@ -269,6 +269,7 @@ const blockedReasonLabelKeys = {
     runtime_disposed_before_delivery: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
     host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
     session_input_target_unavailable: 'session.pendingMessages.deliveryBlockedReasons.targetUnavailable',
+    author_must_resend: 'session.pendingMessages.deliveryBlockedReasons.authorMustResend',
     runtime_config_blocked: 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked',
     invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
     manual_user_handled: 'session.pendingMessages.deliveryBlockedReasons.manualUserHandled',

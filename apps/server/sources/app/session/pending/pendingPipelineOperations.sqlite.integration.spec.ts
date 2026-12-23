@@ -221,7 +221,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             expect(await f.settle(f.released.localId, f.released.content)).toMatchObject({ ok: true, result: { status: 'held' } });
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: f.where, select: { status: true, deliveryState: true,
                 deliveryBlockedReason: true, authorAccountId: true, inputAdmissionReceipt: true } })).toEqual({ status: 'queued', deliveryState: 'blocked',
-                deliveryBlockedReason: 'session_input_target_unavailable', authorAccountId: editor.id, inputAdmissionReceipt: null });
+                deliveryBlockedReason: 'author_must_resend', authorAccountId: editor.id, inputAdmissionReceipt: null });
             await f.expectLaterDelivered();
             expect(await f.readTranscript()).toEqual([f.later.localId]);
         });
