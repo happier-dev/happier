@@ -64,11 +64,11 @@ function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy[
 export function deriveMetricSeriesRange(
   anchorMs: number,
   granularity: 'hour' | 'day' | 'week' | number,
-  seasonality: MetricAnomalyPolicy['seasonality'],
+  ...seasonalities: readonly [MetricAnomalyPolicy['seasonality'], ...MetricAnomalyPolicy['seasonality'][]]
 ): Readonly<{ from: number; to: number }> {
   const periodMs = typeof granularity === 'number' ? granularity
     : granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
-  return { from: anchorMs - 30 * DAY_MS - comparableHistoryMs(periodMs, seasonality), to: anchorMs };
+  return { from: anchorMs - 30 * DAY_MS - Math.max(...seasonalities.map(seasonality => comparableHistoryMs(periodMs, seasonality))), to: anchorMs };
 }
 
 /** Request the latest complete observation and its six comparison slots for live delivery. */

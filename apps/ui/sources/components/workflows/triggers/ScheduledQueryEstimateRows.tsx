@@ -1,9 +1,12 @@
 import * as React from 'react';
-import { DatabaseStatementReadSavedQueryInputV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowActionFieldBindingV1';
+import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { listWorkflowMetricSeriesSeasonalities, readWorkflowPaidWorkAction } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -17,8 +20,20 @@ import { t } from '@/text';
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 
-const queryAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+type KnownInput = Readonly<Record<string, unknown>>;
+/** What the source answers: a View reports its own estimate, a saved question answers as a run that did not run. */
+function parseEstimateResult(value: unknown) {
+    const view = AnalyticsViewSourceEstimateV1Schema.safeParse(value);
+    return view.success ? view.data : DatabaseOperationResultV1Schema.parse(value);
+}
 const subscribeToNoDefinition = () => () => {};
+
+/** The value a step already has before it runs; undefined when only the run can tell. */
+function readKnownValue(binding: WorkflowActionFieldBindingV1, seasonalities: () => ReturnType<typeof listWorkflowMetricSeriesSeasonalities>): unknown {
+    if (binding.kind === 'literal') return binding.value;
+    if (binding.kind === 'metric_series_range') return deriveMetricSeriesRange(Date.now(), binding.granularity, binding.seasonality, ...seasonalities());
+    return undefined;
+}
 
 export function ScheduledQueryEstimateRows(props: Readonly<{
     testIDPrefix: string;
@@ -33,21 +48,24 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
     const activeLifetime = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
     const accountLifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
     const queries = React.useMemo(() => (definition ? walkWorkflowBlocks(definition.blocks) : []).flatMap(block => {
-        if (block.kind !== 'action' || block.actionId !== DATABASE_STATEMENT_RUN_ACTION_ID_V1 || !block.input.savedQuery) return [];
-        const fields = Object.entries(block.input);
-        const parsed = fields.every(([, binding]) => binding.kind === 'literal')
-            ? DatabaseStatementReadSavedQueryInputV1Schema.safeParse(Object.fromEntries(
-                fields.flatMap(([field, binding]) => binding.kind === 'literal' ? [[field, binding.value]] : [])))
-            : undefined;
-        return [{ id: block.id, name: block.name, input: parsed?.success && !parsed.data.subscriptionId ? parsed.data : null }];
+        if (block.kind !== 'action') return [];
+        const fields = Object.entries(block.input).map(([field, binding]) => [field, readKnownValue(binding, () =>
+            listWorkflowMetricSeriesSeasonalities(definition!.blocks, block.id))] as const);
+        const paid = readWorkflowPaidWorkAction(block.actionId, Object.fromEntries(fields));
+        // A Board digest reads several sources; only its own Machine can add them up, when it runs.
+        if (!paid || paid.kind === 'unresolved' || paid.kind === 'board' || !isRecord(paid.input)) return [];
+        if (paid.kind === 'statement' && !('savedQuery' in paid.input)) return [];
+        const known = fields.every(([, value]) => value !== undefined) && (paid.kind !== 'statement'
+            || !paid.input.subscriptionId && DatabaseStatementReadSavedQueryInputV1Schema.safeParse(paid.input).success);
+        return [{ id: block.id, authored: block.input, name: block.name, action: parseQualifiedPluginActionId(paid.targetId), input: known ? paid.input : null }];
     }), [definition]);
     if (queries.length === 0) return null;
     return (
         <ItemGroup header="none" surface="none">
             {queries.map(query => (
-                <ScheduledQueryEstimateRow key={JSON.stringify([query.id, props.machineId, query.input])}
+                <ScheduledQueryEstimateRow key={JSON.stringify([query.id, props.machineId, query.authored])}
                     testID={`${props.testIDPrefix}-trigger-query-estimate${queries.length === 1 ? '' : ':' + query.id}`}
-                    input={query.input} machineId={props.machineId} name={query.name}
+                    action={query.action} input={query.input} machineId={props.machineId} name={query.name}
                     accountLifetime={accountLifetime} />
             ))}
         </ItemGroup>
@@ -56,12 +74,13 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
 
 function ScheduledQueryEstimateRow(props: Readonly<{
     testID: string;
-    input: DatabaseStatementReadSavedQueryInputV1 | null;
+    action: ReturnType<typeof parseQualifiedPluginActionId>;
+    input: KnownInput | null;
     machineId: string | null;
     name?: string;
     accountLifetime: ServerAccountScopeLifetime | null;
 }>) {
-    const { accountLifetime, input, machineId } = props;
+    const { accountLifetime, action, input, machineId } = props;
     const request = React.useRef<AbortController | null>(null);
     const [status, setStatus] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
@@ -69,10 +88,10 @@ function ScheduledQueryEstimateRow(props: Readonly<{
     }> | null>(null);
     React.useEffect(() => () => request.current?.abort(), [accountLifetime]);
 
-    const canEstimate = Boolean(accountLifetime && machineId && input);
+    const canEstimate = Boolean(accountLifetime && machineId && input && action);
     const currentValue = status?.lifetime === accountLifetime ? status?.value : undefined;
     const estimate = async () => {
-        if (!accountLifetime?.isCurrent() || !input || !machineId || request.current) return;
+        if (!accountLifetime?.isCurrent() || !input || !action || !machineId || request.current) return;
         const controller = new AbortController();
         request.current = controller;
         const retirement = accountLifetime.onRetire(() => controller.abort());
@@ -80,15 +99,15 @@ function ScheduledQueryEstimateRow(props: Readonly<{
         try {
             const result = await callWorkflowAction({
                 actionId: ACTION_INVOKE_ACTION_ID_V1,
-                input: { action: queryAction, input: { ...input, pricing: { kind: 'estimate' } } },
-                parseResult: DatabaseOperationResultV1Schema.parse,
+                input: { action, input: { ...input, pricing: { kind: 'estimate' } } },
+                parseResult: parseEstimateResult,
                 context: { surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId } },
                 accountLifetime,
                 signal: controller.signal,
             });
             if (controller.signal.aborted) return;
             let value = t('workflows.triggers.editor.queryEstimateUnavailable');
-            if (result.ok && result.operation === 'statement.run') {
+            if ('kind' in result || (result.ok && result.operation === 'statement.run')) {
                 if (result.cost === undefined) value = t('workflows.triggers.editor.queryEstimateFree');
                 else if (result.cost.estimatedUsd !== undefined) {
                     const amount = formatUsageCost(result.cost.estimatedUsd, 'USD');

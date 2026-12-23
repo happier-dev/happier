@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -3232,9 +3233,7 @@ async function executeActionBlock(
     const runtime = { ...createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
       ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
         // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
-        metricSeriesSeasonalities: walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(context.authoredDefinition)).flatMap(block =>
-          'onlyWhen' in block && isWorkflowSeriesCondition(block.onlyWhen)
-            && block.onlyWhen.series.producer.blockId === leaf.id ? [block.onlyWhen.seasonality] : []) }) };
+        metricSeriesSeasonalities: listWorkflowMetricSeriesSeasonalities(workflowDefinitionInvocationBlocksV1(context.authoredDefinition), leaf.id) }) };
     // Only this producer's explicit no-effect consent hold permits re-admission.
     // Preserve the original invocation's input and accepted Machine; no retry
     // attempt, reviewer decision or freshly resolved binding can change them.

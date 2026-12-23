@@ -42,9 +42,10 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { timeApprovalPhase, withApprovalActionTrace } from './webLatencyTrace';
 import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWorkflowRunEncryptionResolver,
-  projectWorkflowApprovalReplayAdmission, readWorkflowActionInvocationEffect, withWorkflowCanvasDiscussionReplay,
+  projectWorkflowApprovalReplayAdmission, withWorkflowCanvasDiscussionReplay,
   type WorkflowApprovalReplayAdmission, type WorkflowCanvasDiscussionAdmission,
   type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+import { readWorkflowActionInvocationEffect } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
 import { acquireWorkflowApprovalRequester, readAdmittedWorkflowApprovalRequester,

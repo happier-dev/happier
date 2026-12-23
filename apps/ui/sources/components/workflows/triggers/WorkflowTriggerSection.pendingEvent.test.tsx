@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -44,13 +45,20 @@ it.each(['schedule', 'session:turnEnds'])('opens the Settings of a newly added %
   if (start === 'schedule') expect(screen.findHostByTestId('add-start-trigger-runs-on')).not.toBeNull();
 });
 
-it('shows the saved Query estimate while configuring a scheduled occurrence', async () => {
-  const savedQuery = { ownerAccountId: 'data-owner', rowId: 'paid-query', revision: 3 };
-  const definition: React.ComponentProps<typeof WorkflowTriggerSection>['definition'] = { defaults: {}, blocks: [{
-    kind: 'action', id: 'query', actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-    input: { operation: { kind: 'literal', value: 'statement.run' }, mode: { kind: 'literal', value: 'read' },
-      savedQuery: { kind: 'literal', value: savedQuery }, parameters: { kind: 'literal', value: [] } },
-  }] };
+const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });
+const savedQuery = { ownerAccountId: 'data-owner', rowId: 'paid-query', revision: 3 };
+const statement = { operation: 'statement.run', mode: 'read', savedQuery, parameters: [] };
+const viewRef = { artifactId: 'paid-view', revision: { headerVersion: 1, bodyVersion: 2 } };
+
+it.each([
+  ['a saved question', 'schedule', DATABASE_STATEMENT_RUN_ACTION_ID_V1, Object.fromEntries(Object.entries(statement).map(([key, value]) => [key, literal(value)]))],
+  ['a saved question run by an event', 'session:turnEnds', DATABASE_STATEMENT_RUN_ACTION_ID_V1, Object.fromEntries(Object.entries(statement).map(([key, value]) => [key, literal(value)]))],
+  ['a saved question behind Run an Action', 'schedule', 'action.invoke', { action: literal({ pluginId: 'happier.database', localId: 'statement/run' }), input: literal(statement) }],
+  ['a saved View', 'schedule', 'happier.analytics-views/actions/read', { artifactId: literal('paid-view') }],
+  ['the numbers an alert watches', 'schedule', 'happier.analytics-views/actions/read-series', { viewRef: literal(viewRef),
+    range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } }],
+] as const)('offers the cost of %s before it runs on its own (%s)', async (_name, start, actionId, input) => {
+  const definition = { defaults: {}, blocks: [{ kind: 'action', id: 'query', actionId, input }] } as React.ComponentProps<typeof WorkflowTriggerSection>['definition'];
   const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = { adds: [], updates: {}, removes: [] };
   function Editor() {
     const [current, setDraft] = React.useState(draft);
@@ -63,7 +71,7 @@ it('shows the saved Query estimate while configuring a scheduled occurrence', as
   const menu = () => screen.findAllByType(DropdownMenu)
     .find(node => node.props.testID === 'paid-sentence-add-trigger-menu')!;
   await act(async () => { menu().props.onOpenChange(true); });
-  await act(async () => { menu().props.onSelect('schedule'); });
+  await act(async () => { menu().props.onSelect(start); });
   expect(screen.findByTestId('paid-trigger-query-estimate')).not.toBeNull();
 });
 

@@ -574,7 +574,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             sessionId: lifetimeSessionId });
         openSettings?.(`new:${clientId}`);
     };
-    const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when?.kind === 'schedule')
+    const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when !== null)
         ? <ScheduledQueryEstimateRows testIDPrefix={props.testIDPrefix} definition={props.definition}
             definitionSource={props.definitionSource} machineId={runsOn?.machineId ?? null} accountLifetime={props.accountLifetime} />
         : null;

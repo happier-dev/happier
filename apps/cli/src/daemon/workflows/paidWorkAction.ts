@@ -1,7 +1,5 @@
-import { ACTION_INVOKE_ACTION_ID_V1, REPORTS_BOARD_DIGEST_ACTION_ID_V1,
-  WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
 import type { ActionExecutorContext, WorkflowAcceptedSnapshotV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
@@ -12,36 +10,12 @@ import { WorkflowPaidWorkSourceOutputV1Schema, type WorkflowInvocationLifecycleV
 import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
-import { readWorkflowActionInvocationEffect } from './workflowActionAdmission';
+import { readWorkflowPaidWorkAction } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { isWorkflowJsonObject } from './workflowValues';
 
-const workflowPaidViewReadActionId = formatQualifiedPluginActionId({
-  pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read,
-});
-const viewSeriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
-
-/** Uses the admitted contribution for a wrapper, just as Action dispatch does. */
-export function readWorkflowPaidWorkAction(actionId: string | undefined, input: unknown) {
-  const effect = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input });
-  if (!effect) return actionId === ACTION_INVOKE_ACTION_ID_V1 ? { kind: 'unresolved' } as const : undefined;
-  const { actionId: targetId, input: sourceInput } = effect;
-  const wrapper = actionId === ACTION_INVOKE_ACTION_ID_V1 && isWorkflowJsonObject(input) ? input : undefined;
-  if (targetId === DATABASE_STATEMENT_RUN_ACTION_ID_V1) {
-    return { kind: 'statement', targetId, input: sourceInput, wrapper } as const;
-  }
-  if (targetId === workflowPaidViewReadActionId) {
-    return { kind: 'view', targetId, input: sourceInput, wrapper } as const;
-  }
-  if (targetId === viewSeriesActionId) {
-    return { kind: 'view_series', targetId, input: sourceInput, wrapper } as const;
-  }
-  if (targetId === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
-    return { kind: 'board', targetId, input: sourceInput, wrapper } as const;
-  }
-  return undefined;
-}
+export { readWorkflowPaidWorkAction };
 
 /** A SQL read can incur an external charge before its handler acknowledges Stop. */
 export function retainAutomaticPaidActionResultAfterStop(

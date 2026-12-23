@@ -17,9 +17,6 @@ import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEnc
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 
 import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
@@ -208,16 +205,6 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
     actionInvocation: params.actionInvocation,
     ...(params.ancestorRowsById ? { ancestorRowsById: params.ancestorRowsById } : {}),
   };
-}
-
-/** A qualified leaf and action.invoke retain the same contributed effect. */
-export function readWorkflowActionInvocationEffect(execution: Pick<NonNullable<WorkflowInvocationBindingRowV1['progress']['execution']>, 'kind'> &
-  Readonly<{ actionId?: string; input?: unknown }> | undefined):
-  Readonly<{ actionId: string; input: unknown }> | null {
-  if (execution?.kind !== 'action' || !execution.actionId) return null;
-  if (execution.actionId !== ACTION_INVOKE_ACTION_ID_V1) return { actionId: execution.actionId, input: execution.input };
-  const contributed = ActionInvokeInputSchema.safeParse(execution.input);
-  return contributed.success ? { actionId: formatQualifiedPluginActionId(contributed.data.action), input: contributed.data.input } : null;
 }
 
 function record(value: unknown): Readonly<Record<string, unknown>> {

@@ -240,9 +240,7 @@ export async function resolveWorkflowValueReference(
   switch (reference.kind) {
     case 'metric_series_range':
       if (runtime.metricSeriesAnchorMs === undefined) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return [reference.seasonality, ...(runtime.metricSeriesSeasonalities ?? [])]
-        .map(seasonality => deriveMetricSeriesRange(runtime.metricSeriesAnchorMs!, reference.granularity, seasonality))
-        .reduce((longest, range) => range.from < longest.from ? range : longest);
+      return deriveMetricSeriesRange(runtime.metricSeriesAnchorMs, reference.granularity, reference.seasonality, ...(runtime.metricSeriesSeasonalities ?? []));
     case 'literal':
       return reference.value;
     case 'discussion_context': {
