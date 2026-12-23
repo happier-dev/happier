@@ -708,6 +708,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // Nonsecret custody facts are still host-only. A passthrough public
         // request must not acquire identity merely by naming the internal field.
         actionRequestId: _callerActionRequestId,
+        actionRequestAttributionV1: _callerActionRequestAttribution,
         fanoutIndex,
         requesterWorkAttributionV1: _callerAttribution,
         requesterExecutionAuthorization: _callerRequesterExecutionAuthorization,

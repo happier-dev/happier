@@ -312,6 +312,21 @@ describe('execution.run.start correlation freedom', () => {
     }
   });
 
+  it('takes the person behind a Run from the admitted caller, not from the start input', async () => {
+    const { manager, executor } = createDetachedStartHarness();
+    const named = (accountId: string) => ({ requestRef: `turn-${accountId}`, requester: { serverId: 'home', accountId },
+      persona: { serverId: 'home', sessionId: 'shared-session' }, origin: null });
+    try {
+      const started = await executor.execute('execution.run.start', {
+        ...createDetachedTaskStartInput({ instructions: 'Bounded task.' }), actionRequestAttributionV1: named('owner'),
+      }, { surface: 'rpc', actionRequestAttributionV1: named('contributor') });
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      expect(manager.get(manager.listPublic()[0]!.runId)?.launch?.actionRequestAttributionV1?.requester?.accountId).not.toBe('owner');
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('carries the runtime owner Account settings snapshot into execution-run runtime creation', async () => {
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => (
       createTestExecutionRunHostRuntime() as ExecutionRunHostRuntime
