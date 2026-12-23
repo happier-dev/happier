@@ -2,6 +2,15 @@
 
 [Encryption rules](encryption.md)
 
+## Home Cloud Sessions (0.3 development)
+
+With the Account owner's consent, a Home Cloud Session is the exception that
+lets an encrypted Account start a plain Session with plain owner metadata on a
+Home whose policy allows it. Withdrawing consent, replacing the Connected
+Account credential or its held Saved Secret, disconnecting the Connected
+Account, or turning off Account encryption erases the Home's credential copy
+and blocks new key acquisitions.
+
 ## Restore receipt identity (unreleased 0.3)
 
 `Deployment.restoreBackupId` retains the opaque backup selector supplied at

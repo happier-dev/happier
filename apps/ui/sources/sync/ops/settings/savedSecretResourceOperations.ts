@@ -527,6 +527,7 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
  * refused here with the Home's own code before the value leaves the device. No other secret is ever stored plain here.
  */
 type ConnectedAccountSavedSecret = Extract<SavedSecretResourceContentV1, { v: 3 }>;
+type HomeCloudSessionCredentialCopy = ConnectedAccountSavedSecret['cloudSessionCredential'];
 
 export async function prepareSavedSecretResourceCreateInContext(
     context: Pick<ProfileAccountContext, 'resolveAccountEncryption' | 'assertCurrent' | 'accountId'>
@@ -534,7 +535,8 @@ export async function prepareSavedSecretResourceCreateInContext(
     accountMode: 'plain' | 'e2ee',
     input: Readonly<{ resourceId: string; displayName: string; kind: SavedSecret['kind']; value?: string; source?: SavedSecretResourceSourceV1 | ConnectedAccountSavedSecret['source'];
         accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[];
-        hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[] }>,
+        hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
+        cloudSessionCredential?: HomeCloudSessionCredentialCopy }>,
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
     resourceDataKey: Uint8Array | null; dispose(): void }>> {
     const hostedWorkerConsents = input.hostedWorkerConsents?.length ? [...input.hostedWorkerConsents] : undefined;
@@ -552,7 +554,7 @@ export async function prepareSavedSecretResourceCreateInContext(
         const kind = input.kind;
         const source = input.source;
         const content = SavedSecretResourceContentV1Schema.parse(source?.kind === 'qualified-connected-account'
-            ? { v: 3, name, kind, source, hostedWorkerConsents }
+            ? { v: 3, name, kind, source, hostedWorkerConsents, cloudSessionCredential: input.cloudSessionCredential }
             : source
                 ? { v: 2, name, kind, source }
                 : { v: 1, name, kind, value: input.value, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) });
@@ -752,7 +754,7 @@ export type SavedSecretResourceCreationDraft = SavedSecret | Readonly<{
 }>;
 
 type ConnectedAccountSavedSecretDraft = Readonly<Pick<ConnectedAccountSavedSecret, 'name' | 'kind' | 'source'>
-    & { id: string; hostedWorkerConsents: readonly HostedWorkerSecretConsentV1[] }>;
+    & { id: string; hostedWorkerConsents: readonly HostedWorkerSecretConsentV1[]; cloudSessionCredential?: HomeCloudSessionCredentialCopy }>;
 
 type SavedSecretStandaloneResourceCreationParams = Readonly<{
     scope: ServerAccountScope;
@@ -768,6 +770,7 @@ async function prepareCreationDraftInContext(context: ProfileAccountContext, acc
         resourceId: resource.id, displayName: resource.name, kind: resource.kind,
         ...('source' in resource ? { source: resource.source } : { value: resource.encryptedValue.value }),
         ...('hostedWorkerConsents' in resource ? { hostedWorkerConsents: resource.hostedWorkerConsents } : {}),
+        ...('cloudSessionCredential' in resource ? { cloudSessionCredential: resource.cloudSessionCredential } : {}),
         accountGrants: [], teamGrants: [], groupGrants: [],
     });
 }
@@ -1985,6 +1988,8 @@ export async function updateSavedSecretResource(params: Readonly<{
     nextValue?: string;
     nextSource?: SavedSecretExternalSourceV1;
     withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
+    cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+    termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     /** Explicit owner directive; absent follows the shared Account write-mode policy. */
     toMode?: 'plain' | 'e2ee';
@@ -2009,6 +2014,8 @@ export async function updateSavedSecretResource(params: Readonly<{
 type SavedSecretResourceUpdateDraft = Readonly<{
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1;
     withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
+    cloudSessionCredential?: HomeCloudSessionCredentialCopy;
+    termsAcceptance?: HostedTermsAcceptance;
     toMode?: 'plain' | 'e2ee';
     decryptDataKeyEnvelope?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
 }>;
@@ -2069,7 +2076,8 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
         const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
             resourceMode: resource.encryptionMode, accountMode, storedContent: resource.storedContent,
             resourceDataKey, nextName: params.nextName, nextValue: params.nextValue, nextSource: params.nextSource,
-            withdrawHostedWorkerConsent: params.withdrawHostedWorkerConsent, toMode: params.toMode });
+            withdrawHostedWorkerConsent: params.withdrawHostedWorkerConsent, toMode: params.toMode,
+            cloudSessionCredential: params.cloudSessionCredential });
         if (!prepared) return { ok: false, reason: 'unavailable' };
         const { content, mode: nextMode } = prepared;
         const encryption = nextMode === 'e2ee' && resource.encryptionMode === 'plain'
@@ -2106,6 +2114,7 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
                 displayName: content.name,
                 kind: content.kind,
                 storedContent,
+                ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
                 // An explicit `toMode` is the owner's confirmed directive and always
                 // travels ("Keep Home-managed" sends 'plain' for a resource already Plain).
                 ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),

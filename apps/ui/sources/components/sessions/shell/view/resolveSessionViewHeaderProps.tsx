@@ -303,9 +303,9 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const liveStatusSource: SessionViewHeaderLiveStatusSource = { session, managedWakeProjection: input.managedWakeProjection };
     const agentId = readSessionPresentationAgentId(session);
     const flavor = agentId;
-    // Only an external Session names its storage: every other Session here is a Happier Session,
-    // and a badge saying so is healthy-state noise that costs the title its width.
-    const resolvedStorageBadge = externalSessionIdentity.agentId !== null ? externalSessionIdentity.storageLabel : null;
+    const resolvedStorageBadge = session.runtimePlacement?.kind === 'home' && session.encryptionMode === 'plain'
+        ? t('settingsAccount.notEndToEndEncrypted')
+        : externalSessionIdentity.agentId !== null ? externalSessionIdentity.storageLabel : null;
     const resolvedProviderBadge = externalSessionIdentity.identityLabel;
 
     if (input.blockedSurface === 'content_blocked') {

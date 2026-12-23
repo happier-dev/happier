@@ -94,7 +94,7 @@ export async function ensureLayout1SessionCreateInvariantsInTx(
     });
 
     if (prepared.hostedCloudHomeId !== undefined) {
-        if (accountEncryptionMode !== "plain" || effectiveEncryptionMode !== "plain") {
+        if (effectiveEncryptionMode !== "plain") {
             return { ok: false, rejection: { reason: "encryption_material_unavailable" } };
         }
         if (prepared.restrictedSpawnBirth || prepared.requestedStorageState === "machine_only") {
@@ -106,6 +106,7 @@ export async function ensureLayout1SessionCreateInvariantsInTx(
         accountEncryptionMode,
         recordAssociationKey: prepared.recordAssociationKey,
         effectiveEncryptionMode,
+        hostedCloudHomeId: prepared.hostedCloudHomeId,
         ownerMetadata: prepared.ownerMetadata,
         metadata: prepared.metadata,
         agentState: prepared.agentState,

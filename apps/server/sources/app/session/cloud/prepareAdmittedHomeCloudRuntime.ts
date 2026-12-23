@@ -52,6 +52,7 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
         | Readonly<{ kind: 'retained'; descriptor: RuntimeDescriptorV1; providerSessionId: string }>;
     connectedServices: ConnectedServiceBindingsV2 | undefined;
     ownerAccountId: string;
+    accountEncryptionMode?: 'plain' | 'e2ee';
     signal: AbortSignal;
     reportCleanupFailure(error: unknown): void;
 }>) {
@@ -74,8 +75,8 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
 
         const ref = binding.target.account;
         const credentialSelection = await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
-            ownerAccountId, ref,
-        }), { transactionClass: 'home-cloud-session-selection', singleStatementRead: true });
+            ownerAccountId, ref, accountEncryptionMode: params.accountEncryptionMode,
+        }), { transactionClass: 'home-cloud-session-selection', singleStatementRead: params.accountEncryptionMode !== 'e2ee' });
         signal.throwIfAborted();
         if (!credentialSelection) throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
         return {

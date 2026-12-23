@@ -11,9 +11,13 @@ import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/mod
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
+import { SelectionList } from '@/components/ui/selectionList';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -25,6 +29,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { createE2eeAccountScopedStorageFixture, createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
@@ -63,7 +68,7 @@ import { resolveActiveSuggestionsHandler } from '@/components/autocomplete/useAc
 import { LMSTUDIO_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/lmstudio/src/provider/contribution';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { randomUUID } from '@/platform/randomUUID';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -300,6 +305,9 @@ describe('New Session selected credential launch gate', () => {
     });
 
     describe('a cloud Session the Home runs with no Machine', () => {
+        const fixtureCredentialRevision = `csr_${'a'.repeat(22)}`;
+        const fixtureCredentialValues = { apiKey: 'fixture-only-cursor-key' };
+
         const CLOUD_AGENTS = [
             { agentId: 'cursor', localId: 'cursor-account', purpose: 'cloud-session', savedEnvironmentId: 'env-1', modes: ['agent', 'plan'] },
             { agentId: 'devin', localId: 'devin-cloud-account', purpose: 'devin-rest', savedEnvironmentId: 'org-1/owner/repo', modes: [] },
@@ -308,21 +316,40 @@ describe('New Session selected credential launch gate', () => {
 
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
-            choices: { picked?: string; savedDefault?: string; consentRequired?: boolean } = {},
+            choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
+                ownOnlineComputer?: Machine } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
-            const accountId = `home-cloud-${agent.agentId}-${accountIds.length}`;
+            const accountId = `home-cloud-${agent.agentId}-${accountIds.length}-${choices.encrypted ? 'encrypted' : 'plain'}${choices.requireEncryption ? '-required' : ''}`;
             const cloudService = { pluginId: `happier.agent.${agent.agentId}`, localId: agent.localId };
             const serviceKey = `${cloudService.pluginId}/${cloudService.localId}`;
             const agentTarget = { kind: 'agent' as const, identity: { pluginId: cloudService.pluginId, localId: agent.agentId } };
             const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: accountIds.map(id => ({
-                ref: { service: cloudService, accountId: id }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+                ref: { service: cloudService, accountId: id }, revisionSemantics: 'revisioned', credentialRevision: fixtureCredentialRevision,
                 status: 'connected', kind: 'token', authenticationModeId: null, configurationReady: true, configurationRevision: null,
-                displayName: id, providerIdentity: {}, expiresAt: null,
+                displayName: id === 'studio-sign-in' ? 'Studio sign-in' : id, providerIdentity: {}, expiresAt: null,
             })) });
-            const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: [] });
+            const secret = Buffer.alloc(32, 19);
+            const machine = choices.ownOnlineComputer;
+            const machineRows = [];
+            if (machine?.metadata) {
+                const { Encryption } = await import('@/sync/encryption/encryption');
+                const encryption = await Encryption.create(secret);
+                const dataKey = new Uint8Array(32).fill(2);
+                await encryption.initializeMachines(new Map([[machine.id, dataKey]]));
+                const cipher = encryption.getMachineEncryption(machine.id);
+                if (!cipher) throw new Error('Expected the synthetic Machine cipher');
+                const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+                machineRows.push({ ...row, access: { ...row.access, resourceMode: 'e2ee' as const },
+                    dataEncryptionKey: Buffer.from(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64'),
+                    metadata: await cipher.encryptMetadata(machine.metadata),
+                });
+            }
+            const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: machineRows });
             const features = buildServerFeaturesResponse();
+            features.features.encryption.plaintextStorage.enabled = !choices.requireEncryption;
+            features.capabilities.encryption.storagePolicy = choices.requireEncryption ? 'required' : 'optional';
             features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
             const acpRecord = { v: 1 as const, definitions: [] };
             const purposeValue = { v: 1 as const, bindings: choices.savedDefault ? [{
@@ -332,10 +359,27 @@ describe('New Session selected credential launch gate', () => {
             const starts: unknown[] = [];
             const consentReads: unknown[] = [];
             const consentWrites: unknown[] = [];
-            const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
+            const credentialReads: unknown[] = [];
+            const credentials = choices.encrypted ? {
+                token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+                secret: secret.toString('base64'),
+            } : undefined;
+            const encryptionCurrentness = credentials ? createLegacyAccountEncryptionCurrentnessFixture({ secret }) : null;
+            const credentialStorage = credentials ? createE2eeAccountScopedStorageFixture(credentials) : null;
+            const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId, credentials,
                 request: (input, init) => {
-                    const path = new URL(String(input)).pathname;
+                    const url = new URL(String(input));
+                    const path = url.pathname;
                     if (path === '/v1/features') return Promise.resolve(Response.json(features));
+                    if (path === '/v1/account/encryption' && choices.encrypted) {
+                        return Promise.resolve(Response.json({ mode: 'e2ee', updatedAt: 0 }));
+                    }
+                    if (path === '/v1/account/encryption/currentness' && encryptionCurrentness) {
+                        return Promise.resolve(Response.json(encryptionCurrentness));
+                    }
+                    if (path === '/v2/account/settings' && choices.encrypted) {
+                        return Promise.resolve(Response.json({ content: null, version: 0 }));
+                    }
                     if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(Response.json({
                         status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: purposeValue } } }));
                     if (path === '/v1/account/entity-rows/acp') return Promise.resolve(Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: acpRecord } }));
@@ -348,7 +392,21 @@ describe('New Session selected credential launch gate', () => {
                     }
                     if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
                         consentReads.push(SharedHostedCredentialListInputV1Schema.parse(JSON.parse(String(init?.body))));
-                        return Promise.resolve(Response.json({ resources: [] }));
+                        return Promise.resolve(Response.json({ resources: [],
+                            ...(choices.encrypted && consentWrites.length ? { cloudSelection: 'ready' } : {}),
+                        }));
+                    }
+                    if (path === '/v4/connect/qualified/credential' && credentialStorage) {
+                        const ref = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, url.searchParams.get('ref'));
+                        credentialReads.push(ref);
+                        const content = sealQualifiedConnectedAccountContentEnvelope({
+                            kind: 'credential', accountMode: 'e2ee', material: credentialStorage.material, writePolicy: credentialStorage.writePolicy,
+                            payload: { v: 1, values: fixtureCredentialValues }, randomBytes: length => new Uint8Array(length).fill(7),
+                        });
+                        return Promise.resolve(Response.json(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                            ref, authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: fixtureCredentialRevision,
+                            configurationRevision: null, content, metadata: { kind: 'token', scopes: [] },
+                        })));
                     }
                     if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
                         const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
@@ -361,7 +419,8 @@ describe('New Session selected credential launch gate', () => {
             mountedConnection = connection;
             storage.setState({ profileScope: scope, settingsScope: scope, profile,
                 settings: { ...settingsDefaults, useEnhancedSessionWizard: false } });
-            storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+            if (machine) await publishMachineInventoryForTest(scope, [machine]);
+            else storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
             applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1,
                 record: { key: 'purposes', value: purposeValue } }, true);
             applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: acpRecord }, true);
@@ -387,8 +446,52 @@ describe('New Session selected credential launch gate', () => {
                 if (model.variant !== 'simple') throw new Error('Expected the simple composer');
                 return model.simpleProps;
             };
-            return { hook, composer, starts, serviceKey, cloudService, consentReads, consentWrites, scope, agentTargetKey };
+            return { hook, composer, starts, serviceKey, cloudService, consentReads, consentWrites, scope, agentTargetKey, credentialReads };
         }
+
+        it('offers the own online computer before Home and keeps it selected until the person chooses Home', async () => {
+            const machine = createMachineFixture({ id: 'my-online-computer', activeAt: Date.now() });
+            rpc.mockImplementation(async ({ method }: { method: string }) => method === RPC_METHODS.CAPABILITIES_DETECT
+                ? { protocolVersion: 1, results: { 'cli.cursor': { ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn') } } }
+                : { jobs: [] });
+            const { hook, composer, starts, consentReads } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['work'], { picked: 'work', encrypted: true, ownOnlineComputer: machine });
+            let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;
+            const renderPicker = () => {
+                const renderContent = composer().machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected the Cloud Where picker');
+                return <>{renderContent({ maxHeight: 560, requestClose: () => {} })}</>;
+            };
+            const plainLabel = t('settingsAccount.notEndToEndEncrypted');
+            try {
+                await vi.waitFor(() => expect(composer().selectedMachineId).toBe(machine.id));
+                expect(composer().statusBadges).not.toContainEqual(expect.objectContaining({ label: plainLabel }));
+                await act(async () => { composer().machinePopover?.onRequestOpen?.(); });
+                picker = await renderScreen(renderPicker());
+                await picker.pressByTestIdAsync('new-session-where-cloud-controller');
+                await picker.update(renderPicker());
+                const rows = picker.findByType(SelectionList).props.rootStep.sections
+                    .flatMap((section: React.ComponentProps<typeof SelectionList>['rootStep']['sections'][number]) =>
+                        section.kind === 'static' ? section.options : []);
+                const computerIndex = rows.findIndex(row => row.id === machine.id || row.id.endsWith(`::${machine.id}`));
+                const homeIndex = rows.findIndex(row => row.testID === 'new-session-where-cloud-home');
+                expect(computerIndex).toBeGreaterThanOrEqual(0);
+                expect(rows[computerIndex]?.disabled, rows[computerIndex]?.subtitle).not.toBe(true);
+                expect(homeIndex).toBeGreaterThan(computerIndex);
+                expect(rows[homeIndex]).toMatchObject({ label: t('connectedServicesSettings.cloudWithoutComputer', { home: 'Test Home' }), selected: false });
+                expect(composer().selectedMachineId).toBe(machine.id);
+                const chooseHome = rows[homeIndex]?.onSelect;
+                if (!chooseHome) throw new Error('Expected the Home choice to be actionable');
+                await act(async () => { chooseHome(); });
+                await vi.waitFor(() => expect(composer().selectedMachineId).toBeNull());
+                expect(composer().statusBadges).toContainEqual(expect.objectContaining({ label: plainLabel }));
+                expect(starts).toEqual([]);
+                expect(consentReads).toEqual([]);
+            } finally {
+                await picker?.unmount();
+                await hook.unmount();
+            }
+        });
 
         it.each([
             ...CLOUD_AGENTS.map(agent => ({ agent, picked: 'work', expected: 'work' })),
@@ -469,6 +572,67 @@ describe('New Session selected credential launch gate', () => {
                 await act(async () => { composer().handleCreateSession(); });
                 await vi.waitFor(() => expect(starts).toHaveLength(2));
                 expect(consentWrites).toHaveLength(1);
+            } finally { await hook.unmount(); }
+        });
+
+        it('copies the exact encrypted Connected Account key only after Home refuses Start and the person allows it', async () => {
+            const { hook, composer, starts, cloudService, consentReads, consentWrites, credentialReads } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['studio-sign-in', 'other-sign-in'], {
+                    picked: 'studio-sign-in', consentRequired: true, encrypted: true,
+                });
+            try {
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(composer().canCreate, composer().connectionStatus?.text).toBe(true);
+                });
+                expect(composer().statusBadges).toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') }));
+                expect(consentReads).toEqual([]);
+                expect(credentialReads).toEqual([]);
+                await act(async () => { await composer().handleCreateSession(); });
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(starts).toHaveLength(0);
+                    expect(composer().connectionStatus?.action?.label, composer().connectionStatus?.text)
+                        .toBe(t('connectedServicesSettings.homeCloudConsentAllow'));
+                });
+                const ref = { service: cloudService, accountId: 'studio-sign-in' };
+                expect(consentReads).toEqual([{ purpose: 'cloud_session', ref }, { purpose: 'cloud_session', ref }]);
+                expect(composer().connectionStatus?.text).toEqual(expect.stringContaining('Studio sign-in'));
+                expect(composer().connectionStatus?.text).toEqual(expect.stringContaining('Test Home'));
+                expect(composer().connectionStatus?.text).toEqual(expect.stringContaining('Cursor'));
+                expect(credentialReads).toEqual([]);
+                expect(consentWrites).toEqual([]);
+                await act(async () => { composer().connectionStatus?.action?.onPress(); });
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(consentWrites).toMatchObject([{
+                        encryptionMode: 'plain', storedContent: { t: 'plain', v: {
+                            source: { kind: 'qualified-connected-account', ref },
+                            hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                            cloudSessionCredential: { credentialRevision: fixtureCredentialRevision, values: fixtureCredentialValues },
+                        } },
+                    }]);
+                    expect(composer().canCreate).toBe(true);
+                });
+                expect(credentialReads).toEqual([ref]);
+                expect(starts).toHaveLength(0);
+                await act(async () => { await composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(1));
+            } finally { await hook.unmount(); }
+        });
+
+        it('holds Cloud start without a computer when the Home requires encrypted storage', async () => {
+            const { hook, composer, starts, consentReads } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['work'], { picked: 'work', requireEncryption: true, encrypted: true });
+            try {
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(composer().connectionStatus?.text).toBe(t('newSession.cloudWhere.controllerRequired'));
+                });
+                expect(composer().canCreate).toBe(false);
+                expect(composer().statusBadges).not.toContainEqual(expect.objectContaining({ label: t('settingsAccount.notEndToEndEncrypted') }));
+                expect(starts).toEqual([]);
+                expect(consentReads).toEqual([]);
             } finally { await hook.unmount(); }
         });
 

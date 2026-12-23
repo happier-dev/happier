@@ -1,4 +1,4 @@
-import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { parseSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import {
     buildSessionMetadataRecipientUpdate,
@@ -13,7 +13,8 @@ import {
     type SessionMetadataRecipientProjectionInput,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from './sessionOwnerMetadataPersistence';
+
+export type SessionCurrentViewStoredPlacement = Pick<SessionMetadataRecipientProjectionInput, 'encryptionMode' | 'runtimeMachineTarget'>;
 
 /**
  * The one publisher for a committed Session current view.
@@ -59,6 +60,7 @@ export type SessionCurrentViewPublicationSourceV1 = Readonly<{
         kind: "envelope_tuple_v1";
         sessionOwnerId: string;
         ownerAccountMode: "plain" | "e2ee";
+        sessionPlacement?: SessionCurrentViewStoredPlacement;
         sharedMetadata: Readonly<{ version: number; value: string }>;
         ownerMetadata: Readonly<{ value: string }>;
         agentState: Readonly<{ version: number; value: string | null }>;
@@ -176,19 +178,16 @@ async function publishCurrentViews(params: Parameters<typeof publishSessionCurre
     let publications;
     try {
         if (recipientCursors.length === 0) return { ok: true };
-        const ownerMetadata = parsePersistedSessionOwnerMetadataEnvelopeV1({
-            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-            accountMode: source.ownerAccountMode,
-            ownerMetadata: source.ownerMetadata.value,
-
-        });
+        const ownerMetadata = parseSessionOwnerMetadataEnvelopeV1(source.ownerMetadata.value);
         if (ownerMetadata === null) return { ok: false };
         publications = recipientCursors.map(({ accountId, cursor }) => ({
             accountId,
             cursor,
             projection: projectSessionMetadataForRecipient({
                     session: {
+                        id: sessionId,
                         accountId: source.sessionOwnerId,
+                        ...source.sessionPlacement,
                         metadata: source.sharedMetadata.value,
                         metadataVersion: source.sharedMetadata.version,
                         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,

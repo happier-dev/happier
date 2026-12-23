@@ -63,8 +63,8 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
         agent.cloudSession === true && resolveHomeCloudBundledAgentId(agent.identity) !== null
         && agent.connectedAccounts.some(purpose => purpose.materializationKinds?.includes('httpHeaders')
             && buildQualifiedPluginContributionKey(purpose.service) === serviceKey));
-    const cloud = useHomeCloudConsent(props.serverId, cloudEligible ? props.account : null);
-    const cloudGranted = Boolean(cloud.snapshot?.pins?.length);
+    const cloud = useHomeCloudConsent(props.serverId, cloudEligible ? props.account : null, 'settings');
+    const cloudGranted = cloud.canWithdraw;
     const cloudReadFailed = cloud.snapshot?.pins === null || cloud.mode.status === 'unavailable';
     return (
         <>
@@ -92,26 +92,24 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                         machineId={props.machineId}
                     />
                     <ConnectedAccountUsageReadsRows account={props.account} serverId={props.serverId} />
-                    {cloudEligible && cloud.execution.binding ? (
+                    {cloudEligible && cloud.execution.binding && ((cloud.mode.status === 'ready' && !cloud.encrypted) || cloudGranted || cloudReadFailed) ? (
                         <ItemGroup>
                             <Item
                                 testID="qualified-account-detail:home-cloud-consent"
                                 title={t('connectedServicesSettings.homeCloudConsentTitle')}
-                                subtitle={cloud.mode.status === 'ready' && !cloud.permitted
-                                    ? t('connectedServicesSettings.homeCloudConsentEncrypted')
-                                    : cloudReadFailed || cloud.snapshot?.cloudSelection === 'ambiguous' ? t('common.unavailable')
-                                        : cloudGranted ? t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })
-                                            : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: cloud.home })}
+                                subtitle={cloudReadFailed || cloud.snapshot?.cloudSelection === 'ambiguous' ? t('common.unavailable')
+                                    : cloudGranted ? t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })
+                                        : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: cloud.home })}
                                 mode="info"
                                 showChevron={false}
                                 rightElement={cloudReadFailed ? (
                                     <RoundButton size="small" display="secondary" title={t('common.retry')}
                                         onPress={cloud.mode.status === 'unavailable' ? cloud.mode.retry : cloud.retry} />
-                                ) : cloud.snapshot?.pins ? (
+                                ) : cloud.canGrant || cloud.canWithdraw ? (
                                     <RoundButton testID={`qualified-account-detail:home-cloud-consent:${cloudGranted ? 'withdraw' : 'allow'}`}
                                         size="small" display="secondary" loading={cloud.pending} disabled={cloud.pending}
                                         title={t(cloudGranted ? 'connectedServicesSettings.homeCloudConsentWithdraw' : 'connectedServicesSettings.homeCloudConsentAllow')}
-                                        onPress={() => { void cloud.change(); }} />
+                                        onPress={() => { void cloud.change(cloudGranted ? 'withdraw' : 'grant'); }} />
                                 ) : undefined}
                                 rightElementOutsidePressable
                             />

@@ -63,6 +63,25 @@ access-only Muse snapshots have no characterized read-only account-token probe;
 their remote connection test returns unsupported. New Muse Team shares use the
 brokered route only.
 
+### Home Cloud Sessions from encrypted Accounts (0.3 development)
+
+When Home storage policy allows plain Sessions, the Account owner can choose a
+Home Cloud Session and authorize that Home to use the selected Connected
+Account's static vendor key for Cloud Sessions. The Home and vendor can read
+the Session. The Home stores the Session and its owner metadata in plain mode and
+seals the opted-in vendor key copy at rest with the existing Saved Secret storage.
+The original Connected Account key and other encrypted Account content retain
+their existing protection. The App does not receive the stored copy back.
+An API caller that posts a start directly sends its prompt to Home before Home
+can refuse it for missing consent.
+
+Withdrawing consent, replacing the credential or its held Saved Secret,
+disconnecting the Connected Account, or switching the Account to plain mode
+erases the copy in the same write. A new recovery key re-seals the original
+credential at the same revision and leaves the consent in effect. Withdrawal
+blocks new key acquisitions. Revoke or rotate the old key at the vendor to
+invalidate it there.
+
 ### Passive managed gateway families (0.3 development)
 
 The Muse-owned model capability projection publishes structured JSON output support for

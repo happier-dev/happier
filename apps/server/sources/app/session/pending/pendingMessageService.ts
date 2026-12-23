@@ -56,7 +56,6 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
-import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
@@ -1293,11 +1292,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 if (admission.kind !== 'account' || targetExecutionRunId !== null || params.targetMachineId !== undefined) {
                     return { ok: false, ...bindingUnavailable } as const;
                 }
-                const owner = await tx.account.findUniqueOrThrow({
-                    where: { id: session.accountId }, select: { encryptionMode: true },
-                });
-                const ownerMode = resolveEffectiveAccountEncryptionModeFromAccountRow(owner);
-                if (ownerMode.status !== 'ready' || ownerMode.mode !== 'plain' || session.encryptionMode !== 'plain') {
+                if (session.encryptionMode !== 'plain') {
                     return { ok: false, error: 'invalid-params', code: 'encryption_material_unavailable' } as const;
                 }
             }

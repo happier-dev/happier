@@ -76,14 +76,12 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
         ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
         agentState: null,
         dataEncryptionKey: null,
-        requestedEncryptionMode: undefined,
+        requestedEncryptionMode: 'plain',
         requestedStorageState: undefined,
         organizationPlacement: input.organizationPlacement && {
             folderId: input.organizationPlacement.sectionId, tagIds: input.organizationPlacement.tagIds,
         },
-    });
+    }, { hostedCloudHomeId: params.homeId });
     if (!preparation.ok) return { kind: 'rejected', rejection: preparation.rejection };
-    return await createOrRejoinLayout1SessionByTag({
-        ...preparation.prepared, hostedCloudHomeId: params.homeId,
-    }, params.authentication);
+    return await createOrRejoinLayout1SessionByTag(preparation.prepared, params.authentication);
 }

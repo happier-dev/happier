@@ -296,6 +296,7 @@ function readSessionListRowOwnerMetadata(params: Readonly<{
     return readSessionLayout1OwnerMetadata({
         access: normalizeSessionAccessProjection(params.row, { allowLegacy: true }),
         accountMode: params.accountCurrentness?.mode,
+        session: params.row,
         accountCurrentness: params.accountCurrentness,
         ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: params.row.ownerMetadata,

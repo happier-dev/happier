@@ -409,7 +409,8 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 if (artifact.currentBlobId) artifactBlob = { actorAccountId: artifact.accountId, artifactId: artifact.id, blobId: artifact.currentBlobId };
             } else if (share.sessionId && !share.artifactId) {
                 const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
-                    encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true,
+                    id: true, encryptionMode: true, runtimeMachineTarget: true, metadata: true, metadataVersion: true,
+                    metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true,
                     account: { select: sessionMetadataOwnerAccountCurrentnessSelect },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                 }) }).then(decodeSessionStoredContent);

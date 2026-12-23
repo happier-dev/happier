@@ -144,6 +144,29 @@ describe('savedSecretResourceContentV1', () => {
     expect(JSON.stringify(parsed)).not.toContain('refreshToken');
     expect(SavedSecretResourceContentV1Schema.safeParse({ ...referenced, value: 'token-copy' }).success).toBe(false);
   });
+
+  it('keeps a revisioned Cloud Session key only with its exact consent and deletes it on withdrawal', () => {
+    const resourceId = 'cloud-key';
+    const cloud = { service: 'always_on', purpose: 'cloud_session' } as const;
+    const other = { service: 'always_on', purpose: 'growth_x_publish' } as const;
+    const cloudSessionCredential = { credentialRevision: 'csr_test_cloud_key_revision', values: { apiKey: 'fixture-key' } };
+    const content = {
+      v: 3 as const, kind: 'token' as const, name: 'Cloud Account',
+      source: { kind: 'qualified-connected-account' as const,
+        ref: { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'connection' } },
+      hostedWorkerConsents: [cloud, other],
+    };
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+      content: { ...content, cloudSessionCredential } });
+    expect(storedContent).toMatchObject({ t: 'plain', v: { cloudSessionCredential } });
+    expect(SavedSecretResourceContentV1Schema.safeParse({
+      ...content, hostedWorkerConsents: [other], cloudSessionCredential,
+    }).success).toBe(false);
+    expect(prepareSavedSecretResourceUpdateContentV1({ resourceId, resourceMode: 'plain', accountMode: 'e2ee',
+      storedContent, withdrawHostedWorkerConsent: cloud })).toEqual({
+      mode: 'plain', toMode: 'plain', content: { ...content, hostedWorkerConsents: [other] },
+    });
+  });
   it('admits one passkey source at the incumbent create Action without a scalar value', () => {
     const source = { kind: 'passkey' as const, rpId: 'example.com', credentialId: 'AQID', userHandle: 'BAUG',
       privateKey: 'BwgJ', algorithm: -7 as const, signCount: 0, backupEligibility: true, backupState: true };

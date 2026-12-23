@@ -5,7 +5,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodePlainMachineStoredContent, isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, resolveSessionOwnerMetadataModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -120,9 +121,8 @@ export type AccountEncryptionMigrationSessionRow = Readonly<{
     metadataVersion: number;
     agentStateVersion: number;
     ownerMetadata: unknown;
-    encryptionMode?: 'plain' | 'e2ee';
     displayProjectionV1?: SessionDisplayProjectionV1 | null;
-}>;
+}> & Pick<V2SessionRecord, 'encryptionMode' | 'runtimePlacement'>;
 
 export type AccountEncryptionMigrationStorageDirectives = Readonly<{
     automations?: AccountEncryptionMigrateAutomationsDirective;
@@ -628,6 +628,9 @@ async function buildSessionDirective(params: Readonly<{
             );
         }
         seenSessionIds.add(row.id);
+        const ownerMetadataTargetMode = resolveSessionOwnerMetadataModeV1({
+            accountMode: params.toMode, sessionMode: row.encryptionMode, runtimePlacement: row.runtimePlacement,
+        });
         const { ownerRead } = await history.open({
             kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
             mode: params.fromMode, content: row.ownerMetadata,
@@ -636,6 +639,7 @@ async function buildSessionDirective(params: Readonly<{
                 // This owner-only inventory comes from the Account migration endpoint.
                 access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
                 accountMode: params.fromMode,
+                session: row,
                 accountCurrentness: params.sourceAccountCurrentness,
                 ownerMetadataEnvelope: row.ownerMetadata,
                 credentials: params.sourceCredentials,
@@ -667,10 +671,9 @@ async function buildSessionDirective(params: Readonly<{
         }
         // Crossing plaintext loses the Session birth proof, even when the owner record is retained.
         const { sessionId: _birthProof, ...ownerMetadataForConversion } = ownerRead.ownerMetadata;
-        const ownerMetadata = params.toMode === 'plain'
-            ? createPlainSessionOwnerMetadataEnvelopeV1(
-                ownerMetadataForConversion,
-            )
+        const ownerMetadata = ownerMetadataTargetMode === 'plain'
+            ? ownerRead.ownerMetadataEnvelope.t === 'plain' ? ownerRead.ownerMetadataEnvelope
+                : createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadataForConversion)
             : (() => {
                 if (!targetMaterial) {
                     throw new Error(
@@ -684,14 +687,14 @@ async function buildSessionDirective(params: Readonly<{
                     randomBytes: getRandomBytes,
                 });
             })();
-        if (params.toMode === 'e2ee') {
+        if (ownerMetadataTargetMode === 'e2ee') {
             if (!targetMaterial) {
                 throw new Error(
                     'Target Account encryption material is unavailable for Sessions',
                 );
             }
             const reopened = openSessionOwnerMetadataEnvelopeV1({
-                accountMode: params.toMode,
+                accountMode: ownerMetadataTargetMode,
                 envelope: ownerMetadata,
                 material: targetMaterial,
             });

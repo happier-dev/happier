@@ -10,7 +10,7 @@ import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeA
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
-import { requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest, requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
     createSavedSecretResourceInTx,
@@ -307,6 +307,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const result = await inTx((tx) => createSavedSecretResourceInTx(tx, {
             accountId: request.userId,
             authentication,
+            ...(isNonMachinePresentUserSignIn(request) && isVerifiedPresentPersonRequest(request)
+                ? { homeCloudCredentialConsentByOwner: true as const } : {}),
             resourceId: body.resourceId,
             displayName: body.displayName,
             kind: body.kind,
@@ -420,6 +422,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const result = await inTx((tx) => updateSavedSecretResourceInTx(tx, {
             accountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            ...(isNonMachinePresentUserSignIn(request) && isVerifiedPresentPersonRequest(request)
+                ? { homeCloudCredentialConsentByOwner: true as const } : {}),
             resourceId: body.resourceId,
             expectedRevision: body.expectedRevision,
             displayName: body.displayName,

@@ -12,7 +12,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
 import type { ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { describeSavedSecretResourceContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { describeSavedSecretResourceContentV1, isHomeCloudSessionConsent, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type HomeCloudSessionCredentialCopyV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
@@ -70,7 +70,7 @@ import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/ap
 import { readConfiguredAgentCatalogRowInTx, mutateConfiguredAgentCatalogRowInTx, transferConfiguredAgentCatalogSourceInTx } from '@/app/account/agents/configuredAgentRows';
 import { readProviderConnectionsRowInTx, mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { readConnectedAccountCatalogRowInTx, mutateConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, mutateQualifiedConnectedServiceCredentialInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -1098,14 +1098,14 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
     requesterAccountId: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
     if (input.purpose === 'cloud_session') {
-        const { selections, ambiguous } = await readOwnedHomeCloudCredentialOptionsInTx(tx, {
-            ownerAccountId: input.requesterAccountId, ref: input.ref,
-        });
+        const lookup = { ownerAccountId: input.requesterAccountId, ref: input.ref };
+        const { selections, ambiguous, selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, lookup);
+        const ready = selection && await isHomeCloudCredentialCopyCurrentInTx(tx, lookup, selection.copyRevision);
         return {
             resources: selections.map(({ resourceId, revision, displayName }) => ({
                 resourceId, revision, displayName, source: 'qualified_connected_account' as const,
             })),
-            ...(ambiguous ? { cloudSelection: 'ambiguous' as const } : {}),
+            ...(ambiguous ? { cloudSelection: 'ambiguous' as const } : ready ? { cloudSelection: 'ready' as const } : {}),
         };
     }
     const candidates = await tx.savedSecretResource.findMany({
@@ -1152,12 +1152,69 @@ export async function readOwnedHomeCloudCredentialSecretValuesInTx(tx: Tx, input
     return values;
 }
 
-const homeCloudSessionConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
-
 function readHomeCloudConsentRef(content: SavedSecretResourceStoredContentV1 | null | undefined) {
-    return content?.t === 'plain' && content.v.v === 3 && content.v.hostedWorkerConsents.some(grant =>
-        grant.service === homeCloudSessionConsent.service && grant.purpose === homeCloudSessionConsent.purpose)
+    return content?.t === 'plain' && content.v.v === 3 && content.v.hostedWorkerConsents.some(isHomeCloudSessionConsent)
         ? content.v.source.ref : null;
+}
+
+function readHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1 | null | undefined) {
+    return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionCredential : undefined;
+}
+
+function redactHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
+    if (content?.t !== 'plain' || content.v.v !== 3 || !content.v.cloudSessionCredential) return content;
+    const { cloudSessionCredential, ...value } = content.v;
+    return { ...content, v: value };
+}
+
+function removeHomeCloudCredentialConsent(content: SavedSecretResourceStoredContentV1 | null) {
+    if (content?.t !== 'plain' || content.v.v !== 3 || !content.v.cloudSessionCredential) return null;
+    const { cloudSessionCredential, ...value } = content.v;
+    return { ...content, v: { ...value, hostedWorkerConsents: value.hostedWorkerConsents.filter(grant => !isHomeCloudSessionConsent(grant)) } };
+}
+
+async function readHomeCloudCredentialCopyBasisInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup) {
+    const current = await readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId: input.ownerAccountId, ref: input.ref });
+    return current?.credentialKind === 'token' ? current.credentialRevision : null;
+}
+
+async function isHomeCloudCredentialCopyCurrentInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup, copyRevision: string | undefined) {
+    return copyRevision !== undefined && copyRevision === await readHomeCloudCredentialCopyBasisInTx(tx, input);
+}
+
+/** Credential or Account custody changed under the existing Account write fence. */
+export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    ref?: QualifiedConnectedAccountRef;
+    heldSecretResourceId?: string;
+}>): Promise<void> {
+    const rows = await tx.savedSecretResource.findMany({
+        where: {
+            ownerAccountId: input.ownerAccountId, encryptionMode: 'plain', kind: 'token',
+            ...(input.heldSecretResourceId ? { id: { not: input.heldSecretResourceId } } : {}),
+        },
+        select: { id: true, revision: true, storedContent: true },
+    });
+    const copies = rows.flatMap(row => {
+        const content = readStoredContent(row.id, row.storedContent);
+        const ref = readHomeCloudConsentRef(content);
+        if (!ref || (input.ref && !sameQualifiedConnectedAccountRef(input.ref, ref))) return [];
+        const withdrawn = removeHomeCloudCredentialConsent(content);
+        return withdrawn ? [{ row, ref, withdrawn }] : [];
+    });
+    if (copies.length === 0) return;
+    const holders = input.heldSecretResourceId
+        ? await listQualifiedConnectedAccountRefsHoldingSavedSecretInTx(tx, input.ownerAccountId, input.heldSecretResourceId)
+        : undefined;
+    for (const { row, ref, withdrawn } of copies) {
+        if (holders && !holders.some(holder => sameQualifiedConnectedAccountRef(holder, ref))) continue;
+        const revision = row.revision + 1;
+        await tx.savedSecretResource.update({
+            where: { id: row.id, revision: row.revision },
+            data: { revision, storedContent: storeContent(row.id, withdrawn) },
+        });
+        await markResourceChangedForAccounts(tx, row.id, revision, [input.ownerAccountId]);
+    }
 }
 
 type OwnedHomeCloudCredentialLookup = Readonly<{
@@ -1172,17 +1229,26 @@ async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeC
         select: { id: true, revision: true, displayName: true, encryptionMode: true, storedContent: true },
     });
     const selections = rows.flatMap(row => {
-        const ref = readHomeCloudConsentRef(readStoredContent(row.id, row.storedContent));
+        const content = readStoredContent(row.id, row.storedContent);
+        const ref = readHomeCloudConsentRef(content);
         if (!ref || !sameQualifiedConnectedAccountRef(ref, input.ref)) return [];
-        return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName, ref }];
+        return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName, ref,
+            copyRevision: readHomeCloudCredentialCopy(content)?.credentialRevision }];
     });
     const [first, duplicate] = selections;
     const ambiguous = duplicate !== undefined;
     return { selections, ambiguous, selection: ambiguous ? null : first ?? null };
 }
 
-export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup) {
-    return (await readOwnedHomeCloudCredentialOptionsInTx(tx, input)).selection;
+export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup & Readonly<{
+    accountEncryptionMode?: 'plain' | 'e2ee';
+}>) {
+    const { selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
+    if (!selection) return null;
+    const { copyRevision, ...pin } = selection;
+    if (input.accountEncryptionMode === 'e2ee'
+        && !await isHomeCloudCredentialCopyCurrentInTx(tx, input, copyRevision)) return null;
+    return pin;
 }
 
 /** Pin an explicitly selected owned standalone credential for one hosted purpose. */
@@ -1447,6 +1513,7 @@ export type HostedWorkerConnectedAccountResult =
     | Readonly<{ ok: true; value: Readonly<{
         resourceId: string; ownerAccountId: string; revision: number;
         ref: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+        cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
     }> }>
     | Readonly<{ ok: false; error: HostedWorkerSavedSecretError }>;
 
@@ -1746,6 +1813,11 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'cloud_credential_missing' };
     }
+    const copy = home && admitted.value.v === 3 ? admitted.value.cloudSessionCredential : undefined;
+    if (copy && row.ownerAccountId !== use.requesterAccountId) {
+        emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'cloud_credential_missing' };
+    }
     await recordHomeAdministrationEventInTx(tx, {
         actor: { kind: 'account', accountId: use.requesterAccountId },
         target: { kind: 'account', id: row.ownerAccountId },
@@ -1757,7 +1829,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
     if (admitted.value.v === 3) return {
         ok: true,
         value: { resourceId: row.id, ownerAccountId: row.ownerAccountId,
-            revision: row.revision, ref: admitted.value.source.ref },
+            revision: row.revision, ref: admitted.value.source.ref, ...(copy ? { cloudSessionCredential: copy } : {}) },
     };
     return {
         ok: true,
@@ -1875,7 +1947,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
             resourceId: row.id,
             entry: deploymentReferences ? { ...entry, deploymentReferenceState: deploymentReferences.get(row.id) ?? 'unavailable' } : entry,
             encryptionMode: row.encryptionMode === "plain" ? "plain" : "e2ee",
-            storedContent: readStoredContent(row.id, row.storedContent),
+            storedContent: redactHomeCloudCredentialCopy(readStoredContent(row.id, row.storedContent)),
             encryptedDataKey,
             recipientContentPublicKeyFingerprint: encryptedDataKey && envelope ? envelope.recipientContentPublicKeyFingerprint : null,
         });
@@ -1888,6 +1960,8 @@ export type CreateSavedSecretResourceInput = Readonly<{
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
     authentication?: TeamOperationAuthenticationContext;
+    /** Present person on the App's explicit Cloud Session consent write. */
+    homeCloudCredentialConsentByOwner?: true;
     resourceId: string;
     displayName: string;
     kind: "apiKey" | "token" | "password" | "other";
@@ -1908,18 +1982,31 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     accountId: string;
     resourceId: string;
     storedContent: SavedSecretResourceStoredContentV1;
+    ownerMode: string;
+    homeCloudCredentialConsentByOwner?: true;
+    hasOtherAudience: boolean;
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
-}>, previous?: SavedSecretResourceStoredContentV1 | null): Promise<'resource_changed' | 'terms_acceptance_required' | null> {
+}>, previous?: SavedSecretResourceStoredContentV1 | null): Promise<SavedSecretResourceServiceError | null> {
     const ref = readHomeCloudConsentRef(input.storedContent);
     const previousRef = readHomeCloudConsentRef(previous);
+    const copy = readHomeCloudCredentialCopy(input.storedContent);
+    const previousCopy = readHomeCloudCredentialCopy(previous);
+    const newCopy = copy && !sameStrictJsonValue(copy, previousCopy);
+    if (copy && (input.ownerMode !== 'e2ee' || input.hasOtherAudience)) return 'account_mode_mismatch';
+    if (ref && input.ownerMode === 'e2ee' && !copy) return 'account_mode_mismatch';
+    if (newCopy) {
+        if (!ref || input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+        const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });
+        if (copy.credentialRevision !== revision) return 'resource_changed';
+    }
     if (ref && (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref))) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
     }
     const before = previous ? hostedWorkerConsents(previous) : [];
-    const added = hostedWorkerConsents(input.storedContent).filter(next => !before.some(current =>
-        current.service === next.service && current.purpose === next.purpose));
+    const added = hostedWorkerConsents(input.storedContent).filter(next => (newCopy && isHomeCloudSessionConsent(next))
+        || !before.some(current => current.service === next.service && current.purpose === next.purpose));
     if (added.length === 0) return null;
     const contexts = new Set(added.map((consent): HostedTermsOptInContext =>
         consent.purpose === 'api_deploy' ? 'provider_key_attachment' : 'hosted_secret_delegation'));
@@ -2035,7 +2122,9 @@ async function writeSavedSecretResourceInTx(
         })
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
-    const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, input);
+    const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
+        ...input, ownerMode: owner.encryptionMode, hasOtherAudience: Boolean(recipients.length || teams.length || groups.length),
+    });
     if (consentRefusal) return { ok: false, error: consentRefusal };
     const envelopeRecipients = [...new Set(
         requestedEnvelopes.map((envelope) => envelope.recipientAccountId),
@@ -2375,6 +2464,7 @@ export type UpdateSavedSecretResourceInput = Readonly<{
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
     authentication?: TeamOperationAuthenticationContext;
+    homeCloudCredentialConsentByOwner?: true;
     resourceId: string;
     expectedRevision: number;
     displayName: string;
@@ -2481,6 +2571,15 @@ export async function updateSavedSecretResourceInTx(
     });
     if (!owner) return { ok: false, error: "resource_not_found" };
     const accountMode = transition?.toMode ?? owner.encryptionMode;
+    const previousContent = readStoredContent(input.resourceId, resource.storedContent);
+    const previousCopy = readHomeCloudCredentialCopy(previousContent);
+    const previousRef = readHomeCloudConsentRef(previousContent);
+    const nextRef = readHomeCloudConsentRef(input.storedContent);
+    // The client reads a redacted record. A metadata edit keeps the previously
+    // admitted copy, and removing the grant removes it in the same write.
+    const storedContent = previousCopy && previousRef && nextRef && sameQualifiedConnectedAccountRef(previousRef, nextRef)
+        && input.storedContent.t === 'plain' && input.storedContent.v.v === 3 && !input.storedContent.v.cloudSessionCredential
+        ? { ...input.storedContent, v: { ...input.storedContent.v, cloudSessionCredential: previousCopy } } : input.storedContent;
     // Account.encryptionMode is the authority: on an E2EE Account a rename or
     // rotation never lands Plain, including on a shared resource a Plain-to-E2EE
     // switch left Plain; the client re-seals it to E2EE or the write is refused.
@@ -2497,7 +2596,10 @@ export async function updateSavedSecretResourceInTx(
     // "Keep Home-managed" is the same owner choice as the conversion, so the
     // same Home policy decides it.
     const homeManagedChoice = input.toMode === "plain" && accountMode === "e2ee";
-    if ((converting || homeManagedChoice) && !transition && input.toMode !== undefined && !isSessionEncryptionModeAllowedByStoragePolicy(
+    // A Home that now requires encryption can still discard a previously admitted copy.
+    const pureCloudWithdrawal = !converting && previousCopy !== undefined
+        && sameStrictJsonValue(removeHomeCloudCredentialConsent(previousContent), storedContent);
+    if ((converting || homeManagedChoice) && !pureCloudWithdrawal && !transition && input.toMode !== undefined && !isSessionEncryptionModeAllowedByStoragePolicy(
         readEncryptionFeatureEnv(process.env).storagePolicy,
         input.toMode,
     )) {
@@ -2548,8 +2650,9 @@ export async function updateSavedSecretResourceInTx(
     if (!transition) {
         const backupRefusal = await readSavedSecretBackupReplacementRefusalInTx(tx, input);
         if (backupRefusal) return backupRefusal;
-        const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, input,
-            readStoredContent(input.resourceId, resource.storedContent));
+        const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
+            ...input, storedContent, ownerMode: accountMode, hasOtherAudience: authorizedAccountIds.some(id => id !== input.accountId),
+        }, previousContent);
         if (consentRefusal) return { ok: false, error: consentRefusal };
     }
     const updated = await tx.savedSecretResource.updateMany({
@@ -2557,7 +2660,7 @@ export async function updateSavedSecretResourceInTx(
         data: {
             displayName: input.displayName.trim(),
             kind: input.kind,
-            storedContent: storeContent(input.resourceId, input.storedContent),
+            storedContent: storeContent(input.resourceId, storedContent),
             ...(converting ? { encryptionMode: nextMode } : {}),
             revision: { increment: 1 },
         },
@@ -2577,6 +2680,10 @@ export async function updateSavedSecretResourceInTx(
             },
         });
         await upsertSavedSecretResourceKeyEnvelopesInTx(tx, input.resourceId, envelopes);
+    }
+    if (!transition && accountMode === 'e2ee' && !previousCopy && !readHomeCloudCredentialCopy(storedContent)) {
+        // A held Saved Secret can change without changing its Connected Account revision.
+        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId, heldSecretResourceId: input.resourceId });
     }
     await markResourceChangedForAccounts(tx, input.resourceId, input.expectedRevision + 1, authorizedAccountIds);
     return { ok: true, value: { resourceId: input.resourceId, revision: input.expectedRevision + 1 } };
@@ -2648,6 +2755,9 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
             },
         });
         if (!result.ok) return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };
+    }
+    if (input.fromMode === 'e2ee' && input.toMode === 'plain') {
+        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: input.accountId });
     }
     return { status: "applied" };
 }

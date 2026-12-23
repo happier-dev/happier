@@ -17,6 +17,8 @@ import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestrati
 import { clearBugReportUserActionTrail, getBugReportUserActionTrail } from '@/utils/system/bugReportActionTrail';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
 const boundary = await installSessionOpsNetworkBoundary();
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
@@ -37,7 +39,12 @@ afterEach(async () => {
 });
 
 describe('Session creation pending settlement', () => {
-    it.each(['plain', 'e2ee'] as const)('uses the addressed %s Account before sending Home Cloud Start', async encryptionMode => {
+    it.each([
+        { encryptionMode: 'plain', ready: false, agent: false },
+        { encryptionMode: 'e2ee', ready: false, agent: false },
+        { encryptionMode: 'e2ee', ready: false, agent: true },
+        { encryptionMode: 'e2ee', ready: true, agent: false },
+    ] as const)('scopes Cloud Start to its addressed Account ($encryptionMode, ready $ready, agent $agent)', async ({ encryptionMode, ready, agent }) => {
         const { getActiveServerSnapshot, resolveServerProfileScopeId, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
         const installedHome = await boundary.addHome('https://spawn-plain-installed.test', 'plain-account', {
             encryptionMode: 'plain', serverIdentityId: 'srv_spawn-installed',
@@ -50,11 +57,20 @@ describe('Session creation pending settlement', () => {
             } } : {}),
         });
         const previousHome = getActiveServerSnapshot().serverId;
-        const prompt = 'private first input for the selected Home';
+        const prompt = 'first input for the selected Home';
         const sentTo: string[] = [];
+        const consentReads: { origin: string; input: unknown }[] = [];
+        const service = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' } as const;
         boundary.setHttpResponder(async (url, init) => {
             const address = new URL(String(url));
-            if (init?.method !== 'POST' || address.pathname !== '/v1/actions/session.spawn_new') return null;
+            if (init?.method !== 'POST') return null;
+            if (address.pathname === SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1]) {
+                consentReads.push({ origin: address.origin, input: JSON.parse(String(init.body)) });
+                // A stale pin remains visible so the person can replace or withdraw it.
+                return Response.json({ resources: [{ resourceId: 'existing-consent', revision: 1,
+                    source: 'qualified_connected_account', displayName: 'Cursor' }], ...(ready ? { cloudSelection: 'ready' } : {}) });
+            }
+            if (address.pathname !== '/v1/actions/session.spawn_new') return null;
             const request = JSON.parse(String(init.body));
             if (request.input.initialInput.text === prompt && request.target === undefined) sentTo.push(address.origin);
             const response = projectExternalActionResponseEnvelopeV1({ v: 1, actionId: 'session.spawn_new', requestId: request.requestId,
@@ -66,6 +82,10 @@ describe('Session creation pending settlement', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
             directory: { kind: 'managed' },
             sessionPlacement: { kind: 'home' },
+            title: 'Private draft title',
+            connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: 'work' },
+            } },
             configuration: {
                 mode: { value: null, updatedAtMs: 0 },
                 model: { value: null, updatedAtMs: 0 },
@@ -79,15 +99,18 @@ describe('Session creation pending settlement', () => {
         try {
             await setActiveServerId(installedHome.id);
             expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeId(installedHome));
-            const execution = sessionSpawnNewAction.executeSessionSpawnNewAction(input, {
-                surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: home.accountId,
-            });
-            const result = await execution;
-            expect({ result, sentTo }).toMatchObject(encryptionMode === 'e2ee'
-                ? { result: { ok: false, errorCode: 'encryption_material_unavailable' }, sentTo: [] }
-                : { result: { ok: false, errorCode: 'cloud_credential_missing' }, sentTo: ['https://spawn-encrypted-requester.test'] });
+            const context = { surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: home.accountId } as const;
+            const result = agent
+                ? await (await import('./defaultActionExecutor')).createDefaultActionExecutor().execute(
+                    'session.spawn_new', input, { ...context, agentAuthoredContent: true })
+                : await sessionSpawnNewAction.executeSessionSpawnNewAction(input, context);
+            expect(result).toMatchObject({ ok: false, errorCode: 'cloud_credential_missing' });
+            expect(consentReads).toEqual(encryptionMode === 'e2ee' ? [{ origin: 'https://spawn-encrypted-requester.test',
+                input: { purpose: 'cloud_session', ref: { service, accountId: 'work' } } }] : []);
+            const starts = encryptionMode === 'plain' || ready ? 1 : 0;
+            expect(sentTo).toEqual(starts ? ['https://spawn-encrypted-requester.test'] : []);
             expect(boundary.httpRequests.filter(request => request.method === 'POST'
-                && new URL(request.url).pathname.startsWith('/v1/actions/'))).toHaveLength(encryptionMode === 'plain' ? 1 : 0);
+                && new URL(request.url).pathname.startsWith('/v1/actions/'))).toHaveLength(starts);
             expect(boundary.requests).toEqual([]);
         } finally {
             await setActiveServerId(previousHome);

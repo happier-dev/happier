@@ -3001,7 +3001,16 @@ export function validateSessionOwnerMetadataEnvelopeForAccountModeV1(
   });
 }
 
-/** Account authority is checked against the envelope already admitted at ingress. */
+/** Use admitted Home placement to select the owner envelope mode of a plain Session. */
+export function resolveSessionOwnerMetadataModeV1(params: Readonly<{
+  accountMode: AccountEncryptionMode;
+  sessionMode?: string | null;
+  runtimePlacement?: Readonly<{ kind: 'home' }> | null;
+}>): AccountEncryptionMode {
+  return params.sessionMode === 'plain' && params.runtimePlacement?.kind === 'home' ? 'plain' : params.accountMode;
+}
+
+/** The expected mode is checked against the envelope already admitted at ingress. */
 export function validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1(
   params: Readonly<{
     accountMode: AccountEncryptionMode;

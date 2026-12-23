@@ -33,6 +33,7 @@ export type CloudWhereChoice = Readonly<{
     /** The cloud row's line in the destination list. */
     listSubtitle: string;
     controllerName: string | null;
+    homeController?: Readonly<{ label: string; selected: boolean; onSelect: () => void }>;
     onSelect: () => void;
     onSelectMachine?: () => void;
     /** Readiness of the starting Machine, the environment, and who pays: the cloud's own step. */

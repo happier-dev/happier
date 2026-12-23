@@ -12,7 +12,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/session/access/sessionRecipients";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
 import {
-    parsePersistedSessionOwnerMetadataEnvelopeV1,
+    resolveStoredSessionOwnerMetadataMode,
     type SessionOwnerMetadataAccountMode,
 } from "./sessionOwnerMetadataPersistence";
 
@@ -34,6 +34,7 @@ export type SessionMetadataRecipientProjectionInput = Readonly<{
     id?: string;
     accountId: string;
     encryptionMode?: string | null;
+    runtimeMachineTarget?: unknown;
     metadata: string;
     metadataVersion: number;
     metadataLayoutVersion?: number | null;
@@ -65,18 +66,16 @@ export type SessionMetadataOwnerAccountMode =
 /** Admit the captured envelope against current Account authority, retaining its structural proof. */
 export function assertSessionOwnerMetadataCurrentness(params: Readonly<{
     metadataLayoutVersion: number; ownerMetadata: string | SessionOwnerMetadataEnvelopeV1 | null;
-    accountMode: SessionMetadataOwnerAccountMode; isOwner: boolean;
+    ownerMetadataMode: SessionMetadataOwnerAccountMode;
 }>): SessionOwnerMetadataEnvelopeV1 {
     if (params.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
         throw new SessionMetadataPrivacyUpgradeRequiredError();
     }
     const envelope = typeof params.ownerMetadata === "string"
-        ? params.isOwner
-            ? parsePersistedSessionOwnerMetadataEnvelopeV1({ ...params, ownerMetadata: params.ownerMetadata })
-            : parseSessionOwnerMetadataEnvelopeV1(params.ownerMetadata)
+        ? parseSessionOwnerMetadataEnvelopeV1(params.ownerMetadata)
         : params.ownerMetadata;
     if (envelope === null || !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-        accountMode: params.accountMode, envelope,
+        accountMode: params.ownerMetadataMode, envelope,
     }).ok) throw new SessionMetadataPrivacyUpgradeRequiredError();
     return envelope;
 }
@@ -378,7 +377,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
     }
     const validatedOwnerMetadata = assertSessionOwnerMetadataCurrentness({
         metadataLayoutVersion, ownerMetadata: session.ownerMetadata ?? null,
-        accountMode: ownerAccountMode, isOwner,
+        ownerMetadataMode: resolveStoredSessionOwnerMetadataMode({ accountMode: ownerAccountMode, session }),
     });
 
     const botPausedAt = session.botPausedAt === undefined

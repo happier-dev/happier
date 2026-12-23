@@ -12,7 +12,7 @@ import {
 } from "../utils/apiTokenRouteAdmission";
 
 export function createAuthenticatedTestApp(
-    options: Readonly<{ bodyLimit?: number; authentication?: 'fixture' | 'real'; trustProxy?: FastifyServerOptions['trustProxy']; https?: HttpsServerOptions }> = {},
+    options: Readonly<{ bodyLimit?: number; authentication?: 'fixture' | 'real'; loggerInstance?: FastifyServerOptions['loggerInstance']; trustProxy?: FastifyServerOptions['trustProxy']; https?: HttpsServerOptions }> = {},
 ) {
     // Fastify's own 1 MiB default would answer 413 for a route that relies on
     // the application transport limit, so a body-limit test must be able to
@@ -20,6 +20,7 @@ export function createAuthenticatedTestApp(
     const app = Fastify({
         ...(options.https === undefined ? {} : { https: options.https }),
         ...(options.bodyLimit === undefined ? {} : { bodyLimit: options.bodyLimit }),
+        ...(options.loggerInstance === undefined ? {} : { loggerInstance: options.loggerInstance }),
         ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
     });
     enableSchemaValidation(app);

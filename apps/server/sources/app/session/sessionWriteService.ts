@@ -31,7 +31,7 @@ import { resolveCurrentSessionRecipientAccountIdsInTx } from "@/app/session/acce
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { sessionRecipientPublicationResult, type SessionRecipientPublicationResult } from "@/app/session/changeTracking/sessionRecipientPublicationResult";
 import { writeLegacySessionTupleInTx } from "@/app/session/metadata/writeLegacySessionTuple";
-import type { SessionCurrentViewPublicationSourceV1 } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
+import type { SessionCurrentViewPublicationSourceV1, SessionCurrentViewStoredPlacement } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import {
     acquireSessionAccountCursorLocksInTx,
@@ -135,6 +135,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { markAccountChanged, markSessionAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
     parsePersistedSessionOwnerMetadataEnvelopeV1,
+    resolveStoredSessionOwnerMetadataMode,
 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
 import {
     admitSessionLifecycleAutomationRunsTx,
@@ -197,6 +198,7 @@ type AccountEncryptionMigrationSessionRow = Readonly<{
     id: string;
     accountId: string;
     encryptionMode: string;
+    runtimeMachineTarget: unknown;
     displayProjectionV1: string | null;
     metadata: string;
     metadataVersion: number;
@@ -262,6 +264,7 @@ async function readAccountEncryptionMigrationSessionRows(
             id: true,
             accountId: true,
             encryptionMode: true,
+            runtimeMachineTarget: true,
             displayProjectionV1: true,
             metadata: true,
             metadataVersion: true,
@@ -304,16 +307,14 @@ function classifySessionAccountEncryptionMigrationInventory(
             ? { status: "ready", itemsById: new Map() }
             : { status: "not_empty" };
     }
-    const parsedRows = params.rows.map((row) => ({
-        row,
-        ownerMetadata:
-            parsePersistedSessionOwnerMetadataEnvelopeV1({
-                metadataLayoutVersion: row.metadataLayoutVersion,
-                accountMode: params.mode,
-                ownerMetadata: row.ownerMetadata,
-
-            }),
-    }));
+    const parsedRows = params.rows.map(row => {
+        const ownerMetadataMode = resolveStoredSessionOwnerMetadataMode({ accountMode: params.mode, session: row });
+        return { row, ownerMetadataMode, ownerMetadata: parsePersistedSessionOwnerMetadataEnvelopeV1({
+            metadataLayoutVersion: row.metadataLayoutVersion,
+            accountMode: ownerMetadataMode,
+            ownerMetadata: row.ownerMetadata,
+        }) };
+    });
     if (
         parsedRows.some(({ row, ownerMetadata }) =>
             row.metadataLayoutVersion
@@ -334,7 +335,7 @@ function classifySessionAccountEncryptionMigrationInventory(
     ) {
         return { status: "migration_incomplete" };
     }
-    for (const { row } of parsedRows) {
+    for (const { row, ownerMetadataMode, ownerMetadata } of parsedRows) {
         const item = itemsById.get(row.id);
         const encodedEnvelopeInput = item?.[
             params.envelopeSide === "source"
@@ -361,40 +362,15 @@ function classifySessionAccountEncryptionMigrationInventory(
         }
         if (
             !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-                accountMode: params.mode,
+                accountMode: ownerMetadataMode,
                 envelope: envelopeResult.data,
             }).ok
-            || !doesStoredSessionOwnerMetadataMatchEnvelope({
-                stored: row.ownerMetadata,
-                envelope: envelopeResult.data,
-                accountMode: params.mode,
-
-            })
+            || !isDeepStrictEqual(ownerMetadata, envelopeResult.data)
         ) {
             return { status: "migration_incomplete" };
         }
     }
     return { status: "ready", itemsById };
-}
-
-function doesStoredSessionOwnerMetadataMatchEnvelope(
-    params: Readonly<{
-        stored: string | null;
-        envelope: SessionOwnerMetadataEnvelopeV1;
-        accountMode: "plain" | "e2ee";
-
-    }>,
-): boolean {
-    const storedEnvelope =
-        parsePersistedSessionOwnerMetadataEnvelopeV1({
-            metadataLayoutVersion:
-                SESSION_METADATA_LAYOUT_VERSION_V1,
-            accountMode: params.accountMode,
-            ownerMetadata: params.stored,
-
-        });
-    return storedEnvelope !== null
-        && isDeepStrictEqual(storedEnvelope, params.envelope);
 }
 
 /**
@@ -442,9 +418,11 @@ export async function migrateSessionAccountEncryptionInTx(
     if (directive.action === "assert_empty") {
         return { status: "applied", sessions: [], ...transactionResult(() => ({ status: "applied" as const, sessions: [] })) };
     }
-    for (const item of directive.items) {
+    for (const row of rows) {
+        const item = sourceInventory.itemsById.get(row.id)!;
+        const ownerMetadataMode = resolveStoredSessionOwnerMetadataMode({ accountMode: params.toMode, session: row });
         if (!validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-            accountMode: params.toMode,
+            accountMode: ownerMetadataMode,
             envelope: item.ownerMetadata,
         }).ok || (item.ownerDisplay !== undefined && !validateSessionOwnerDisplayEnvelopeForAccountModeV1({
             accountMode: params.toMode, envelope: item.ownerDisplay,
@@ -457,15 +435,9 @@ export async function migrateSessionAccountEncryptionInTx(
     if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, writes, params.fence)) {
         return { status: "invalid_content" };
     }
-    const rowsById = new Map(
-        rows.map((row) => [row.id, row]),
-    );
     const updatedSessions: AccountEncryptionMigrationSessionRow[] = [];
-    for (const item of directive.items) {
-        const row = rowsById.get(item.sessionId);
-        if (!row) {
-            return { status: "migration_incomplete" };
-        }
+    for (const row of rows) {
+        const item = sourceInventory.itemsById.get(row.id)!;
         const targetEnvelope = item.ownerMetadata;
         const nextOwnerMetadata =
             JSON.stringify(
@@ -4977,6 +4949,7 @@ export type UpdateSessionMetadataEnvelopeTupleResult =
         recipientCursors: RecipientCursor[];
         sessionOwnerId: string;
         ownerAccountMode: "plain" | "e2ee";
+        sessionPlacement?: SessionCurrentViewStoredPlacement;
         metadataLayoutVersion: typeof SESSION_METADATA_LAYOUT_VERSION_V1;
         sharedMetadata: Readonly<{ version: number; value: string }>;
         agentStateVersion: number;
@@ -5023,6 +4996,7 @@ export function toEnvelopeTupleCurrentViewSource(
         kind: "envelope_tuple_v1",
         sessionOwnerId: committed.sessionOwnerId,
         ownerAccountMode: committed.ownerAccountMode,
+        ...(committed.sessionPlacement ? { sessionPlacement: committed.sessionPlacement } : {}),
         sharedMetadata: committed.sharedMetadata,
         ownerMetadata: committed.ownerMetadata,
         agentState: committed.agentState,
@@ -5195,12 +5169,14 @@ function toMetadataEnvelopeTupleSuccess(
     ownerAccountMode: "plain" | "e2ee",
     runtimeProjection?: SessionCurrentViewPublicationSourceV1['runtimeProjection'],
     changed?: SessionCurrentViewPublicationSourceV1['changed'],
+    sessionPlacement?: SessionCurrentViewStoredPlacement,
 ): SessionRecipientPublicationResult<Extract<UpdateSessionMetadataEnvelopeTupleResult, { ok: true }>> {
     return sessionRecipientPublicationResult({
         ok: true,
         recipientCursors,
         sessionOwnerId,
         ownerAccountMode,
+        ...(sessionPlacement ? { sessionPlacement } : {}),
         ...(runtimeProjection ? { runtimeProjection } : {}),
         ...(changed ? { changed } : {}),
         ...(params.mode === "owner" && params.projectKey !== undefined
@@ -5488,6 +5464,11 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         return { ok: false, error: "invalid-params" };
     }
 
+    const accountMode = accountCurrentness.currentness.encryptionMode;
+    const sessionPlacement = { encryptionMode: access.sessionEncryptionMode, runtimeMachineTarget: access.sessionState.runtimeMachineTarget };
+    const ownerMetadataMode = resolveStoredSessionOwnerMetadataMode({ accountMode,
+        session: { ...sessionPlacement, id: params.sessionId, accountId: access.sessionOwnerId } });
+
     const requestedDisplay = params.mode === 'owner_migration'
         ? params.target.displayProjectionV1 : params.displayProjectionV1;
     const displayVersion = params.mode === 'owner_migration'
@@ -5705,13 +5686,11 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         params.mode !== "shared_editor"
         && (
                 !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-                    accountMode:
-                        accountCurrentness.currentness.encryptionMode,
+                    accountMode: ownerMetadataMode,
                     envelope: params.expectedOwnerMetadata,
                 }).ok
                 || !validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-                    accountMode:
-                        accountCurrentness.currentness.encryptionMode,
+                    accountMode: ownerMetadataMode,
                     envelope: params.ownerMetadata,
                 }).ok
         )
@@ -5788,8 +5767,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     const currentOwnerMetadata =
         parsePersistedSessionOwnerMetadataEnvelopeV1({
             metadataLayoutVersion: current.metadataLayoutVersion,
-            accountMode:
-                accountCurrentness.currentness.encryptionMode,
+            accountMode: ownerMetadataMode,
             ownerMetadata: current.ownerMetadata,
 
         });
@@ -5825,13 +5803,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         || (
             params.mode !== "shared_editor"
             && (
-                !doesStoredSessionOwnerMetadataMatchEnvelope({
-                    stored: current.ownerMetadata,
-                    envelope: params.expectedOwnerMetadata,
-                    accountMode:
-                        accountCurrentness.currentness.encryptionMode,
-
-                })
+                !isDeepStrictEqual(currentOwnerMetadata, params.expectedOwnerMetadata)
                 || current.agentStateVersion
                     !== params.agentState.expectedVersion
             )
@@ -5845,11 +5817,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         && current.agentState !== params.agentState.ciphertext;
     // Writers re-send the exact retained owner envelope when no owner fact changed.
     const ownerMetadataChanged = params.mode !== "shared_editor"
-        && !doesStoredSessionOwnerMetadataMatchEnvelope({
-            stored: current.ownerMetadata,
-            envelope: params.ownerMetadata,
-            accountMode: accountCurrentness.currentness.encryptionMode,
-        });
+        && !isDeepStrictEqual(currentOwnerMetadata, params.ownerMetadata);
     if (ownerMetadataChanged && params.usageTimingV1 && params.usageTimingV1.metadata === undefined) {
         return { ok: false, error: "invalid-params" };
     }
@@ -6055,6 +6023,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         accountCurrentness.currentness.encryptionMode,
         runtimeProjection,
         { ownerMetadata: ownerMetadataChanged, agentState: agentStateChanged },
+        ownerMetadataMode !== accountMode ? sessionPlacement : undefined,
     );
 }
 

@@ -73,7 +73,7 @@ export function CloudWhereStep(
               placeholder={t('newSession.cloudWhere.controllerRequired')}
               leading={
                 <Icon
-                  name="desktop"
+                  name={cloud.homeController?.selected ? 'cloud' : 'desktop'}
                   size={ICON_SIZE.sm}
                   color={theme.colors.text.secondary}
                 />

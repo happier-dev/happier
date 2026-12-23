@@ -4,6 +4,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { createSessionOwnerMetadataResultOpenerV1, openAdmittedSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     StoredSessionSharedMetadataV1Schema,
+    resolveSessionOwnerMetadataModeV1,
     validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
     validateSessionOwnerMetadataEnvelopeForAccountModeV1,
     type OpenSessionOwnerMetadataCiphertextV1Result,
@@ -11,6 +12,7 @@ import {
     type SessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { projectAccountEncryptionIdentity, sameAccountEncryptionIdentity, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -68,6 +70,7 @@ export function projectSessionLayout1LockedOwnerVisibility(
 export function readSessionLayout1OwnerMetadata(params: Readonly<{
     access: NormalizedSessionAccessProjection | null;
     accountMode?: AccountEncryptionCurrentnessResponse['mode'];
+    session?: Pick<V2SessionRecord, 'encryptionMode' | 'runtimePlacement'>;
     accountCurrentness?: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity;
     /** The containing finite Account read has already bound this material to its identity. */
     readAccountMaterial?: () => AccountScopedContentCryptoMaterial | null;
@@ -82,6 +85,8 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     | Readonly<{ ownerMetadataAdmission?: undefined; ownerMetadataEnvelope: unknown }>
 )): SessionLayout1OwnerMetadataRead {
     if (!params.access) return { kind: 'unavailable', reason: 'access_unavailable' };
+    const ownerMetadataMode = params.accountMode && resolveSessionOwnerMetadataModeV1({ accountMode: params.accountMode,
+        sessionMode: params.session?.encryptionMode, runtimePlacement: params.session?.runtimePlacement });
     if (params.composerOptionsInput !== undefined) {
         if (params.composerOptionsInput !== null) {
             const parsed = ComposerOptionsInputV1Schema.safeParse(params.composerOptionsInput);
@@ -89,8 +94,7 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
                 ? { kind: 'composer', ownerMetadataView: null, composerOptionsInput: parsed.data }
                 : { kind: 'unavailable', reason: 'invalid_envelope' };
         }
-        // Plain owner content may only be interpreted using persisted Account mode, never Session mode.
-        if (params.accountMode !== 'plain' || params.access.role === 'recipient' || params.ownerMetadataEnvelope == null) {
+        if (ownerMetadataMode !== 'plain' || params.access.role === 'recipient' || params.ownerMetadataEnvelope == null) {
             return { kind: 'composer', ownerMetadataView: null, composerOptionsInput: null };
         }
         const opened = params.ownerMetadataAdmission === 'stored'
@@ -105,21 +109,21 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     if (params.ownerMetadataEnvelope === null || params.ownerMetadataEnvelope === undefined) {
         return { kind: 'unavailable', reason: 'invalid_envelope' };
     }
-    if (!params.accountMode) {
+    if (!ownerMetadataMode) {
         return {
             kind: 'unavailable',
             reason: 'account_currentness_unavailable',
         };
     }
 
-    if (params.previousProjection?.canReuse?.(params)) return params.previousProjection;
+    if (ownerMetadataMode === 'e2ee' && params.previousProjection?.canReuse?.(params)) return params.previousProjection;
 
     const validated = params.ownerMetadataAdmission === 'stored'
         ? validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-            accountMode: params.accountMode, envelope: params.ownerMetadataEnvelope,
+            accountMode: ownerMetadataMode, envelope: params.ownerMetadataEnvelope,
         })
         : validateSessionOwnerMetadataEnvelopeForAccountModeV1({
-            accountMode: params.accountMode, envelope: params.ownerMetadataEnvelope,
+            accountMode: ownerMetadataMode, envelope: params.ownerMetadataEnvelope,
         });
     if (!validated.ok) {
         return { kind: 'unavailable', reason: validated.reason };

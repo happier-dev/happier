@@ -491,6 +491,20 @@ describe('buildSessionViewShellSessionSignature', () => {
 });
 
 describe('useSessionViewShellSession', () => {
+    it('updates the mounted shell when a plain Session hydrates its Home placement', async () => {
+        const previousState = storage.getState();
+        const base = createSessionFixture({ id: 'plain-home-cloud', encryptionMode: 'plain' });
+        storage.getState().applySessions([base]);
+        const hook = await renderHook(() => useSessionViewShellSession(base.id));
+        try {
+            expect(hook.getCurrent()?.runtimePlacement).toBeUndefined();
+            await act(async () => storage.getState().applySessions([{ ...base, runtimePlacement: { kind: 'home' } }]));
+            expect(hook.getCurrent()?.runtimePlacement).toEqual({ kind: 'home' });
+        } finally {
+            await hook.unmount();
+            storage.setState(previousState);
+        }
+    });
     it('publishes a failed activation cause that arrives after its failed authorization', async () => {
         const previousState = storage.getState();
         const base = createSessionFixture({ id: 'pool-failure', active: false, activeAt: 100,

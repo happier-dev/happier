@@ -36,6 +36,8 @@ import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuth
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope, throwForFailedSessionHydration } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
+import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import {
@@ -2810,6 +2812,48 @@ it('publishes acquired turns beside a newer admitted Session tuple in the real s
   } finally {
     storage.setState(initialState, true);
   }
+});
+
+it('hydrates a plain Home Session inside an encrypted Account and keeps an unplaced owner envelope unavailable', async () => {
+  const session = createSessionFixture({ id: 'plain-home-cloud', encryptionMode: 'plain', metadata: { name: 'Cloud title' } });
+  const response = createPlainSessionByIdResponseFixture(session);
+  const hydrate = async (placement?: { kind: 'home' }) => fetchAndApplySessionById({
+    sessionId: session.id, credentials: { token: 'fixture-token' }, accountMode: 'e2ee',
+    encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(), includeTurnsProjection: false,
+    request: async () => Response.json({ session: { ...response.session, runtimePlacement: placement } }),
+    applySessions: vi.fn(), log: { log() {} },
+  });
+  const ordinary = await hydrate();
+  expect(ordinary.session?.ownerMetadataView ?? null).toBeNull();
+  const home = await hydrate({ kind: 'home' });
+  expect(home.encryptionMode).toBe('plain');
+  expect(home).toMatchObject({ ok: true, session: {
+    encryptionMode: 'plain', runtimePlacement: { kind: 'home' }, ownerMetadataView: expect.objectContaining({ name: 'Cloud title' }),
+  } });
+});
+
+it('refuses a rename when a Session this device knows as encrypted is reported as a plain Home Session', async () => {
+  const sessionId = 'home-reported-downgrade';
+  const existing = createSessionFixture({ id: sessionId, encryptionMode: 'e2ee' });
+  const reported = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, encryptionMode: 'plain' }));
+  const credentials = OWNER_TEST_CREDENTIALS;
+  const scope = createServerAccountScope('server-a', 'account-a')!;
+  const request = vi.fn(async (_path: string, _init?: RequestInit) => Response.json(OWNER_CURRENTNESS));
+  const source = createOperationAccountCurrentnessSource({ credentials, request, initial: OWNER_CURRENTNESS });
+  try {
+    const result = await fetchSessionByIdWithServerScope({
+      sessionId, serverId: scope.serverId, activeCredentials: credentials, activeRequest: request,
+      authority: { scope, request, release: async () => {}, context: { scope: 'scoped', timeoutMs: 1000,
+        targetServerId: scope.serverId, targetServerUrl: 'https://session.example.test', targetAccountId: scope.accountId,
+        token: credentials.token, credentials, encryption: null } },
+      includeMetadataTupleMutationSnapshot: true, accountCurrentnessSource: source, includeTurnsProjection: false,
+      sessionDataKeys: new Map(), applySessions: vi.fn(), getExistingSession: () => existing, log: { log() {} },
+      prefetched: { detail: { status: 200, body: { session: { ...reported.session, runtimePlacement: { kind: 'home' } } } } },
+    });
+    expect(() => throwForFailedSessionHydration(result)).toThrow('account_mode_downgrade_unverified');
+    expect(result.metadataTupleWriterContext).toBeUndefined();
+    expect(request.mock.calls.filter(([, init]) => init?.body !== undefined)).toEqual([]);
+  } finally { source.dispose(); }
 });
 
 it('refuses missing legacy metadata without publishing over an admitted Session', async () => {

@@ -22,6 +22,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     context: ActionExecutorContext;
     input: SessionSpawnNewHomeActionInputV2;
     encryptionPolicy: Pick<Parameters<typeof createHomeCloudSessionBirth>[0]['birth'], 'storagePolicy' | 'defaultAccountMode'>;
+    accountEncryptionMode: Parameters<typeof createHomeCloudSessionBirth>[0]['birth']['accountEncryptionMode'];
     signal: AbortSignal;
     reportCleanupFailure(error: unknown): void;
 }>) {
@@ -37,7 +38,8 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     const selection = readHomeCloudStartSelection(input);
     if (!selection) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
     const prepared = await prepareAdmittedHomeCloudRuntime({
-        ...selection, ownerAccountId: requester.accountId, signal, reportCleanupFailure,
+        ...selection, ownerAccountId: requester.accountId, accountEncryptionMode: params.accountEncryptionMode,
+        signal, reportCleanupFailure,
     });
     let retainPrepared = false;
     try {
@@ -47,7 +49,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             descriptor: prepared.descriptor, providerSessionId: prepared.providerSessionId,
             birth: {
                 ...encryptionPolicy,
-                accountId: requester.accountId, tag: identity.sessionCreationTag, accountEncryptionMode: 'plain',
+                accountId: requester.accountId, tag: identity.sessionCreationTag, accountEncryptionMode: params.accountEncryptionMode,
                 ...(origin?.agentStartAdmission ? {
                     originKind: 'session', originSessionId: origin.caller.sessionId, workDepth: origin.agentStartAdmission.workDepth,
                 } : {}),

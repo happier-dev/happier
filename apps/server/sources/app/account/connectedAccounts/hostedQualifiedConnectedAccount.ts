@@ -16,6 +16,7 @@ import { openQualifiedConnectedAccountContentEnvelope, QualifiedConnectedAccount
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { HomeCloudSessionCredentialCopyV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 export type HostedQualifiedCredentialInvocation = Readonly<{
     authenticationModeId: string;
@@ -38,6 +39,8 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     jobId: string;
     refreshOwnerId: string;
     signal?: AbortSignal;
+    /** Supplied only by the Home Cloud Saved Secret reader after exact owner/purpose admission. */
+    cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
     readReferencedSecrets?(references: readonly string[]): Promise<ReadonlyMap<string, string>>;
     materialize(input: HostedQualifiedCredentialInvocation): Promise<Material | null>;
     refresh(input: HostedQualifiedCredentialInvocation & Readonly<{ stagedCredentials: ConnectedAccountCredentialStore }>):
@@ -48,7 +51,9 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         where: { id: ownerAccountId }, select: { encryptionMode: true },
     });
     if (!owner) return { ok: false, error: 'cloud_credential_missing' };
-    if (owner.encryptionMode !== 'plain') return { ok: false, error: 'secret_requires_home_managed_storage' };
+    const encryptedAccount = owner.encryptionMode === 'e2ee';
+    const copy = encryptedAccount ? input.cloudSessionCredential : undefined;
+    if (owner.encryptionMode !== 'plain' && !copy) return { ok: false, error: 'secret_requires_home_managed_storage' };
     const account = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref });
     if (account.status === 'storage_mode_mismatch') return { ok: false, error: 'secret_requires_home_managed_storage' };
     if (account.status === 'not_found') return { ok: false, error: 'cloud_credential_missing' };
@@ -60,6 +65,29 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         return { ok: false, error: 'reauth_required' };
     }
     const authenticationModeId = snapshot.authenticationModeId;
+    const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(globalThis.fetch) });
+    const signal = input.signal ?? new AbortController().signal;
+    if (copy) {
+        if (snapshot.content.t !== 'encrypted' || snapshot.metadata.kind !== 'token') {
+            return { ok: false, error: 'secret_requires_home_managed_storage' };
+        }
+        if (copy.credentialRevision !== snapshot.credentialRevision) return { ok: false, error: 'cloud_credential_missing' };
+        try {
+            signal.throwIfAborted();
+            const material = await input.materialize({
+                authenticationModeId, credentialValues: copy.values, configurationValues: {},
+                configuration: { target: { kind: 'account', account: ref, modeId: authenticationModeId },
+                    revision: 'unconfigured', values: {}, async getSecret() { return null; } },
+                http, signal,
+            });
+            return material === null ? { ok: false, error: 'reauth_required' }
+                : { ok: true, value: material, credentialRevision: snapshot.credentialRevision };
+        } catch (error) {
+            if (!isPluginError(error)) return { ok: false, error: 'cloud_credential_unavailable' };
+            if (error.code === 'reconnect_required') return { ok: false, error: 'reauth_required' };
+            return { ok: false, error: error.code, pluginError: error };
+        }
+    }
     if (snapshot.content.t !== 'plain') return { ok: false, error: 'secret_requires_home_managed_storage' };
     const credential = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref,
         authenticationModeId, metadata: snapshot.metadata,
@@ -86,8 +114,6 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         configuration.configurationRevision, 'account') : null;
     const configurationValues = Object.fromEntries(Object.entries(configurationRecord?.values ?? {})
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-    const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(globalThis.fetch) });
-    const signal = input.signal ?? new AbortController().signal;
     const runtimeConfiguration: ConnectedAccountRuntimeConfiguration = {
         target: { kind: 'account', account: ref, modeId: authenticationModeId },
         revision: snapshot.configurationRevision ?? 'unconfigured',

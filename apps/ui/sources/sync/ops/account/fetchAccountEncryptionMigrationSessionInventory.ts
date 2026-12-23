@@ -122,6 +122,7 @@ export async function fetchAccountEncryptionMigrationSessionInventory(
         const display = SessionDisplayProjectionV1Schema.safeParse(row.displayProjectionV1);
         rows.push({ id: row.id, metadataLayoutVersion: 1, metadataVersion: row.metadataVersion,
             agentStateVersion: row.agentStateVersion!, ownerMetadata: ownerMetadata.data, encryptionMode,
+            ...(row.runtimePlacement ? { runtimePlacement: row.runtimePlacement } : {}),
             displayProjectionV1: display.success ? display.data : null });
     }
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

@@ -9,7 +9,7 @@ import {
     isSessionMetadataPrivacyUpgradeRequiredError,
     projectSessionMetadataForRecipient,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
-import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
+import { parsePersistedSessionOwnerMetadataEnvelopeV1, resolveStoredSessionOwnerMetadataMode } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
 import { readSessionOrganizationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { db, isPrismaErrorCode } from "@/storage/db";
@@ -83,7 +83,7 @@ async function resolveExistingLayout1SessionInTx(
     if (!existing) return null;
     if (prepared.hostedCloudHomeId !== undefined) {
         const placement = readRetainedCommittedSessionInputMachineTarget(existing);
-        if (accountEncryptionMode !== "plain" || existing.encryptionMode !== "plain") {
+        if (existing.encryptionMode !== "plain") {
             return { kind: "rejected", rejection: { reason: "encryption_material_unavailable" } };
         }
         if (!placement || !("kind" in placement) || placement.homeId !== prepared.hostedCloudHomeId) {
@@ -117,7 +117,7 @@ async function resolveExistingLayout1SessionInTx(
 
     const storedOwnerEnvelope = parsePersistedSessionOwnerMetadataEnvelopeV1({
         metadataLayoutVersion: existing.metadataLayoutVersion ?? 0,
-        accountMode: accountEncryptionMode,
+        accountMode: resolveStoredSessionOwnerMetadataMode({ accountMode: accountEncryptionMode, session: existing }),
         ownerMetadata: existing.ownerMetadata,
 
     });

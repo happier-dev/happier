@@ -210,6 +210,7 @@ describe('useNewSessionInputPopovers', () => {
         const inspect = vi.fn();
         const onSelectCloud = vi.fn();
         const onLeaveCloud = vi.fn();
+        const onSelectHome = vi.fn();
         const selectMachineTarget = vi.fn();
         function Readiness() {
             React.useEffect(() => { inspect(); }, []);
@@ -219,6 +220,7 @@ describe('useNewSessionInputPopovers', () => {
             selected: false, label: 'In Codex Cloud', title: 'Codex Cloud', listSubtitle: 'Runs on Codex’s servers',
             controllerName: 'MacBook Pro', readiness: <Readiness />, environment: null, payerLabel: null, content: null,
             onSelect: onSelectCloud, onSelectMachine: onLeaveCloud,
+            homeController: { label: 'Test Home without a computer', selected: false, onSelect: onSelectHome },
         };
         const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
             initialProps: createParams({ cloudWhere, selectMachineTarget }),
@@ -246,7 +248,14 @@ describe('useNewSessionInputPopovers', () => {
             await screen.pressByTestIdAsync('new-session-where-cloud-controller');
             await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
             expect(screen.findByTestId('new-session-where-cloud-step')).toBeNull();
-            expect(latestList().destinations).toBeUndefined();
+            expect(latestList().destinations).toEqual([expect.objectContaining({ label: 'Test Home without a computer', selected: false })]);
+            await React.act(async () => latestList().destinations[0].onSelect());
+            expect(onSelectHome).toHaveBeenCalledTimes(1);
+            expect(onLeaveCloud).not.toHaveBeenCalled();
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
+            expect(screen.findByTestId('new-session-where-cloud-step')).not.toBeNull();
+            await screen.pressByTestIdAsync('new-session-where-cloud-controller');
+            await screen.update(<Picker config={hook.getCurrent().machinePopover} />);
             await React.act(async () => latestList().onSelectMachine(machine));
             expect(selectMachineTarget).toHaveBeenCalledTimes(1);
             expect(onLeaveCloud).not.toHaveBeenCalled();

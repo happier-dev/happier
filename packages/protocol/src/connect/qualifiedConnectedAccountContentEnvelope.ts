@@ -46,7 +46,7 @@ function isStrictCredentialValues(
   return true;
 }
 
-const QualifiedConnectedAccountCredentialValuesV1Schema = lazyZodSchema(() => z.pipe(z
+export const QualifiedConnectedAccountCredentialValuesV1Schema = lazyZodSchema(() => z.pipe(z
   .custom<Readonly<Record<string, string>>>(isStrictCredentialValues, {
     message: 'Qualified Connected Account credentials must be strict plain string data',
   }), z.record(

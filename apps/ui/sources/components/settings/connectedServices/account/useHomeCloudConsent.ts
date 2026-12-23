@@ -24,10 +24,6 @@ type HomeCloudConsentPin = Readonly<{ resourceId: string; revision: number }>;
 function showHomeCloudConsentFailure(failure?: { code: string; actionFailure?: ActionExecuteFailure }, reason?: string) {
     const code = failure?.code ?? reason ?? null;
     if (isActionApprovalDeclinedErrorCode(code)) return;
-    if (code === 'account_mode_mismatch') {
-        alertActionFailure({ code, reason: t('connectedServicesSettings.homeCloudConsentEncrypted') });
-        return;
-    }
     alertActionFailure({
         code,
         reason: t('secrets.catalog.operationFailed'),
@@ -39,11 +35,13 @@ function showHomeCloudConsentFailure(failure?: { code: string; actionFailure?: A
 export function useHomeCloudConsent(
     scopeOrHome: ServerAccountScope | string | null | undefined,
     account: QualifiedConnectedAccountRef | null,
+    surface: 'start' | 'settings',
 ) {
     const presented = useLayoutPresentationActive();
     const execution = useMountedActionExecution(account ? scopeOrHome : null);
     const { binding, executeCaptured } = execution;
     const mode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: binding });
+    const encrypted = mode.status === 'ready' && mode.mode === 'e2ee';
     const permitted = mode.status === 'ready' && (mode.mode === 'plain'
         || isHostedWorkerConsentAllowedOnE2eeAccount(HOME_CLOUD_SESSION_CONSENT));
     const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
@@ -52,9 +50,12 @@ export function useHomeCloudConsent(
         account: QualifiedConnectedAccountRef;
         attempt: number;
         pins: readonly HomeCloudConsentPin[] | null;
-        cloudSelection?: 'ambiguous';
+        ambiguous?: boolean;
     }>();
     const snapshot = loaded && loaded.binding === binding && loaded.account === account && loaded.attempt === attempt ? loaded : null;
+    const canGrant = Boolean(snapshot?.pins && !snapshot.ambiguous
+        && (encrypted ? surface === 'start' : snapshot.pins.length === 0));
+    const canWithdraw = surface === 'settings' && Boolean(snapshot?.pins?.length);
     const signalRef = React.useRef<AbortSignal | null>(null);
     const pending = React.useRef<AbortSignal | null>(null);
     const [busy, setBusy] = React.useState<AbortSignal | null>(null);
@@ -72,7 +73,7 @@ export function useHomeCloudConsent(
             if (!signal.aborted && binding.isCurrent()) {
                 const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
                 setLoaded({ binding, account, attempt, pins: parsed?.success ? parsed.data.resources : null,
-                    cloudSelection: parsed?.success ? parsed.data.cloudSelection : undefined });
+                    ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous' });
             }
         })().catch(() => {
             if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, pins: null });
@@ -84,9 +85,10 @@ export function useHomeCloudConsent(
         };
     }, [account, attempt, binding, executeCaptured, permitted, presented, scopeOrHome]);
 
-    async function change() {
+    async function change(intent: 'grant' | 'withdraw') {
         const signal = signalRef.current;
-        if (!account || !snapshot?.pins || !binding || !signal || signal.aborted || pending.current === signal || !binding.isCurrent()) return;
+        if (!account || !snapshot?.pins || !binding || !signal || signal.aborted || pending.current === signal || !binding.isCurrent()
+            || (intent === 'grant' ? !canGrant : !canWithdraw)) return;
         const current = () => !signal.aborted && binding.isCurrent();
         const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = async params => {
             const result = await executeCaptured(binding, params.actionId, params.input, { signal });
@@ -101,7 +103,7 @@ export function useHomeCloudConsent(
         pending.current = signal;
         setBusy(signal);
         try {
-            if (snapshot.pins.length > 0) {
+            if (intent === 'withdraw') {
                 for (const pin of snapshot.pins) {
                     const result = await updateSavedSecretResource({ scope: binding.scope, resourceId: pin.resourceId,
                         expectedRevision: pin.revision, withdrawHostedWorkerConsent: HOME_CLOUD_SESSION_CONSENT, executeAdmittedMutation });
@@ -116,15 +118,33 @@ export function useHomeCloudConsent(
                 return;
             }
 
-            const resource = {
-                id: randomUUID(), name: t('connectedServicesSettings.homeCloudConsentTitle'), kind: 'token' as const,
-                source: { kind: 'qualified-connected-account' as const, ref: account },
-                hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT],
+            const copy = encrypted
+                ? await (await import('@/sync/ops/connectedAccounts/prepareHomeCloudConsentCredentialCopy'))
+                    .prepareHomeCloudConsentCredentialCopy({ scope: binding.scope, ref: account, signal })
+                : null;
+            if (!current()) return;
+            if (copy && !copy.ok) {
+                showHomeCloudConsentFailure({ code: copy.code });
+                return;
+            }
+            const existing = snapshot.pins[0];
+            const resourceId = existing?.resourceId ?? randomUUID();
+            const save = (acceptedTerms = false) => {
+                const terms = acceptedTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {};
+                if (existing && copy?.ok) return updateSavedSecretResource({
+                    scope: binding.scope, resourceId, expectedRevision: existing.revision,
+                    cloudSessionCredential: copy.credentialCopy, executeAdmittedMutation, ...terms,
+                });
+                return createSavedSecretResourcesWithCatalogMutation({
+                    scope: binding.scope, referenceScope: 'resources', executeAdmittedMutation, ...terms,
+                    resources: [{
+                        id: resourceId, name: t('connectedServicesSettings.homeCloudConsentTitle'), kind: 'token',
+                        source: { kind: 'qualified-connected-account', ref: account },
+                        hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT],
+                        ...(copy?.ok ? { cloudSessionCredential: copy.credentialCopy } : {}),
+                    }],
+                });
             };
-            const save = (acceptedTerms = false) => createSavedSecretResourcesWithCatalogMutation({
-                scope: binding.scope, referenceScope: 'resources', resources: [resource], executeAdmittedMutation,
-                ...(acceptedTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-            });
             let result = await save();
             if (!current()) return;
             if (!result.ok && result.failure?.code === 'terms_acceptance_required') {
@@ -133,12 +153,13 @@ export function useHomeCloudConsent(
                 result = await save(true);
             }
             if (!current()) return;
-            if (!result.ok && result.reason === 'outcome_unknown' && result.verifyOutcome) {
+            if (!result.ok && result.reason === 'outcome_unknown' && 'verifyOutcome' in result && result.verifyOutcome) {
                 result = await result.verifyOutcome();
                 if (!current()) return;
             }
             if (result.ok) {
-                setLoaded({ binding, account, attempt, pins: [{ resourceId: resource.id, revision: 1 }] });
+                if (existing) retry();
+                else setLoaded({ binding, account, attempt, pins: [{ resourceId, revision: 1 }] });
                 return true;
             }
             if (result.reason === 'changed') {
@@ -156,7 +177,7 @@ export function useHomeCloudConsent(
     }
 
     return {
-        execution, mode, permitted, snapshot, retry, change,
+        execution, mode, encrypted, snapshot, retry, change, canGrant, canWithdraw,
         pending: busy !== null && busy === signalRef.current,
         home: binding ? readHomeSentenceName(binding.scope.serverId) : '',
     };

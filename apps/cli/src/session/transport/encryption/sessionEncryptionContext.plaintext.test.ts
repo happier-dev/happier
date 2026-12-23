@@ -246,6 +246,16 @@ describe('decryptStoredSessionPayload (plaintext)', () => {
     })).toEqual(ownerMetadata);
   });
 
+  it('opens plain Home Session owner metadata without the encrypted Account key', () => {
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Cloud Session' } });
+    const rawSession = { encryptionMode: 'plain', metadataLayoutVersion: 1,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata) } as const;
+    const account = { credentials: { token: 'token-only', encryption: null }, accountEncryptionMode: 'e2ee' } as const;
+    expect(tryDecryptSessionOwnerMetadata({ ...account, rawSession })).toBeNull();
+    const placed = { ...rawSession, runtimePlacement: { kind: 'home' } } as const;
+    expect(tryDecryptSessionOwnerMetadata({ ...account, rawSession: placed })).toEqual(ownerMetadata);
+  });
+
   it('opens an encrypted owner envelope for an E2EE Account independently of Session mode', () => {
     const machineKey = new Uint8Array(32).fill(11);
     const credentials = {

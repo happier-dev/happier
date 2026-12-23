@@ -4,7 +4,8 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionOwnerCompatibilityViewV1, resolveSessionOwnerMetadataModeV1, SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, StoredSessionOwnerMetadataEnvelopeV1Schema, type SessionOwnerMetadataEnvelopeV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveUnavailableSessionEnvelopeCause } from '@happier-dev/protocol/sessions/awareness/availability';
 import { serializeSessionInputRequestEqualityIntentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -89,7 +90,7 @@ type SessionMetadataSource = SessionEncryptionContextSource & Readonly<{
   metadata?: unknown;
   metadataLayoutVersion?: unknown;
   ownerMetadata?: unknown;
-}>;
+}> & Pick<V2SessionRecord, 'runtimePlacement'>;
 
 export type SessionPresentationContent = Readonly<{
   metadata: Record<string, unknown> | null;
@@ -118,16 +119,18 @@ type OpenedSessionEncryptionContextResolution =
   | Readonly<{ ctx: SessionEncryptionContext; custody: SessionKeyCustody }>
   | UnopenedSessionEncryptionContext;
 
-export function resolveSessionStoredContentEncryptionMode(rawSession?: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>): SessionStoredContentEncryptionMode {
+export function resolveSessionStoredContentEncryptionMode(
+  rawSession?: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>,
+  admittedE2ee = false,
+): SessionStoredContentEncryptionMode {
   if (rawSession && Object.prototype.hasOwnProperty.call(rawSession, 'encryptionMode')
     && rawSession.encryptionMode !== undefined
     && rawSession.encryptionMode !== 'plain'
     && rawSession.encryptionMode !== 'e2ee') {
     throw new SessionStoredContentError('session_content_mode_mismatch');
   }
-  // This process keeps no Session mode record, so the row's own envelope is the admitted-E2EE witness.
   return admitReportedSessionMode({ reported: rawSession?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-    dataEncryptionKey: rawSession?.dataEncryptionKey, admittedE2ee: false });
+    dataEncryptionKey: rawSession?.dataEncryptionKey, admittedE2ee });
 }
 
 function createSessionDataKeyEncryptionContext(dataEncryptionKey: Uint8Array): SessionEncryptionContext | null {
@@ -401,13 +404,16 @@ function readSessionMetadataContent(params: Readonly<{
 type SessionOwnerMetadataInput = Readonly<{
   credentials: StoredCredentials;
   accountEncryptionMode: 'plain' | 'e2ee';
-  rawSession: Readonly<{
-    metadataLayoutVersion?: unknown;
-    ownerMetadata?: unknown;
-  }>;
+  rawSession: Pick<SessionMetadataSource, 'encryptionMode' | 'metadataLayoutVersion' | 'ownerMetadata' | 'runtimePlacement'>;
   /** A read's recovery history, for owner metadata sealed before a recovery-key replacement. */
   predecessorHistory?: RecoverySelectedResealHistory;
 }>;
+
+function readOwnerMetadataMode(params: SessionOwnerMetadataInput): AccountEncryptionMode {
+  return resolveSessionOwnerMetadataModeV1({ accountMode: params.accountEncryptionMode,
+    sessionMode: params.rawSession.encryptionMode === 'plain' ? 'plain' : undefined,
+    runtimePlacement: params.rawSession.runtimePlacement });
+}
 
 function parseSessionOwnerEnvelope(rawSession: SessionOwnerMetadataInput['rawSession']) {
   if (rawSession.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) return null;
@@ -425,11 +431,12 @@ function openParsedSessionOwnerMetadata(
   envelope: SessionOwnerMetadataEnvelopeV1,
   currentAlreadyTried = false,
 ) {
-  const scope = resolveSessionOwnerContentReadScope(params.accountEncryptionMode, envelope);
+  const accountMode = readOwnerMetadataMode(params);
+  const scope = resolveSessionOwnerContentReadScope(accountMode, envelope);
   // The history opens a predecessor root's envelope through current custody.
   const readScope = scope === 'predecessor' && params.predecessorHistory ? 'current' : scope;
   return withSessionOwnerContentMaterial(params.credentials, readScope, material => {
-    const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode: params.accountEncryptionMode, envelope, material,
+    const opened = openAdmittedSessionOwnerMetadataEnvelopeV1({ accountMode, envelope, material,
       ...(currentAlreadyTried && params.predecessorHistory
         ? { currentAlreadyTried: true, predecessorHistory: params.predecessorHistory }
         : { predecessorHistory: params.predecessorHistory }) });
@@ -652,7 +659,7 @@ function sessionRowNeedsPredecessorHistory(params: SessionPresentationContentInp
 /** A shared-in Session has no owner view for this Account; only its owner's own sealed owner metadata has a history. */
 function ownsSealedOwnerMetadata(params: SessionPresentationContentInput): boolean {
   const envelope = params.rawSession.ownerMetadata;
-  return params.accountEncryptionMode === 'e2ee' && typeof envelope === 'object' && envelope !== null
+  return readOwnerMetadataMode(params) === 'e2ee' && typeof envelope === 'object' && envelope !== null
     && (envelope as Readonly<{ t?: unknown }>).t === 'encrypted'
     && readSessionAccessProjectionRoleV1(params.rawSession) !== 'recipient';
 }

@@ -180,6 +180,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 select: withSessionContentSelect({
                     id: true,
                     encryptionMode: true,
+                    runtimeMachineTarget: true,
                     createdAt: true,
                     updatedAt: true,
                     metadata: true,

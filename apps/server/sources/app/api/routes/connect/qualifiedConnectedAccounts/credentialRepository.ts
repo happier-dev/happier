@@ -32,7 +32,7 @@ import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { SavedSecretResourceTransactionAbort, updateSavedSecretResourceInTx, validateSavedSecretResourceReferencesInTx, type UpdateSavedSecretResourceInput } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { SavedSecretResourceTransactionAbort, updateSavedSecretResourceInTx, validateSavedSecretResourceReferencesInTx, withdrawHomeCloudCredentialCopiesInTx, type UpdateSavedSecretResourceInput } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
     decodeAccountContentFromAtRestStorage,
@@ -322,6 +322,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
     const deletedCredentials = await tx.serviceAccountToken.deleteMany({
         where: { accountId: params.accountId },
     });
+    if (deletedCredentials.count > 0) await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId });
 
     await tx.connectedServiceAuthGroupMember.deleteMany({
         where: { accountId: params.accountId, teamCredentialResourceId: { not: null } },
@@ -736,6 +737,7 @@ export type QualifiedConnectedAccountSourceIdentity = Readonly<{
     credentialRevision: string;
     configurationRevision: string | null;
     authenticationModeId: string;
+    credentialKind?: QualifiedConnectedAccountCredentialMetadataV4['kind'];
     status: ReturnType<typeof resolveQualifiedConnectedAccountStoredMetadata>["status"];
     directExportContract: ConnectedAccountDirectExportContractV1 | null;
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
@@ -756,6 +758,7 @@ function projectQualifiedConnectedAccountSourceIdentity(
         credentialRevision,
         configurationRevision: current.configurationRevision,
         authenticationModeId: current.authenticationModeId,
+        ...(projection.presentation.kind ? { credentialKind: projection.presentation.kind } : {}),
         status: projection.status,
         directExportContract: projection.directExportContract,
         ...(projection.directExportFailure ? { directExportFailure: projection.directExportFailure } : {}),
@@ -940,18 +943,34 @@ export async function readQualifiedConnectedAccountSourceIdentityInTx(
  * The server-visible custody fact lets the resource owner refuse deleting a
  * resource a credential still references, in either Account mode.
  */
+async function listQualifiedConnectedAccountCredentialSavedSecretBindingsInTx(tx: Tx, accountId: string) {
+    const rows = await tx.serviceAccountToken.findMany({
+        where: { accountId },
+        select: {
+            id: true, metadata: true, servicePluginId: true, serviceLocalId: true,
+            connectedAccountId: true, qualifiedServiceDigest: true, qualifiedIdentityDigest: true,
+        },
+    });
+    return rows.map(row => ({
+        row,
+        resourceIds: resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.id, metadata: row.metadata }).savedSecretResourceIds,
+    }));
+}
+
 export async function listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx(
     tx: Tx,
     accountId: string,
 ): Promise<ReadonlySet<string>> {
-    const rows = await tx.serviceAccountToken.findMany({
-        where: { accountId },
-        select: { id: true, metadata: true },
-    });
-    return new Set(rows.flatMap(row => resolveQualifiedConnectedAccountStoredMetadata({
-        rowId: row.id,
-        metadata: row.metadata,
-    }).savedSecretResourceIds));
+    const bindings = await listQualifiedConnectedAccountCredentialSavedSecretBindingsInTx(tx, accountId);
+    return new Set(bindings.flatMap(binding => binding.resourceIds));
+}
+
+/** Read the persisted custody references without opening credentials. */
+export async function listQualifiedConnectedAccountRefsHoldingSavedSecretInTx(
+    tx: Tx, accountId: string, resourceId: string,
+): Promise<readonly QualifiedConnectedAccountRef[]> {
+    const bindings = await listQualifiedConnectedAccountCredentialSavedSecretBindingsInTx(tx, accountId);
+    return bindings.filter(binding => binding.resourceIds.includes(resourceId)).map(binding => parseStoredQualifiedConnectedAccountRef(binding.row));
 }
 
 export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
@@ -1342,6 +1361,9 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     for (const update of params.savedSecretResourceUpdates ?? []) {
         const updated = await updateSavedSecretResourceInTx(tx, { accountId: params.accountId, ...update });
         if (!updated.ok) throw new SavedSecretResourceTransactionAbort(updated.error === 'backup_rekey_required' ? 'references_conflict' : updated.error);
+    }
+    if (accountMode === 'e2ee' && !accountEncryptionTransitionMode) {
+        await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref: params.ref });
     }
     const previousIdentity = currentProjection?.presentation.providerIdentity;
     const nextIdentity = metadataSettlement.metadata.providerIdentity;
@@ -3523,6 +3545,7 @@ export async function deleteQualifiedConnectedServiceCredential(
                 }
             }
 
+            if (accountMode === 'e2ee') await withdrawHomeCloudCredentialCopiesInTx(tx, { ownerAccountId: params.accountId, ref });
             await recheckAdmission();
             if (memberships.length > 0) {
                 const groups = new Map<

@@ -17,6 +17,8 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { PluginSecretSourceFieldV1Schema } from '../../plugins/contributions/secretSources.js';
 import { PluginSettingFieldIdV2Schema } from '../../plugins/contributions/settings.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../../connect/connectedServiceSchemas.js';
+import { QualifiedConnectedAccountCredentialValuesV1Schema } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
 import {
   ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES,
   inspectAccountSettingValueBounds,
@@ -124,8 +126,19 @@ export type HostedWorkerSecretConsentV1 = Readonly<z.infer<typeof HostedWorkerSe
 export function isHostedWorkerConsentAllowedOnE2eeAccount(consent: HostedWorkerSecretConsentV1): boolean {
   return consent.service === 'always_on'
     && (consent.purpose === 'api_deploy' || consent.purpose === 'data_view_query'
-      || consent.purpose === 'telegram_automation_result' || consent.purpose.startsWith('growth_'));
+      || consent.purpose === 'telegram_automation_result' || consent.purpose === 'cloud_session'
+      || consent.purpose.startsWith('growth_'));
 }
+
+export function isHomeCloudSessionConsent(consent: HostedWorkerSecretConsentV1): boolean {
+  return consent.service === 'always_on' && consent.purpose === 'cloud_session';
+}
+
+const HomeCloudSessionCredentialCopyV1Schema = lazyZodSchema(() => z.strictObject({
+  credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+  values: QualifiedConnectedAccountCredentialValuesV1Schema,
+}));
+export type HomeCloudSessionCredentialCopyV1 = Readonly<z.infer<typeof HomeCloudSessionCredentialCopyV1Schema>>;
 
 /** One consented saved secret, pinned to the revision whose consent the person saw. */
 export const HostedWorkerSecretPinV1Schema = lazyZodSchema(() => z.strictObject({
@@ -160,6 +173,7 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
     kind: z.literal('token'),
     source: z.strictObject({ kind: z.literal('qualified-connected-account'), ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
     hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema),
+    cloudSessionCredential: z.optional(HomeCloudSessionCredentialCopyV1Schema),
     createdByPlugin: CreatedByPluginSchema }),
 ]).check(z.superRefine((content, context) => {
   if ((content.v === 1 || content.v === 3) && content.hostedWorkerConsents?.some(
@@ -170,6 +184,9 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
       path: ['hostedWorkerConsents'],
       message: 'Cloud Session consent requires an always-on qualified Connected Account',
     });
+  }
+  if (content.v === 3 && content.cloudSessionCredential && !content.hostedWorkerConsents.some(isHomeCloudSessionConsent)) {
+    context.addIssue({ code: 'custom', path: ['cloudSessionCredential'], message: 'Cloud Session consent is required' });
   }
   const issue = inspectAccountSettingValueBounds(
     content,

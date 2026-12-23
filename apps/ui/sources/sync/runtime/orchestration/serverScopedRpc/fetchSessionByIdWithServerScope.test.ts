@@ -402,6 +402,7 @@ describe('fetchSessionByIdWithServerScope', () => {
         resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 5000 });
         fetchAndApplySessionByIdSpy.mockResolvedValue({
             ok: true,
+            encryptionMode: 'e2ee',
             session: { id: 'session-1', encryptionMode: 'e2ee' },
             metadataTupleMutationSnapshot: {
                 mode: 'owner', metadataLayoutVersion: 1, metadataVersion: 3,
@@ -445,7 +446,7 @@ describe('fetchSessionByIdWithServerScope', () => {
             accountScopedWriteV2At: 1, ...(rotating ? { rotatedContentKeyFingerprint } : {}),
         });
         fetchAndApplySessionByIdSpy.mockResolvedValue({
-            ok: true, session: { id: 'current-session', encryptionMode: 'e2ee' },
+            ok: true, encryptionMode: 'e2ee', session: { id: 'current-session', encryptionMode: 'e2ee' },
             metadataTupleMutationSnapshot: {
                 mode: 'owner', metadataLayoutVersion: 1, metadataVersion: 3,
                 sharedMetadataCiphertext: 'existing', ownerMetadataEnvelope: { t: 'encrypted', c: 'existing' },
@@ -502,6 +503,7 @@ describe('fetchSessionByIdWithServerScope', () => {
         };
         fetchAndApplySessionByIdSpy.mockResolvedValue({
             ok: true,
+            encryptionMode: 'e2ee',
             session: { id: 'session-1', encryptionMode: 'e2ee' },
             metadataTupleMutationSnapshot: snapshot,
         });
@@ -550,6 +552,7 @@ describe('fetchSessionByIdWithServerScope', () => {
         resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 5000 });
         fetchAndApplySessionByIdSpy.mockResolvedValue({
             ok: true,
+            encryptionMode: 'plain',
             session: { id: 'session-1', encryptionMode: 'plain' },
             metadataTupleMutationSnapshot: {
                 mode: 'shared_editor',
@@ -634,6 +637,7 @@ describe('fetchSessionByIdWithServerScope', () => {
             });
             fetchAndApplySessionByIdSpy.mockResolvedValue({
                 ok: true,
+                encryptionMode: transcriptMode,
                 session: {
                     id: 'session-1',
                     encryptionMode: transcriptMode,
@@ -727,6 +731,7 @@ describe('fetchSessionByIdWithServerScope', () => {
         });
         fetchAndApplySessionByIdSpy.mockResolvedValue({
             ok: true,
+            encryptionMode: 'plain',
             session: { id: 'session-1', encryptionMode: 'plain' },
             metadataTupleMutationSnapshot: {
                 mode: 'legacy_owner',

@@ -1,6 +1,6 @@
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
-import { createPlainSessionOwnerMetadataEnvelopeV1, readSessionMetadataMutationFailureCodeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, readSessionMetadataMutationFailureCodeV1, resolveSessionOwnerMetadataModeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
@@ -292,12 +292,16 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     }
     let mutationSnapshot =
         params.result.metadataTupleMutationSnapshot;
+    // The full read admitted this mode before opening the tuple. The retained
+    // Session projection may have changed since that read.
+    const sessionMode = params.result.encryptionMode;
+    if (!sessionMode) throw new Error(`Session mode is required to mutate metadata for ${params.sessionId}`);
     const sessionEncryption =
-        params.result.session?.encryptionMode === 'plain'
+        sessionMode === 'plain'
             ? null
             : params.encryption.getSessionEncryption(params.sessionId);
     if (
-        params.result.session?.encryptionMode !== 'plain'
+        sessionMode !== 'plain'
         && typeof sessionEncryption?.encryptRaw !== 'function'
     ) {
         throw new Error(
@@ -306,7 +310,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     }
     const encryptPayload = async (payload: unknown) => {
         await params.accountCurrentnessSource.ensureCurrent();
-        const encrypted = params.result.session?.encryptionMode === 'plain'
+        const encrypted = sessionMode === 'plain'
             ? JSON.stringify(payload)
             : await sessionEncryption!.encryptRaw!(payload);
         await params.accountCurrentnessSource.ensureCurrent();
@@ -331,7 +335,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     if (writePolicy?.writeRule === 'current' && !ownerWriteMaterial?.contentRoot) throw new AccountScopedContentRootRequiredError();
     if (rotatedFingerprint && writePolicy?.writeRule === 'predecessor') throw new AccountScopedContentRootRequiredError();
     const displayCrypto = createSessionDisplayCrypto({
-        sessionMode: params.result.session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+        sessionMode,
         accountMode: accountCurrentness?.mode, credentials: params.credentials,
         sessionEncryption,
         ...(writePolicy ? { accountOwnerContent: { material: ownerWriteMaterial, writePolicy } } : {}),
@@ -340,7 +344,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     if (mutationSnapshot.mode === 'owner') {
         const linked = validateSessionDisplayProjectionV1({
             projection: mutationSnapshot.displayProjectionV1,
-            sessionMode: params.result.session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+            sessionMode,
             accountMode: accountCurrentness?.mode,
             metadataVersion: mutationSnapshot.metadataVersion,
             metadataLayoutVersion: mutationSnapshot.metadataLayoutVersion,
@@ -392,6 +396,8 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     const ownerMigrationCurrentness = rotatedFingerprint ? undefined : resolveOwnerMigrationCurrentness({
         readProof: params.accountCurrentnessSource.readAccountMaterialProof, accountCurrentness,
     });
+    const ownerMetadataMode = resolveSessionOwnerMetadataModeV1({ accountMode: accountCurrentness.mode,
+        sessionMode, runtimePlacement: params.result.session?.runtimePlacement });
     return {
         ...result,
         metadataTupleWriterContext: {
@@ -409,7 +415,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
             encryptPayload,
             encodeOwnerMetadata: (ownerMetadata) => {
                 params.accountCurrentnessSource.assertCurrent();
-                return accountCurrentness.mode === 'plain'
+                return ownerMetadataMode === 'plain'
                     ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
                     : sealSessionOwnerMetadataEnvelopeV1({
                         material: ownerWriteMaterial ?? params.accountCurrentnessSource.readAccountMaterialProof(accountCurrentness).material,

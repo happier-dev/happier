@@ -5,7 +5,7 @@ import * as z from 'zod/mini';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT, sessionRecordAssociationKeyMatchesAccountModeV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy, resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import { SessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { resolveSessionOwnerMetadataModeV1, SessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { type SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionCreateOriginFieldsV1Schema, type SessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
@@ -192,6 +192,7 @@ export function validateLayout1SessionStoredContentForMode(params: Readonly<{
     accountEncryptionMode: AccountEncryptionMode;
     recordAssociationKey?: string;
     effectiveEncryptionMode: "e2ee" | "plain";
+    hostedCloudHomeId?: string;
     ownerMetadata: SessionOwnerMetadataEnvelopeV1;
     metadata: string;
     agentState: string | null;
@@ -200,7 +201,9 @@ export function validateLayout1SessionStoredContentForMode(params: Readonly<{
     if (params.recordAssociationKey !== undefined
         && !sessionRecordAssociationKeyMatchesAccountModeV1(params.recordAssociationKey, params.accountEncryptionMode)) return false;
     if (!validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
-        accountMode: params.accountEncryptionMode,
+        accountMode: resolveSessionOwnerMetadataModeV1({ accountMode: params.accountEncryptionMode,
+            sessionMode: params.effectiveEncryptionMode,
+            runtimePlacement: params.hostedCloudHomeId === undefined ? undefined : { kind: 'home' } }),
         envelope: params.ownerMetadata,
     }).ok) {
         return false;
@@ -239,6 +242,7 @@ export function admitRequestedSessionEncryptionMode(params: Readonly<{
 
 export function prepareLayout1SessionCreate(
     request: Layout1SessionCreateRequest,
+    homePlacement?: Pick<PreparedLayout1SessionCreate, 'hostedCloudHomeId'>,
 ): PrepareLayout1SessionCreateResult {
     const managedCreation = z.optional(SessionManagedCreationRequestSchema).safeParse(request.managedCreation);
     if (!managedCreation.success) return { ok: false, rejection: { reason: "invalid-params" } };
@@ -281,6 +285,7 @@ export function prepareLayout1SessionCreate(
         accountEncryptionMode: request.accountEncryptionMode,
         recordAssociationKey: request.recordAssociationKey,
         effectiveEncryptionMode,
+        hostedCloudHomeId: homePlacement?.hostedCloudHomeId,
         ownerMetadata: request.ownerMetadata,
         metadata: request.metadata,
         agentState: request.agentState ?? null,
@@ -307,6 +312,7 @@ export function prepareLayout1SessionCreate(
     return {
         ok: true,
         prepared: {
+            ...(homePlacement?.hostedCloudHomeId !== undefined ? { hostedCloudHomeId: homePlacement.hostedCloudHomeId } : {}),
             ...(managedCreation.data ? { managedCreation: managedCreation.data } : {}),
             ...(request.enrolledManagedBirth ? { enrolledManagedBirth: request.enrolledManagedBirth } : {}),
             ...(request.launch ? { launch: request.launch } : {}),

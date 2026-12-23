@@ -16,7 +16,7 @@ import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/d
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
@@ -30,6 +30,13 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
+import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
+import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
+import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
@@ -76,7 +83,7 @@ import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { readSavedSecretReferenceInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
+import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
@@ -675,6 +682,20 @@ function readPlainResponse(payload: unknown, actionId: string, requestId: string
         ? readExternalActionResponseExecutionV1(parsed) : failure(invalid);
 }
 
+function readHomeCloudStartCredentialRef({ agentTarget: { identity }, connectedServices }: SessionSpawnNewHomeActionInputV2) {
+    const agentId = resolveHomeCloudBundledAgentId(identity);
+    if (!agentId || !connectedServices) return null;
+    const purpose = readCloudCredential(resolveAgentUiBehavior(agentId).cloud)?.purpose.purpose;
+    const declaration = BUNDLED_CANONICAL_AGENT_DECLARATIONS[agentId]?.connectedAccounts.find(candidate =>
+        candidate.purpose === purpose && candidate.materializationKinds?.includes('httpHeaders'));
+    if (!declaration) return null;
+    const snapshot = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
+        consumer: identity, declarations: [declaration], bindings: connectedServices,
+    });
+    const target = snapshot.bindings[0]?.target;
+    return target?.kind === 'account' && !snapshot.directMaterialOrigins?.length ? target.account : null;
+}
+
 /** A person sends a Cloud Action to the addressed Home with the original Account authority. */
 export async function executeAccountHomeCloudAction(params: Readonly<{
     account: LazyActionAccountContext;
@@ -683,7 +704,7 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
     signal?: AbortSignal;
 }> & (
     | { actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1;
-        input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewHomeActionInputV2 }
+        input: SessionSpawnNewHomeActionInputV2 }
     | { actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1 | typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1;
         input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined }
 )): Promise<ActionExecuteResult> {
@@ -700,12 +721,27 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
     }
     let issued = false;
     try {
-        // Home Cloud has no independently enrolled Broker key for encrypted Session content.
-        const mode = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-            ? await account.resolveAccountMode(signal) : params.sessionEncryptionMode;
-        if (mode !== 'plain') {
+        if (params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            if (await account.resolveAccountMode(signal) === 'e2ee') {
+                // Read this Account's consent from Home before sending the Session draft there.
+                const ref = readHomeCloudStartCredentialRef(params.input);
+                if (!ref) return { ...failure('cloud_credential_missing'), effectAttempted: false };
+                const read = createHomeDomainActionExecutorForScope({ serverId: account.serverId, accountId: account.accountId },
+                    undefined, undefined, account);
+                const consent = await read({ actionId: SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+                    input: { purpose: 'cloud_session', ref }, context: context ?? {}, signal });
+                const refusal = parseActionExecuteFailure(consent);
+                if (refusal) return { ...refusal, effectAttempted: false };
+                if (SharedHostedCredentialListOutputV1Schema.parse(consent).cloudSelection !== 'ready') {
+                    return { ...failure('cloud_credential_missing'), effectAttempted: false };
+                }
+            }
+        } else if (params.sessionEncryptionMode !== 'plain') {
+            // Existing Sessions use the mode of the addressed Session record.
             return { ...failure('encryption_material_unavailable'), effectAttempted: false };
         }
+        account.assertCurrent();
+        signal?.throwIfAborted();
         // The authored input can contain native optional fields. Use the same
         // JSON projection as the Machine Action carrier before strict parsing.
         const input = projectNativeJsonValueForTransport(params.input);

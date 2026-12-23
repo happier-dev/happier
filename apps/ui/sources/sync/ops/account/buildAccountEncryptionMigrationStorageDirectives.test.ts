@@ -1178,6 +1178,29 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             .not.toBe(ARTIFACT_PLAIN_DATA_KEY_MARKER);
     });
 
+    it('preserves trusted Home Session owner metadata through either Account mode transition', async () => {
+        const ownerMetadata = { t: 'plain', v: { v: 1, sessionId: 'home-session', workspace: { name: 'Cloud title' } } } as const;
+        const session = { id: 'home-session', encryptionMode: 'plain', runtimePlacement: { kind: 'home' },
+            metadataLayoutVersion: 1, metadataVersion: 3, agentStateVersion: 2, ownerMetadata } as const;
+        const input = {
+            ...emptyTransitionInventories,
+            sourceEncryption: null, targetEncryption: null,
+            machines: [], todos: [], artifacts: [], sessions: [session],
+        };
+        const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...input,
+            fromMode: 'plain', toMode: 'e2ee', sessionSourceCredentials: tokenOnlyCredentials,
+            sessionTargetCredentials: legacyCredentials, targetAccountRecipient: await targetRecipient(7),
+        });
+        const decrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...input,
+            fromMode: 'e2ee', toMode: 'plain', sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
+        });
+        for (const result of [encrypted, decrypted]) {
+            expect(result.sessions).toMatchObject({ action: 'migrate', items: [{ sessionId: session.id,
+                expectedOwnerMetadata: ownerMetadata, ownerMetadata,
+            }] });
+        }
+    });
+
     it('builds every Session replacement beyond the former 500-item ceiling', async () => {
         const material = {
             type: 'legacy' as const,

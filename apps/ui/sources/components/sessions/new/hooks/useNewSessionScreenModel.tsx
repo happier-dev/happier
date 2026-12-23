@@ -151,6 +151,7 @@ import type { AgentInputStatusBadge } from '@/components/sessions/agentInput/age
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
@@ -1781,8 +1782,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudSelected = Boolean(cloudOffered && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
     const cloudModelsOffered = selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModels === true;
-    const homeOffersCloud = selectsHomeCloudPlacement({ agentTarget: canonicalAgentTarget ?? undefined,
-        selectedMachineId, managedMachineSelection, hostBoundMachineId });
+    const homeCloudPlacementEligible = canChooseCloud && selectsHomeCloudPlacement({
+        agentTarget: canonicalAgentTarget ?? undefined, selectedMachineId: null, managedMachineSelection, hostBoundMachineId,
+    });
+    const homeCloudStorageAllowed = useFeatureEnabled(homeCloudPlacementEligible ? 'encryption.plaintextStorage' : null,
+        { scopeKind: 'spawn', serverId: targetServerId });
+    const homeOffersCloud = homeCloudPlacementEligible && homeCloudStorageAllowed && !selectedMachineId;
     const cloudModes = homeOffersCloud || selectedBackendEntry?.agentCatalogEntry.projectionGeneration != null
         ? selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModes : undefined;
     const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudModelsOffered && canonicalAgentTarget
@@ -3303,7 +3308,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Opening and dismissing a picker replaces nothing, so releases nothing.
     const commitExactMachineTarget = React.useCallback((target: Readonly<{
         serverId: string | null;
-        machineId: string;
+        machineId: string | null;
         poolId?: string;
     }>) => {
         const serverId = target.serverId;
@@ -3316,7 +3321,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 });
             }
             router.setParams({
-                machineId: target.machineId,
+                machineId: target.machineId ?? undefined,
                 machinePoolId: target.poolId,
                 spawnServerId: serverId,
                 directory: undefined,
@@ -3324,6 +3329,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             });
         });
     }, [router, setSelectedMachineTarget, targetServerId]);
+    const selectHomeCloudController = React.useCallback(() => {
+        commitExactMachineTarget({ serverId: targetServerId, machineId: null });
+    }, [commitExactMachineTarget, targetServerId]);
     const chooseWorkflowMachine = React.useCallback((machineId: string) => {
         commitExactMachineTarget({ serverId: targetServerId, machineId });
     }, [commitExactMachineTarget, targetServerId]);
@@ -3737,12 +3745,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onChangeBranch: projectFilesPlacement.selectCloudBranch,
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
-    const cloudUsesHome = selectsHomeCloudSession({
+    const cloudHomeSelected = selectsHomeCloudSession({
         draft: effectiveCurrentAuthoringDraft, selectedMachineId, managedMachineSelection, hostBoundMachineId,
     });
+    const cloudUsesHome = cloudHomeSelected && homeCloudStorageAllowed;
     const cloudAccountMissing = cloudUsesHome && connectedAccountDefaultsStatus === 'ready'
         && (cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile');
-    const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name ?? null;
+    const cloudHomeName = targetServerId && homeCloudPlacementEligible && homeCloudStorageAllowed && !machinePlacementLocked
+        && !remoteWorkspacePlacement.popover && !cloudUsesCheckout ? readHomeSentenceName(targetServerId) : null;
+    const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name
+        ?? (cloudUsesHome ? cloudHomeName : null);
     const openCloudControllerSetup = React.useCallback(() => {
         if (!selectedMachineId || !targetServerId) return;
         const href = machinePageHref({ door: 'rail', target: { machineId: selectedMachineId, serverId: targetServerId }, page: 'agents' });
@@ -3822,6 +3834,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? <AgentIcon agentId={selectedBackendEntry?.agentId ?? null} size={ICON_SIZE.sm} />
             : <Icon name="cloud" size={ICON_SIZE.sm} />,
         controllerName: cloudControllerName,
+        homeController: cloudHomeName ? {
+            label: t('connectedServicesSettings.cloudWithoutComputer', { home: cloudHomeName }),
+            selected: cloudUsesHome,
+            onSelect: selectHomeCloudController,
+        } : undefined,
         onSelect: () => selectCloudMode(true),
         onSelectMachine: () => selectCloudMode(false),
         content: <View style={cloudWhereInlineStyle}>
@@ -3830,7 +3847,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             {cloudFieldsInlineInRemoteWorkspace ? cloudEnvironmentField : null}
         </View>,
     } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
-        cloudFieldsInlineInRemoteWorkspace, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, homeOffersCloud, cloudWhereInlineStyle, selectCloudMode,
+        cloudFieldsInlineInRemoteWorkspace, cloudHomeName, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel,
+        cloudUsesHome, homeOffersCloud, cloudWhereInlineStyle, selectCloudMode, selectHomeCloudController,
         selectedBackendEntry?.agentId, translateCloud]);
     const remoteWorkspaceCloudEnvironmentPopover = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() =>
         remoteWorkspacePlacement.popover && cloudSelected && cloudEnvironmentField && !cloudFieldsInlineInRemoteWorkspace ? {
@@ -4827,7 +4845,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         && cloudConsentRefusal.account.accountId === chosenCloudAccountId
         && buildQualifiedPluginContributionKey(cloudConsentRefusal.account.service) === buildQualifiedPluginContributionKey(cloudService)
         ? cloudConsentRefusal : null;
-    const homeCloudConsent = useHomeCloudConsent(activeCloudConsentRefusal?.scope, activeCloudConsentRefusal?.account ?? null);
+    const homeCloudConsent = useHomeCloudConsent(activeCloudConsentRefusal?.scope, activeCloudConsentRefusal?.account ?? null, 'start');
     const showHomeCloudConsent = (scope: ServerAccountScope, reason: string) => {
         if (!cloudService || !chosenCloudAccountId || !areServerAccountScopesEqual(cloudScope, scope)) return false;
         setCloudConsentRefusal({ scope, account: { service: cloudService, accountId: chosenCloudAccountId }, reason });
@@ -5038,6 +5056,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resolveNewSessionAttachmentsRequirement({ readiness: newSessionComposerDocument.attachmentReadiness,
             unavailableReason: label => `${label} · ${t('common.unavailable')}` }),
         { ready: !cloudSelected || cloudAuthoring.ready, reason: cloudAuthoring.reason },
+        { ready: !cloudHomeSelected || homeCloudStorageAllowed, reason: t('newSession.cloudWhere.controllerRequired') },
         { ready: !cloudAccountMissing, reason: t('projects.sources.chooseAccount') },
         { ready: cloudSelected || directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
@@ -5281,16 +5300,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
             action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
         };
         if (!connectionStatus && activeCloudConsentRefusal) {
-            const canAllow = homeCloudConsent.snapshot?.pins?.length === 0
-                && homeCloudConsent.snapshot.cloudSelection !== 'ambiguous';
+            const showDisclosure = homeCloudConsent.canGrant || (homeCloudConsent.encrypted && !homeCloudConsent.snapshot);
+            const disclosure = homeCloudConsent.encrypted
+                ? t('connectedServicesSettings.homeCloudConsentEncryptedDisclosure', {
+                    home: homeCloudConsent.home, account: connectedServicesNativeSourceLabel ?? activeCloudConsentRefusal.account.accountId,
+                    vendor: agentLabel,
+                })
+                : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: homeCloudConsent.home });
             return {
-                text: canAllow ? t('connectedServicesSettings.homeCloudConsentDisclosure', { home: homeCloudConsent.home })
-                    : activeCloudConsentRefusal.reason,
+                text: showDisclosure ? disclosure : activeCloudConsentRefusal.reason,
                 wrapText: true, isPulsing: false,
                 color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
-                action: canAllow && !homeCloudConsent.pending ? {
+                action: homeCloudConsent.canGrant && !homeCloudConsent.pending ? {
                     label: t('connectedServicesSettings.homeCloudConsentAllow'),
-                    onPress: () => { void homeCloudConsent.change().then(granted => {
+                    onPress: () => { void homeCloudConsent.change('grant').then(granted => {
                         if (granted) setCloudConsentRefusal(current => current === activeCloudConsentRefusal ? null : current);
                     }); },
                 } : undefined,
@@ -5307,18 +5330,23 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [activeCloudConsentRefusal, agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
+    }, [activeCloudConsentRefusal, agentLabel, agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectedServicesNativeSourceLabel, connectionStatus, crewFolderNotice,
         homeCloudConsent, launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? startRole?.name;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),
             ...(promptLinkBanner.statusBadge ? [promptLinkBanner.statusBadge] : [])];
+        if (cloudUsesHome) badges.push({
+            key: 'home-cloud-plaintext', placement: 'withStatus', tone: 'warning',
+            label: t('settingsAccount.notEndToEndEncrypted'), labelNumberOfLines: 0,
+            icon: tint => <Icon name="lock-open" size={ICON_SIZE.xs} color={tint} />,
+        });
         if (selectedCrewId && previewCrew) {
             const facts = [previewCrew.name, crewLeadName, keepRunningAsBot ? t('newSession.crewStart.keepRunningAsBot') : undefined];
             badges.push({ key: 'crew-start', placement: 'withStatus', emphasis: 'quiet', label: facts.filter(Boolean).join(' · ') });
         }
         return badges;
-    }, [crewLeadName, input?.statusBadges, keepRunningAsBot, launchStatus.badges, previewCrew, promptLinkBanner.statusBadge, selectedCrewId]);
+    }, [cloudUsesHome, crewLeadName, input?.statusBadges, keepRunningAsBot, launchStatus.badges, previewCrew, promptLinkBanner.statusBadge, selectedCrewId]);
 
     // Instructions before the first input (plans 60 §2, 61 I61-1) are one setup-rail chip (owner 2026-10-30):
     // a Bot draft invites them; any draft that already carries a document or retained authoring shows it,

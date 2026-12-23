@@ -5,6 +5,7 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { t } from '@/text';
 
 import { resolveSessionViewHeaderProps } from './resolveSessionViewHeaderProps';
 import { SessionHeaderExternalAgentStatus } from './SessionHeaderExternalAgentStatus';
@@ -33,7 +34,7 @@ function runtime(
   };
 }
 
-function input(externalSessionRuntime: ExternalSessionRuntimePresentation) {
+function input(externalSessionRuntime?: ExternalSessionRuntimePresentation) {
   const session = createSessionFixture({
     id: 'external-status',
     metadata: { path: '/tmp/project', host: 'test-host' },
@@ -69,6 +70,13 @@ function input(externalSessionRuntime: ExternalSessionRuntimePresentation) {
 }
 
 describe('resolveSessionViewHeaderProps external Agent status', () => {
+  it('marks a plain Home Session in the header', () => {
+    const base = input();
+    const session = { ...base.session, runtimePlacement: { kind: 'home' as const }, encryptionMode: 'plain' as const };
+    expect(resolveSessionViewHeaderProps({ ...base, session }).badges).toContain(t('settingsAccount.notEndToEndEncrypted'));
+    expect(resolveSessionViewHeaderProps({ ...base, session: { ...session, encryptionMode: 'e2ee' } }).badges)
+      .not.toContain(t('settingsAccount.notEndToEndEncrypted'));
+  });
   it('keeps Cloud navigation visible offline and distinguishes an accepted turn from a created thread', async () => {
     const offline = { ...input(runtime({
       state: 'unknown', labelKey: 'status.externalStatusUnknown', tone: 'muted',

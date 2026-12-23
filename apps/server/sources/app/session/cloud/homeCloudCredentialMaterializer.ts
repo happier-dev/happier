@@ -20,7 +20,7 @@ export function bindHomeCloudCredentialMaterializer(params: Readonly<{
     occurrenceId: string;
     logger: PluginInvocationContext['services']['logger'];
 }>) {
-    const { ref, ownerAccountId } = params.admission;
+    const { ref, ownerAccountId, cloudSessionCredential } = params.admission;
     const serviceKey = buildQualifiedPluginContributionKey(params.service);
     if (serviceKey !== buildQualifiedPluginContributionKey(ref.service)) {
         throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
@@ -59,6 +59,7 @@ export function bindHomeCloudCredentialMaterializer(params: Readonly<{
         const jobId = params.invocation.requestId;
         const result = await acquireHostedQualifiedCredential({
             ownerAccountId, ref, jobId, refreshOwnerId: `hosted-cloud:${params.occurrenceId}`, signal: options.signal,
+            cloudSessionCredential,
             readReferencedSecrets: references => inReadSnapshot(tx =>
                 readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId, references }), { signal: options.signal }),
             async materialize(input) {

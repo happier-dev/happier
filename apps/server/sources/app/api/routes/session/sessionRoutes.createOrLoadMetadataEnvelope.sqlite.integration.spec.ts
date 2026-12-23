@@ -22,6 +22,11 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "
 import { decodeBase64 } from "privacy-kit";
 
 import { eventRouter } from "@/app/events/eventRouter";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { createHomeCloudSessionBirth } from "@/app/session/cloud/createHomeCloudSessionBirth";
+import { bindHomeCloudMetadataPublication, readAdmittedHomeCloudOwnerMetadata } from "@/app/session/cloud/homeCloudOwnerMetadata";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { matchSessionAccountEncryptionMigrationPostStateInTx, migrateSessionAccountEncryptionInTx } from "@/app/session/sessionWriteService";
 import { buildAccountStoredContentUpgradeRequired } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -115,6 +120,110 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             select: { id: true },
         });
     }
+
+    it("keeps an encrypted Account's Home Cloud birth, rejoin and published owner metadata plain", async () => {
+        const owner = await createE2eeAccount();
+        const homeId = await getOrCreateServerIdentityId();
+        const tag = randomUUID();
+        const providerSessionId = 'bc-00000000-0000-0000-0000-000000000075';
+        const create = () => createHomeCloudSessionBirth({
+            homeId, authentication: createPresentUserSessionAccessAuthentication(), providerSessionId,
+            input: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' }, title: 'Home start',
+            },
+            descriptor: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId } },
+            birth: { accountId: owner.id, tag, accountEncryptionMode: 'e2ee', defaultAccountMode: 'e2ee', storagePolicy: 'optional' },
+        });
+        const birth = await create();
+        expect(birth).toMatchObject({ kind: 'created', session: { encryptionMode: 'plain' } });
+        if (birth.kind !== 'created') throw new Error('Expected the Home Session birth');
+        const sessionId = birth.session.id;
+        await expect(create()).resolves.toMatchObject({ kind: 'rejoined', session: { id: sessionId } });
+        const original = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+        expect(original.ownerEnvelope).toMatchObject({ t: 'plain', v: { nativeSession: { runtimeDescriptorV1: {
+            agent: { source: 'cloud', providerSessionId },
+        } } } });
+
+        await withApp(async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const update = vi.spyOn(eventRouter, 'emitUpdate');
+            const ownerMetadata = { ...original.ownerEnvelope, v: { ...original.ownerEnvelope.v, workspace: { name: 'After reopening' } } };
+            const url = `/v2/sessions/${sessionId}`;
+            const patched = await app.inject({ method: 'PATCH', url, headers, payload: {
+                mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata: original.ownerEnvelope, ownerMetadata,
+                sharedMetadata: original.sharedMetadata, agentState: original.agentState,
+            } });
+            expect(patched.statusCode, patched.body).toBe(200);
+            await vi.waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ userId: owner.id,
+                payload: expect.objectContaining({ body: expect.objectContaining({
+                    t: 'update-session', id: sessionId, ownerMetadata: { value: ownerMetadata },
+                }) }),
+            })));
+            const detail = await app.inject({ method: 'GET', url, headers });
+            expect(detail.statusCode, detail.body).toBe(200);
+            expect(V2SessionByIdResponseSchema.parse(detail.json()).session).toMatchObject({
+                id: sessionId, encryptionMode: 'plain', runtimePlacement: { kind: 'home' }, ownerMetadata,
+            });
+        });
+
+        const placement = { kind: 'home', homeId, accountId: owner.id, sessionId } as const;
+        const presence = createSessionPublisherPresence();
+        const publisher = await presence.registerHomePublisher({ ...placement, expectedPublisherGeneration: original.publisherGeneration },
+            { state: 'unknown', activeCount: 0 });
+        if (publisher.status === 'rejected') throw new Error('Expected the Home publisher to reopen');
+        const authority = { ...placement, publisherGeneration: publisher.publisherGeneration };
+        try {
+            const replacementId = 'bc-00000000-0000-0000-0000-000000000076';
+            await bindHomeCloudMetadataPublication({ publisher: authority, agentId: 'cursor', reportPublicationFailure: vi.fn() })
+                .publishProviderSessionId(replacementId);
+            await expect(readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id })).resolves.toMatchObject({
+                ownerEnvelope: { t: 'plain', v: { nativeSession: { cursorSessionId: replacementId } } },
+            });
+        } finally {
+            await presence.closeHomePublisher(authority, randomUUID());
+        }
+        const current = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+        const directive = { action: 'migrate', items: [{ sessionId, expectedMetadataLayoutVersion: 1,
+            expectedMetadataVersion: current.sharedMetadata.expectedVersion, expectedAgentStateVersion: current.agentState.expectedVersion,
+            expectedOwnerMetadata: current.ownerEnvelope, ownerMetadata: current.ownerEnvelope }] } as const;
+        await expect(inTx(tx => migrateSessionAccountEncryptionInTx({
+            tx, accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive,
+        }))).resolves.toMatchObject({ status: 'applied' });
+        await expect(inTx(tx => migrateSessionAccountEncryptionInTx({
+            tx, accountId: owner.id, fromMode: 'plain', toMode: 'e2ee', directive,
+        }))).resolves.toMatchObject({ status: 'applied' });
+        await expect(inTx(tx => matchSessionAccountEncryptionMigrationPostStateInTx({
+            tx, accountId: owner.id, toMode: 'e2ee', directive,
+        }))).resolves.toEqual({ status: 'matched' });
+    });
+
+    it("refuses a plain owner envelope for ordinary encrypted Account creation and update", async () => {
+        const owner = await createE2eeAccount();
+        await withApp(async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            for (const payload of [layoutOneBody, { ...layoutOneBody, hostedCloudHomeId: await getOrCreateServerIdentityId() }]) {
+                const refused = await app.inject({ method: 'POST', url: '/v1/sessions', headers, payload });
+                expect(refused.statusCode, refused.body).toBe(400);
+            }
+            expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+            const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers, payload: {
+                ...layoutOneBody, ownerMetadata: ENCRYPTED_OWNER_METADATA,
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const session = created.json().session;
+            const refused = await app.inject({ method: 'PATCH', url: `/v2/sessions/${session.id}`, headers, payload: {
+                mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata: ENCRYPTED_OWNER_METADATA,
+                ownerMetadata: PLAIN_OWNER_METADATA,
+                sharedMetadata: { ciphertext: layoutOneBody.sharedMetadata.ciphertext, expectedVersion: session.metadataVersion },
+                agentState: { ciphertext: layoutOneBody.agentState, expectedVersion: session.agentStateVersion },
+            } });
+            expect(refused.statusCode, refused.body).toBe(400);
+            await expect(db.session.findUniqueOrThrow({ where: { id: session.id } })).resolves.toMatchObject({
+                ownerMetadata: JSON.stringify(ENCRYPTED_OWNER_METADATA), encryptionMode: 'plain',
+            });
+        });
+    });
 
     it("commits an owned installation's machine-control binding with signed fresh birth only", async () => {
         const owner = await createAccount("pk-machine-binding-birth");

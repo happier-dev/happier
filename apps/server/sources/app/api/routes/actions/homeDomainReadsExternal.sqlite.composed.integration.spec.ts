@@ -33,6 +33,8 @@ import {
 import { prepareSavedSecretResourceUpdateContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { SessionSpawnNewHomeActionSuccessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -44,7 +46,7 @@ import { Server, type Socket } from 'socket.io';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
-import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
@@ -585,6 +587,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
 
     it.each([
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
+        { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
@@ -594,7 +597,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor with owner Default', branch: 'default' },
         { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const rotated = branch === 'encrypted' ? await createRotatedE2eeAccount() : null;
+        const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const stamp = new Date();
+        if (rotated) await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: stamp } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const credential = async (id: string) => ({
@@ -652,7 +658,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2') return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                if (stream[1] === 'run-2' && branch !== 'encrypted') return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${syntheticVendorCanary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
             }
@@ -666,7 +672,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         try {
             let targetApp = app;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown') {
+            if (branch === 'encrypted' || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
@@ -689,7 +695,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey } }) },
                 metadata: { scopes: [] },
             })).resolves.toMatchObject({ status: 'written' });
-            await connectFixture(owner.id, syntheticVendorCanary);
+            const encryptedSource = rotated ? sealQualifiedConnectedAccountContentEnvelope({
+                kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
+                randomBytes: tweetnacl.randomBytes, payload: { v: 1, values: { apiKey: syntheticVendorCanary } },
+            }) : null;
+            const encrypted = encryptedSource ? await mutateQualifiedConnectedServiceCredential({
+                accountId: owner.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: encryptedSource, metadata: { kind: 'token' },
+            }) : null;
+            if (encrypted && encrypted.status !== 'written') throw new Error(`Fixture could not connect: ${encrypted.status}`);
+            if (!encrypted) await connectFixture(owner.id, syntheticVendorCanary);
             await connectFixture(requester.id, requesterCanary);
             const cloudConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
             const otherConsent = { service: 'always_on', purpose: 'growth_x_publish' } as const;
@@ -697,15 +713,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 v: 3, name: 'Cursor Cloud', kind: 'token', source: { kind: 'qualified-connected-account', ref },
                 hostedWorkerConsents: branch === 'reopen' ? [cloudConsent, otherConsent] : [cloudConsent],
             } } as const;
-            const saved = await targetApp.inject({
+            const save = (content: object, id = resourceId) => targetApp.inject({
                 method: 'POST', url: '/v1/account/saved-secrets/resources', headers: startHeaders,
                 payload: {
-                    resourceId, displayName: 'Cursor Cloud', kind: 'token', encryptionMode: 'plain',
-                    storedContent,
+                    resourceId: id, displayName: 'Cursor Cloud', kind: 'token', encryptionMode: 'plain',
+                    storedContent: content,
                     termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
                 },
             });
-            expect(saved.statusCode, saved.body).toBe(200);
+            if (!encrypted) {
+                const saved = await save(storedContent);
+                expect(saved.statusCode, saved.body).toBe(200);
+            }
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
             // The person picked a Section before starting on Home cloud compute.
             const section = branch === 'filed' ? await db.sessionOrganizationFolder.create({ data: {
@@ -725,6 +744,32 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 initialInput: { text: 'first prompt' },
                 ...(section ? { organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
             };
+            if (encrypted) {
+                const other = await save({ t: 'plain', v: { ...storedContent.v, hostedWorkerConsents: [otherConsent] } }, randomUUID());
+                expect(other.statusCode, other.body).toBe(200);
+                const denied = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, startHeaders, targetApp);
+                expect(denied.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                expect(vendorRequests).toEqual([]);
+                expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                const saved = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
+                    credentialRevision: encrypted.credentialRevision, values: { apiKey: syntheticVendorCanary },
+                } } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                const otherStart = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, { ...startInput, connectedServices: {
+                    v: 2, bindingsByServiceId: {
+                        'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: 'other-connection' },
+                    },
+                } }, startHeaders, targetApp);
+                expect(otherStart.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                const team = await db.team.create({ data: { name: 'Cloud Account teammates' } });
+                await db.teamMembership.createMany({ data: [
+                    { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
+                    { teamId: team.id, accountId: requester.id, role: 'member', status: 'active' },
+                ] });
+                const borrowed = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, reopenHeaders, targetApp);
+                expect(borrowed.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                expect(vendorRequests).toEqual([]);
+            }
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
             expect(started.json()).toMatchObject({ execution: {
@@ -754,7 +799,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const readSession = () => db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
                 active: true, accountId: true, runtimeMachineTarget: true, publisherGeneration: true,
             } });
-            await expect(readSession()).resolves.toMatchObject({
+            expect(await readSession(), JSON.stringify({ vendorRequests, hostFailures, diagnosticCodes })).toMatchObject({
                 active: true, accountId: owner.id,
                 runtimeMachineTarget: { ...start.executionTarget, accountId: owner.id, sessionId },
             });
@@ -805,6 +850,25 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
                 }
             }, { timeout: 30_000 });
+
+            if (encrypted) {
+                expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { encryptionMode: true } }))
+                    .toEqual({ encryptionMode: 'plain' });
+                expect(await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref })).toMatchObject({
+                    status: 'resolved', credential: { content: encryptedSource },
+                });
+                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                const opened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                expect(opened.json()).toMatchObject({ execution: { ok: true } });
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await waitForReply('reply from run-2');
+                expect(usedOwnerCredential.length).toBeGreaterThan(1);
+                expect(usedOwnerCredential.every(Boolean)).toBe(true);
+                await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                return;
+            }
 
             if (branch === 'unknown') {
                 const send = async (message: string) => {

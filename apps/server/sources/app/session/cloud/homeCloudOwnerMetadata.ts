@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
+    resolveSessionOwnerMetadataModeV1,
     SESSION_METADATA_LAYOUT_VERSION_V1,
     StoredSessionSharedMetadataV1Schema,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -15,6 +16,7 @@ import {
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from '@/app/session/metadata/sessionOwnerMetadataPersistence';
+import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { publishSessionCurrentViewUpdates } from '@/app/session/metadata/publishSessionCurrentViewUpdates';
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 import {
@@ -32,17 +34,22 @@ export async function readAdmittedHomeCloudOwnerMetadata(params: Readonly<{
     const row = await db.session.findUnique({
         where: { id: params.sessionId, accountId: params.ownerAccountId },
         select: withSessionContentSelect({
-            encryptionMode: true, account: { select: { encryptionMode: true } },
+            id: true, accountId: true, runtimeMachineTarget: true, encryptionMode: true,
+            account: { select: { encryptionMode: true } },
             metadataLayoutVersion: true, ownerMetadata: true, publisherGeneration: true, active: true,
             metadata: true, metadataVersion: true, agentState: true, agentStateVersion: true,
         }),
     }).then(decodeSessionStoredContent);
     if (!row) throw new PluginError({ code: 'session_access_session_not_found', effectAttempted: false });
     const ownerMode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
-    if (ownerMode.status !== 'ready' || ownerMode.mode !== 'plain' || row.encryptionMode !== 'plain') {
+    const placement = readRetainedCommittedSessionInputMachineTarget(row);
+    if (ownerMode.status !== 'ready' || row.encryptionMode !== 'plain' || !placement || !('kind' in placement)) {
         throw new PluginError({ code: 'encryption_material_unavailable', effectAttempted: false });
     }
-    const envelope = parsePersistedSessionOwnerMetadataEnvelopeV1({ ...row, accountMode: ownerMode.mode });
+    const envelope = parsePersistedSessionOwnerMetadataEnvelopeV1({
+        ...row, accountMode: resolveSessionOwnerMetadataModeV1({ accountMode: ownerMode.mode,
+            sessionMode: row.encryptionMode, runtimePlacement: placement }),
+    });
     if (envelope?.t !== 'plain') {
         throw new PluginError({ code: 'encryption_material_unavailable', effectAttempted: false });
     }

@@ -265,7 +265,8 @@ async function admitSessionFollowSourceForRunnerInTx(
         where: { id: input.request.sourceSessionId },
         select: withSessionContentSelect({
             ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
-            id: true, encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true,
+            id: true, encryptionMode: true, runtimeMachineTarget: true, metadata: true, metadataVersion: true,
+            metadataLayoutVersion: true, ownerMetadata: true,
             archivedAt: true, active: true,
             thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
             latestTurnId: true, lastRuntimeIssue: true,

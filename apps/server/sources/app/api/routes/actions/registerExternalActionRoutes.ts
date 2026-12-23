@@ -23,7 +23,7 @@ import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker
 import { startAdmittedHomeCloudSession } from '@/app/session/cloud/commitAdmittedHomeCloudStart';
 import { captureHomeCloudActionRequester, projectHomeCloudActionContext } from '@/app/session/cloud/homeCloudRequester';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
-import { resolveEffectiveLayout1SessionEncryptionMode } from '@/app/session/create/prepareLayout1SessionCreate';
+import { admitRequestedSessionEncryptionMode } from '@/app/session/create/prepareLayout1SessionCreate';
 import { admitHeadlessAction } from './headlessActionAdmission';
 import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction } from './executeAdmittedHomeDomainAction';
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
@@ -1825,17 +1825,13 @@ export function registerExternalActionRoutes(
                 }, envelope.requestId);
                 const homeEnv = await readRequestHomeEnv(request);
                 const policy = readEncryptionFeatureEnv(homeEnv);
-                // At fresh birth the admitted requester owns the new Session. The
-                // owner-mode envelope must be plain even on a plaintext-only Home.
-                const mode = resolveEffectiveLayout1SessionEncryptionMode({
+                const modeRejection = admitRequestedSessionEncryptionMode({
                     storagePolicy: policy.storagePolicy,
-                    defaultAccountMode: policy.defaultAccountMode,
-                    requestedEncryptionMode: undefined,
-                    accountEncryptionMode: admission.encryptionMode,
+                    requestedEncryptionMode: 'plain',
                 });
-                if (admission.encryptionMode !== 'plain' || mode !== 'plain') {
+                if (modeRejection?.reason === 'encryption-mode-not-allowed') {
                     return sendHomeRead({
-                        ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable',
+                        ok: false, errorCode: modeRejection.code, error: modeRejection.code, effectAttempted: false,
                     }, envelope.requestId);
                 }
                 if (readDeploymentCredentialCustody() !== 'home') {
@@ -1845,7 +1841,8 @@ export function registerExternalActionRoutes(
                 const requester = captureHomeCloudActionRequester(request, principal, envelope.requestId);
                 try {
                     const started = await startAdmittedHomeCloudSession({
-                        homeId, requester, input: start.data, encryptionPolicy: policy, signal: lifetime.signal,
+                        homeId, requester, input: start.data, encryptionPolicy: policy,
+                        accountEncryptionMode: admission.encryptionMode, signal: lifetime.signal,
                         context: { ...admission.context, serverId: homeId, actionRequestId: envelope.requestId },
                         openPublisher(input) {
                             dispatchedRequests.add(request);

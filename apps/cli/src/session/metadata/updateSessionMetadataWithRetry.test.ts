@@ -108,6 +108,24 @@ function e2eeCurrentness(credentials: Readonly<{
 }
 
 describe('updateSessionMetadataWithRetry', () => {
+  it('updates plain Home owner metadata while sealing owner display for the encrypted Account', async () => {
+    const credentials = { token: 'cloud-account', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(10) } };
+    const rawSession = { id: 'plain-home-cloud', encryptionMode: 'plain', metadataLayoutVersion: 1,
+      runtimePlacement: { kind: 'home' as const }, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'Before' } } },
+      metadataVersion: 4, agentState: null, agentStateVersion: 7, dataEncryptionKey: null, effectiveAccess: ownerEffectiveAccess };
+    patchSessionMetadataEnvelopeTupleMock.mockResolvedValueOnce({ success: true, metadataLayoutVersion: 1,
+      sharedMetadata: { version: 5 }, agentState: { version: 7 } });
+    await updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
+      accountEncryptionCurrentness: e2eeCurrentness(credentials), updater: current => ({ ...current, name: 'After' }),
+    });
+    const patch = SessionMetadataTuplePatchV1Schema.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0]?.patch);
+    expect(patch).toMatchObject({ mode: 'owner', expectedOwnerMetadata: rawSession.ownerMetadata,
+      ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'After' } } },
+      displayProjectionV1: { owner: { t: 'encrypted' } },
+    });
+  });
+
   it('updates both private leaves under the current Account policy with re-paired C2-only custody', async () => {
     const contentRoot = new Uint8Array(32).fill(10);
     const recoveryLocator = new Uint8Array(32).fill(11);
@@ -291,6 +309,33 @@ describe('updateSessionMetadataWithRetry', () => {
     patchSessionMetadataMock.mockReset();
     fetchAccountEncryptionCurrentnessMock.mockReset();
     fetchAccountEncryptionCurrentnessMock.mockResolvedValue(plainCurrentness);
+  });
+
+  it('refuses a reported plain Home Session after an encrypted rename conflicts', async () => {
+    const credentials = { token: 'rename-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
+    const accountEncryptionCurrentness = e2eeCurrentness(credentials);
+    const initial = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy',
+      metadata: { name: 'Before', path: '/private', host: 'owner' }, agentState: null,
+    });
+    const rawSession = { id: 'sess_rename_downgrade', encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      metadata: initial.sharedMetadata.ciphertext, ownerMetadata: initial.ownerMetadata, metadataVersion: 4,
+      agentState: null, agentStateVersion: 0, dataEncryptionKey: null, effectiveAccess: ownerEffectiveAccess };
+    fetchSessionByIdCompatMock.mockResolvedValue({ ...rawSession, encryptionMode: 'plain', metadataVersion: 5,
+      runtimePlacement: { kind: 'home' }, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: { name: 'Before' } }),
+    });
+    fetchAccountEncryptionCurrentnessMock.mockResolvedValue(accountEncryptionCurrentness);
+    patchSessionMetadataEnvelopeTupleMock.mockResolvedValueOnce({ success: false, error: 'session_metadata_version_conflict' });
+
+    await expect(updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: rawSession.id,
+      rawSession, accountEncryptionCurrentness, updater: current => ({ ...current, name: 'Private rename' }),
+    })).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    expect(patchSessionMetadataEnvelopeTupleMock).toHaveBeenCalledTimes(1);
+    expect(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0].patch).toMatchObject({ ownerMetadata: { t: 'encrypted' } });
+    expect(JSON.stringify(patchSessionMetadataEnvelopeTupleMock.mock.calls)).not.toContain('Private rename');
   });
 
   it('recomputes pending summaries from the refreshed Agent-state mutation after a tuple conflict', async () => {

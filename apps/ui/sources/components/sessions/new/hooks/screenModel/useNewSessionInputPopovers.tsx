@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 
 import { useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -165,7 +166,19 @@ export function useNewSessionInputPopovers(params: Readonly<{
         if (cloudWhereStepRef.current === 'list' && cloudWhereRef.current?.selected) cloudWhereRef.current.onSelectMachine?.();
         paramsSelectMachineTarget(machine, serverId);
     }, [paramsSelectMachineTarget]);
-    const cloudDestinations = React.useMemo(() => cloudWhere && effectiveCloudWhereStep === 'list' ? [{
+    const homeController = cloudWhere?.homeController;
+    const cloudDestinations = React.useMemo(() => effectiveCloudWhereStep === 'controller' && homeController ? [{
+        id: 'home',
+        testID: 'new-session-where-cloud-home',
+        label: homeController.label,
+        subtitle: t('settingsAccount.notEndToEndEncrypted'),
+        icon: <Icon name="cloud" size={ICON_SIZE.sm} />,
+        selected: homeController.selected,
+        onSelect: () => {
+            cloudWhereRef.current?.homeController?.onSelect();
+            setCloudWhereStep('cloud');
+        },
+    }] : cloudWhere && effectiveCloudWhereStep === 'list' ? [{
         id: 'agent-cloud',
         testID: 'new-session-where-agent-cloud',
         label: cloudWhere.title,
@@ -176,7 +189,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
             if (!cloudWhereRef.current?.selected) cloudWhereRef.current?.onSelect();
             setCloudWhereStep('cloud');
         },
-    }] : undefined, [cloudWhere?.title, cloudWhere?.listSubtitle, cloudWhere?.mark, cloudWhere?.selected, effectiveCloudWhereStep]);
+    }] : undefined, [cloudWhere?.title, cloudWhere?.listSubtitle, cloudWhere?.mark, cloudWhere?.selected, effectiveCloudWhereStep, homeController]);
     const pathPopover = cloudSelected && params.cloudEnvironment ? params.cloudEnvironment : standardPathPopover;
     const temporaryComputers = React.useMemo(() => ({
         availability: params.temporaryComputerAvailability,

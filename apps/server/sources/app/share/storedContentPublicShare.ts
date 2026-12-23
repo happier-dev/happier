@@ -124,7 +124,9 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
         const session = await tx.session.findUnique({
             where: { id: sessionId },
             select: withSessionContentSelect({
+                id: true,
                 encryptionMode: true,
+                runtimeMachineTarget: true,
                 metadata: true,
                 metadataVersion: true,
                 metadataLayoutVersion: true,

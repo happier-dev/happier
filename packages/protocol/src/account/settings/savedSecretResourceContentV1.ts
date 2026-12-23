@@ -10,6 +10,8 @@ export {
   HostedWorkerSecretConsentV1Schema,
   HostedWorkerSecretPinV1Schema,
   isHostedWorkerConsentAllowedOnE2eeAccount,
+  isHomeCloudSessionConsent,
+  type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretServiceV1,
   type HostedWorkerSecretPurposeV1,
   type HostedWorkerSecretConsentV1,
@@ -40,6 +42,8 @@ import {
   SavedSecretResourceContentV1Schema,
   SavedSecretExternalSourceV1Schema,
   type SavedSecretExternalSourceV1,
+  isHomeCloudSessionConsent,
+  type HomeCloudSessionCredentialCopyV1,
   type HostedWorkerSecretConsentV1,
   SavedSecretResourceSourceV1Schema,
   type SavedSecretResourceSourceV1,
@@ -282,6 +286,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   nextName?: string;
   nextValue?: string;
   nextSource?: SavedSecretExternalSourceV1;
+  cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
   withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
   toMode?: 'plain' | 'e2ee';
 }>): Readonly<{
@@ -311,15 +316,21 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
       : current;
   const withdrawal = params.withdrawHostedWorkerConsent;
   if (withdrawal && updated.v !== 3) return null;
-  const content = SavedSecretResourceContentV1Schema.safeParse({ ...updated,
-    ...(withdrawal && updated.v === 3 ? { hostedWorkerConsents: updated.hostedWorkerConsents.filter(consent =>
+  if (params.cloudSessionCredential && (updated.v !== 3 || params.accountMode !== 'e2ee' || withdrawal)) return null;
+  const next = updated.v === 3 ? { ...updated,
+    ...(withdrawal ? { hostedWorkerConsents: updated.hostedWorkerConsents.filter(consent =>
       consent.service !== withdrawal.service || consent.purpose !== withdrawal.purpose) } : {}),
+    ...(params.cloudSessionCredential ? { cloudSessionCredential: params.cloudSessionCredential } : {}),
+  } : updated;
+  if (next.v === 3 && withdrawal && isHomeCloudSessionConsent(withdrawal)) delete next.cloudSessionCredential;
+  const content = SavedSecretResourceContentV1Schema.safeParse({ ...next,
     ...(params.nextName === undefined ? {} : { name: params.nextName }),
   });
   if (!content.success) return null;
   const mode = params.toMode ?? (current.v === 3 ? params.resourceMode
     : params.accountMode === 'e2ee' ? 'e2ee' : params.resourceMode);
   return { content: content.data, mode,
-    ...(params.toMode !== undefined || mode !== params.resourceMode ? { toMode: mode } : {}),
+    ...(params.toMode !== undefined || mode !== params.resourceMode || params.cloudSessionCredential
+      || (params.accountMode === 'e2ee' && withdrawal && isHomeCloudSessionConsent(withdrawal)) ? { toMode: mode } : {}),
   };
 }

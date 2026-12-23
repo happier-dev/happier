@@ -16,7 +16,8 @@ import {
   type SessionMetadataTupleMutationV1,
   type SessionMetadataTupleMutationCryptoV1,
 } from '@happier-dev/cli-common/sessionMetadata';
-import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionMetadataAgentVocabularyWriteCompatibilityV1, projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionOwnerMetadataEnvelopeV1Schema, StoredSessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionMetadataAgentVocabularyWriteCompatibilityV1, projectSessionOwnerCompatibilityViewV1, resolveSessionOwnerMetadataModeV1, SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionOwnerMetadataEnvelopeV1Schema, StoredSessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionDisplayProjectionV1Schema, type SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1Sync, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
@@ -91,7 +92,7 @@ function isAmbiguousTupleCommitError(error: unknown): boolean {
 }
 
 export type SessionMetadataEnvelopeTupleSnapshot =
-  SessionMetadataOwnerTupleMutationSnapshotV1<Metadata, AgentState>;
+  SessionMetadataOwnerTupleMutationSnapshotV1<Metadata, AgentState> & Pick<V2SessionRecord, 'runtimePlacement'>;
 
 export type SessionMetadataLegacyOwnerSnapshot =
   SessionMetadataLegacyOwnerTupleMutationSnapshotV1<
@@ -185,7 +186,7 @@ type LayoutAwareRawSession = Readonly<{
   encryptionMode?: unknown;
   dataEncryptionKey?: unknown;
   displayProjectionV1?: unknown;
-}>;
+}> & Pick<V2SessionRecord, 'runtimePlacement'>;
 
 function readDisplayProjectionField(rawSession: LayoutAwareRawSession) {
   const parsed = SessionDisplayProjectionV1Schema.safeParse(rawSession.displayProjectionV1);
@@ -280,6 +281,7 @@ function encodeSessionOwnerMetadataEnvelope(params: Readonly<{
 /** Only crypto and captured authority live here; semantic projection belongs to cli-common. */
 function createSessionMetadataTupleCrypto(params: Readonly<{
   cryptoContext: SessionStoredContentCryptoContext;
+  runtimePlacement?: V2SessionRecord['runtimePlacement'];
   readOwnerAuthority?: () => Readonly<{
     credentials: StoredCredentials;
     accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
@@ -293,7 +295,12 @@ function createSessionMetadataTupleCrypto(params: Readonly<{
   };
   return {
     encryptPayload: async payload => encryptStoredSessionPayload({ ...params.cryptoContext, payload }),
-    encodeOwnerMetadata: ownerMetadata => encodeSessionOwnerMetadataEnvelope({ ...requireOwnerAuthority(), ownerMetadata }),
+    encodeOwnerMetadata: ownerMetadata => {
+      const owner = requireOwnerAuthority();
+      const ownerMetadataMode = resolveSessionOwnerMetadataModeV1({ accountMode: owner.accountEncryptionMode,
+        sessionMode: params.cryptoContext.mode, runtimePlacement: params.runtimePlacement });
+      return encodeSessionOwnerMetadataEnvelope({ ...owner, accountEncryptionMode: ownerMetadataMode, ownerMetadata });
+    },
     encodeSharedDisplay: display => {
       const sealed = sealSessionSharedDisplayEnvelopeV1Sync({
         sessionMode: params.cryptoContext.mode, display,
@@ -493,6 +500,7 @@ function readLayout1TupleSnapshot(params: Readonly<{
   return {
     mode: 'owner',
     metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+    ...(params.rawSession.runtimePlacement ? { runtimePlacement: params.rawSession.runtimePlacement } : {}),
     metadataVersion,
     sharedMetadataCiphertext:
       String(params.rawSession.metadata ?? '').trim(),
@@ -738,7 +746,7 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
       update: async (metadata) =>
         await params.updater(metadata as Record<string, unknown>) as Metadata,
     },
-    crypto: createSessionMetadataTupleCrypto({ cryptoContext,
+    crypto: createSessionMetadataTupleCrypto({ cryptoContext, runtimePlacement: current.runtimePlacement,
       readOwnerAuthority: () => ({ credentials: params.credentials, accountEncryptionMode: params.accountEncryptionCurrentness.mode,
         writePolicy: admitAccountWritePolicy({ mode: params.accountEncryptionCurrentness.mode,
           accountScopedWriteV2At: params.accountEncryptionCurrentness.accountScopedWriteV2At ?? null }) }) }),
@@ -888,6 +896,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
       botPausedAt: params.botPausedAt,
       crypto: createSessionMetadataTupleCrypto({ cryptoContext,
+        runtimePlacement: params.initialSnapshot.mode === 'owner' ? params.initialSnapshot.runtimePlacement : undefined,
         ...(owner ? { readOwnerAuthority: () => accountEncryptionCurrentness
           ? { credentials: owner.credentials, accountEncryptionMode: accountEncryptionCurrentness.mode,
             writePolicy: admitAccountWritePolicy({ mode: accountEncryptionCurrentness.mode,
@@ -1026,7 +1035,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           if (!runtimeRaw) {
             throw createMetadataUpdateError('Session not found', 'session_not_found');
           }
-          if (resolveSessionStoredContentEncryptionMode(runtimeRaw) !== params.mode) {
+          if (resolveSessionStoredContentEncryptionMode(runtimeRaw, params.mode === 'e2ee') !== params.mode) {
             throw createMetadataUpdateError(
               'Session encryption context changed during tuple mutation',
               'metadata_privacy_upgrade_required',
@@ -1052,7 +1061,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             );
           }
           if (
-            resolveSessionStoredContentEncryptionMode(sharedRaw) !== params.mode
+            resolveSessionStoredContentEncryptionMode(sharedRaw, params.mode === 'e2ee') !== params.mode
           ) {
             throw createMetadataUpdateError(
               'Session encryption context changed during tuple mutation',
@@ -1103,7 +1112,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
         accountEncryptionCurrentness = refreshedAccountCurrentness;
         acceptedTeamCredentialBinding = authoritativeRaw.acceptedTeamCredentialBinding;
         const authoritativeMode =
-          resolveSessionStoredContentEncryptionMode(authoritativeRaw);
+          resolveSessionStoredContentEncryptionMode(authoritativeRaw, params.mode === 'e2ee');
         const authoritativeContext = await resolveStoredSessionCryptoContext({
           admittedSessionDataKey: params.admittedSessionDataKey,
           credentials: owner.credentials,

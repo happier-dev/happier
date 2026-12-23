@@ -934,6 +934,7 @@ async function fetchAndApplySessionByIdWithHistory(
     ? readSessionLayout1OwnerMetadata({
         access,
         accountMode,
+        session: row,
         accountCurrentness,
         readAccountMaterial: ownerContentReader?.readAccountMaterial ?? (rotatedFingerprint ? () => null : params.readAccountMaterial),
         openAccountOwnerMetadata: ownerContentReader?.openAccountOwnerMetadata,
@@ -1336,6 +1337,7 @@ async function fetchAndApplySessionByIdWithHistory(
 
   return {
     ok: true,
+    encryptionMode,
     sessionDataKeyHydration: hydration,
     session: appliedSession,
     // Never borrow a later global witness: this borrower may have been in flight

@@ -6745,6 +6745,7 @@ class Sync {
                         ownerMetadataRead: readSessionLayout1OwnerMetadata({
                             access: currentSession.access ?? null,
                             accountMode: accountCurrentness?.mode,
+                            session: currentSession,
                             accountCurrentness,
                             credentials,
                             ownerMetadataEnvelope: next.ownerMetadataEnvelope,
