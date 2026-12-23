@@ -404,6 +404,7 @@ refuse_controller_local_tests() {
   controller_local_test_context=$1
   shift
   if [ "${1-}" = -- ]; then shift; fi
+  if [ "$direct_test" = 1 ]; then return 0; fi
   [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] \
     && [ "$(uname -s 2>/dev/null || true)" = Linux ] && host_routes_commands || return 0
   if [ "$routing_include_local" != 0 ] \
@@ -599,6 +600,63 @@ if [ "${1-}" = --heavyweight-admission ] || [ "${1-}" = --heavyweight-admission-
   "$heavyweight_admission_runner" "$heavyweight_admission_root" "$heavyweight_admission_class" "$heavyweight_admission_machine" "$@"
 fi
 
+# A clean shared checkout sets `happier.directTests`. Its named tests run here,
+# from its own files, without routing, synchronization or an admission queue.
+# Each takes one of a few slots and may not use more memory than its cap.
+# Nothing here reads a Stack configuration, so no other checkout can be chosen.
+direct_test=0
+run_direct_test() {
+  [ "$command_repo_explicit" = 0 ] && [ -z "$explicit_target$runtime_build_target${CI-}" ] \
+    && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -d "$repo_root/.git" ] \
+    && [ "$(git -C "$repo_root" config --local --bool happier.directTests 2>/dev/null)" = true ] || return 0
+  case "${HSTACK_DIRECT_TEST-}" in
+    started)
+      # A launcher started by the test follows its ordinary rules inside this slot.
+      HSTACK_DIRECT_TEST=running
+      direct_test=1
+      run_local "$@" ;;
+    running) return 0 ;;
+  esac
+  direct_test_command=$*
+  if [ "${1-}" = -- ]; then shift; fi
+  resolve_command_policy "$@"
+  # Only the package-policy owner reads a script's or shell batch's phases.
+  case "$policy_command:${policy_hasScript-0}" in sh:*|bash:*|*:1) resolve_self_publisher_policy "$@" ;; esac
+  if [ "${policy_testRunner-0}" != 1 ] || [ "${policy_browserRunner-0}" = 1 ] || [ "$policy_localCompile" = 1 ]; then
+    [ "$policy_localCompile" = 1 ] || [ "${policy_testRunner-0}" = 1 ] || return 0
+    printf '[preferred-execution] HSTACK_DIRECT_TESTS_ONLY: this checkout runs named tests only: %s\nName the test files. Whole suites, browser runs, builds and type checks do not run on this host; the type check runs after landing.\n' \
+      "$direct_test_command" >&2
+    exit 1
+  fi
+  queue_first_option=
+  if command -v flock >/dev/null 2>&1; then
+    direct_test_slots=$(git -C "$repo_root" config --local --int happier.directTestSlots) || direct_test_slots=6
+    mkdir -p "$repo_root/.git/direct-tests" || exit 1
+    direct_test_slot=1
+    direct_test_wait=-n
+    while :; do
+      exec 9>>"$repo_root/.git/direct-tests/$direct_test_slot.lock" || exit 1
+      if flock $direct_test_wait 9; then break; fi
+      if [ "$direct_test_slot" -lt "$direct_test_slots" ]; then
+        direct_test_slot=$((direct_test_slot + 1))
+        continue
+      fi
+      [ "$direct_test_wait" != -n ] \
+        || printf '[preferred-execution] all %s test slots of this checkout are in use; waiting for one\n' "$direct_test_slots" >&2
+      # The kernel wakes the waiter on the slot it watches; move on for the others.
+      direct_test_wait='-w 1'
+      direct_test_slot=1
+    done
+  fi
+  HSTACK_DIRECT_TEST=started
+  export HSTACK_DIRECT_TEST
+  # A configuration inherited from the caller's Stack describes another checkout.
+  unset HAPPIER_EXEC_CONFIG_PATH HAPPIER_HSTACK_EXECUTION HAPPIER_HSTACK_DISPATCH_CONTROL
+  jobs_scope_memory_max=$(git -C "$repo_root" config --local happier.directTestMemory) || jobs_scope_memory_max=8G
+  if [ "$explicit_relative_cwd_set" = 1 ]; then set -- "--cwd=$explicit_relative_cwd" -- "$@"; else set -- -- "$@"; fi
+  exec_in_new_jobs_scope /bin/sh "$launcher_path" "$@"
+}
+
 mark_public_typecheck_dispatch() {
   # Host selection alone does not authorize finite implementation tasks.
   case "${policy_script-}" in
@@ -738,7 +796,8 @@ run_local() {
   local_focused_test=0
   local_focused_preparation=
   local_vitest_config=
-  if [ -n "$heavyweight_local_class" ] && heavyweight_focused_test_class "$heavyweight_local_class" \
+  if [ -n "$heavyweight_local_class" ] \
+    && { [ "$direct_test" = 1 ] || heavyweight_focused_test_class "$heavyweight_local_class"; } \
     && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN-}" ] \
     && [ -z "${HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT-}" ]; then
     local_focused_test=1
@@ -1181,6 +1240,9 @@ validate_launcher_payload() {
 
 yarn_predecessor=
 
+if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ]; then
+  case "${1-}" in ''|--local|--heavyweight-admission) ;; *) run_direct_test "$@" ;; esac
+fi
 if [ "${1-}" = --local ]; then
   if [ -n "$explicit_target" ]; then
     printf '%s\n' '[preferred-execution] --target and --local cannot be combined' >&2

@@ -35,8 +35,12 @@ exec_in_new_jobs_scope() {
     && [ "$(systemctl --user show happier-jobs.slice --property=LoadState --value 2>/dev/null || true)" = loaded ]; then
     jobs_slice_token=$(heavyweight_process_token "$$")
     # An explicit kernel-default weight makes systemd enable CPU control for job scopes.
+    # A caller may cap what its whole process tree uses. Swapping would only hide the cap.
+    if [ -n "${jobs_scope_memory_max-}" ]; then
+      set -- "--property=MemoryMax=$jobs_scope_memory_max" --property=MemorySwapMax=0 -- "$@"
+    else set -- -- "$@"; fi
     exec systemd-run --expand-environment=no "--unit=$(jobs_scope_unit "${jobs_scope_owner_pid:-$$}" "${jobs_scope_owner_token:-$jobs_slice_token}")" \
-      --user --scope --quiet --slice=happier-jobs.slice --property=CPUWeight=100 "--nice=$jobs_slice_nice" -- "$@"
+      --user --scope --quiet --slice=happier-jobs.slice --property=CPUWeight=100 "--nice=$jobs_slice_nice" "$@"
   fi
 
   # nice takes an adjustment; systemd takes an absolute value. Apply the same

@@ -4334,7 +4334,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
     ? readFileSync(ledger, 'utf8').split('\n').findLast(line => / ROLLING-GENERATED-(?:RED|GREEN|LANDED|RECOVERED) /u.test(line))
     : undefined;
   const { withCommittedCommitGate } = await import('./commitGateBootstrap.mjs');
-  const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
+  const { reconcileExactTreeCheckout, updatePeerCheckouts } = await import('../git/commitFromPrivateIndex.mjs');
   let attempted;
   let publishedApi;
   const run = async () => {
@@ -4515,6 +4515,7 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
           } else checked = landed;
           try {
             await reconcileExactTreeCheckout({ repo, commit: landed, rollingGeneratedOutputs: true });
+            updatePeerCheckouts(repo);
           } catch (error) {
             log('WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ' + landed + ': ' + error.message);
           }

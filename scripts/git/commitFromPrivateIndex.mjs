@@ -383,6 +383,37 @@ export async function reconcileExactTreeCheckout({ repo, commit, rollingGenerate
   }
 }
 
+function kickRollingChecks(cwd) {
+  // Several checkouts can land. `happier.rolling=false` leaves the checks and generated files to the other one.
+  if (checkoutSetting(cwd, '--bool', '--get', 'happier.rolling')[0] === 'false') return;
+  // A queued launcher can retain modules from before the tooling was updated.
+  const typecheck = fileURLToPath(new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url));
+  execFileSync(process.execPath, [typecheck, '--kick'], { cwd, stdio: ['ignore', 2, 'inherit'] });
+}
+
+function checkoutSetting(cwd, ...args) {
+  try {
+    return execFileSync('git', ['config', '--local', ...args], { cwd, encoding: 'utf8' }).trim().split('\n');
+  } catch (error) {
+    if (error.status === 1) return [];
+    throw error;
+  }
+}
+
+/** Each `happier.peerCheckout` is another clone people edit in. It follows origin after every landing here. */
+export function updatePeerCheckouts(cwd) {
+  const env = { ...process.env };
+  for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_LITERAL_PATHSPECS']) delete env[name];
+  for (const peer of checkoutSetting(cwd, '--get-all', 'happier.peerCheckout')) {
+    try {
+      execFileSync(process.execPath, [path.join(peer, 'scripts/git/commitFromPrivateIndex.mjs'), '--catch-up'],
+        { cwd: peer, env, stdio: ['ignore', 2, 'inherit'] });
+    } catch (error) {
+      console.error(`WARNING ${peer} did not follow origin: ${error.message}. Run there: node scripts/git/commitFromPrivateIndex.mjs --catch-up`);
+    }
+  }
+}
+
 // Temporary positional interface for commit-partial.sh. Only the argument
 // format and legacy diagnostics differ. All packets use the same private index.
 function partialOptions([message, list, ...patches]) {
@@ -406,7 +437,7 @@ function partialOptions([message, list, ...patches]) {
 
 export async function commitFromPrivateIndex({
   cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, queueFirst = false, laneBase = process.env.P03_CP_PACKET_BASE,
-  supersedeExact = [],
+  supersedeExact = [], merged = [],
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   if (dry && syncCommit) throw new Error('--dry cannot be combined with --sync-commit');
@@ -497,6 +528,9 @@ export async function commitFromPrivateIndex({
     }
 
     const packet = { base, tree: git('write-tree') };
+    const { checkoutHoldFindings, settleCheckoutHolds } = await import('../workspaces/commitCheckoutHolds.mjs');
+    const undone = checkoutHoldFindings({ repo: cwd, ...packet, paths: committed, merged });
+    if (undone.length) throw new Error(`Landing would undo a landed change:\n${undone.join('\n')}`);
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
     // The frozen candidate owns the packet from here. End ingress scratch
@@ -521,17 +555,15 @@ export async function commitFromPrivateIndex({
     if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
+    settleCheckoutHolds({ repo: cwd, commit, paths: committed, merged });
     await reconcileExactTreeCheckout({ repo: cwd, commit }).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
+    updatePeerCheckouts(cwd);
     // The rolling HEAD typecheck covers the commit without waiting for its verdict (owner ruling 2026-11-15).
     try {
       if (partial && process.env.P03_COMMIT_KICK?.trim()) {
         const [command, ...args] = process.env.P03_COMMIT_KICK.trim().split(/\s+/);
         execFileSync(command, args, { cwd, stdio: 'inherit' });
-      } else {
-        // A queued launcher can retain modules from before the tooling was updated.
-        const typecheck = fileURLToPath(new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url));
-        execFileSync(process.execPath, [typecheck, '--kick'], { cwd, stdio: ['ignore', 2, 'inherit'] });
-      }
+      } else kickRollingChecks(cwd);
     } catch (error) {
       console.error(`rolling HEAD typecheck kick failed for ${commit}: ${error.message}`);
     }
@@ -568,20 +600,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const commit = gitAt(cwd, env)('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim();
     const exactPreimage = process.env.P03_CP_EXACT_PREIMAGE === '1';
     await reconcilePublishedCheckout(cwd, env, commit, { exactTree: exactPreimage });
+  } else if (args[0] === '--catch-up' && args.length === 1) {
+    installCommitIndexExitSignals();
+    const cwd = process.cwd();
+    const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
+    const moved = await withCommittedCommitGate({ repo: cwd }, gate => gate.catchUpFromOrigin({ repo: cwd }));
+    if (moved) kickRollingChecks(cwd);
   } else {
-    const options = { paths: [], supersedeExact: [] };
+    const options = { paths: [], supersedeExact: [], merged: [] };
     const partial = args[0] === '--partial';
     if (partial) process.stdout.on('error', error => { if (error.code !== 'EPIPE') throw error; });
     else for (let i = 0; i < args.length; i += 1) {
       if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
       else if (args[i] === '--supersede-exact') options.supersedeExact.push(args[++i]);
+      else if (args[i] === '--merged') options.merged.push(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
       else if (args[i] === '--queue-first') options.queueFirst = true;
       else if (args[i] === '--dry' || args[i] === '--dry-run') options.dry = true;
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry-run] [--queue-first] (--patch-file PATCH [--supersede-exact REQUEST] | -- <exact files>); recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry-run] [--queue-first] [--merged FILE] (--patch-file PATCH [--supersede-exact REQUEST] | -- <exact files>); recovery: --sync-commit SHA; follow origin: --catch-up');
     }
     installCommitIndexExitSignals();
     try {

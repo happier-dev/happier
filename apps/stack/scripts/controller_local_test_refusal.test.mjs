@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import test from 'node:test';
 
 // Owner 2026-11-18 (P03-LOCAL-GUARD): the controller does not run agents' test
@@ -11,7 +12,7 @@ import test from 'node:test';
 const repoRoot = resolve(import.meta.dirname, '..', '..', '..');
 const launcher = join(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec');
 const placementEnvironment = ['CI', 'HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_HSTACK_EXECUTION',
-  'HAPPIER_HSTACK_DISPATCH_CONTROL', 'HAPPIER_EXEC_CONFIG_PATH', 'HAPPIER_PREFERRED_EXECUTION',
+  'HAPPIER_HSTACK_DISPATCH_CONTROL', 'NODE_TEST_CONTEXT', 'HAPPIER_EXEC_CONFIG_PATH', 'HAPPIER_PREFERRED_EXECUTION',
   'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN', 'HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE',
   'HAPPIER_HSTACK_LOCAL_ADMISSION_REQUIRED', 'npm_node_execpath', 'npm_execpath'];
 
@@ -32,11 +33,13 @@ async function fixture(t, { includeLocal = false } = {}) {
     await chmod(join(bin, name), 0o755);
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !placementEnvironment.includes(key)));
-  const run = (args, extraEnv = {}, executorOptions = ['--local']) => spawnSync('/bin/sh', [launcher, ...executorOptions, ...args], {
+  const run = (args, extraEnv = {}, executorOptions = ['--local'], checkout = { launcher, cwd: repoRoot }) => spawnSync('/bin/sh', [checkout.launcher, ...executorOptions, ...args], {
     // No per-call ceiling: on a busy worker the local admission census alone
     // exceeded 60 s (nl1, 99 active reservations); the test runner owns timeouts.
-    cwd: repoRoot, encoding: 'utf8',
-    env: { ...env, HOME: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), PATH: `${bin}:${process.env.PATH}`, ...extraEnv },
+    cwd: checkout.cwd, encoding: 'utf8',
+    env: { ...env, HOME: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), PATH: `${bin}:${process.env.PATH}`,
+      // These cases describe an ordinary checkout, also when this one runs direct tests.
+      HSTACK_DIRECT_TEST: 'running', ...extraEnv },
   });
   const started = () => access(marker).then(() => true, () => false);
   return { run, started, root };
@@ -138,4 +141,54 @@ test('includeLocal:false refuses browser work and the test exception covers only
   const localAdmission = run(['--heavyweight-admission', '--class=focused-validation', '--', 'vitest', 'run', appFile], {}, []);
   assert.match(localAdmission.stderr, /HSTACK_LOCAL_TEST_REFUSED/);
   assert.equal(await started(), false);
+});
+
+// P03 ORCH 2026-12-23: a clean shared checkout answers named tests on this host.
+async function directFixture(t) {
+  const { run, root } = await fixture(t);
+  const checkout = join(root, 'clean');
+  await mkdir(join(checkout, 'apps'), { recursive: true });
+  // The launcher resolves its checkout from its own real path.
+  await cp(join(repoRoot, 'apps/stack'), join(checkout, 'apps/stack'), { recursive: true,
+    filter: source => !/\/(node_modules|dist)$/.test(source) });
+  await cp(join(repoRoot, 'scripts'), join(checkout, 'scripts'), { recursive: true });
+  await cp(join(repoRoot, 'package.json'), join(checkout, 'package.json'));
+  for (const name of ['apps/cli', 'packages', 'node_modules']) await symlink(join(repoRoot, name), join(checkout, name));
+  for (const args of [['init', '-q'], ['config', 'happier.directTests', 'true'], ['config', 'happier.directTestSlots', '1']])
+    assert.equal(spawnSync('git', args, { cwd: checkout }).status, 0);
+  await writeFile(join(checkout, 'scripts/direct.test.mjs'), `import test from 'node:test';
+import { writeFileSync } from 'node:fs';
+test('direct', () => { writeFileSync(${JSON.stringify(join(root, 'ran'))}, process.cwd()); });\n`);
+  const direct = (args, extraEnv) => run(args, { HSTACK_DIRECT_TEST: '', ...extraEnv }, [], { launcher: join(checkout, 'apps/stack/bin/hstack-exec'), cwd: checkout });
+  return { checkout, direct, root };
+}
+
+test('a direct-test checkout runs its named test here and ignores an inherited Stack configuration', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  const result = direct(['--', 'node', '--test', 'scripts/direct.test.mjs'],
+    { HAPPIER_EXEC_CONFIG_PATH: join(root, 'stacks/repo-controller/dev-targets.json'), HAPPIER_HSTACK_EXECUTION: '1' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(await readFile(join(root, 'ran'), 'utf8'), checkout);
+});
+
+test('a direct-test checkout refuses whole suites and type checks', { skip: process.platform !== 'linux' }, async t => {
+  const { direct, root } = await directFixture(t);
+  for (const args of [['--cwd=apps/cli', '--', 'vitest', 'run'], ['--cwd=apps/cli', '--', 'pnpm', 'typecheck']]) {
+    const refused = direct(args);
+    assert.equal(refused.status, 1, args.join(' ') + refused.stderr);
+    assert.match(refused.stderr, /HSTACK_DIRECT_TESTS_ONLY/, args.join(' '));
+  }
+  await assert.rejects(access(join(root, 'ran')));
+});
+
+test('direct tests wait for a free slot', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct } = await directFixture(t);
+  await mkdir(join(checkout, '.git/direct-tests'));
+  const holder = spawn('flock', [join(checkout, '.git/direct-tests/1.lock'), 'sh', '-c', 'echo held; read done'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  await once(holder.stdout, 'data');
+  const released = spawn('sh', ['-c', 'sleep 2; echo >&3'], { stdio: ['ignore', 'ignore', 'inherit', holder.stdin] });
+  const result = direct(['--', 'node', '--test', 'scripts/direct.test.mjs']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /all 1 test slots of this checkout are in use/);
+  released.kill();
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
@@ -61,6 +61,19 @@ test('the next build reclaims staging left by a killed writer', async (t) => {
   await assert.rejects(stat(`${abandoned}.owner.json`), { code: 'ENOENT' });
   await assert.rejects(stat(legacy), { code: 'ENOENT' });
   assert.equal(await readFile(join(outDir, 'marker.txt'), 'utf8'), 'published');
+});
+
+test('staging this user cannot remove does not stop a build', { skip: process.platform === 'win32' || process.getuid() === 0 }, async (t) => {
+  const root = await withTempRoot(t);
+  const foreign = join(root, '.tmp.1.2147483647.abc');
+  await mkdir(join(foreign, 'locked'), { recursive: true });
+  await writeFile(join(foreign, 'locked', 'file'), '');
+  await chmod(join(foreign, 'locked'), 0o500);
+  try {
+    await buildIntoTempThenReplace(join(root, 'dist'), staged => writeFile(join(staged, 'marker.txt'), 'published'));
+  } finally { await chmod(join(foreign, 'locked'), 0o700); }
+  assert.equal(await readFile(join(root, 'dist', 'marker.txt'), 'utf8'), 'published');
+  await stat(join(foreign, 'locked', 'file'));
 });
 
 test('a concurrent build preserves the live writer and unrelated siblings', async (t) => {

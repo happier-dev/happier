@@ -12,6 +12,7 @@ import { COMMIT_SOURCE_PATH, authoredExportFindings, commitChangedPaths, commitL
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
+import { recordCheckoutHolds } from './commitCheckoutHolds.mjs';
 import { checkoutHunksMatch, duplicatesNewInsertion, nonTextChange, textHunks } from './commitCheckoutHunks.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
 import { PUBLICATION_LOCK_WAIT_NOTICE_MS, activeRenderReplay, commitGateLockPath, reserveRenderReplay,
@@ -244,11 +245,10 @@ function isCheckedOut(git, ref) {
     && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
 }
 
-function blockedFastForward(ref, remote, conflicts = []) {
-  const detail = conflicts.length ? ' Conflicting paths: ' + JSON.stringify(conflicts) + '.' : '';
+function blockedFastForward(ref, remote) {
   return { gate: { verdict: 'incomplete', check: 'origin publication', reason: {
     code: 'origin_fast_forward_failed',
-    message: `Could not fast-forward ${ref} to ${remote}.${detail} Preserve local changes and reconcile the checkout before replaying.`,
+    message: `Could not fast-forward ${ref} to ${remote}. Preserve local changes and reconcile the checkout before replaying.`,
   } } };
 }
 
@@ -261,106 +261,141 @@ function originObjects(git, scratch) {
 }
 
 // Git's normal fast-forward refuses even disjoint edits to the same file.
-// Prove the whole incoming range in a private index before touching any path.
-// Only the checkout gets merged bytes. The ref and shared index get origin.
-function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, objectEnv }) {
+// Merge the incoming range in a private index before touching any path. Only the
+// checkout gets merged bytes. The ref and shared index get origin. A file whose
+// unlanded edit conflicts keeps its bytes and is held, so one draft never stops
+// the other people who land from this checkout.
+function dirtyFastForward(git, { repo, head, remote, scratch }) {
   const changes = commitChangedPaths({ git, base: head, tree: remote });
   const incoming = changes.map(({ path }) => path);
-  // A prior push of this packet may already have succeeded. Never short-circuit recovery.
-  if (!incoming.length || changedPaths?.some(path => incoming.includes(path))) return;
+  if (!incoming.length) return;
   const status = git(['--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
     '--untracked-files=no', '--no-renames', '--', ...incoming]).split('\0').filter(Boolean);
-  if (status.some(row => !row.startsWith(' M '))) return;
-  const additions = changes.filter(row => row.status === 'A').map(row => row.path);
+  // Staged and deleted files belong to somebody's unfinished change.
+  const held = new Set(status.filter(row => !row.startsWith(' M ')).map(row => row.slice(3)));
   const occupied = path => lstatSync(join(repo, path), { throwIfNoEntry: false });
-  const present = additions.filter(occupied);
-  if (!status.length && !present.length) return;
-  const dirty = status.map(row => row.slice(3));
-  const env = { ...objectEnv ?? originObjects(git, scratch), GIT_INDEX_FILE: join(scratch, 'origin-index'), GIT_LITERAL_PATHSPECS: '1' };
+  const env = { ...originObjects(git, scratch), GIT_INDEX_FILE: join(scratch, 'origin-index'), GIT_LITERAL_PATHSPECS: '1' };
   const run = (args, options) => git(args, { env, ...options });
   const diff = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color'];
-  const patch = (from, to) => run([...diff, '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/',
-    from, to, '--'], { encoding: 'buffer' });
+  const patch = (from, to, omitted = []) => run([...diff, '--binary', '--full-index', '--src-prefix=a/', '--dst-prefix=b/',
+    from, to, '--', ...[...omitted].map(path => ':(top,exclude,literal)' + path)],
+  { encoding: 'buffer', env: { ...env, GIT_LITERAL_PATHSPECS: '0' } });
   const hunks = (from, to, path) => run([...diff, '--unified=0', '--no-indent-heuristic', '--inter-hunk-context=0',
     from, to, '--', path], { encoding: 'latin1' });
-  run(['read-tree', head]);
   // An upstream addition may already be on disk. Include it on both
   // sides of the private merge so the checkout patch never writes it.
-  for (const path of present) {
-    if (!occupied(path)?.isFile()) return [path];
-    const blob = run(['hash-object', '--no-filters', '--', path]).trim();
-    if (blob !== run(['rev-parse', remote + ':' + path]).trim()) return [path];
-  }
+  const additions = changes.filter(row => row.status === 'A').map(row => row.path);
+  const present = additions.filter(path => {
+    const stat = occupied(path);
+    if (!stat || held.has(path)) return false;
+    if (stat.isFile() && run(['hash-object', '--no-filters', '--', path]).trim() === run(['rev-parse', remote + ':' + path]).trim()) return true;
+    held.add(path);
+    return false;
+  });
+  const dirty = status.map(row => row.slice(3)).filter(path => !held.has(path));
+  if (!dirty.length && !present.length && !held.size) return;
+  run(['read-tree', head]);
   if (present.length) run(['update-index', '-z', '--index-info'], { input: run(['ls-tree', '-z', remote, '--', ...present]) });
   const upstreamBase = present.length ? run(['write-tree']).trim() : head;
   if (dirty.length) run(['add', '-u', '--', ...dirty]);
   const before = run(['write-tree']).trim();
   const apply = ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn'];
-  try {
-    const delta = patch(upstreamBase, remote);
-    if (delta.length) run([...apply, '--cached', '--3way'], { input: delta });
-  } catch (error) {
-    if (error.status === 1) {
-      const conflicts = run(['diff', '--cached', '--name-only', '--diff-filter=U', '-z']).split('\0').filter(Boolean);
-      if (conflicts.length) return conflicts;
-    }
-    throw error;
-  }
-  const merged = run(['write-tree']).trim();
-  for (const path of dirty) {
+  const conflicting = merged => dirty.filter(path => {
+    if (held.has(path)) return false;
     const landed = hunks(head, remote, path);
     const draft = hunks(head, before, path);
-    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return [path];
+    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return true;
     const edits = textHunks(draft);
     const update = textHunks(hunks(before, merged, path));
-    if (update.some(hunk => !hunk.newCount) || !checkoutHunksMatch(textHunks(landed), edits, update)
-      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return [path];
-    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return [path];
+    if (!checkoutHunksMatch(textHunks(landed), edits, update)
+      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return true;
+    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return true;
     const filtered = run(['cat-file', '--filters', '--path=' + path, merged + ':' + path], { encoding: 'buffer' });
-    if (run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim()) return [path];
+    return run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim();
+  });
+  let merged;
+  for (;;) {
+    run(['read-tree', before]);
+    let conflicts;
+    try {
+      const delta = patch(upstreamBase, remote, held);
+      if (delta.length) run([...apply, '--cached', '--3way'], { input: delta });
+      merged = run(['write-tree']).trim();
+      conflicts = conflicting(merged);
+      if (!conflicts.length) break;
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      conflicts = run(['diff', '--cached', '--name-only', '--diff-filter=U', '-z']).split('\0').filter(path => path && !held.has(path));
+      if (!conflicts.length) throw error;
+    }
+    for (const path of conflicts) held.add(path);
   }
   return () => {
     run(['read-tree', before]);
-    const tracked = changes.filter(row => row.status !== 'A' || present.includes(row.path)).map(row => row.path);
-    run(['add', '--refresh', '--', ...tracked]);
-    run(['diff-files', '--quiet', '--', ...tracked]);
+    const tracked = changes.filter(row => !held.has(row.path) && (row.status !== 'A' || present.includes(row.path))).map(row => row.path);
+    if (tracked.length) {
+      run(['add', '--refresh', '--', ...tracked]);
+      run(['diff-files', '--quiet', '--', ...tracked]);
+    }
     const input = patch(before, merged);
-    if (additions.some(path => !present.includes(path) && occupied(path))) return false;
+    if (additions.some(path => !held.has(path) && !present.includes(path) && occupied(path))) return;
     if (input.length) run([...apply, '--index'], { input });
-    return true;
+    return [...held];
   };
 }
 
-function knownCheckoutConflict(git, { repo, ref, changedPaths, render }) {
-  // A push from a different clone need not update our tracking ref. Only
-  // render requests pay for a fresh advertisement on the ordinary path.
-  const [head, tracked] = git(['rev-parse', '--revs-only', ref, originTrackingRef]).trim().split('\n');
-  if (!render && (!tracked || tracked === head)) return;
-  let cleanup;
+/** Move the local branch to a fetched origin tip while keeping every unlanded edit in the checkout. */
+function fastForwardToOrigin(git, { repo, head, remote, ref, checkedOut, scratch }) {
+  const advance = () => git(['update-ref', '-m', 'fast-forward from origin before publication', ref, remote, head]);
   try {
-    if (!isCheckedOut(git, ref) || !git(['remote']).split('\n').includes('origin')) return;
-    const remote = git(['ls-remote', '--refs', 'origin', ref]).split('\t')[0];
-    if (!remote || remote === head) return;
-    const scratch = mkdtempSync(join(tmpdir(), 'happier-commit-preflight-'));
-    cleanup = registerCommitIndexScratch(scratch);
-    const objectEnv = originObjects(git, scratch);
-    const read = (args, options) => git(args, { env: objectEnv, ...options });
-    // Inspect an unseen tip without moving FETCH_HEAD, origin/v0.3 or the checkout.
-    if (remote !== tracked) {
-      read(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--refmap=', 'origin', remote]);
+    if (!checkedOut) {
+      advance();
+      return { retryOrigin: true };
     }
-    read(['merge-base', '--is-ancestor', head, remote]);
     try {
-      read(['read-tree', '--dry-run', '-m', '-u', head, remote]);
-    } catch {
-      const preview = dirtyFastForward(read, { repo, head, remote, changedPaths, scratch, objectEnv });
-      if (Array.isArray(preview) && git(['rev-parse', '--verify', ref]).trim() === head)
-        return blockedFastForward(ref, remote, preview);
+      git(['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remote],
+        { env: { ...process.env, LC_ALL: 'C' } });
+      return { retryOrigin: true };
+    } catch (error) {
+      // A lock, unfinished merge or any other Git failure is not permission to write.
+      if (error.status !== 1 || !/^error: (?:Your local changes to the following files|The following untracked working tree files|Updating the following directories) would /mu.test(error.stderr)) throw error;
     }
+    const install = dirtyFastForward(git, { repo, head, remote, scratch });
+    if (!install || git(['rev-parse', 'HEAD']).trim() !== head) return blockedFastForward(ref, remote);
+    writeSync(2, `origin catch-up: if interrupted, reconcile checkout and index for ${head}..${remote}\n`);
+    const held = install();
+    if (!held) return blockedFastForward(ref, remote);
+    // Record before the ref moves: a later landing of these files must not undo what they lack.
+    recordCheckoutHolds(repo, held, { from: head, to: remote });
+    advance();
+    if (held.length) console.error(`origin catch-up: ${held.length} file(s) keep an unlanded edit that conflicts with a landed change: ${held.join(', ')}`);
+    return { retryOrigin: true, syncOrigin: { base: head, commit: remote } };
   } catch {
-    // Unknown state follows normal publication and its authoritative recovery.
+    return blockedFastForward(ref, remote);
+  }
+}
+
+/** Bring a checkout of v0.3 to origin without publishing anything. Returns whether HEAD moved. */
+export async function catchUpFromOrigin({ repo, lane }) {
+  const git = gitIn(repo);
+  const ref = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim();
+  if (ref !== 'refs/heads/v0.3') throw new Error(`Catch-up needs a checkout of v0.3; found ${ref}`);
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-commit-catch-up-'));
+  const cleanup = registerCommitIndexScratch(scratch);
+  try {
+    const result = await withCommitLock({ repo, lane }, () => {
+      const head = git(['rev-parse', '--verify', ref]).trim();
+      git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', `+${ref}:${originTrackingRef}`]);
+      const remote = git(['rev-parse', '--verify', originTrackingRef]).trim();
+      if (remote === head) return {};
+      git(['merge-base', '--is-ancestor', head, remote]);
+      return fastForwardToOrigin(git, { repo, head, remote, ref, checkedOut: true, scratch });
+    });
+    if (result.syncOrigin) await syncPublishedIndex({ repo, ...result.syncOrigin });
+    if (result.gate) throw new Error(formatCommitGateIncomplete(result.gate));
+    return Boolean(result.retryOrigin);
   } finally {
-    cleanup?.();
+    cleanup();
   }
 }
 
@@ -389,30 +424,7 @@ function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) 
     } catch {
       return incomplete('origin_requires_reconciliation', `Local ${ref} at ${head} cannot fast-forward to origin at ${remote}. Reconcile both histories before replaying.`);
     }
-    try {
-      if (checkedOut) {
-        try {
-          git(['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remote],
-            { env: { ...process.env, LC_ALL: 'C' } });
-        } catch (error) {
-          // A lock, unfinished merge or any other Git failure is not permission to write.
-          if (error.status !== 1 || !/^error: (?:Your local changes to the following files|The following untracked working tree files) would be overwritten by merge:/u.test(error.stderr)) throw error;
-          const install = dirtyFastForward(git, { repo, head, remote, scratch });
-          if (typeof install !== 'function') return blockedFastForward(ref, remote, install);
-          git(['diff', '--cached', '--quiet', head, '--']);
-          if (git(['rev-parse', 'HEAD']).trim() !== head) return blockedFastForward(ref, remote);
-          writeSync(2, `origin catch-up: if interrupted, reconcile checkout and index for ${head}..${remote}\n`);
-          if (!install()) return blockedFastForward(ref, remote);
-          git(['update-ref', '-m', 'fast-forward from origin before publication', ref, remote, head]);
-          return { retryOrigin: true, syncOrigin: { base: head, commit: remote } };
-        }
-      } else {
-        git(['update-ref', '-m', 'fast-forward from origin before publication', ref, remote, head]);
-      }
-    } catch {
-      return blockedFastForward(ref, remote);
-    }
-    return { retryOrigin: true };
+    return fastForwardToOrigin(git, { repo, head, remote, ref, checkedOut, scratch });
   }
 }
 
@@ -1131,10 +1143,6 @@ async function publishFrozenCommit({
     return result.commit && syncIndex ? { ...result, syncIndex } : result;
   };
 
-  if (usesRollingWriter && !dry && !publication?.releasePreparation) {
-    const blocked = knownCheckoutConflict(git, { repo, ref: targetRef, changedPaths: sourcePaths, render });
-    if (blocked) return blocked;
-  }
   const checkAuthoredBeforeQueue = async () => {
     if (!render) return;
     // Full renders need the current producers even for disjoint edits. Only a Git tree survives

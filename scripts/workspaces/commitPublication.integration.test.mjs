@@ -1581,7 +1581,8 @@ function committedToolingFixture(t, files = {}) {
   const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
   for (const path of [gatePath, wrapperPath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
     'scripts/workspaces/commitProducerClosure.mjs',
-    'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs', 'scripts/workspaces/commitCheckoutHunks.mjs']) {
+    'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs', 'scripts/workspaces/commitCheckoutHunks.mjs',
+    'scripts/workspaces/commitCheckoutHolds.mjs']) {
     const file = join(source, path);
     if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
   }
@@ -2048,33 +2049,37 @@ for (const outcome of ['disjoint', 'matching addition', 'matching addition only'
       : original.replace(outcome === 'conflicting' ? 'one' : 'five', 'draft');
     writeFileSync(join(repo, 'draft.txt'), local);
     if (outcome === 'staged') git('add', '--', 'draft.txt');
-    const index = git('write-tree');
     let pushed = false;
     const result = await finalizeFrozenCommit({ repo, candidate }, () => {
       if (pushed) return;
       git('push', '-q', 'origin', upstream + ':' + ref);
       pushed = true;
     });
-    if (outcome === 'disjoint' || matching) {
-      assert.ok(result.commit, JSON.stringify(result));
-      assert.equal(git('rev-parse', 'HEAD^'), upstream);
-      assert.equal(git('--git-dir', origin, 'rev-parse', ref), result.commit);
-      assert.equal(git('write-tree'), git('rev-parse', 'HEAD^{tree}'));
-      assert.equal(git('show', 'HEAD:draft.txt'), incoming.trim());
-      assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), outcome === 'matching addition only' ? incoming : incoming.replace('five', 'draft'));
-      assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'new upstream file\n');
-    } else {
-      assert.equal(result.gate?.reason?.code, 'origin_fast_forward_failed', JSON.stringify(result));
-      if (outcome === 'conflicting') {
-        assert.match(result.gate.reason.message, /draft\.txt/);
-        assert.doesNotMatch(result.gate.reason.message, /worker\.txt/);
-      }
-      assert.equal(git('rev-parse', 'HEAD'), base);
-      assert.equal(git('write-tree'), index);
-      assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), local);
-      if (outcome === 'untracked collision' || outcome === 'ignored collision') assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'private\n');
-      else if (outcome === 'directory collision') assert.equal(readFileSync(join(repo, 'worker.txt', 'private'), 'utf8'), 'kept');
-      else assert.equal(existsSync(join(repo, 'worker.txt')), false);
+    // Another person's draft never stops this landing, whatever it contains.
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(git('rev-parse', 'HEAD^'), upstream);
+    assert.equal(git('--git-dir', origin, 'rev-parse', ref), result.commit);
+    assert.equal(git('show', 'HEAD:draft.txt'), incoming.trim());
+    const draftHeld = ['conflicting', 'staged', 'duplicated insertion'].includes(outcome);
+    const workerHeld = outcome.endsWith(' collision');
+    assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), draftHeld ? local
+      : outcome === 'matching addition only' ? incoming : incoming.replace('five', 'draft'));
+    if (outcome === 'directory collision') assert.equal(readFileSync(join(repo, 'worker.txt', 'private'), 'utf8'), 'kept');
+    else assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), workerHeld ? 'private\n' : 'new upstream file\n');
+    if (outcome !== 'staged') assert.equal(git('write-tree'), git('rev-parse', 'HEAD^{tree}'));
+
+    // A held file cannot land its old lines over the change it lacks.
+    const { checkoutHoldFindings } = await import('./commitCheckoutHolds.mjs');
+    const findings = (path, bytes, merged) => {
+      git('read-tree', 'HEAD');
+      git('update-index', '--add', '--cacheinfo', '100644,' + execFileSync('git', ['hash-object', '-w', '--stdin'],
+        { cwd: repo, input: bytes, encoding: 'utf8' }).trim() + ',' + path);
+      return checkoutHoldFindings({ repo, base: git('rev-parse', 'HEAD'), tree: git('write-tree'), paths: [path], merged });
+    };
+    assert.equal(findings('draft.txt', local).length, draftHeld ? 1 : 0);
+    if (draftHeld) {
+      assert.deepEqual(findings('draft.txt', incoming + 'draft\n'), []);
+      assert.deepEqual(findings('draft.txt', local, ['draft.txt']), []);
     }
   });
 }
@@ -3104,3 +3109,96 @@ dependencyRefreshPublicationTest('v0.3 preparation waits for dependency refresh 
 dependencyRefreshPublicationTest('v0.3 preparation reads a healthy generation while its replacement stages', 'staging');
 dependencyRefreshPublicationTest('v0.3 preparation waits for an active Prisma-only repair outside the ref lock', 'repair');
 dependencyRefreshPublicationTest('v0.3 preparation refuses an interrupted Prisma-only publication without a writer', 'abandoned');
+
+test('two people land from two folders and nothing of either is lost', t => {
+  allowFixtureCapture(t);
+  const value = 'packages/protocol/src/value.ts';
+  const reader = 'packages/protocol/src/reader.ts';
+  const text = 'packages/protocol/notes.txt';
+  const lines = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n';
+  const { repo, git, origin, attachOrigin } = committedToolingFixture(t, {
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol","type":"module"}',
+    [value]: 'export const value = 1;\n',
+    [reader]: "import { value } from './value.js';\nexport const read = () => value;\n",
+    [text]: lines,
+  });
+  attachOrigin();
+  const folder = name => {
+    const at = join(repo, name);
+    execFileSync('git', ['clone', '-q', '--branch', 'v0.3', origin, at]);
+    const run = (...args) => execFileSync('git', args, { cwd: at, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    run('config', 'user.name', 'Fixture Author');
+    run('config', 'user.email', 'fixture@example.invalid');
+    run('config', 'happier.rolling', 'false');
+    symlinkSync(new URL('../../node_modules', import.meta.url), join(at, 'node_modules'), 'junction');
+    return { at, git: run, read: path => readFileSync(join(at, path), 'utf8'), write: (path, bytes) => writeFileSync(join(at, path), bytes) };
+  };
+  const clean = folder('clean');
+  const old = folder('old');
+  clean.git('config', '--add', 'happier.peerCheckout', old.at);
+  const message = join(repo, 'message.txt');
+  writeFileSync(message, 'fix(protocol): fixture\n\nLane: FIXTURE\n');
+  const land = (from, ...args) => spawnSync(process.execPath, ['scripts/git/commitFromPrivateIndex.mjs', '--message-file', message, ...args],
+    { cwd: from.at, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: '' } });
+  const tip = () => git('--git-dir', origin, 'rev-parse', ref);
+  const landed = path => git('--git-dir', origin, 'show', `${ref}:${path}`) + '\n';
+  const own = (path, before, after) => {
+    // An agent names only its own hunks of a file somebody else edits too.
+    const patch = join(repo, 'own.patch');
+    const scratch = join(repo, 'own');
+    mkdirSync(join(scratch, 'a'), { recursive: true });
+    mkdirSync(join(scratch, 'b'), { recursive: true });
+    writeFileSync(join(scratch, 'a/f'), before);
+    writeFileSync(join(scratch, 'b/f'), after);
+    const diff = spawnSync('git', ['diff', '--no-index', '--no-prefix', 'a/f', 'b/f'], { cwd: scratch, encoding: 'utf8' }).stdout;
+    writeFileSync(patch, diff.replaceAll('a/f', 'a/' + path).replaceAll('b/f', 'b/' + path));
+    return patch;
+  };
+
+  // Two agents edit different parts of one file in the clean folder.
+  const first = lines.replace('one', 'ONE');
+  clean.write(text, first.replace('nine', 'NINE'));
+  // Somebody in the old folder has a draft on the first line and one elsewhere.
+  old.write(text, lines.replace('one', 'draft'));
+  let result = land(clean, '--patch-file', own(text, lines, first));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(landed(text), first, 'only the named hunk lands');
+  assert.equal(clean.read(text), first.replace('nine', 'NINE'), 'the other edit stays');
+  // The old folder followed and kept the conflicting draft.
+  assert.equal(old.git('rev-parse', 'HEAD'), tip());
+  assert.equal(old.read(text), lines.replace('one', 'draft'));
+  assert.match(result.stderr, /1 file\(s\) keep an unlanded edit that conflicts/);
+
+  // The held draft cannot undo the landed line until its author merges both.
+  result = land(old, '--', text);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /would undo a landed change[\s\S]*--merged packages\/protocol\/notes\.txt/);
+  assert.equal(landed(text), first);
+
+  // The second agent lands the rest of the file.
+  result = land(clean, '--', text);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(landed(text), first.replace('nine', 'NINE'));
+
+  // A reader of an unlanded export is stopped, and lands together with it.
+  clean.write(value, 'export const value = 1;\nexport const helper = 2;\n');
+  clean.write(reader, "import { helper } from './value.js';\nexport const read = () => helper;\n");
+  const before = tip();
+  result = land(clean, '--', reader);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /helper/);
+  assert.equal(tip(), before);
+  result = land(clean, '--', reader, value);
+  assert.equal(result.status, 0, result.stderr);
+
+  // The old folder can land over a commit it has not seen.
+  old.write(text, first.replace('nine', 'NINE').replace('one', 'draft').replace('ONE', 'ONE draft'));
+  clean.write(value, 'export const value = 3;\nexport const helper = 2;\n');
+  clean.git('config', '--unset-all', 'happier.peerCheckout');
+  assert.equal(land(clean, '--', value).status, 0);
+  result = land(old, '--merged', text, '--', text);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(landed(text), /^ONE draft\n[\s\S]*NINE\n$/);
+  assert.equal(landed(value), 'export const value = 3;\nexport const helper = 2;\n');
+  assert.equal(existsSync(join(old.at, '.git/p03-checkout-holds.json')), false);
+});
