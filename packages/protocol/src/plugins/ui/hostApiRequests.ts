@@ -546,7 +546,7 @@ export const PluginUiOpenSurfaceRequestV1Schema = lazyZodSchema(() => z.strictOb
   /** The page location history holds under `subPath` (a database's root under its Console), as `replacePageLocation`'s. */
   backLocation: zMini.optional(PluginUiSubPathV1Schema),
   instanceKey: zMini.optional(PluginUiInstanceKeyV1Schema),
-  presentation: zMini.optional(PluginUiSurfacePresentationV1Schema),
+  presentation: zMini.optional(z.union([PluginUiSurfacePresentationV1Schema, z.literal('temporary')])),
 }));
 export type PluginUiOpenSurfaceRequestV1 =
   z.infer<typeof PluginUiOpenSurfaceRequestV1Schema>;

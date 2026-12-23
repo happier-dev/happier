@@ -8,6 +8,14 @@ import { shallow } from 'zustand/shallow';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 
+export type MountedTemporaryWorkspacePage = Readonly<{
+    tabId: string;
+    finish: () => Promise<boolean>;
+}>;
+
+export type OpenTemporaryWorkspacePage = (href: string,
+    stage: (page: MountedTemporaryWorkspacePage) => boolean) => boolean;
+
 export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 'replace' | 'back'>
     & Partial<ReturnType<typeof useRouter>> & {
         /** Automatic route selection, distinct from an explicit replacement chosen by the user. */
@@ -22,6 +30,7 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
         returnTo?: (href: Parameters<ReturnType<typeof useRouter>['replace']>[0]) => boolean;
         /** Read the Back destination for this exact addressed Window page, when it stays in this tab. */
         readBackTarget?: (current: DestinationRef) => DestinationRef | undefined;
+        openTemporaryPage?: OpenTemporaryWorkspacePage;
         /** Retain this pane before acquiring work that outlives its preview. */
         retainCurrent?: () => void;
     };
@@ -55,6 +64,8 @@ const DestinationInstanceFactsContext = React.createContext<DestinationInstanceF
 type DestinationInstanceIdentity = Readonly<Pick<DestinationInstanceContextValue, 'tabId' | 'navigation'>>;
 /** Tab identity and its navigation owner alone: focus and visibility changes do not reach these readers. */
 const DestinationInstanceIdentityContext = React.createContext<DestinationInstanceIdentity | null>(null);
+/** A native Stack scene can lend its exact Workspace tab without changing its router or chrome. */
+export const NativeDestinationIdentityContext = React.createContext<(DestinationInstanceIdentity & Readonly<{ focused: boolean }>) | null>(null);
 type DestinationRouteSubscription = Readonly<{
     getSnapshot: () => DestinationInstanceContextValue | null;
     subscribe: (listener: () => void) => () => void;

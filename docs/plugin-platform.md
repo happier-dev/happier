@@ -749,7 +749,17 @@ shared presentation does not create a host-card override, live-resource seam or
 second transcript persistence path. See [skill runtime ownership](runtime-core.md#session-path-and-owners)
 and [private creator attribution](encryption.md).
 
-## Desktop destination presentation (unreleased 0.3)
+## Mounted destination presentation (unreleased 0.3)
+
+A mounted App Page can request `{ presentation: 'temporary' }` on
+`openSurface` to open a qualified App Page beside its current Workspace tab.
+The opened page's `pageBack()` closes that temporary tab and focuses the exact
+opener instance. Launch input and the return operation belong to that open.
+An older contribution without the qualified destination still returns the
+existing destination-unavailable result. When the opener has no Workspace tab,
+the page opens as an ordinary one and offers no `pageBack()`.
+
+### Desktop windows
 
 `PluginUiHostApi.openSurface(destination, input, { presentation: 'window' })`
 requests the same destination in a desktop window. The Protocol request owns this

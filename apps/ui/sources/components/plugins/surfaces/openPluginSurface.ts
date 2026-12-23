@@ -11,6 +11,7 @@ import {
     createPluginSurfaceHostApiError,
     type PluginSurfaceHostApiMethodHandler,
 } from './createPluginSurfaceHostApi';
+import type { OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { PaneRegion } from '@/components/appShell/panes/paneRegionContext';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -42,6 +43,7 @@ export type PluginSurfaceOpenHandler = (
     sourceAccount?: ServerAccountScope,
     /** Host-local presentation context; never accepted from a plugin payload. */
     openerRegion?: PaneRegion | null,
+    openTemporaryPage?: OpenTemporaryWorkspacePage,
 ) => PluginSurfaceOpenOutcome | Promise<PluginSurfaceOpenOutcome>;
 
 function createOpenSurfaceRefusal(code: PluginUiHostApiErrorCodeV1, reason: string): PluginUiJsonValueV1 {

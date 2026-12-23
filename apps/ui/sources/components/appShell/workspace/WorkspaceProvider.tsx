@@ -24,7 +24,7 @@ import { registerDesktopAppWindowWorkspace, getDesktopAppWindowWorkspaceLayouts,
 import { isDesktopHost, useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 
-import { createWorkspaceNavigationAdapter, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
+import { createWorkspaceNavigationAdapter, type WorkspaceTemporaryPageTransition, sameDestinationRef, workspaceRestoredSessionKey, type WorkspaceOpenOptions } from './workspaceNavigationAdapter';
 import { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport, installWorkspaceBrowserHistory } from './workspaceBrowserTransport';
 import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
@@ -306,7 +306,7 @@ export function WorkspaceProvider(props: Readonly<{
     const runtime = React.useMemo(() => {
         // Hosted web destinations keep their transport across width changes.
         const hostsBrowserHistory = !props.appWindow && !phoneTransport && Platform.OS === 'web' && typeof window !== 'undefined';
-        const mirror = (href: string, entry?: WorkspaceNavigationEntry) => {
+        const mirror = (href: string, entry?: WorkspaceNavigationEntry, temporaryPage?: WorkspaceTemporaryPageTransition) => {
             // Native owns this window's boot URL. Its workspace history is entirely local.
             if (props.appWindow) return;
             const projected = phoneTransport && entry?.target.kind === 'newTab' ? '/' : href;
@@ -328,7 +328,10 @@ export function WorkspaceProvider(props: Readonly<{
                 return;
             }
             setMirrorLead(null);
-            if (phoneTransport && latest.current.phoneTabHref === null && projected !== '/') latest.current.router.push(projected as never);
+            if (phoneTransport && temporaryPage === 'finish') latest.current.router.dismissTo(projected as never);
+            else if (phoneTransport && (temporaryPage === 'open' || latest.current.phoneTabHref === null) && projected !== '/') {
+                latest.current.router.push(projected as never);
+            }
             // A phone tab switch from one Session view to another moves the one Session screen (its retained views
             // stay mounted) instead of replacing it with a new screen. The stack position is the same as a replace.
             else if (phoneTransport && isSessionViewRoute(latest.current.pathname) && isSessionViewRoute(path)) {
@@ -408,7 +411,7 @@ export function WorkspaceProvider(props: Readonly<{
                 if (mounted.initialized) owner.dispatch(action);
                 else owner.restoreAction(action);
             },
-            transport: browser ?? { commit: mirror },
+            transport: browser ?? { commit: (href, entry, _replace, _position, temporaryPage) => mirror(href, entry, temporaryPage) },
             createId: randomUUID, onChange: changed,
             resolveOpenHref: (href: string) => {
                 const facts = latest.current;
@@ -639,7 +642,7 @@ export function WorkspaceProvider(props: Readonly<{
     // writes browser history: tab switches move the phone's stack, and only explicit opens become synced tabs.
     React.useLayoutEffect(() => {
         if (!phoneTransport || !owner.isReady) return;
-        if (phoneTabHref) runtime.adapter.acceptUrl(phoneTabHref);
+        if (phoneTabHref) runtime.adapter.acceptNativeStackHref(phoneTabHref);
         if (phoneTabHref || eligible) runtime.initialized = true;
     }, [eligible, owner.isReady, phoneTransport, phoneTabHref, runtime]);
     const activateTab = React.useCallback((groupId: string, tabId: string) => {
@@ -791,6 +794,19 @@ export function WorkspaceProvider(props: Readonly<{
             ...(nativeAppWindow ? {
                 readBackTarget: (target: DestinationRef) => isCurrentUiOwner() ? runtime.adapter.readBackTargetInTab(tabId, target) : undefined,
             } : {}),
+            openTemporaryPage: (href, stage) => {
+                if (!isCurrentUiOwner()) return false;
+                let finish: (() => boolean) | null = null;
+                const finishFromEditor = async () => {
+                    let closed = false;
+                    await runGuardedNavigation(() => {
+                        if (isCurrentUiOwner()) closed = finish?.() ?? false;
+                    });
+                    return closed;
+                };
+                finish = runtime.adapter.openTemporaryPage(href, tabId, (editorTabId) => stage({ tabId: editorTabId, finish: finishFromEditor }));
+                return finish !== null;
+            },
             returnToRetained: () => {
                 if (!canReturnToRetained()) return false;
                 back();

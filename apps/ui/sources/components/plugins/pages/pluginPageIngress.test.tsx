@@ -99,6 +99,17 @@ it('opens a qualified plugin page Window with its relaunch location and Back sou
     expect(staged).toEqual([]);
 });
 
+it('opens a temporary page as an ordinary one when its opener has no Workspace tab', async () => {
+    const pushed: string[] = [];
+    const open = createPluginPageOpenSurfaceHandler({ pages, placements: [placement],
+        accountLifetime: captureActiveServerAccountScopeLifetime(),
+        navigate: href => { pushed.push(href); },
+        stageLaunchInput: () => true,
+    });
+    expect(await open({ destination: binding.destination, presentation: 'temporary', subPath })).toEqual({ ok: true });
+    expect(pushed).toEqual([route]);
+});
+
 async function mountIngress(options: Readonly<{ cold?: boolean; restoreLayout?: boolean; retained?: boolean; initialSubPath?: string }> = {}) {
     let launch: ReturnType<typeof usePluginPageLaunch> = null;
     let hiddenLaunch: ReturnType<typeof usePluginPageLaunch> = null;

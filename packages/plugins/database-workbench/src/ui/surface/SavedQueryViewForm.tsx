@@ -97,7 +97,16 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
   async function returnToView() {
     setReturnFailure({ status: 'idle' });
     try {
-      await host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId });
+      // Cancel gives the edits up and Save has kept them, so the host has nothing left to ask about.
+      await host.setUnsavedChanges(false).catch(() => undefined);
+      try {
+        if (!host.pageBack) throw new PluginError({ code: 'unsupported_method' });
+        await host.pageBack();
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'unsupported_method')) throw error;
+        // Opened without a way back (an opener outside a tab, or an older one): the View opens again.
+        await host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId });
+      }
     } catch (error) {
       setReturnFailure(projectPluginActionRejectionV1(error, t));
     }
@@ -170,6 +179,13 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; edit?: SavedQ
   const reading = pendingRead !== null;
   const activeRead = useRef<AbortController | null>(null);
   useEffect(() => () => activeRead.current?.abort(), []);
+  // Leaving the editor page any other way (its tab, the phone's Back) asks first, through the host's own guard.
+  const series = edit?.presentation.series;
+  const unsaved = series !== undefined && (draftParameters !== null || mapping.periodColumn !== series.periodColumn
+    || mapping.measureColumn !== series.measureColumn || mapping.granularity !== series.granularity);
+  useEffect(() => {
+    if (series) void host.setUnsavedChanges(unsaved).catch(() => undefined);
+  }, [host, series, unsaved]);
 
   const slots = query.parameters.map(({ name, defaultValue }, index) => {
     const value = edit?.parameters?.[index] ?? defaultValue;

@@ -486,7 +486,7 @@ export type OpenNewSessionOptions = PluginCancellationOptions & Readonly<{
  * normalized into some other location.
  */
 export type OpenSurfaceOptions = PluginCancellationOptions & Readonly<{
-    /** Open in a supported desktop window; unsupported hosts reject the request. */
+    /** Open a desktop window, or a temporary App Page whose Back completes it and returns to its opener. */
     presentation?: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenSurfaceRequestV1['presentation'];
     subPath?: string;
     /**
@@ -645,7 +645,7 @@ export interface PluginUiHostApi {
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenPageMachinePickerRequestV1,
         options?: PluginCancellationOptions,
     ): Promise<void>;
-    /** A `canvas` page's Back: the host takes its own back step for the page. Offered while `context().page.back`. */
+    /** Take the host's Back step. On a temporary App Page, retire the page and return to its admitted opener. */
     pageBack?(options?: PluginCancellationOptions): Promise<void>;
     /** Open Event authoring or the requested source setup form. The person still submits any change. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;

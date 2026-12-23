@@ -17,6 +17,7 @@ const PluginUiOpenSurfaceRefusalReasonV1Schema = lazyZodSchema(() => z.enum([
   'plugin_surface_open_sub_path_invalid',
   'plugin_surface_open_sub_path_unsupported',
   'plugin_surface_open_window_unsupported',
+  'plugin_surface_open_temporary_unsupported',
   'plugin_surface_open_unavailable',
 ]));
 

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
 import { usePaneRegion, type PaneRegion } from '@/components/appShell/panes/paneRegionContext';
 import {
     isPluginUiDestinationBindingAdmittedAtRuntimeV1,
@@ -56,6 +57,7 @@ export type PluginSurfaceDestinationOpenResolution<
     request: PluginSurfaceOpenRequest;
     /** Host-local column of the mounted opener, never part of the plugin request. */
     openerRegion?: PaneRegion | null;
+    openTemporaryPage?: OpenTemporaryWorkspacePage;
     /**
      * Retains the incumbent name for container adapters, but can be either a
      * surface placement or a Settings-page projection. Both are exact Registry
@@ -197,7 +199,8 @@ export type PluginSurfaceDestinationNavigationBinding = Readonly<{
      */
     readonly targetKind: PluginUiTargetKindV1;
     readonly projection?: PluginUiProjectionModel | null;
-    openSurface(request: PluginSurfaceOpenRequest, sourceAccount?: ServerAccountScope, openerRegion?: PaneRegion | null): ReturnType<PluginSurfaceOpenHandler>;
+    openSurface(request: PluginSurfaceOpenRequest, sourceAccount?: ServerAccountScope, openerRegion?: PaneRegion | null,
+        openTemporaryPage?: OpenTemporaryWorkspacePage): ReturnType<PluginSurfaceOpenHandler>;
     /**
      * Existing route/pane/details/settings owners register their exact
      * container adapter. More than one active adapter for a container is a
@@ -268,6 +271,9 @@ export function resolvePluginSurfaceDestinationOpen(input: Omit<
         return unavailable('plugin_surface_open_destination_ambiguous');
     }
     const placement = matches[0]!;
+    if (input.request.presentation === 'temporary' && placement.binding.container !== 'appPage') {
+        return { ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_temporary_unsupported' };
+    }
     if (
         input.runtimeAdmission
         && !isPluginUiDestinationBindingAdmittedAtRuntimeV1({
@@ -361,7 +367,7 @@ function isSurfacePlacementResolution(
 export function createPluginSurfaceDestinationOpenSurfaceHandler(
     input: PluginSurfaceDestinationOpenSurfaceHandlerInput,
 ): PluginSurfaceOpenHandler {
-    return async (request, sourceAccount, openerRegion) => {
+    return async (request, sourceAccount, openerRegion, openTemporaryPage) => {
         const resolved = resolvePluginSurfaceDestinationOpen({
             placements: input.placements,
             ...(input.settingsPages === undefined ? {} : { settingsPages: input.settingsPages }),
@@ -399,7 +405,7 @@ export function createPluginSurfaceDestinationOpenSurfaceHandler(
         if (!handler) {
             return unavailable('plugin_surface_open_destination_owner_unavailable');
         }
-        return await handler({ ...resolved, openerRegion });
+        return await handler({ ...resolved, openerRegion, openTemporaryPage });
     };
 }
 
@@ -448,7 +454,7 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
         };
     };
 
-    const openSurface: PluginSurfaceDestinationNavigationBinding['openSurface'] = async (request, sourceAccount, openerRegion) => {
+    const openSurface: PluginSurfaceDestinationNavigationBinding['openSurface'] = async (request, sourceAccount, openerRegion, openTemporaryPage) => {
         const input = readInput();
         if (sourceAccount && !areServerAccountScopesEqual(sourceAccount, input.accountLifetime?.scope)) {
             // An explicitly addressed destination may resolve its own Home.
@@ -489,7 +495,7 @@ function createPluginSurfaceDestinationNavigationBindingFromReader(
             }
             const owner = owners.values().next().value as RegisteredPluginSurfaceDestinationOwner | undefined;
             return owner
-                ? await owner({ ...resolved, openerRegion })
+                ? await owner({ ...resolved, openerRegion, openTemporaryPage })
                 : unavailable('plugin_surface_open_destination_owner_unavailable');
         } finally {
             prepared?.release();

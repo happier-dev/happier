@@ -1030,13 +1030,14 @@ describe('saved queries in the Console', () => {
       return { surface: opened, openSurface, payload: JSON.parse(new TextDecoder().decode(readContent.bytes)) };
     };
 
-    const openChartEditor = async (view: Awaited<ReturnType<typeof mountSavedView>>, key: string) => {
+    const openChartEditor = async (view: Awaited<ReturnType<typeof mountSavedView>>, key: string, openerKeepsAWayBack = true) => {
       await view.surface.press(await view.surface.getByRole('button', { name: 'Edit chart' }));
       await vi.waitFor(() => expect(view.openSurface, 'Edit chart opens Database Workbench').toHaveBeenCalledOnce());
       const launch = view.openSurface.mock.calls[0]?.[0];
       expect(launch).toMatchObject({
         view: { pluginId: SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId, localId: 'saved-query-chart-editor' },
         input: { editChartArtifactId: artifactId },
+        presentation: 'temporary',
       });
       if (!launch || typeof launch.view === 'string') throw new Error('Expected the qualified chart editor destination');
       expect(plugin.manifest.contributes.ui?.views).toEqual(expect.arrayContaining([
@@ -1044,6 +1045,7 @@ describe('saved queries in the Console', () => {
       ]));
       await view.surface.dispose();
       const returnToView = vi.fn();
+      const unsaved: boolean[] = [];
       const surface = await createPluginUiTestkit({
         identity: { instanceId: key, mountNonce: key },
         authorPlugin: { id: launch.view.pluginId, version: '0.0.0' },
@@ -1055,7 +1057,8 @@ describe('saved queries in the Console', () => {
         launchInput: launch.input,
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
         handlers: {
-          openSurface: returnToView,
+          setUnsavedChanges: ({ isDirty }) => { unsaved.push(isDirty); },
+          ...(openerKeepsAWayBack ? { pageBack: returnToView } : { openSurface: returnToView }),
           notify: () => {},
           actionControl: viewControl.handler,
           executeAction: ({ action, input }) => {
@@ -1077,12 +1080,12 @@ describe('saved queries in the Console', () => {
         },
       });
       cleanups.push(() => surface.dispose());
-      return { surface, returnToView };
+      return { surface, returnToView, unsaved };
     };
 
     const beforeEdit = await mountSavedView('cold-orders-view');
     expect(beforeEdit.payload.detail.chartSelection.measure).toBe('orders');
-    const { surface: editor, returnToView } = await openChartEditor(beforeEdit, 'edit-orders-chart');
+    const { surface: editor, returnToView, unsaved } = await openChartEditor(beforeEdit, 'edit-orders-chart');
     const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of ?1"]')]
       .find(input => !consoleInputs.has(input));
     await vi.waitFor(() => {
@@ -1108,6 +1111,7 @@ describe('saved queries in the Console', () => {
     });
     await vi.waitFor(() => expect(viewControl.presentation('Save changes')?.disabled).toBe(false));
     expect(writes).toHaveLength(1);
+    expect(unsaved.at(-1), 'Leaving now asks first').toBe(true);
     await act(async () => viewControl.press('Save changes'));
     await vi.waitFor(() => expect(writes).toHaveLength(2));
     expect(revision.bodyVersion).toBe(2);
@@ -1117,10 +1121,8 @@ describe('saved queries in the Console', () => {
       parameters: [{ type: 'integer', value: '6' }],
     });
 
-    await vi.waitFor(() => expect(returnToView).toHaveBeenCalledWith(expect.objectContaining({
-      view: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID },
-      input: { artifactId },
-    })));
+    await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
+    expect(unsaved.at(-1), 'Saved edits no longer hold the page').toBe(false);
     await editor.dispose();
     const reopened = await mountSavedView('reopened-orders-view');
     expect(reopened.payload).toMatchObject({
@@ -1134,16 +1136,17 @@ describe('saved queries in the Console', () => {
         } },
       })]) } },
     });
-    const reopenedEditor = await openChartEditor(reopened, 'reopened-orders-chart');
+    const reopenedEditor = await openChartEditor(reopened, 'reopened-orders-chart', false);
     await vi.waitFor(() => {
       expect(mountedParameter()?.value,
         'The same View should reopen with the edited parameter').toBe('6');
     });
     await reopenedEditor.surface.press(await reopenedEditor.surface.getByRole('button', { name: 'Cancel' }));
-    expect(reopenedEditor.returnToView).toHaveBeenCalledWith(expect.objectContaining({
+    // Opened without a way back (a View from an older version), it opens the View again.
+    await vi.waitFor(() => expect(reopenedEditor.returnToView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       view: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID },
       input: { artifactId },
-    }));
+    })));
     expect(writes).toHaveLength(2);
   });
 

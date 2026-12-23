@@ -30,7 +30,7 @@ function sameStringArray(left: readonly string[], right: readonly string[]): boo
     return true;
 }
 function portable(tab: WorkspaceTab): SharedWorkspaceTab { return { id: tab.id, target: tab.target, pinned: tab.pinned }; }
-function intentional(tab: WorkspaceTab): boolean { return !tab.preview && tab.target.kind !== 'newTab'; }
+function intentional(tab: WorkspaceTab): boolean { return !tab.preview && !tab.temporaryOpener && tab.target.kind !== 'newTab'; }
 
 /** Only admitted live pairs reserve IDs; discarded singletons cannot block a later pair. */
 export function pruneWorkspaceTabPairs(pairs: SharedWorkspaceTabs['pairs'], tabsById: SharedWorkspaceTabs['tabsById']): SharedWorkspaceTabs['pairs'] {

@@ -9,6 +9,11 @@ import {
 
 export type WorkspaceTab = Readonly<{
     id: string; target: DestinationRef; pinned: boolean; preview: boolean;
+    /**
+     * The retained tab that opened this temporary page. Valid only in this workspace lifetime, and never synced or
+     * offered for reopening. It isn't a preview: opening another item must not discard what is being edited in it.
+     */
+    temporaryOpener?: Readonly<{ tabId: string; target: DestinationRef }>;
     /** Device-local presentation; group membership and shared tabs remain unchanged. */
     presentation?: Readonly<{ windowId: string }>;
 }>;
@@ -436,7 +441,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             for (let index = closedInOrder.length - 1; index >= 0; index -= 1) {
                 const tabId = closedInOrder[index]!;
                 const tab = state.tabs[tabId]!;
-                if (tab.target.kind === 'newTab' || recordedIds.has(tabId)) continue;
+                if (tab.target.kind === 'newTab' || tab.temporaryOpener || recordedIds.has(tabId)) continue;
                 recordedIds.add(tabId);
                 const fallbackTitle = state.fallbackTitlesByTabId[tabId];
                 prependedClosed.push({
@@ -482,7 +487,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             const tabs = withoutTabs(state.tabs, removed);
             const titles = withoutTabs(state.fallbackTitlesByTabId, removed);
             const nextGroup = closeGroupTab(pruned.group, tab.id);
-            const recentlyClosed = action.remember === false || tab.target.kind === 'newTab' ? state.recentlyClosed : [
+            const recentlyClosed = action.remember === false || tab.temporaryOpener || tab.target.kind === 'newTab' ? state.recentlyClosed : [
                 { tab, groupId: group.id, index: group.tabIds.indexOf(tab.id),
                     ...(state.fallbackTitlesByTabId[tab.id] === undefined ? {} : { fallbackTitle: state.fallbackTitlesByTabId[tab.id] }),
                     ...(nextGroup.tabIds.length === 0 ? { placement: closedPanePlacement(state.root, group.id) } : {}),
@@ -637,7 +642,9 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             // Header declarations and mounted controls belong to this retained
             // target. Re-adopting equal route data does not replace its lifetime.
             if (!tab || sameDestinationRef(tab.target, action.target)) return state;
-            return { ...state, tabs: { ...state.tabs, [tab.id]: { ...tab, target: action.target } },
+            // A temporary page's tab that shows something else is an ordinary tab again.
+            const { temporaryOpener: _temporaryOpener, ...kept } = tab;
+            return { ...state, tabs: { ...state.tabs, [tab.id]: { ...kept, target: action.target } },
                 fallbackTitlesByTabId: withoutTabs(state.fallbackTitlesByTabId, [tab.id]) };
         }
         case 'setFallbackTitle': {

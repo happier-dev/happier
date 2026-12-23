@@ -59,6 +59,7 @@ import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard, type Acti
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { KeyboardShortcutProvider, useKeyboardCommand, type KeyboardCommandId } from '@/keyboard';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
+import { WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import { parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey } from './workspacePersistence';
 import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -70,7 +71,7 @@ import { projectWorkspaceSharedTabs, reconcileWorkspaceSyncedTabs } from './work
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { Redirect, Stack } from './destinationRoute';
 import { WorkspaceRouteEntry } from './createWorkspaceRouteEntry';
-import { usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
+import { PluginPageLaunchInputScope, usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
 import { readPluginPageSubPath, resolvePluginPages } from '@/components/plugins/pages/pluginPages';
 import { createPluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -352,6 +353,142 @@ async function installDelayedDraftRecordBoundary() {
 }
 
 describe('consumed workspace navigation owner', () => {
+
+    it('delivers a temporary editor only to its admitted tab and closes it back to the mounted View', async () => {
+        const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const previousState = storage.getState();
+        const previousSegments = boundary.segments;
+        const runtime = await activateStorageAccountScope({ serverId: 'home-a', accountId: 'alice' }, storage);
+        let unmountScreen: (() => Promise<void>) | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected admitted Account');
+            storage.setState({ isDataReady: true });
+            boundary.platform = 'web';
+            boundary.pathname = '/plugins/acme.notes/view';
+            boundary.params = { pluginId: 'acme.notes', localId: 'view' };
+            boundary.segments = ['plugins', '[pluginId]', '[localId]'];
+            const location = { pathname: boundary.pathname, search: '', hash: '' };
+            const show = (_state: unknown, _unused: string, href?: string | URL | null) => {
+                if (href) location.pathname = new URL(href, 'https://workspace.test').pathname;
+            };
+            const canvasWidth = 1440;
+            installBrowserBoundary({ innerWidth: canvasWidth, location,
+                history: { state: null, pushState: show, replaceState: show, go() {} },
+                sessionStorage: { getItem: () => 'main' } });
+            const placements = ['view', 'board', 'edit'].map((localId): PluginUiSurfacePlacementProjection => {
+                const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.notes', destinationId: localId,
+                    rendererId: 'notes-renderer', container: 'appPage', target: { kind: 'app' } });
+                if (!binding) throw new Error('Expected admitted App Page');
+                return {
+                    id: `surface:notes-${localId}`, pluginId: 'acme.notes', contributionKind: 'surfacePlacement',
+                    descriptorId: localId, binding, target: binding.target, occurrenceId: 'notes-occurrence',
+                    renderer: { kind: 'hostedWeb', contributionId: 'notes-renderer' },
+                    display: { developerFallback: localId },
+                    availability: { state: 'available', reason: 'available', diagnostics: [] }, headerActions: [],
+                    hostAccountOrigin: { serverId: 'home-a', accountId: 'alice', custodyId: 'notes-occurrence',
+                        sourceCustody: { kind: 'account_release', pluginId: 'acme.notes', version: '1.0.0',
+                            archiveDigestSha256: `sha256:${'a'.repeat(64)}` } },
+                };
+            });
+            const pages = resolvePluginPages({ target: { kind: 'app' }, placements });
+            const catalog = resolveCompactAppDestinations({ pages, builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            const binding = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements, accountLifetime: lifetime });
+            function PageOwner() {
+                const handler = usePluginPageDestinationHandler({ pages });
+                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler }), [handler]);
+                useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
+                return null;
+            }
+            function PageProbe({ localId, tabId }: Readonly<{ localId: string; tabId: string }>) {
+                const launch = usePluginPageLaunch({ pluginId: 'acme.notes', localId, subPath: '' });
+                return React.createElement('PageProbe', { tabId, launch });
+            }
+            const screen = await renderScreen(<PluginPageLaunchInputScope target={{ kind: 'app' }} pages={pages} pluginUiProjection={null}>
+                <PageOwner />
+                <WorkspaceProvider enabled phone={false} catalog={catalog}>{navigation => {
+                    const { state } = navigation;
+                    const activeTab = state.groups[state.focusedGroupId].activeTabId;
+                    return <>{React.createElement('WorkspaceOwner', { navigation })}
+                        {Object.values(state.tabs).map(tab => {
+                            const localId = pages.find(page => page.id === tab.target.kind)?.localId;
+                            if (!localId) return null;
+                            return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target}
+                                pathname={hrefForDestinationRef(catalog, tab.target) ?? '/'} phone={false}
+                                focused={activeTab === tab.id}
+                                visible={Object.values(state.groups).some(group => group.activeTabId === tab.id)}
+                                navigation={navigation.navigationForTab(tab.id)}>
+                                <PageProbe localId={localId} tabId={tab.id} />
+                            </DestinationInstanceHost>;
+                        })}
+                    </>;
+                }}</WorkspaceProvider>
+            </PluginPageLaunchInputScope>);
+            unmountScreen = () => screen.unmount();
+            const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+            const launchFor = (tabId: string): ReturnType<typeof usePluginPageLaunch> =>
+                screen.root.findAllByType('PageProbe').find(page => page.props.tabId === tabId)?.props.launch;
+            const activeTab = () => {
+                const { state } = navigation();
+                return state.groups[state.focusedGroupId].activeTabId;
+            };
+            await act(async () => {
+                navigation().openHref('/plugins/acme.notes/board', { mode: 'newTab' });
+                const opened = await binding.openSurface({
+                    destination: { pluginId: 'acme.notes', localId: 'view' }, input: { artifactId: 'exact-view' },
+                });
+                expect(opened).toEqual({ ok: true });
+            });
+            const openerId = activeTab();
+            const openerGroup = navigation().state.focusedGroupId;
+            expect(launchFor(openerId)?.input).toEqual({ artifactId: 'exact-view' });
+            await act(async () => {
+                expect(navigation().openHref('/plugins/acme.notes/edit', {
+                    mode: 'splitRight', availableSizePx: canvasWidth, minimumFirstSizePx: WORKSPACE_VIEW_MINIMUM.width,
+                })).toBe(true);
+            });
+            const otherEditorId = activeTab();
+            expect(navigation().state.focusedGroupId).not.toBe(openerGroup);
+            expect(screen.root.findAllByType('PageProbe').some(page => page.props.tabId === otherEditorId)).toBe(true);
+            await act(async () => { navigation().activateTab(openerGroup, openerId); });
+            const initialTabs = Object.keys(navigation().state.tabs).sort();
+            for (const action of ['Save', 'Cancel']) {
+                await act(async () => {
+                    const { openTemporaryPage } = navigation().navigationForTab(openerId);
+                    const opened = await binding.openSurface({
+                        destination: { pluginId: 'acme.notes', localId: 'edit' },
+                        input: { artifactId: 'exact-view', action }, presentation: 'temporary',
+                    }, lifetime.scope, undefined, openTemporaryPage);
+                    expect(opened).toEqual({ ok: true });
+                });
+                const editorId = activeTab();
+                expect(editorId).not.toBe(openerId);
+                expect(editorId).not.toBe(otherEditorId);
+                expect(launchFor(otherEditorId)?.input).toBeUndefined();
+                expect(launchFor(editorId)?.input).toEqual({ artifactId: 'exact-view', action });
+                await act(async () => {
+                    const open = launchFor(editorId) as (ReturnType<typeof usePluginPageLaunch> & {
+                        temporaryPage?: Readonly<{ finish: () => Promise<boolean> }>;
+                    });
+                    const finish = open?.temporaryPage?.finish;
+                    expect(typeof finish, 'the admitted App Page carries a way to retire its editor').toBe('function');
+                    expect(await finish?.()).toBe(true);
+                });
+                expect(navigation().state.tabs[editorId]).toBeUndefined();
+                expect(activeTab()).toBe(openerId);
+                expect(Object.keys(navigation().state.tabs).sort()).toEqual(initialTabs);
+                expect(launchFor(openerId)?.input).toEqual({ artifactId: 'exact-view' });
+            }
+        } finally {
+            await unmountScreen?.();
+            runtime.dispose();
+            storage.setState(previousState, true);
+            boundary.segments = previousSegments;
+        }
+    });
     it('keeps same-input publications silent and publishes a real tab change once', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         let renders = 0;

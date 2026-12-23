@@ -57,7 +57,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 onPress={async () => {
                     setChartOpenFailure({ status: 'idle' });
                     try {
-                        await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1, { editChartArtifactId: input.data.artifactId });
+                        await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1,
+                            { editChartArtifactId: input.data.artifactId }, { presentation: 'temporary' });
                     } catch (error) {
                         setChartOpenFailure(projectPluginActionRejectionV1(error, t));
                     }

@@ -5,6 +5,8 @@ import { NavigationContext } from 'expo-router/build/react-navigation/native/ind
 import { PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiSetUnsavedChangesRequestV1Schema, type PluginUiOpenPageMachinePickerRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { Platform, View } from 'react-native';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
+import { NativeDestinationIdentityContext, useDestinationInstanceIdentity, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 
@@ -190,9 +192,8 @@ export function PluginPageContent(props: Readonly<{
         && props.isHostCurrent?.() !== false
     ), [accountLifetime, pageHeaderActionScope, props.isHostCurrent]);
     const appTargetBinding = usePluginSurfaceDestinationNavigationBinding();
-    // A page contributes no local resolver: every mounted surface delegates
-    // through the one app-target binding installed by the shell.
-    const openSurface = appTargetBinding?.openSurface;
+    const destinationInstance = useDestinationInstanceIdentity();
+    const nativeScene = React.useContext(NativeDestinationIdentityContext);
 
     // The page location owner decides when a detail needs a history entry.
     // Back and Forward traverse that history on every platform.
@@ -291,6 +292,21 @@ export function PluginPageContent(props: Readonly<{
         ...(pageLaunchInput === undefined ? {} : { launchInput: pageLaunchInput }), subPath: props.subPath,
         ...(props.reviewContext ? { review: props.reviewContext } : {}),
     }), [pageLaunchInput, props.subPath, props.reviewContext]);
+    const temporaryPageOwner = (destinationInstance ?? nativeScene)?.navigation?.openTemporaryPage;
+    const pageOpenFacts = React.useRef({ isFocused, isVisible, pageIsLive, temporaryPageOwner });
+    pageOpenFacts.current = { isFocused, isVisible, pageIsLive, temporaryPageOwner };
+    const openTemporaryPage = React.useCallback<OpenTemporaryWorkspacePage>((href, stage) => {
+        const facts = pageOpenFacts.current;
+        if (!facts.isFocused || !facts.isVisible || !facts.pageIsLive || !isPageHeaderActionCurrent()) return false;
+        return facts.temporaryPageOwner?.(href, stage) ?? false;
+    }, [isPageHeaderActionCurrent]);
+    // The App binding keeps the qualified resolver. This mount lends only its
+    // own runtime-local Workspace operation for a requested temporary page.
+    const appOpenSurface = appTargetBinding?.openSurface;
+    const openSurface = React.useMemo<PluginSurfaceOpenHandler | undefined>(() => appOpenSurface
+        ? (request, sourceAccount, openerRegion) => appOpenSurface(request, sourceAccount, openerRegion,
+            request.presentation === 'temporary' && pageOpenFacts.current.temporaryPageOwner ? openTemporaryPage : undefined)
+        : undefined, [appOpenSurface, openTemporaryPage]);
     const detailNavigation = usePluginDetailNavigation({ identity: `${props.pluginId}/${props.localId}`,
         lifetime: accountLifetime, scope: accountLifetime?.scope ?? null, live: pageIsLive,
         presented: isFocused && isVisible, title: page?.label ?? props.pluginId, openSurface, surfaceInput });
@@ -365,12 +381,15 @@ export function PluginPageContent(props: Readonly<{
         chip.open();
         return {};
     }, []);
-    const pageBack = React.useCallback<PluginSurfaceHostApiMethodHandler>(() => {
+    const returnToOpener = launch?.temporaryPage?.finish;
+    const pageBack = React.useCallback<PluginSurfaceHostApiMethodHandler>(async () => {
+        if (returnToOpener) return await returnToOpener() ? {}
+            : createPluginSurfaceHostApiError('unavailable', ['plugin_page_back_unavailable']);
         const back = canvasBackRef.current;
         if (!back) return createPluginSurfaceHostApiError('unavailable', ['plugin_page_back_unavailable']);
         back();
         return {};
-    }, []);
+    }, [returnToOpener]);
     const binding = React.useMemo<BoundPluginSurfaceBinding>(() => ({
         ...(openSurface ? { openSurface } : {}),
         scopeActionOwner,
@@ -383,13 +402,14 @@ export function PluginPageContent(props: Readonly<{
                     replacePageLocation: locationOwner.handleReplaceRequest,
                     setUnsavedChanges,
                     setPageNavigation,
-                    ...(canvasPage ? { openPageMachinePicker, pageBack } : {}),
+                    ...(canvasPage ? { openPageMachinePicker } : {}),
+                    ...(canvasPage || returnToOpener ? { pageBack } : {}),
                 },
                 disposeMountedHostApiHandlers: detailNavigation.owner.clear,
             }
             : {}),
     }), [locationOwner, openSurface, pageIsLive, setUnsavedChanges, setPageNavigation, detailNavigation.owner, scopeActionOwner,
-        canvasPage, openPageMachinePicker, pageBack]);
+        canvasPage, openPageMachinePicker, pageBack, returnToOpener]);
     const recoveryAction = React.useMemo(() => ({
         label: t('settingsPlugins.managePlugin'),
         onPress: () => { router.push(buildPluginDetailRoute('settings', props.pluginId)); },
