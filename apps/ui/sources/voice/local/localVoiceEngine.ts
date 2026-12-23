@@ -286,6 +286,8 @@ function acquireCaptureAdmission(
     } : {}),
   };
   captureAdmission = nextAdmission;
+  const localDecisionLedger = beginLocalVoiceSpokenDecisionLedger();
+  nextAdmission.captureAbortController.signal.addEventListener('abort', localDecisionLedger.dispose, { once: true });
   if (currentUiContext) {
     nextAdmission.accountScopeCurrentness = captureActiveServerAccountScopeCurrentness();
     nextAdmission.accountLifetimeRetirementRegistration =
@@ -959,8 +961,6 @@ async function resumeNativeVoiceListening(
 
 function startNativePermissionInput(admission: LocalVoiceCaptureAdmission, captureAttempt: LocalVoiceCaptureAttempt): void {
   const sessionId = captureAttempt.controlSessionId;
-  const localDecisionLedger = beginLocalVoiceSpokenDecisionLedger();
-  admission.captureAbortController.signal.addEventListener('abort', localDecisionLedger.dispose, { once: true });
   activeNativePermissionInput?.dispose();
   activeNativePermissionInput = null;
   activeNativePermissionInput = createNativeVoicePermissionInput({
