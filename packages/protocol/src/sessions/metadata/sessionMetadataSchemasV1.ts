@@ -2259,6 +2259,7 @@ export const AGENT_OWNED_SESSION_METADATA_KEYS_V1: readonly string[] =
 
 const RELEASED_NATIVE_SESSION_COMPATIBILITY_KEYS = [
   'codexBackendMode',
+  'customAcpSessionId',
 ] as const;
 
 const RUNTIME_OWNER_KEYS = [
@@ -2635,6 +2636,9 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
 
   const workspaceInput = copyPresentKeys(metadata, WORKSPACE_OWNER_KEYS);
   const nativeSessionInput = {
+    // Released configured ACP Sessions kept the Agent's own Session id in this field.
+    ...(typeof metadata.customAcpSessionId === 'string' && metadata.customAcpSessionId.trim()
+      ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: metadata.customAcpSessionId } } : {}),
     ...copyPresentKeys(metadata, NATIVE_SESSION_SCALAR_OWNER_KEYS),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
     ...linkedSessionVariants,

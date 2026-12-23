@@ -452,8 +452,9 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
       return null;
     }
   }
-  // Migration always preserves the source values. The server validates this
-  // privacy split independently of the subsequent ordinary edit.
+  // Migration preserves every source value 0.3 still keeps; released facts it dropped
+  // must not hold the Session back. The server validates this privacy split with the
+  // same stored read, independently of the subsequent ordinary edit.
   const {
     createSessionOwnerMetadataV1,
     projectSessionOwnerCompatibilityViewV1,
@@ -461,7 +462,7 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
   } = await loadSessionMetadataSchemas();
   const createdOwnerMetadata = createSessionOwnerMetadataV1({
     metadata,
-  });
+  }, 'stored');
   if (!createdOwnerMetadata.ok) {
     throw createTupleMutationError(
       `Unsupported owner Session metadata: ${

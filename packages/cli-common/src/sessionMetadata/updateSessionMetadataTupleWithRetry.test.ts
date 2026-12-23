@@ -1484,6 +1484,30 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     });
   });
 
+  it('carries a 0.2 Session over when its metadata holds facts that 0.3 no longer keeps', async () => {
+    const commit = vi.fn(async (_patch: SessionMetadataTuplePatchV1) => ({
+      result: 'success' as const, metadataVersion: 8, agentStateVersion: 10,
+    }));
+    const result = await updateSessionMetadataTupleWithRetry({
+      initialSnapshot: legacyOwnerSnapshot({
+        metadata: {
+          path: '/home/owner/repo', host: 'laptop', customAcpSessionId: 'custom-session-1',
+          sessionRepositoryV1: { v: 1, machineId: 'm1', rootPath: '/home/owner/repo', worktreePath: '/home/owner/repo' },
+          connectedServiceBrokerSelectionIdentityV1: 'selection-1', directTranscriptPendingV1: true,
+        },
+        agentState: null, metadataVersion: 7, metadataCiphertext: 'metadata-0.2-source',
+        agentStateVersion: 9, agentStateCiphertext: null,
+      }),
+      mutation: { kind: 'ownerMigration' },
+      crypto: cryptoAdapter(), commit, mutateLegacy: vi.fn(),
+      ownerMigrationCurrentness: { expectedAccountEncryptionMode: 'plain', expectedAccountContentPublicKeyFingerprint: null },
+    });
+
+    expect(result).toMatchObject({ metadataLayoutVersion: 1, value: { metadata: {
+      path: '/home/owner/repo', nativeResumeIdentityV1: { v: 1, vendorResumeId: 'custom-session-1' },
+    } } });
+  });
+
   it('treats an explicit owner-migration request on a migrated tuple as already complete', async () => {
     const current = ownerSnapshot();
     const commit = vi.fn();
