@@ -1422,8 +1422,15 @@ release the correlation. The host permission handler remains the grant owner. It
 through an Agent's own offered choices only for an exact MCP server and tool. A server in the MCP
 catalog must also resolve there at that moment; while it doesn't, the tool asks again. In Read only and
 Plan no Session grant counts, except for calls known to only read; it counts again after leaving the mode. A server's request
-to open a link is a new question each time: it offers no Session answer, and no grant or mode approves it. Other native
-prompts can ask for more under the same name, so the Agent's own memory decides whether they ask again.
+to open a link is a new question each time: it offers no Session answer, and no grant or mode approves it.
+
+Only the host remembers a Session answer. The Agent hears a single yes, because one that remembers by itself
+stops asking and would go on in Read only and Plan. For prompts other than MCP tools, the Agent's plugin names what
+the Session answer covers in that choice's `allowedTools`, and the host repeats the answer only for an offer whose
+names were all answered before. Codex file changes name each file; OpenCode requests name the patterns OpenCode
+itself would keep. A choice that names nothing asks again. Three exceptions stay with the Agent: Codex network access
+and extra Codex permissions, which Codex keeps itself after a Session answer, and lasting choices the Agent offers in
+its own words, such as an ACP "always" option or a Codex command rule.
 
 A successful capability response acknowledges a supplied descriptor with
 `runtimeDescriptorV1Accepted: true` after validating and using that context. The shared app

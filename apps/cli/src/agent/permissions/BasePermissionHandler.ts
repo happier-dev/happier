@@ -1580,7 +1580,9 @@ export abstract class BasePermissionHandler {
                         ? { execPolicyAmendment: entry.execPolicyAmendment as PermissionResponse['execPolicyAmendment'] }
                         : {}),
                 };
-                if (!isPermissionResponseAuthorityValid({
+                // An answer the Agent offered names its own extent, which only the same offer can match.
+                const offeredAnswer = resolveNativePermissionChoice(entry.nativeChoices, entry.nativeChoice);
+                if (!offeredAnswer && !isPermissionResponseAuthorityValid({
                     response: replayedResponse,
                     context: {
                         toolName,
@@ -4272,7 +4274,7 @@ export abstract class BasePermissionHandler {
         return isToolAllowedForSession(allowedIdentifiers, toolName, input);
     }
 
-    private getAllowedToolIdentifiersForOwner(owner: unknown): Set<string> {
+    protected getAllowedToolIdentifiersForOwner(owner: unknown): Set<string> {
         const normalizedOwner = normalizePermissionRequestOwner(owner);
         if (!normalizedOwner) {
             return this.allowedToolIdentifiers;

@@ -67,8 +67,9 @@ function createFixture(options: Readonly<{
   mcpServerKeys?: ReadonlyMap<string, string>;
   getMcpToolContext?: () => McpToolPolicyContext;
   pluginId?: string;
+  session?: ApprovalSession;
 }> = {}) {
-  const session = new ApprovalSession();
+  const session = options.session ?? new ApprovalSession();
   const permissionHandler = createProviderEnforcedPermissionHandler({
     session: session as unknown as ApiSessionClient,
     logPrefix: '[CodexApprovalSubjectTest]',
@@ -117,12 +118,12 @@ function createFixture(options: Readonly<{
   };
   return {
     session,
-    setPermissionMode: (mode: 'read-only' | 'plan') => permissionHandler.setPermissionMode(mode),
+    setPermissionMode: (mode: 'read-only' | 'plan' | 'default') => permissionHandler.setPermissionMode(mode),
     stop: () => controller.abort(),
     publish,
-    fileChange(itemId: string) {
+    fileChange(itemId: string, paths: readonly string[] = ['/workspace/a.txt']) {
       publish('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { id: itemId, type: 'fileChange', status: 'inProgress',
-        changes: [{ path: '/workspace/a.txt', kind: { type: 'add' }, diff: 'a' }] } });
+        changes: paths.map(path => ({ path, kind: { type: 'add' }, diff: itemId })) } });
       const handler = requests.get('item/fileChange/requestApproval');
       if (!handler) throw new Error('Missing file change approval handler');
       return Promise.resolve(handler({ threadId: 'thread-1', turnId: 'turn-1', itemId }, { id: `rpc-${itemId}` }));
@@ -577,13 +578,37 @@ describe('Codex MCP approval subjects through real session grants', () => {
     const pending = await fixture.pending();
     expect(pending.request.tool).toBe('Patch');
     await fixture.respond(pending.id, 'approved_for_session');
-    await expect(first).resolves.toEqual({ decision: 'acceptForSession' });
+    // Codex would run a remembered change without asking Happier, so it only ever hears a single yes.
+    await expect(first).resolves.toEqual({ decision: 'accept' });
 
     for (const mode of ['read-only', 'plan'] as const) {
       fixture.setPermissionMode(mode);
       const change = fixture.fileChange(`change-${mode}`);
       const asked = await fixture.pending();
       await fixture.respond(asked.id, 'denied');
+      await expect(change).resolves.toEqual({ decision: 'decline' });
+    }
+    fixture.setPermissionMode('default');
+    await expect(fixture.fileChange('change-default')).resolves.toEqual({ decision: 'accept' });
+  });
+
+  it('lets a Session answer for file changes cover those files only, also after a restart', async () => {
+    const fixture = createFixture();
+    stops.push(fixture.stop);
+    const first = fixture.fileChange('change-both', ['/workspace/a.txt', '/workspace/b.txt']);
+    await fixture.respond((await fixture.pending()).id, 'approved_for_session');
+    await expect(first).resolves.toEqual({ decision: 'accept' });
+    await expect(fixture.fileChange('change-b', ['/workspace/b.txt'])).resolves.toEqual({ decision: 'accept' });
+
+    const restarted = createFixture({ session: fixture.session });
+    stops.push(restarted.stop);
+    await expect(restarted.fileChange('change-a')).resolves.toEqual({ decision: 'accept' });
+    for (const [itemId, paths] of [
+      ['change-other', ['/workspace/a.txt', '/workspace/c.txt']],
+      ['change-relative', ['a.txt']],
+    ] as const) {
+      const change = restarted.fileChange(itemId, paths);
+      await restarted.respond((await restarted.pending()).id, 'denied');
       await expect(change).resolves.toEqual({ decision: 'decline' });
     }
   });

@@ -29,7 +29,7 @@ import {
   resolveCodexApprovalQuestionChoice,
   type CodexApprovalOutcome,
 } from '../core/requestUserInputQuestions.js';
-import { buildCodexPermissionChoices, resolveCodexNativeCommandDecision } from '../core/permissionChoices.js';
+import { buildCodexPermissionChoices, readCodexFileChangeExtent, resolveCodexNativeCommandDecision } from '../core/permissionChoices.js';
 
 type InteractionUi = Pick<AgentSessionRuntimeContext['services']['interactions'], 'requestApproval' | 'askQuestions'>;
 type SessionMcp = Pick<
@@ -472,6 +472,9 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       const subjectInput = readRecord(itemKey ? approvalSubjectsByItem.get(itemKey)?.input : null) ?? {};
       const result = await requestApproval(params.ui, {
         title: 'Allow Codex file changes?',
+        // A request for a whole folder is a different question than the files in it.
+        nativeChoices: buildCodexPermissionChoices(randomUUID(), undefined,
+          grantRoot ? [] : readCodexFileChangeExtent(subjectInput.changes)),
         ...(reason ? { description: reason } : {}),
         toolName: 'Patch',
         toolCallId: readString(raw.itemId),
@@ -482,7 +485,9 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         },
         allowSessionPersistence: true,
       }, signal);
-      return { decision: mapApprovalDecision(result) };
+      // The host owns the Session answer. Codex would repeat its own without asking, also in Read only and Plan.
+      const decision = mapApprovalDecision(result);
+      return { decision: decision === 'acceptForSession' ? 'accept' : decision };
     },
   );
 

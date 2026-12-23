@@ -107,6 +107,19 @@ export function resolvePlainNativePermissionChoice(
     }
 }
 
+/**
+ * Whether earlier Session answers already named everything a Session answer to this offer would name.
+ * The Agent's producer states that extent in `allowedTools`; an offer without one is asked again.
+ */
+export function isNativeSessionAnswerRecorded(
+    offered: NativePermissionChoicesV1 | undefined,
+    recorded: ReadonlySet<string>,
+): boolean {
+    return offered?.choices.some(({ scope, decision, response }) => scope === 'session'
+        && (decision === 'approved' || decision === 'approved_for_session') && response.mode === undefined
+        && Boolean(response.allowedTools?.length) && response.allowedTools!.every(name => recorded.has(name.trim()))) ?? false;
+}
+
 /** A policy owner may select an exact offered grant. */
 export function resolveNativePermissionImmediateDecision<T extends PermissionResult>(
     decision: T | null,

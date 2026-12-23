@@ -1,16 +1,24 @@
+import { posix, win32 } from 'node:path';
+
 import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 
 type NativeCommandDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
   | { acceptWithExecpolicyAmendment: { execpolicy_amendment: string[] } };
 
 /** The Codex producer owns the translation to its native response codec. */
-export function buildCodexPermissionChoices(requirementId: string, availableDecisions?: unknown): NativePermissionChoicesV1 {
+export function buildCodexPermissionChoices(
+  requirementId: string,
+  availableDecisions?: unknown,
+  /** What the Session answer covers, when Happier repeats it instead of Codex. */
+  sessionExtent?: readonly string[],
+): NativePermissionChoicesV1 {
   const available = Array.isArray(availableDecisions)
     ? availableDecisions : ['accept', 'acceptForSession', 'decline', 'cancel'];
   const choices: NativePermissionChoicesV1['choices'][number][] = [];
   for (const [index, value] of available.entries()) {
     if (value === 'accept') choices.push({ id: value, label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } });
-    else if (value === 'acceptForSession') choices.push({ id: value, label: 'Allow for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session' } });
+    else if (value === 'acceptForSession') choices.push({ id: value, label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+      response: { approved: true, decision: 'approved_for_session', ...(sessionExtent?.length ? { allowedTools: [...sessionExtent] } : {}) } });
     else if (value === 'decline') choices.push({ id: value, label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } });
     else if (value === 'cancel') choices.push({ id: value, label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } });
     else if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -24,6 +32,17 @@ export function buildCodexPermissionChoices(requirementId: string, availableDeci
     }
   }
   return { requirementId, source: 'codex', choices };
+}
+
+/** The files a change touches, as Codex itself keys them: every path, including where a file moves to. */
+export function readCodexFileChangeExtent(changes: unknown): readonly string[] {
+  if (!Array.isArray(changes)) return [];
+  const paths = changes.flatMap((change: unknown) => {
+    const { path, kind } = (change ?? {}) as { path?: unknown; kind?: { move_path?: unknown } | null };
+    return kind?.move_path == null ? [path] : [path, kind.move_path];
+  });
+  return paths.every((path): path is string => typeof path === 'string' && (posix.isAbsolute(path) || win32.isAbsolute(path)))
+    ? [...new Set(paths.map((path) => `Patch(${path})`))] : [];
 }
 
 export function resolveCodexNativeCommandDecision(choice: NativePermissionChoicesV1['choices'][number]): NativeCommandDecision {

@@ -32,7 +32,7 @@ import { normalizePermissionRequestOwner, type PermissionRequestOwner } from '..
 import { isAgentStructuredQuestionRequest } from '../requestKind';
 import type { PermissionRequestCoordinatorContext } from '../permissionRequestCoordinator';
 import { isMcpToolOutsideCatalog, prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
-import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
+import { applyNativePermissionImmediateDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 
 import {
   readToolPermissionFacts,
@@ -268,6 +268,11 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     if (!effective.ok) return null;
     const nativeDecision = (decision: PermissionResult) =>
       resolveNativePermissionImmediateDecision(decision, context?.nativeChoices, mcpTool);
+    // The Agent only hears a single yes, so the Session answer is repeated here. MCP tools follow the rule below.
+    if (!effective.sourceAuthority && !toolName.startsWith('mcp__') && sessionGrantCountsNow(facts, toolName, input)
+      && isNativeSessionAnswerRecorded(context?.nativeChoices, this.getAllowedToolIdentifiersForOwner(owner))) {
+      return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'session_grant');
+    }
     if (!effective.sourceAuthority && this.isGrantedForSessionForOwner(toolName, input, owner, context)) {
       // An MCP name is the whole approved subject: one server, one tool. Any other native prompt can ask for
       // more under the same name, and a catalog tool that doesn't resolve may be turned off, so those ask again.
