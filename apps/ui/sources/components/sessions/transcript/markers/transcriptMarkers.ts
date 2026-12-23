@@ -8,7 +8,7 @@ import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/session
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readTranscriptScreen, type TranscriptScreenRead } from './transcriptScreenReads';
+import { isScreenReadCall, readTranscriptScreen, type TranscriptScreenRead } from './transcriptScreenReads';
 
 /**
  * A settled turn's end, placed by its recorded transcript anchors: how long it ran from its recorded start to its
@@ -173,6 +173,23 @@ function lastBlockStartingAtOrBefore(blocks: readonly SeqBlock[], seq: number): 
   return found;
 }
 
+/** Rows that hold no screen read and never will. A row keeps its identity while its turn is unchanged. */
+const rowsWithoutScreenRead = new WeakSet<TranscriptRowShellItem>();
+
+function holdsScreenRead(item: TranscriptRowShellItem, getMessageById: (messageId: string) => Message | null): boolean {
+  if (item.kind !== 'message' && item.kind !== 'tool-group-header') return false;
+  if (rowsWithoutScreenRead.has(item)) return false;
+  let settled = true;
+  for (const messageId of item.kind === 'message' ? [item.messageId] : item.toolMessageIds) {
+    const message = getMessageById(messageId);
+    if (message?.kind === 'tool-call' && isScreenReadCall(message.tool)) return true;
+    // A row still loading, or a call whose input is still arriving, is read again next time.
+    if (!message || (message.kind === 'tool-call' && message.tool.state === 'running')) settled = false;
+  }
+  if (settled) rowsWithoutScreenRead.add(item);
+  return false;
+}
+
 /**
  * Places the transcript's quiet markers between its rows (one pass over the rows, linear and turns layouts
  * alike since both arrive here as rows):
@@ -201,6 +218,9 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
 }>): readonly TranscriptRowShellItem[] {
   const { items, sessionId, getMessageById, newDividerAfterSeq, newDividerThroughSeq, viewerScope, turnEnds, latestNonRenderableSeq, isSeqRangeLoaded, creationReady } = params;
   if (items.length === 0) return items;
+  // Most lists have nothing to mark. Then only rows not seen before are read.
+  if (newDividerAfterSeq === null && turnEnds.length === 0 && !creationReady
+    && !items.some((item) => holdsScreenRead(item, getMessageById))) return items;
 
   const blocks: SeqBlock[] = [];
   const changesRowByTurnId = new Map<string, { index: number; seq: number }>();

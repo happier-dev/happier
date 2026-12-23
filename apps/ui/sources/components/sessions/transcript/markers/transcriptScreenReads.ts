@@ -12,6 +12,11 @@ export type TranscriptScreenRead = Readonly<{
     reference: NonNullable<CurrentUiContextSnapshotV1['entity']>['reference'];
 }>;
 
+/** A call to the screen-read Action, answered or not. */
+export function isScreenReadCall(tool: ToolCall): boolean {
+    return readHappierActionCallId(tool.name, tool.input) === CURRENT_UI_CONTEXT_READ_ACTION_ID;
+}
+
 const screens = new WeakMap<ToolCall, TranscriptScreenRead | null>();
 
 /** The screen a completed current-context read answered for; null for any other call and for a refused read. */
@@ -20,7 +25,7 @@ export function readTranscriptScreen(tool: ToolCall): TranscriptScreenRead | nul
     const known = screens.get(tool);
     if (known !== undefined) return known;
     let screen: TranscriptScreenRead | null = null;
-    if (readHappierActionCallId(tool.name, tool.input) === CURRENT_UI_CONTEXT_READ_ACTION_ID) {
+    if (isScreenReadCall(tool)) {
         for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
             const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
             const snapshot = CurrentUiContextSnapshotV1Schema.safeParse(output);
