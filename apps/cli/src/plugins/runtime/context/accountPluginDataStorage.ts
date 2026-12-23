@@ -1365,7 +1365,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 && claim.occurrenceId === lifecycle.occurrenceId
                 && claim.accountLifetimeToken === lifecycle.accountLifetimeToken
                 && isPluginError(claim.result) && (isTransientRefusal(claim.result)
-                    || (trigger === 'mutation' && claim.result.code === 'database_transaction_timeout'))) {
+                    || (trigger === 'mutation' && (claim.result.code === 'database_transaction_timeout'
+                        || (claim.result.code === 'collection_quota_incompatible' && claim.result.retryable))))) {
                 writerClaimsByScope.delete(key);
                 claim = undefined;
             }
@@ -1442,6 +1443,19 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             if (refusal?.code === 'plugin_collection_contract_conflict') throw refusal;
             return refusal;
         };
+        const captureWriterClaimBeforeDelete = () => {
+            const scopeKey = accountScopeKey();
+            const key = JSON.stringify([accountBaseUrl(), scopeKey, lifecycle.pluginId]);
+            const claim = scopeKey === null ? undefined : writerClaimsByScope.get(key);
+            return () => {
+                if (!claim || writerClaimsByScope.get(key) !== claim || claim.accountLifetimeToken !== lifecycle.accountLifetimeToken
+                    || claim.occurrenceId !== lifecycle.occurrenceId || !isPluginError(claim.result)
+                    || claim.result.code !== 'collection_quota_incompatible') return;
+                // The committed delete changed the quota input of this exact claim.
+                // Keep the reason settled until the next real save consumes it.
+                claim.result = new PluginError({ ...claim.result.data, retryable: true });
+            };
+        };
         const request = async (input: Readonly<{
             path: string;
             body: unknown;
@@ -1449,10 +1463,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             credentials: StoredCredentials;
             operationSignal?: AbortSignal;
             diagnosticCollectionId?: string;
+            compatibleDelete?: boolean;
         }>): Promise<unknown> => {
             let writerRefusal: PluginError | null = null;
             try {
-                writerRefusal = await ensureWriterClaim(input.credentials, input.operationSignal, input.kind);
+                if (!input.compatibleDelete) {
+                    writerRefusal = await ensureWriterClaim(input.credentials, input.operationSignal, input.kind);
+                }
             } catch (error) {
                 if (input.kind !== 'read' || !isPluginError(error) || error.code !== 'plugin_collection_contract_conflict') throw error;
                 // A retained exact ref may still be readable. Data's server
@@ -1491,6 +1508,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             currentEncryption,
             readStoredCollectionHistory,
             ensureWriterClaim,
+            captureWriterClaimBeforeDelete,
             prepareCollectionWriterClaim,
             post,
             request,
@@ -2239,6 +2257,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 currentEncryption,
                 readStoredCollectionHistory,
                 ensureWriterClaim,
+                captureWriterClaimBeforeDelete,
                 post,
                 request,
             } = createBoundRequestContext(lifecycle, binding.requester);
@@ -2841,10 +2860,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             );
                         }
                     }
+                    const compatibleDelete = requestBody.operations.every(operation => operation.kind === 'delete');
+                    const markDeleteCommitted = compatibleDelete ? captureWriterClaimBeforeDelete() : undefined;
                     const response = await request({
                         path: PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
                         body: requestBody,
                         kind: 'mutation',
+                        compatibleDelete,
                         credentials,
                         operationSignal,
                     });
@@ -2852,6 +2874,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     if (!parsed.success) {
                         throw dataError('plugin_collection_outcome_unknown', 'Collection mutation acknowledgement is invalid');
                     }
+                    if (parsed.data.status === 'updated' && parsed.data.results.some(result => result.deleted)) markDeleteCommitted?.();
                     return parsed.data;
                 };
 

@@ -173,7 +173,9 @@ A few rules keep that claim predictable:
   If Home refuses the layout change because of a quota or a database transaction
   timeout, the daemon logs the plugin, Collection, reason, and any reported limit.
   Writes that need the newer layout receive that reason. After a quota refusal,
-  reload the plugin or restart the daemon to try again once it fits. After a
+  a compatible newer plugin can delete rows it can already read. Its next save
+  tries the layout change again. Reloading the plugin or restarting the daemon
+  allows another attempt once it fits. After a
   database transaction timeout, the next write makes one attempt using any
   retained staged rows. Changes to the declaration, Account, or plugin
   availability can also trigger a new attempt.

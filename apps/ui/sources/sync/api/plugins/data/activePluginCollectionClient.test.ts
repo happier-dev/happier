@@ -623,7 +623,7 @@ describe('active Account Collection direct client', () => {
         expect(harness.transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/mutate')).toHaveLength(0);
     });
 
-    it('keeps a compatible retained contract read-only', async () => {
+    it('lets a compatible reader retire a row without putting new content', async () => {
         const oldContract = { ...contract, schemaVersion: 1, contractDigest: 'B'.repeat(43) };
         const harness = await loadClient({
             responseForDataPath: (path) => path === '/v1/plugins/data/contract'
@@ -631,7 +631,9 @@ describe('active Account Collection direct client', () => {
                     status: 200,
                     headers: { 'Content-Type': 'application/json' },
                 })
-                : new Response(JSON.stringify({ rows: [], changeCursor: 9 }), {
+                : new Response(JSON.stringify(path === '/v1/plugins/data/mutate' ? {
+                    status: 'updated', results: [{ rowId: 'channel-old', revision: 2, deleted: true }], changeCursor: 10,
+                } : { rows: [], changeCursor: 9 }), {
                     status: 200,
                     headers: { 'Content-Type': 'application/json' },
                 }),
@@ -655,6 +657,8 @@ describe('active Account Collection direct client', () => {
             value: { id: 'channel-old', status: 'enabled', title: 'No write' },
         }])).resolves.toEqual({ status: 'unavailable', reason: 'writer-contract-unavailable' });
         expect(harness.transport).not.toHaveBeenCalledWith('/v1/plugins/data/mutate', expect.anything());
+        await expect(resolved.client.mutate([{ kind: 'delete', rowId: 'channel-old', expectedRevision: 1 }]))
+            .resolves.toMatchObject({ status: 'updated', results: [{ rowId: 'channel-old', deleted: true }] });
     });
 
     it('rejects a persisted scalar-root contract before creating a direct row client', async () => {

@@ -1605,6 +1605,43 @@ describe("plugin Collection candidate preparation", () => {
         await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
     });
 
+    it("lets a compatible reader delete a live row and its stage while the layout is over quota", async () => {
+        const { target, service } = await prepareAvailabilityPromotionFixture();
+        const selection = {
+            pluginId: PLUGIN_ID, desiredVersion: TARGET_VERSION, enabled: true,
+            offlineUiHosting: "disabled", writableCollections: [target], expectedRevision: "0",
+        } as const;
+        const request = { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, readerContext: target, rowId: "task-b" };
+        const row = await getPluginCollection({ accountId: ACCOUNT_ID, request });
+        expect(row.row).toMatchObject({ revision: 1 });
+        harness.resetEnv({ HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS: "1", HAPPIER_COLLECTION_MAX_BATCH_ROWS: "1" });
+        await expect(service.setIntent({ accountId: ACCOUNT_ID, input: selection }))
+            .rejects.toMatchObject({ code: "collection_quota_incompatible" });
+
+        const deleteAt = (expectedRevision: number, contractDigest = target.contractDigest) => mutatePluginCollection({
+            accountId: ACCOUNT_ID,
+            authentication,
+            request: {
+                pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                writerContext: { schemaVersion: target.schemaVersion, contractDigest },
+                operations: [{ kind: "delete", rowId: "task-b", expectedRevision }],
+            },
+        });
+        await expect(deleteAt(1, "0".repeat(target.contractDigest.length))).rejects.toMatchObject({
+            code: "collection_writer_contract_unavailable",
+        });
+        await expect(deleteAt(2)).resolves.toMatchObject({ status: "conflict" });
+        await expect(deleteAt(1)).resolves.toMatchObject({
+            status: "updated", results: [{ rowId: "task-b", revision: 2, deleted: true }],
+        });
+        await expect(getPluginCollection({ accountId: ACCOUNT_ID, request })).resolves.toMatchObject({ row: null });
+        await expect(db.pluginCollectionCandidatePreparationStage.findMany({
+            where: { accountId: ACCOUNT_ID }, select: { rowId: true },
+        })).resolves.toEqual([{ rowId: "task-a" }]);
+        await expect(service.setIntent({ accountId: ACCOUNT_ID, input: selection }))
+            .resolves.toMatchObject({ intent: { writableCollections: [target] } });
+    });
+
     it("retires an exact stage when the canonical source writer advances its revision", async () => {
         const [source] = await materialize(SOURCE_MANIFEST);
         const [target] = await materialize(TARGET_MANIFEST);

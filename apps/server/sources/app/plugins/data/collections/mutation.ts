@@ -31,6 +31,7 @@ import {
     readMaterializedPluginCollectionContract,
 } from "./contracts";
 import { retirePluginCollectionCandidatePreparationStagesTx } from "./candidatePreparationLifecycle";
+import { PluginCollectionReadOperationError, resolveCurrentContract } from "./uiQuery";
 import { resolvePluginCollectionHostReferencesForAuthenticationInTx } from "./hostReferenceResolver";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { PluginCollectionHostReferenceKind } from "./hostReferences";
@@ -544,29 +545,18 @@ export async function readEnabledCollectionWriterRefInTx(input: Readonly<{
     return writer ?? null;
 }
 
-async function resolveWritableCollectionInTx(input: Readonly<{
-    tx: Tx;
-    accountId: string;
-    encryptionMode: "plain" | "e2ee";
-    request: Pick<PluginCollectionMutationRequestV1, "pluginId" | "collectionId" | "writerContext">;
-}>): Promise<ResolvedWritableCollection> {
-    const writer = await readEnabledCollectionWriterRefInTx({
-        tx: input.tx, accountId: input.accountId, pluginId: input.request.pluginId, collectionId: input.request.collectionId,
-    });
-    if (
-        !writer
-        || writer.schemaVersion !== input.request.writerContext.schemaVersion
-        || writer.contractDigest !== input.request.writerContext.contractDigest
-    ) {
-        throw new PluginCollectionMutationOperationError("collection_writer_contract_unavailable");
-    }
-
-    const persisted = await input.tx.pluginCollectionContract.findFirst({
+async function readExactWritableCollectionContractInTx(tx: Tx, input: Readonly<{
+    pluginId: string;
+    collectionId: string;
+    schemaVersion: number;
+    contractDigest: string;
+}>) {
+    const persisted = await tx.pluginCollectionContract.findFirst({
         where: {
-            pluginId: writer.pluginId,
-            collectionId: writer.collectionId,
-            schemaVersion: writer.schemaVersion,
-            contractDigest: writer.contractDigest,
+            pluginId: input.pluginId,
+            collectionId: input.collectionId,
+            schemaVersion: input.schemaVersion,
+            contractDigest: input.contractDigest,
         },
         select: {
             id: true,
@@ -581,12 +571,45 @@ async function resolveWritableCollectionInTx(input: Readonly<{
         },
     });
     if (!persisted) throw new PluginCollectionMutationOperationError("collection_writer_contract_unavailable");
-    let contract: NormalizedPluginAccountCollectionContractV1;
     try {
-        contract = readMaterializedPluginCollectionContract(persisted as StoredCollectionContract);
+        return { contractId: persisted.id, contract: readMaterializedPluginCollectionContract(persisted as StoredCollectionContract) };
     } catch {
         throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
     }
+}
+
+async function resolveWritableCollectionInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    encryptionMode: "plain" | "e2ee";
+    request: Pick<PluginCollectionMutationRequestV1, "pluginId" | "collectionId" | "writerContext">;
+    allowCompatibleDelete?: boolean;
+}>): Promise<ResolvedWritableCollection> {
+    const { pluginId, collectionId, writerContext } = input.request;
+    const writer = await readEnabledCollectionWriterRefInTx({
+        tx: input.tx, accountId: input.accountId, pluginId, collectionId,
+    });
+    const exactWriter = writer?.schemaVersion === writerContext.schemaVersion && writer.contractDigest === writerContext.contractDigest;
+    let physicalContract;
+    if (exactWriter) {
+        physicalContract = await readExactWritableCollectionContractInTx(input.tx, writer);
+    } else if (input.allowCompatibleDelete && writer && writer.schemaVersion < writerContext.schemaVersion) {
+        // A retained compatible successor may retire an existing row using the
+        // active storage contract. It cannot change the active writer or put content.
+        try {
+            const current = await resolveCurrentContract({ accountId: input.accountId,
+                request: { pluginId, collectionId, readerContext: { pluginId, collectionId, ...writerContext } },
+            }, input.tx);
+            physicalContract = { contractId: current.storageContractId, contract: current.storageContract };
+        } catch (error) {
+            if (!(error instanceof PluginCollectionReadOperationError)) throw error;
+            if (error.code === 'collection_contract_inconsistent') throw new PluginCollectionMutationOperationError(error.code);
+            throw new PluginCollectionMutationOperationError('collection_writer_contract_unavailable');
+        }
+    } else {
+        throw new PluginCollectionMutationOperationError("collection_writer_contract_unavailable");
+    }
+    const { contractId, contract } = physicalContract;
     const indexStates = await input.tx.pluginCollectionIndexState.findMany({
         where: {
             accountId: input.accountId,
@@ -608,7 +631,7 @@ async function resolveWritableCollectionInTx(input: Readonly<{
         const state = statesByIndex.get(index.id);
         if (
             !state
-            || state.contractId !== persisted.id
+            || state.contractId !== contractId
             || state.contractDigest !== contract.contractDigest
             || state.buildState !== "ready"
             || state.indexedThroughRevision === null
@@ -618,7 +641,7 @@ async function resolveWritableCollectionInTx(input: Readonly<{
     }
     return {
         encryptionMode: input.encryptionMode,
-        contractId: persisted.id,
+        contractId,
         contract,
         indexStates,
     };
@@ -2608,6 +2631,7 @@ export async function mutatePluginCollectionInTx(input: Readonly<{
         accountId: input.accountId,
         encryptionMode: fence.account.currentness.encryptionMode,
         request: input.request,
+        allowCompatibleDelete: input.actorAccountId === undefined && input.request.operations.every(operation => operation.kind === 'delete'),
     });
     return await mutatePluginCollectionAfterAdmissionInTx({ ...input, fence, resolved });
 }

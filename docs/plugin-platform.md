@@ -4287,7 +4287,9 @@ Refusals retain their occurrence/Account recovery inputs and can retry on
 availability hints. Transient failures are retained across unchanged background
 publication and retry on real Collection demand or changed recovery inputs.
 Quota incompatibility settles the writer claim until those recovery inputs
-change. With the same inputs, a rolled-back database transaction waits for the
+change. A newer compatible reader can delete a readable row from the active
+layout. After such a delete commits through the plugin, its next save can claim
+the new layout again and rebuild any retired stages. With the same inputs, a rolled-back database transaction waits for the
 next Collection write, which makes one new claim attempt using any retained
 staged rows. Reads and background publication leave the claim settled. The
 daemon records one warning per settled attempt with the plugin, affected

@@ -1198,7 +1198,9 @@ export function createActivePluginCollectionClient<
         operations: readonly ActivePluginCollectionMutationInputV1<TValue>[],
         options?: ActivePluginCollectionOperationOptionsV1,
     ): Promise<ActivePluginCollectionMutationOutcomeV1> => {
-        if (params.access === 'readOnly') return unavailable('writer-contract-unavailable');
+        if (params.access === 'readOnly' && operations.some(operation => operation.kind !== 'delete')) {
+            return unavailable('writer-contract-unavailable');
+        }
         if (
             operations.length < 1
             || operations.length > PLUGIN_COLLECTION_LIMITS_V1.maximumMutationBatchRows

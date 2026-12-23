@@ -852,6 +852,7 @@ describe('Account Data Collection candidate preparation', () => {
             let staged = false;
             let homeAcceptsClaim = false;
             let promoted = false;
+            let deleted = false;
             const host = createAccountPluginDataStorageHost({
                 contracts: [targetContract], readCredentials: async () => credentials, isCurrentAccount: () => true,
                 resolveAccountScopeKey: () => 'refused-writer-claim', resolveBaseUrl: () => 'https://data.example.test',
@@ -890,8 +891,16 @@ describe('Account Data Collection candidate preparation', () => {
                         return { status: 200, data: { status: 'retired' } };
                     }
                     if (url.endsWith('/mutate')) {
+                        const mutation = JSON.parse(encoded);
+                        if (mutation.operations[0]?.kind === 'delete') {
+                            deleted = true;
+                            homeAcceptsClaim = true;
+                            return { status: 200, data: {
+                                status: 'updated', results: [{ rowId: 'task-other', revision: 2, deleted: true }], changeCursor: 1,
+                            } };
+                        }
                         return promoted ? { status: 200, data: {
-                            status: 'updated', results: [{ rowId: 'task-other', revision: 2, deleted: true }], changeCursor: 1,
+                            status: 'updated', results: [{ rowId: 'task-secret', revision: 3, deleted: false }], changeCursor: 2,
                         } } : { status: 409, data: { error: 'collection_writer_contract_unavailable' } };
                     }
                     return { status: 200, data: { row: null, absenceEpoch: 0 } };
@@ -922,7 +931,8 @@ describe('Account Data Collection candidate preparation', () => {
                 } : {}),
             });
 
-            await expect(collection.delete('task-other', { expectedRevision: 1 })).rejects.toMatchObject({
+            const save = () => collection.put({ id: 'task-secret', title: 'Updated', status: 'open' }, { expectedRevision: 2 });
+            await expect(save()).rejects.toMatchObject({
                 code: refusal.data.error,
                 ...('dimension' in refusal.data ? {
                     details: expect.objectContaining({ dimension: refusal.data.dimension, effectiveMaximum: refusal.data.effectiveMaximum }),
@@ -930,19 +940,26 @@ describe('Account Data Collection candidate preparation', () => {
             });
             if (refusal.data.error === 'database_transaction_timeout') {
                 expect(finalClaims).toBe(2);
-                homeAcceptsClaim = true;
-                await expect(collection.delete('task-other', { expectedRevision: 1 })).resolves.toEqual({
-                    rowId: 'task-other', revision: 2, deleted: true,
-                });
-                expect(finalClaims).toBe(3);
-                expect(preparations).toBe(1);
-                expect(stageWrites).toBe(1);
             } else {
                 expect(finalClaims).toBe(1);
-                await bind('reloaded').get('task-secret');
-                expect(finalClaims).toBe(2);
             }
-            expect(warning).toHaveBeenCalledTimes(2);
+            const claimsBeforeDelete = finalClaims;
+            await expect(collection.delete('task-other', { expectedRevision: 1 })).resolves.toEqual({
+                rowId: 'task-other', revision: 2, deleted: true,
+            });
+            expect(deleted).toBe(true);
+            expect.soft(finalClaims).toBe(claimsBeforeDelete);
+            for (let read = 0; read < 10; read += 1) {
+                await expect(collection.get('task-other')).resolves.toBeNull();
+            }
+            await host.claimReleaseLessDeclaration(lifecycle('original'));
+            expect.soft(finalClaims).toBe(claimsBeforeDelete);
+            await expect(save()).resolves.toMatchObject({ rowId: 'task-secret', revision: 3 });
+            expect(finalClaims).toBe(claimsBeforeDelete + 1);
+            // Quota refusal retires its preparation. A rolled-back timeout keeps it.
+            const expectedPreparations = refusal.data.error === 'collection_quota_incompatible' ? 2 : 1;
+            expect(preparations).toBe(expectedPreparations);
+            expect(stageWrites).toBe(expectedPreparations);
         } finally {
             warning.mockRestore();
         }
