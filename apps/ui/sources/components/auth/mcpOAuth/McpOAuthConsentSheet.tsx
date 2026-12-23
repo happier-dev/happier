@@ -359,9 +359,9 @@ export function McpOAuthConsentReviewSheet(props: Readonly<{
         { label: t('mcpOAuthConsent.factLasts'), value: t('mcpOAuthConsent.lastsDays', { count: String(info.tokenLifetimeDays) }) },
     ];
     const expiresAtMs = Date.parse(info.expiresAt);
-    // A standing limit of this connection on an encrypted Account (Runtime 13:13). On a phone it scrolls, last in the body
+    // Without the consent, an encrypted Account's computer runs no plugin Action for this connection. On a phone it scrolls, last in the body
     // (Runtime 16 Dec 05:12), because the pinned summary already says in words whether encrypted content is included.
-    const encryptedNote = context.encrypted ? (
+    const encryptedNote = context.encrypted && !draft.encryptedContent ? (
         <View style={stylesheet.encrypted} testID={`${TEST_ID}-encrypted`}>
             <Icon name="lock" size={14} color={theme.colors.text.secondary} />
             <Text style={stylesheet.encryptedText}>

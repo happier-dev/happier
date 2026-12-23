@@ -278,6 +278,8 @@ describe('consent sheet ways on', () => {
         const on = { ...MCP_OAUTH_CONSENT_INITIAL_DRAFT, encryptedContent: true };
         const encrypted = await renderScreen(<McpOAuthConsentReviewSheet {...props} context={{ ...context, encrypted: true }} draft={on} />);
         expect(encrypted.getTextContent()).toContain('mcpOAuthConsent.summaryEncryptedAllowed');
+        // With the consent, plugin Actions run on the person's own computer: the limit no longer applies.
+        expect(encrypted.getTextContent()).not.toContain('mcpOAuthConsent.encryptedAccount');
         await encrypted.pressByTestIdAsync('mcp-oauth-consent-connect');
         expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ decision: 'approve', encryptedContent: true }));
         standardCleanup();

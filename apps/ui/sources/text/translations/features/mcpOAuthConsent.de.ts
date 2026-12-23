@@ -24,7 +24,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     limited: { title: "Eingeschränkt", description: "Nur die Aktionen, Sessions und Modelle, die du wählst." },
     profiles: { notOwnerExclusive: "Andere Personen können diese Voreinstellung bearbeiten oder haben sie bearbeitet.", profileUnavailable: "Diese Voreinstellung ist für diese Verbindung nicht verfügbar." },
     approveOn: "{app} kann sie in deinen Sitzungen beantworten.",
-    encryptedAccount: "Bei verschlüsselten Accounts können Assistenten noch keine Plugin-Actions nutzen.",
+    encryptedAccount: "Solange du verschlüsselte Inhalte nicht erlaubst, kann dieser Assistent keine Plugin-Actions nutzen.",
     summaryApprove: "kann Berechtigungsanfragen beantworten",
     summaryChoose: "wähle Aktionen, Sessions oder Modelle",
     stepTitle: "Welche Aktionen darf {app} ausführen?",

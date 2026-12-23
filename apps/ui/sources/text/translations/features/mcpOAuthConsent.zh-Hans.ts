@@ -24,7 +24,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     limited: { title: "受限", description: "仅限你选择的操作、会话和模型。" },
     profiles: { notOwnerExclusive: "其他人可以编辑此预设，或已编辑过它。", profileUnavailable: "此连接无法使用此预设。" },
     approveOn: "{app} 可以在你的会话中回应它们。",
-    encryptedAccount: "在加密帐户上，助手暂时还不能使用插件操作。",
+    encryptedAccount: "在您允许加密内容之前，此助手不能使用插件操作。",
     summaryApprove: "可以回应权限请求",
     summaryChoose: "请选择操作、会话或模型",
     stepTitle: "{app} 可以运行哪些操作？",
