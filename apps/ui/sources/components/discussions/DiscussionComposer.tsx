@@ -609,7 +609,7 @@ export function DiscussionComposer(props: Readonly<{
                 onComposerFocusRequestChange={focusRequestListener(binding.onComposerFocusRequestChange)}
                 extraActionChips={binding.extraActionChips ?? mentionChips}
                 trailingAccessory={audienceControl ?? addressingHint}
-                attachmentRowItems={attachmentRowItems}
+                attachmentRowItems={attachmentRowItems} attachmentsLoading={attachments.draftsLoading}
                 onAttachmentsAdded={externalComment === undefined && availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
                 hasSendableAttachments={externalComment === undefined && (attachments.hasSendableAttachments || (entries?.length ?? 0) > 0)}
                 onExpressionAttachment={externalComment === undefined && availability === 'available' && !controlsDisabled ? addExpression : null}

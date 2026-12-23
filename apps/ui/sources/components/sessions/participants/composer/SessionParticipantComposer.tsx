@@ -1072,6 +1072,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 extraActionChips={extraActionChips}
                 statusBadges={statusBadges}
                 attachmentRowItems={attachmentRowItems}
+                attachmentsLoading={transferDraftManager.draftsLoading}
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}
                 expressionMediaDelivery={props.expressionAttachmentDelivery === 'draft' ? 'draft' : 'send'}
                 onExpressionAttachment={props.expressionAttachmentDelivery === 'unavailable' ? undefined : (attachment, delivery) => {

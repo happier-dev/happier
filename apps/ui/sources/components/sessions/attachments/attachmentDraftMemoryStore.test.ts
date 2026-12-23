@@ -102,6 +102,34 @@ describe('shared attachment source custody', () => {
             });
         } finally { reopen(); }
     });
+    it.each([{ stored: true }, { stored: false }])('tells a reopened composer when its stored files have been read: %j', async ({ stored }) => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+        const key = `reopened-composer-${stored}`;
+        bindAttachmentDraftPersistence(key, { serverId: 'reopened-home', accountId: 'reopened-account' });
+        if (stored) {
+            const close = subscribeAttachmentDraftsForKey(key, () => {});
+            writeAttachmentDraftsForKey(key, [{ id: 'note', status: 'pending', source: {
+                kind: 'web', file: new File(['note'], 'note.txt', { type: 'text/plain' }),
+            } }]);
+            await flushAttachmentDraftsForKey(key);
+            close();
+        }
+        const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
+        const { useAttachmentDraftManager } = await import('./useAttachmentDraftManager');
+        const seen: Array<readonly [loading: boolean, files: number]> = [];
+        const hook = await renderHook(() => {
+            const manager = useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024, memoryKey: key });
+            seen.push([manager.draftsLoading, manager.drafts.length]);
+            return manager;
+        });
+        try {
+            expect(seen[0]).toEqual([true, 0]);
+            await vi.waitFor(() => expect(hook.getCurrent().draftsLoading).toBe(false), { timeout: 5_000 });
+            // Never "read, and nothing there" while the stored file is still on its way.
+            expect(seen.filter(([loading]) => !loading).every(([, files]) => files === (stored ? 1 : 0))).toBe(true);
+        } finally { await hook.unmount(); }
+    });
+
     it('releases saved browser files when their Account retires with no active consumer', async () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
         const { storage } = await import('@/sync/domains/state/storageStore');

@@ -270,6 +270,19 @@ describe('AgentInput structured input persistence', () => {
         });
         await screen.unmount();
     });
+    it('does not call a file removed while the stored files are still being read', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const token = '[note.txt](happier-ref:attachment:note)';
+        const mention: ComposerStructuredInputMention = { kind: 'happier.attachment', ref: 'attachment:note',
+            label: 'note.txt', tokenText: token, start: 0, end: token.length };
+        const props = { value: token, onChangeText: () => {}, onSend: () => {}, placeholder: 'p', autocompleteKinds: [],
+            autocompleteSuggestions: async () => [], structuredInputMentions: [mention], attachmentRowItems: [] };
+        const screen = await renderScreen(<AgentInput {...props} attachmentsLoading />);
+        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'pending', label: 'note.txt' });
+        await screen.update(<AgentInput {...props} attachmentsLoading={false} />);
+        expect(findMultiTextInput(screen).props.references?.[0]).toMatchObject({ state: 'removed' });
+        await screen.unmount();
+    });
     it('inserts an inline picker reference at the active word and shifts the following bound reference', async () => {
         const { AgentInput } = await import('./AgentInput');
         const sessionToken = '[Auth fix](happier-ref:session:session-b)';

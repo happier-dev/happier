@@ -815,6 +815,8 @@ interface AgentInputProps {
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     /** UI-only Browser/Review presentation rendered before file/image attachments. */
     attachmentRowItems?: ReadonlyArray<AgentInputAttachmentsRowItem>;
+    /** The host is still reading its stored files: a reference without a row is not known to be removed yet. */
+    attachmentsLoading?: boolean;
     /**
      * A control rendered immediately before the submit button, at the trailing
      * edge of the action row.
@@ -3622,6 +3624,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     readableMarker };
             }
             const attachment = attachments.get(parsed.opaque);
+            if (!attachment && props.attachmentsLoading) {
+                return { ...reference, binding, state: 'pending', label, accessibilityLabel: label, readableMarker: label };
+            }
             if (!attachment) {
                 return { ...reference, binding, state: 'removed', label: t('composerReferences.attachmentRemoved'),
                     accessibilityLabel: t('composerReferences.attachmentRemoved'), readableMarker: label };
@@ -3650,7 +3655,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 }) } : {}),
             };
         });
-    }, [referencedAttachmentItems, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
+    }, [referencedAttachmentItems, props.attachmentsLoading, props.sessionAddress, props.composerFileScope, props.composerReferenceHost, props.referenceStates, structuredInputMentions,
         composerDropScope, referenceRouter, openReferenceFile, canOpenReferenceFile]);
     const activePastedTextRow = dictationEditable && surfacePresented && pastedTextEditor?.scope === attachmentIntakeScope
         ? referencedAttachmentItems.find(item => item.attachmentId === pastedTextEditor.attachmentId) : undefined;

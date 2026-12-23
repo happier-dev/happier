@@ -8,7 +8,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
 import { assertAttachmentDraftSourcesAvailable, removeSubmittedAttachmentDrafts, sendableAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
-import { flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
+import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
     retainAttachmentDraftsForKey, subscribeAttachmentDraftsForKey, writeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
 import { admitAttachmentDraftSources, startEagerAttachmentDraftUploads, type AttachmentDraftEagerUploadTarget } from './attachmentDraftAdmission';
 import { projectAttachmentDraftToAgentInputAttachment, resolveAttachmentImagePresentation } from './attachmentDraftPresentation';
@@ -33,6 +33,8 @@ export function useAttachmentDraftManager(params: Readonly<{
 }>): Readonly<{
     filePickerRef: React.RefObject<AttachmentFilePickerHandle | null>;
     drafts: readonly AttachmentDraft[];
+    /** This device's stored files are still being read, so `drafts` may not be complete. */
+    draftsLoading: boolean;
     getDraftsSnapshot: () => readonly AttachmentDraft[];
     getSendableDraftsSnapshot: () => readonly AttachmentDraft[];
     retainDraftsForSubmit: () => () => void;
@@ -59,6 +61,7 @@ export function useAttachmentDraftManager(params: Readonly<{
     currentAdmission.current = params.isCurrent;
     const [drafts, setDrafts] = React.useState<AttachmentDraft[]>(() => [...(params.initialDrafts
         ?? (memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : []))]);
+    const [draftsLoading, setDraftsLoading] = React.useState(() => memoryKey !== null && !areAttachmentDraftsLoadedForKey(memoryKey));
     const draftsRef = React.useRef<AttachmentDraft[]>(drafts);
     const draftRevisionRef = React.useRef(0);
     const onRemoveDraftRef = React.useRef(params.onRemoveDraft);
@@ -245,9 +248,10 @@ export function useAttachmentDraftManager(params: Readonly<{
         activeMemoryKey.current = memoryKey;
         if (changed) replaceDrafts(memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : []);
         else if (memoryKey && draftsRef.current.length > 0) writeAttachmentDraftsForKey(memoryKey, draftsRef.current);
-        if (!memoryKey) return;
+        if (!memoryKey) { setDraftsLoading(false); return; }
         const follow = () => {
             if (!mounted.current || activeMemoryKey.current !== memoryKey) return;
+            setDraftsLoading(!areAttachmentDraftsLoadedForKey(memoryKey));
             const next = getAttachmentDraftsSnapshotForKey(memoryKey);
             if (next.length === draftsRef.current.length && next.every((draft, index) => draft === draftsRef.current[index])) return;
             replaceDrafts(next);
@@ -325,6 +329,7 @@ export function useAttachmentDraftManager(params: Readonly<{
     return React.useMemo(() => ({
         filePickerRef,
         drafts,
+        draftsLoading,
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
         retainDraftsForSubmit,
@@ -348,6 +353,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         applyDraftPatch,
         clearDrafts,
         drafts,
+        draftsLoading,
         getDraftRevisionSnapshot,
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
