@@ -82,13 +82,14 @@ export function createSecretRecipientProof(input: Readonly<{
                 ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined };
     };
     let loaded: ReturnType<typeof load> | undefined;
+    // Both refusals name the computer in `remedy`: the Action result keeps only that closed recovery shape.
     const refuseUnbound = async (machineId: string, credentials: StoredCredentials): Promise<never> => {
         // Only the refusal needs the name; a computer whose content does not open is named by its id.
         const machineName = await import('@/api/api').then(({ ApiClient }) => ApiClient.create(credentials)).then(client => client.getMachine(machineId, { signal }))
             .then(machine => readMachineName(machine?.metadata), () => null) ?? machineId;
         signal?.throwIfAborted();
         throw createActionExecuteFailureError({ ok: false, errorCode: 'installation_key_unbound', error: 'installation_key_unbound',
-            effectAttempted: false, details: { machineId, machineName, recovery: 'restart_daemon', requiredFact: 'installation_key_binding',
+            effectAttempted: false, details: { requiredFact: 'deploymentActionResult',
                 remedy: `Update or restart Happier on ${machineName}, then try again. Nothing was sent to it.` } });
     };
     return {
@@ -116,8 +117,8 @@ export function createSecretRecipientProof(input: Readonly<{
             if (input.ownOnly) return refuseUnbound(machineId, facts.credentials);
             const owner = custodian ? { accountId: custodian.accountId, displayName: custodian.displayName } : null;
             if (!mayDeliverToAnotherPerson(input.context, owner)) throw createActionExecuteFailureError({ ok: false, errorCode: 'secret_recipient_review_required',
-                error: 'secret_recipient_review_required', effectAttempted: false, details: { machineId, owner,
-                    requiredFact: 'present_person', remedy: `This would send secrets to ${owner
+                error: 'secret_recipient_review_required', effectAttempted: false, details: { requiredFact: 'deploymentActionResult',
+                    remedy: `This would send secrets to ${owner
                         ? `a computer of ${owner.displayName}` : 'a computer you can’t see'}. Nothing was sent. Save the variables yourself to allow it.` } });
             sealed.set(machineId, { machineId, owner });
         },

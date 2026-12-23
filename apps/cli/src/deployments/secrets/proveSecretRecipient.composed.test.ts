@@ -15,6 +15,8 @@ import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contra
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
 import * as identityStore from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -33,6 +35,12 @@ const me = { accountId: 'owner', displayName: 'Ada' };
 const teammate = { accountId: 'teammate', displayName: 'Grace' };
 const ref = formatSharedSavedSecretRefV1('credential');
 const secret = { kind: 'secret' as const, ref, resourceRevision: 1 };
+/** The refusal as the Action result carries it to the person. */
+const shown = (result: unknown) => {
+    const failure = parseActionExecuteFailure(result);
+    return failure ? projectActionOperationFailure(createActionExecuteFailureError(failure), 'action_failed') : result;
+};
+const remedy = (text: string) => ({ remedy: expect.stringContaining(text) });
 const workflowStep: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
     actionCaller: { kind: 'workflowRun', runId: 'preview-run' } as ActionExecutorContext['actionCaller'] };
 
@@ -141,8 +149,8 @@ it.each([
     f.state.preparation = { runtimeInstallations: [f.mine.wire, unbound.wire] };
     f.state.rows.set(unbound.wire.machineId, publishedMachineInstallationRow({ installation: unbound.wire, owner: me }));
     const refused = await f.save(present ? undefined : workflowStep);
-    expect(refused).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', effectAttempted: false,
-        details: { machineId: 'unbound-computer', recovery: 'restart_daemon', remedy: expect.stringContaining('unbound-computer') } });
+    expect(shown(refused)).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', effectAttempted: false,
+        details: remedy('Update or restart Happier on unbound-computer') });
     expect(refused).not.toHaveProperty('grants');
     expect(f.state.artifactWrites).toBe(0);
 });
@@ -151,7 +159,7 @@ it('seals nothing when an own computer’s key differs from its binding', async 
     const f = await home();
     const { wire } = await testComputer('other-key', 64);
     f.state.preparation = { runtimeInstallations: [{ ...f.mine.wire, xWingPublicKey: wire.xWingPublicKey }] };
-    expect(await f.save()).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: { machineId: 'my-computer' } });
+    expect(shown(await f.save())).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: remedy('my-computer') });
     expect(f.state.artifactWrites).toBe(0);
 });
 
@@ -165,8 +173,8 @@ it('names another person’s computer when a person saves, and refuses it in a W
     expect(prepared.secretRecipients).toEqual([{ machineId: 'my-computer', owner: 'you' }, { machineId: 'team-server', owner: teammate }]);
     expect(prepared.grants).toHaveLength(2);
     const writes = f.state.artifactWrites;
-    expect(await f.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required',
-        details: { machineId: 'team-server', owner: teammate } });
+    expect(shown(await f.save(workflowStep))).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required',
+        details: remedy('a computer of Grace') });
     expect(f.state.artifactWrites).toBe(writes);
 });
 
@@ -175,7 +183,7 @@ it('sends to a computer the person can’t see only when a person saves or appro
     const { wire } = await testComputer('hidden', 68);
     f.state.preparation = { runtimeInstallations: [wire] };
     const agent: ActionExecutorContext = { surface: 'agent', authority: 'account_automation' };
-    expect(await f.save(agent)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required', details: { machineId: 'hidden', owner: null } });
+    expect(shown(await f.save(agent))).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required', details: remedy('a computer you can’t see') });
     expect(f.state.artifactWrites).toBe(0);
     for (const context of [{ ...agent, approvedActionReplay: { artifactId: 'approval' } }, undefined])
         expect(await f.save(context)).toMatchObject({ secretRecipients: [{ machineId: 'hidden', owner: null }] });
@@ -187,7 +195,7 @@ it.each(['unbound', 'someone else’s'] as const)('sends the backup password onl
     f.state.preparation = { runtimeInstallations: [f.mine.wire], copyRestoreInstallation: destination.wire };
     f.state.rows.set('destination', publishedMachineInstallationRow({ installation: destination.wire, owner: kind === 'unbound' ? me : teammate }));
     const input = { ...f.scope, copyRestoreSeal: { machineId: 'destination', installationId: destination.wire.installationId } };
-    expect(await f.run(input)).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: { machineId: 'destination' } });
+    expect(shown(await f.run(input))).toMatchObject({ ok: false, errorCode: 'installation_key_unbound', details: remedy('destination') });
     f.state.rows.set('destination', publishedMachineInstallationRow({ installation: destination.wire, owner: me,
         boundBy: { homeId, accountId: me.accountId, contentRoot: f.contentRoot } }));
     expect(await f.run(input)).toMatchObject({ grants: [{ machineId: 'destination' }] });
