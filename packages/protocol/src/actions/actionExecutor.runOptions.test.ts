@@ -126,10 +126,10 @@ const RUN_START_BASE = {
 } as const;
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only'; crewId?: string; model?: false;
-  connectedAccounts?: unknown; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
+  connectedAccounts?: unknown; approvalProfileId?: string; secret?: 'personal' | 'stored' | 'deleted' | 'unbound' }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
-      const { agentTargetKey, permission, crewId, model, connectedAccounts, secret } = fields();
+      const { agentTargetKey, permission, crewId, model, connectedAccounts, approvalProfileId, secret } = fields();
       const record = ProfileRecordV1Schema.parse({
         v: 1, id: presetId, enabled: true, promptStack: [],
         secretBindings: secret && secret !== 'unbound' ? { DEPLOY_KEY: secret === 'personal' ? 'saved-key' : formatSharedSavedSecretRefV1(secret) } : {},
@@ -137,6 +137,7 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
           v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checklist', createdAt: 1, updatedAt: 1,
           ...(crewId ? { startsAs: { kind: 'crew', crewId } } : {}),
           ...(connectedAccounts ? { connectedAccounts } : {}),
+          ...(approvalProfileId ? { approvalProfileId } : {}),
           ...(secret ? { envVarRequirements: [{ name: 'DEPLOY_KEY', kind: 'secret', required: true }] } : {}),
           ...(agentTargetKey ? { preferredAgentTargetKey: agentTargetKey,
             ...(model === false ? {} : { preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'preset-model' } } }),
@@ -489,6 +490,50 @@ it.each([
   const unbound = await start({ secret: 'unbound' });
   expect(unbound.requests).toMatchObject([{ requiredMachineSecretNames: ['DEPLOY_KEY'] }]);
   expect(unbound.requests[0]?.intentInput ?? {}).not.toHaveProperty('requiredMachineSecretNames');
+});
+
+it.each([
+  { actionId: 'execution.run.start', input: { presetId: 'other-rules', intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
+  { actionId: 'subagents.delegate.start', input: { launchProfileId: 'other-rules', backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'voice_agent.start', input: { launchProfileId: 'other-rules', backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'session.spawn_new', input: { profileId: 'other-rules', executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/workspace' } } },
+] as const)('asks a person when the Preset an Agent names for $actionId brings another approval profile', async ({ actionId, input }) => {
+  const start = async (presetProfile: string, caller: Record<string, unknown> = {}) => {
+    let stored: ApprovalRequestV2 | null = null; let asks = 0;
+    const deps = createDeps({
+      profileActionExecute: createRunPresetActionPort('other-rules', () => ({ agentTargetKey: START_TARGET_KEY, permission: 'read-only', approvalProfileId: presetProfile })),
+      readSessionStartAgentRouting: key => key === START_TARGET_KEY ? { key, target: parseBackendTargetKeyV2(START_TARGET_KEY) as never } : undefined,
+      approvalsCreate: async ({ request }) => { asks++; stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'ask' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored!, request, { expectedStatus });
+        if (transition.ok) stored = ApprovalRequestV2Schema.parse(request);
+        return transition.ok ? { ok: true } : transition;
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const executor = createActionExecutor(deps), account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
+    const result = await executor.execute(actionId, { ...(actionId === 'session.spawn_new' ? {} : { sessionId: 's1', instructions: 'Do the work' }), ...input },
+      { surface: 'agent', authority: 'account_automation', actionCaller: START_CONTEXT.caller, defaultSessionId: 's1', callerPermissionMode: 'read-only',
+        causalPermissionAuthority: ACTIVE_TURN_AUTHORITY, approvalProfileId: 'custom:current', actionRequestId: 'start', ...account,
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }), ...caller });
+    const started = () => vi.mocked(deps.executionRunStart!).mock.calls.length + vi.mocked(deps.sessionSpawnNew!).mock.calls.length;
+    return { executor, account, result, started, asks: () => asks };
+  };
+  const changed = await start('custom:other');
+  expect(changed.started(), JSON.stringify(changed.result)).toBe(0);
+  expect(changed.result, JSON.stringify(changed.result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  // Once a person agrees it starts, without a second question.
+  const decided = await changed.executor.execute('approval.request.decide', { artifactId: 'ask', decision: 'approve' },
+    { ...changed.account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'decide' });
+  expect(changed.started(), JSON.stringify(decided)).toBe(1);
+  expect(changed.asks()).toBe(1);
+
+  const same = await start('custom:current');
+  expect(same.started(), JSON.stringify(same.result)).toBe(1);
+  const person = await start('custom:other', { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+  expect(person.started(), JSON.stringify(person.result)).toBe(1);
+  expect([same.asks(), person.asks()]).toEqual([0, 0]);
 });
 
 it.each([undefined, 'read_only', 'yolo'] as const)('retains the admitted caller ceiling for Voice with %s', async permissionMode => {

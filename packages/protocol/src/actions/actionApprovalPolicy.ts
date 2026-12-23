@@ -35,6 +35,8 @@ import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitio
 import { isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
+import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 import { isApprovalRuleChangeActionId, SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from './actionPolicyActionIds.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
@@ -499,9 +501,6 @@ export function readTriggeredQuestionCreatedAt(
 function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean {
   const input = readRecord(args.input);
   const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
-  const referenceInput = runProfileControl ? readRecord(input.input)
-    : args.actionId === 'execution.run.ensure_or_start' ? readRecord(input.start)
-    : args.actionId === 'workflow.trigger.update' ? readRecord(input.patch) : input;
   const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
     && (value !== (args.context?.approvalProfileId ?? null)
       // Accepting an inherited id clears tighten-only just as choosing another id does.
@@ -511,9 +510,29 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   return args.context?.approvalProfileChange === true || runProfileControl
     || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
     || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
-    || differsFromInherited(referenceInput.approvalProfileId)
-    || (args.actionId === 'session.spawn_new' && Array.isArray(input.initialTriggers)
-      && input.initialTriggers.some(trigger => differsFromInherited(readRecord(trigger).approvalProfileId)));
+    || args.spec.sideEffectClass !== 'read' && !PROFILE_DECIDED_ELSEWHERE.has(args.actionId) && choosesApprovalProfile(args.input, differsFromInherited);
+}
+
+/** Their profile fields choose nothing here: another owner decides each of them. */
+const PROFILE_DECIDED_ELSEWHERE: ReadonlySet<ActionSettingsActionId> = new Set<ActionSettingsActionId>([
+  // Compared with the saved Project row, as `approvalProfileChange`.
+  PROJECT_SOURCE_UPDATE_ACTION_ID_V1, 'projects.organization.update',
+  // Each step of the Run asks when it acts under another profile than its start.
+  WORKFLOW_RUN_START_ACTION_ID_V1,
+  // Only a plugin may send `source`, its connected source's own configuration; anyone else's is refused.
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  // These carry another Action, which is asked about itself.
+  'approval.request.create', 'action.invoke', 'ui.current_context.command.invoke',
+]);
+
+/** Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers. */
+function choosesApprovalProfile(value: unknown, differsFromInherited: (profileId: unknown) => boolean): boolean {
+  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfile(entry, differsFromInherited));
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return false;
+  return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected ? differsFromInherited(entry)
+    // Without this field outside work runs restricted, so the Agent's own profile, or none, loosens it too.
+    : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.outsideStart ? entry !== undefined && !isExternalRestrictedApprovalProfileIdV1(entry as string | null)
+    : choosesApprovalProfile(entry, differsFromInherited));
 }
 
 /**

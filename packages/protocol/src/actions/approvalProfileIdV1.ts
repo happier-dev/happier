@@ -35,6 +35,13 @@ export function isOutsideStartSourceKindV1(kind: SessionOriginSourceKindV1): kin
 }
 
 /**
+ * The fields that choose an approval profile in an Action's input: `selected` for the work itself,
+ * `outsideStart` for work an outside event starts, in place of the restricted default. A new field
+ * belongs here, so an Agent's choice through it still needs a person.
+ */
+export const APPROVAL_PROFILE_CHOICE_FIELDS_V1 = { selected: 'approvalProfileId', outsideStart: 'defaultApprovalProfileId' } as const;
+
+/**
  * Resolves the default `approvalProfileId` attached when a source creates
  * a Session: honors an explicit per-source `defaultApprovalProfileId` (including `null` to
  * opt out to the Account default), defaults untrusted external sources to
