@@ -293,7 +293,6 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
       return entry;
     }
     if (!actionId.startsWith('roles.')) refuse('unsupported_action');
-    if (context.surface === 'agent' && !context.bypassApprovals) refuse('approval_required');
     if (actionId === 'roles.override.set' || actionId === 'roles.override.reset') {
       if (!params.mutateAccountRoleOverrides) refuse('not_authenticated');
       const request = RoleActionInputSchemasV1[actionId].parse(input);

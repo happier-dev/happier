@@ -1,6 +1,7 @@
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { getArtifactKindPolicyV1 } from '../../artifacts/artifactSharingV1.js';
+import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isAgentCaller } from './callerContext.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
@@ -27,10 +28,36 @@ export function restoresTypedArtifactV1(actionId: string, kind: unknown, ctx: Ac
   return actionId === restoreActionId && refuseGenericTypedArtifactWriteV1(actionId, kind, ctx) !== null;
 }
 
-/** Decide before anybody is asked: refuse a generic write by its named kind, and ask a person for a restore. */
-export async function prepareTypedArtifactWriteV1({ actionId, input, context, artifactAction, reviewAdmitted }: Readonly<{
-  actionId: string; input: unknown; context: ActionExecutorContext;
-  artifactAction: ActionExecutorDeps['artifactAction']; reviewAdmitted: boolean;
+/**
+ * A person decides when an Agent's change can let a Role do more than they saved: change files again, or run an
+ * automation, which carries its own permission and approval profile.
+ */
+async function widensRoleV1(actionId: string, input: unknown, context: ActionExecutorContext,
+  roleActionExecute: ActionExecutorDeps['roleActionExecute']): Promise<boolean> {
+  if (!isAgentCaller(context)) return false;
+  if (actionId === 'roles.override.reset') return true;
+  // A set replaces the person's whole saved change. Leaving a limit out drops it, and leaving out the automations
+  // brings back the Role's own, which the person may have turned off.
+  if (actionId === 'roles.override.set') {
+    const override = RoleActionInputSchemasV1[actionId].safeParse(input).data;
+    return override?.workspaceWrites !== 'deny' || override.automations === undefined || override.automations.length > 0;
+  }
+  if (actionId === 'roles.create') return !!RoleActionInputSchemasV1[actionId].safeParse(input).data?.role.automations?.length;
+  if (actionId !== 'roles.update') return false;
+  const update = RoleActionInputSchemasV1[actionId].safeParse(input);
+  if (!update.success) return false;
+  if (update.data.role.automations?.length) return true;
+  if (update.data.role.workspaceWrites !== 'allow' || !roleActionExecute) return false;
+  try {
+    const saved = RoleActionOutputSchemasV1['roles.get'].safeParse(await roleActionExecute({ actionId: 'roles.get', input: { roleId: update.data.roleId }, context }));
+    return saved.data?.role.workspaceWrites !== 'allow';
+  } catch { return true; } // The writer refuses a Role it can't open with its own reason.
+}
+
+/** Decide before anybody is asked: refuse a generic write by its named kind, and ask a person for a restore or a Role that may do more. */
+export async function prepareTypedArtifactWriteV1({ actionId, input, context, artifactAction, roleActionExecute, reviewAdmitted }: Readonly<{
+  actionId: string; input: unknown; context: ActionExecutorContext; artifactAction: ActionExecutorDeps['artifactAction'];
+  roleActionExecute: ActionExecutorDeps['roleActionExecute']; reviewAdmitted: boolean;
 }>): Promise<ActionExecuteFailure | Readonly<{ personReviewRequired: boolean }>> {
   if (actionId === 'artifact.create' || actionId === 'artifact.update') {
     const write = ArtifactActionInputSchemasV1[actionId].safeParse(input);
@@ -41,6 +68,7 @@ export async function prepareTypedArtifactWriteV1({ actionId, input, context, ar
     const write = ArtifactActionInputSchemasV1[actionId].safeParse(input);
     return write.success && refuseGenericTypedArtifactWriteV1(actionId, write.data.kind, context) || { personReviewRequired: false };
   }
+  if (!reviewAdmitted && await widensRoleV1(actionId, input, context, roleActionExecute)) return { personReviewRequired: true };
   if (actionId !== restoreActionId || reviewAdmitted || !artifactAction || !isAgentCaller(context) && context.surface !== 'mcp') {
     return { personReviewRequired: false };
   }

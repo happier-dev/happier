@@ -589,8 +589,6 @@ describe('role Action effects', () => {
       .rejects.toMatchObject({ code: 'currentness_conflict' });
     expect(await execute({ actionId: 'roles.delete', input: { roleId: 'user-role', expectedRevision: { headerVersion: 2, bodyVersion: 4 } }, context }))
       .toEqual({ deleted: true });
-    await expect(execute({ actionId: 'roles.delete', input: { roleId: 'user-role', expectedRevision: { headerVersion: 2, bodyVersion: 4 } },
-      context: { surface: 'agent', authority: 'account_automation' } })).rejects.toMatchObject({ code: 'approval_required' });
     expect(deleted).toEqual(['user-role']);
   });
 

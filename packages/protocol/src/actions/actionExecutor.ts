@@ -5226,7 +5226,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || spec.approvalPolicy?.computerConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
     const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId, input: admittedInput, context: ctx,
-      artifactAction: deps.artifactAction, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
+      artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
     if ('ok' in typedArtifactWrite) return typedArtifactWrite;
     const preparedReviewRequired = discussionDraftReviewRequired || requiredHandoffTargetApproval !== null
       || typedArtifactWrite.personReviewRequired
@@ -9477,7 +9477,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, preparedTargetArgs, ctx);
         const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId: targetActionId, input: initialApprovalActionArgs,
-          context: ctx, artifactAction: deps.artifactAction, reviewAdmitted: false });
+          context: ctx, artifactAction: deps.artifactAction, roleActionExecute: deps.roleActionExecute, reviewAdmitted: false });
         if ('ok' in typedArtifactWrite) return typedArtifactWrite;
         // Explicit requests retain the same native preparation and demanded
         // effects as ordinary admission, so approval replays the reviewed plan.

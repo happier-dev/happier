@@ -583,3 +583,74 @@ describe('Account Role artifact attribution', () => {
     }
   });
 });
+
+describe('an Agent changing a Role after the person turned off the Ask for that Action', () => {
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const automation = { target: { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+    input: { message: { kind: 'literal', value: 'Ready' } } }] } },
+    trigger: { kind: 'schedule', enabled: false, schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } } } as const;
+  /** The Account's Artifact rows and approval rows are the boundary; approval routing and the Role writer stay real. */
+  function setup(waivedActionId: string) {
+    const saved: unknown[] = [];
+    const asked: unknown[] = [];
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [waivedActionId]: ['agent'] } });
+    const executor = createActionExecutor({ readActionsSettings: () => settings,
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const stored = await prepareNewRequest?.('ask-1') ?? request;
+        asked.push(stored);
+        return { artifactId: 'ask-1', request: stored };
+      },
+      roleActionExecute: createAccountRoleActionExecutorV1({ accountId: 'account', generateId: () => 'role',
+        readRawAccountSettings: async () => ({}), mutateAccountRoleOverrides: async mutation => { saved.push(mutation); },
+        artifactStore: {
+          read: async artifactId => ({ artifactId, header: { kind: 'role.v1' }, body: JSON.stringify(role), revision, ownerAccountId: 'account', access: 'owner' }),
+          list: async () => ({ items: [] }),
+          create: async input => { saved.push(JSON.parse(String(input.body))); return { artifactId: input.artifactId, revision }; },
+          update: async input => { saved.push(JSON.parse(String(input.body))); return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }; },
+          delete: async () => ({ ok: true }),
+        } }) });
+    const run = (actionId: Parameters<typeof executor.execute>[0], input: unknown) => executor.execute(actionId, input, { surface: 'agent',
+      authority: 'account_automation', runtimeAccountId: 'account', expectedAccountId: 'account', serverId: 'home',
+      defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1', callerPermissionMode: 'default', actionRequestId: 'request-1',
+      workspaceWrites: 'allow',
+      actionCaller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+      sessionInputSource: { sourceSessionId: 'session-1', sourceTurnId: 'turn-1', via: 'action' } });
+    return { run, saved, asked };
+  }
+
+  it.each(['roles.create', 'roles.update'] as const)('saves through %s without another approval', async actionId => {
+    const { run, saved, asked } = setup(actionId);
+    const next = { ...role, name: 'Release reviewer' };
+    const result = await run(actionId, actionId === 'roles.create' ? { role: next } : { roleId: 'role', expectedRevision: revision, role: next });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { roleId: 'role' } });
+    expect(saved).toEqual([next]);
+    expect(asked).toEqual([]);
+  });
+
+  it('saves a Role’s change that keeps both limits', async () => {
+    const { run, saved, asked } = setup('roles.override.set');
+    const override = { roleId: 'coder', secondOpinion: 'off', workspaceWrites: 'deny', automations: [] };
+    expect(await run('roles.override.set', override)).toMatchObject({ ok: true, result: { updated: true } });
+    expect(saved).toEqual([{ kind: 'set', override }]);
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['lets the Role change files', 'roles.update', { roleId: 'role', expectedRevision: revision, role: { ...role, workspaceWrites: 'allow' } }],
+    ['lets a built-in Role change files', 'roles.override.set', { roleId: 'reviewer', workspaceWrites: 'allow' }],
+    ['leaves out the person’s limit', 'roles.override.set', { roleId: 'coder', secondOpinion: 'off', automations: [] }],
+    ['brings back automations the person turned off', 'roles.override.set', { roleId: 'coder', workspaceWrites: 'deny' }],
+    ['drops the person’s own limits', 'roles.override.reset', { roleId: 'reviewer' }],
+    ['gives its automation another approval profile', 'roles.update', { roleId: 'role', expectedRevision: revision,
+      role: { ...role, automations: [{ ...automation, approvalProfileId: 'builtin:allow-everything' }] } }],
+    ['saves its automation without the profile it had', 'roles.update', { roleId: 'role', expectedRevision: revision, role: { ...role, automations: [automation] } }],
+    ['creates a Role that starts work by itself', 'roles.create', { role: { ...role, automations: [automation] } }],
+    ['gives a built-in Role an automation', 'roles.override.set', { roleId: 'coder', workspaceWrites: 'deny', automations: [automation] }],
+  ] as const)('still asks a person when the change %s', async (_what, actionId, input) => {
+    const { run, saved, asked } = setup(actionId);
+    const result = await run(actionId, input);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked).toMatchObject([{ deciderRequirement: 'person' }]);
+    expect(saved).toEqual([]);
+  });
+});
