@@ -95,7 +95,7 @@ it('localizes declared choices and explicit clears inside a structured review', 
     }} />);
     try {
         expect(screen.getTextContent()).toContain(t('common.yes'));
-        expect(screen.getTextContent()).toContain(t('approvals.clearsField', { field: 'Placement' }));
+        expect(screen.getTextContent()).toContain(`Placement ${t('approvals.cleared')}`);
         expect(screen.getTextContent()).not.toContain('Readable protocol');
     } finally { await screen.unmount(); }
 });

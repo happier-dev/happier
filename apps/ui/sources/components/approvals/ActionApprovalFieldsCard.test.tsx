@@ -1438,9 +1438,9 @@ const POLICY_GROUP_ID = 'f20c797b-449f-4aa6-8b89-01fcfcaed022';
 const POLICY_PLACEMENT = { placement: { kind: 'preset', homeId: 'home-a', presetId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' } } as const;
 const dropped = (then: 'thenAccount' | 'thenHome' | 'thenTeam') => () =>
     `${t('approvals.projectFields.profileNotSet')} ${t(`approvals.defaultsFields.${then}`)}`;
-const unlistedGroups = () => t('approvals.defaultsFields.unlistedGroups');
+const unlistedGroups = () => `${t('approvals.defaultsFields.otherGroups')} ${t('approvals.defaultsFields.unlistedGroups')}`;
 const clears = (field: 'settingsAgents.detailPage.sessionDefaultsTitle' | 'teams.settings.memberDefaults.title' | 'teams.settings.memberDefaults.groupDefault') =>
-    () => t('approvals.clearsField', { field: t(field) });
+    () => `${t(field)} ${t('approvals.cleared')}`;
 const homeDefaults = (sessionDefaults: unknown) => ({ actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 2, sessionDefaults } });
 const teamDefaults = (change: object) => ({ actionId: 'teams.policy.set' as const, actionArgs: { v: 1, teamId: '3d703df7-5a51-4be7-91ec-dc877ae861ab', ...change } });
 it.each([

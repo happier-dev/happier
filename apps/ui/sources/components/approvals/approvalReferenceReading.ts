@@ -1131,7 +1131,9 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return { text: t('approvals.defaultsFields.othersRemoved'), named: true, label: t('approvals.defaultsFields.others') };
     }
     if (reference?.kind === 'approvalProfile') {
-        const label = t('teams.settings.memberDefaults.approvalProfile');
+        // A list of replaced Group defaults speaks of the Groups it doesn't name, not of one profile.
+        const label = reference.unset === 'unlistedGroups' ? t('approvals.defaultsFields.otherGroups')
+            : t('teams.settings.memberDefaults.approvalProfile');
         if (reference.id === null) return { text: readUnsetApprovalProfile(reference.unset), named: true, label };
         // A built-in profile is not an Artifact; it reads by its one translated name.
         const builtInName = builtInApprovalProfileTitle(reference.id);

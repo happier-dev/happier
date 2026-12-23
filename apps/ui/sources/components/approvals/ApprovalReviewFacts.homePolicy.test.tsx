@@ -46,7 +46,7 @@ it.each(nullableFields)('shows an explicit %s clear and omits untouched policy s
         const text = screen.getTextContent();
         expect(text).toContain(t(key));
         // Session defaults also say what clearing them removes; ActionApprovalFieldsCard.test.tsx holds that sentence.
-        expect(text).toContain(field === 'sessionDefaults' ? t('approvals.clearsField', { field: t(key) }) : t('homeSettings.row.notSet'));
+        expect(text).toContain(field === 'sessionDefaults' ? `${t(key)} ${t('approvals.cleared')}` : t('homeSettings.row.notSet'));
         for (const [other, otherKey] of nullableFields) {
             if (other !== field) expect(text).not.toContain(t(otherKey));
         }
