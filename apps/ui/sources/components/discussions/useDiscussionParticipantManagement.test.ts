@@ -374,7 +374,7 @@ it('offers owner resolution and never leaves after an unknown transfer until its
     await act(async () => { await f.hook.getCurrent().retry(); });
     expect(writes).toEqual(['transfer', 'transfer', 'leave']);
     expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'leave' });
-    expect(homes.requestsFor(`${f.path}/owner`).map(row => row.input)).toEqual([{ accountId: 'bob' }, { accountId: 'bob' }]);
+    expect(homes.requestsFor(`${f.path}/owner`).map(row => row.input)).toEqual([{ accountId: 'bob', e2ee: null }, { accountId: 'bob', e2ee: null }]);
     await f.hook.unmount();
 });
 

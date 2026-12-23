@@ -5,6 +5,7 @@ import { readDiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
+import { retireConditionalHttpReadsForServerAccount } from '@/sync/api/httpConditionalCache';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 export type MountedDiscussionChangeWatch = Readonly<{
@@ -29,6 +30,8 @@ type ActiveWatch = Readonly<{
 }>;
 
 const activeWatches = new Set<ActiveWatch>();
+/** Equal Discussion reads of one Account share a request under this name. */
+export const DISCUSSIONS_CACHE_NAMESPACE = 'discussions';
 
 function mayAffectDiscussionSource(kinds: readonly string[] | null | undefined): boolean {
     // Deployment records do not supply broad Doc discovery. Exact mounted
@@ -144,13 +147,13 @@ export function publishMountedDiscussionChanges(input: Readonly<{
     const discussionChanged = discussionIds.length > 0;
     if (!discussionChanged && docArtifactIds.size === 0 && exactDocCandidates.length === 0) return;
 
-    for (const watch of [...activeWatches]) {
-        if (
-            input.accountId !== watch.scope.accountId
-            || !areServerProfileIdentifiersEquivalent(input.serverId, watch.address.serverId)
-        ) {
-            continue;
-        }
+    const watches = [...activeWatches].filter(watch => input.accountId === watch.scope.accountId
+        && areServerProfileIdentifiersEquivalent(input.serverId, watch.address.serverId));
+    // The reads these watches start must answer this change, so they join each other but no earlier read.
+    if (discussionChanged) for (const { scope } of watches) {
+        retireConditionalHttpReadsForServerAccount(DISCUSSIONS_CACHE_NAMESPACE, scope.serverId, scope.accountId);
+    }
+    for (const watch of watches) {
         const exactDocIds = exactDocCandidates.filter(id => watch.includeDocSourceChanges?.(id));
         const affectedDocIds = exactDocIds.length > 0 ? new Set([...docArtifactIds, ...exactDocIds]) : docArtifactIds;
         const docChanged = affectedDocIds.size > 0;

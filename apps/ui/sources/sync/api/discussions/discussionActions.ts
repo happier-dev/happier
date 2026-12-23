@@ -33,6 +33,7 @@ import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/featur
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionPostResultV1 } from '@happier-dev/protocol/discussions/actions';
+import { DISCUSSIONS_CACHE_NAMESPACE } from '@/sync/domains/discussions/discussionChangeWatch';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
@@ -124,7 +125,6 @@ async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1,
     const body = bodyOverride ?? bound.body;
     return readTransportJson(options, bound.path, bound.method, body, signal, false, accept);
 }
-const DISCUSSIONS_CACHE_NAMESPACE = 'discussions';
 
 function isReadOnlyDiscussionPostPath(path: string): boolean {
     const pathname = path.split(/[?#]/, 1)[0];

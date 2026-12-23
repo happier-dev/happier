@@ -345,6 +345,20 @@ export function invalidateConditionalHttpCacheForServerAccount(
             clearConditionalHttpCacheEntry(key);
         }
     }
+    retireConditionalHttpReadsForServerAccount(namespace, serverId, accountId);
+}
+
+/**
+ * A read begun after a change must not join one begun before it: borrowers of the earlier read keep
+ * its answer, and the next caller starts a fresh request. Stored validators stay usable.
+ */
+export function retireConditionalHttpReadsForServerAccount(
+    namespace: string,
+    serverId: string,
+    accountId: string,
+): void {
+    const normalizedServerId = normalizeString(serverId);
+    const normalizedAccountId = normalizeString(accountId);
     for (const key of inFlightRequests.keys()) {
         const meta = parseScopeMetaFromCacheKey(key);
         if (
