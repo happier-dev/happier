@@ -296,7 +296,8 @@ describe('GuardTab', () => {
                 await act(async () => { await vi.waitFor(() => expect(freshness()).toMatchObject({ kind: 'live' })); });
             }
             fail = true;
-            await act(async () => machineGuardStore.retryActivity({ serverId: 'srv_guard_tab', expectedAccountId: 'owner', machineId: 'machine', range: '7d', filter }));
+            // Every filter reads the page's one whole-range query.
+            await act(async () => machineGuardStore.retryActivity({ serverId: 'srv_guard_tab', expectedAccountId: 'owner', machineId: 'machine', range: '7d', filter: 'all' }));
             await act(async () => { await vi.waitFor(() => expect(freshness()).toMatchObject({ kind: 'stale', at: asOf })); });
             expect(screen.findByTestId('machine-activity-activity-retained')).not.toBeNull();
             fail = false; asOf += 1000;
