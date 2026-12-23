@@ -138,7 +138,9 @@ it.each([
     const originalAccount = await serverAuth.verifyToken(issued.token);
     expect(originalAccount).not.toBeNull();
     const encryption = await Encryption.create(secret);
-    const credentials = prior === 'data-key active pin'
+    // A data-key sign-in can open this Account, but cannot enroll its recovery key in the
+    // background while the test signs out. The restore form is the first holder of that key.
+    const credentials = prior === 'data-key active pin' || (mode === 'e2ee' && prior === 'signed-out')
         ? { token: issued.token, encryption: { machineKey: encodeBase64(encryption.getContentPrivateKey()),
             publicKey: encodeBase64(encryption.contentDataKey) } }
         : mode === 'plain' && prior === 'signed-out' ? issued : { token: issued.token, secret: restoredKey };
@@ -239,7 +241,8 @@ it.each([
         ]);
     expect(await TokenStorage.getCredentialsForServerUrl(stackUrl)).toBeNull();
 
-    // Exact-target ingress must still refuse another key for this Account.
+    // The exact target names an existing Account. Two proof refusals can mean it enrolled
+    // between attempts, so the final stronger proof is intentional. A wrong key fails all three.
     await act(async () => { expect(await getCurrentAuth()!.logout({ scope: 'focused-home' })).toEqual({ kind: 'completed' }); });
     navigation.params = { targetServerId: homeIdentity, targetServerUrl: homeUrl, expectedAccountId: originalAccount!.userId };
     navigation.dismissTo.mockClear();
@@ -255,6 +258,7 @@ it.each([
     }, { timeout: integrationTimeout });
     expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe('errors.authenticationFailed');
     expect(requests.filter(request => request.path === '/v1/auth')).toEqual([
+        { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
         { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
         { origin: homeUrl, path: '/v1/auth', method: 'POST', status: 401 },
     ]);
