@@ -297,7 +297,8 @@ async function runDaemonSessionReport(
         try {
             logger.debug(`[START] Reporting session ${sessionId} to daemon (attempt ${attempt})`);
             const trackingKey = sessionProcessEnvironment()[SESSION_TRACKING_KEY_ENV];
-            const result = await notifyFn(sessionId, metadata, {
+            // A reopened Session may still describe a previous location of this runner's Home.
+            const result = await notifyFn(sessionId, { ...metadata, happyHomeDir: configuration.happyHomeDir }, {
                 timeoutMs: boundedAttemptTimeoutMs,
                 ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
                 ...(trackingKey ? { trackingKey } : {}),

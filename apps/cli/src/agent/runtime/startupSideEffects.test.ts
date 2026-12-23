@@ -22,6 +22,22 @@ const publisherPrecondition = {
 } as const;
 
 describe('startup side effects: daemon session reporting retry', () => {
+  it('reports the runner’s current Home when reopening a Session saved before a Home move', async () => {
+    const retainedHome = `${configuration.happyHomeDir}-before-move`;
+    const metadata = { ...metadataStub, happyHomeDir: retainedHome };
+    let reportedHome: string | undefined;
+
+    await reportSessionToDaemonIfRunning({ sessionId: 'session-reopened-after-home-move', metadata }, {
+      notifyDaemonSessionStartedFn: async (_sessionId, reported) => {
+        reportedHome = reported.happyHomeDir;
+        return { status: 'ok' };
+      },
+    });
+
+    expect(reportedHome).toBe(configuration.happyHomeDir);
+    expect(metadata.happyHomeDir).toBe(retainedHome);
+  });
+
   it('uses each hosted Session report policy at the daemon HTTP boundary', async () => {
     const timeouts = await Promise.all([321, 654].map(timeoutMs => runInHostedSessionScope({
       environment: { HAPPIER_DAEMON_REPORT_SESSION_HTTP_TIMEOUT_MS: String(timeoutMs) },
@@ -119,8 +135,8 @@ describe('startup side effects: daemon session reporting retry', () => {
     await Promise.all([first, second]);
 
     expect(observedMetadata).toEqual([
-      { startedBy: 'terminal' },
-      latestMetadata,
+      { startedBy: 'terminal', happyHomeDir: configuration.happyHomeDir },
+      { ...latestMetadata, happyHomeDir: configuration.happyHomeDir },
     ]);
   });
 
@@ -164,8 +180,8 @@ describe('startup side effects: daemon session reporting retry', () => {
 
     expect(notifyDaemonSessionStartedFn).toHaveBeenCalledTimes(2);
     expect(observedMetadata).toEqual([
-      { startedBy: 'terminal' },
-      latestMetadata,
+      { startedBy: 'terminal', happyHomeDir: configuration.happyHomeDir },
+      { ...latestMetadata, happyHomeDir: configuration.happyHomeDir },
     ]);
   });
 
