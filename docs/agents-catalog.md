@@ -1261,8 +1261,10 @@ In development source, the OpenCode V2 native catalog client waits for the selec
 plugin inventory through `GET /api/plugin` before reading models, commands, or skills. OpenCode
 can return empty catalogs while activating a cold location. The client follows the activation
 wait used by the OpenCode V2 CLI. Each client shares an in-flight activation wait per directory
-and remembers a successful observation. A later catalog read can retry an inconclusive wait.
-Each catalog read still fetches current data from that location. Startup model
+and remembers a nonempty plugin inventory. If the plugin route returns 404 or the inventory
+stays empty through the wait, the requested catalog determines the result. A later read can
+retry an inconclusive wait. Model and Agent discovery still surface transport and server failures.
+Each catalog read fetches current data from that location. Startup model
 reconciliation, pre-session discovery, existing-session catalogs, refresh, and legacy skill lookup
 use the same client. Discovery creates no Happier session and sends no native prompt or inference
 request. OpenCode V1 retains its direct native catalog reads.

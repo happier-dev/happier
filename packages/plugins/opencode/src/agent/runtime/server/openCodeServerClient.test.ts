@@ -2033,6 +2033,46 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     } }]);
   });
 
+  it.each(['missing', 'persistently empty'] as const)('reads V2 native catalogs when the plugin inventory is %s', async state => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    let probeCount = 0;
+    try {
+      const client = createClient({ directory: '/repo', dialect: 'v2', request: async ({ pathAndQuery }) => {
+        switch (new URL(pathAndQuery, 'http://native.invalid').pathname) {
+          case '/api/plugin':
+            if (state === 'missing') return createErrorResponse(404, 'Not Found');
+            if (++probeCount === 2) clock.mockReturnValue(5_000);
+            return createJsonResponse({ data: [] });
+          case '/api/provider':
+            return createJsonResponse({ data: [{ id: 'local' }] });
+          case '/api/model':
+            return createJsonResponse({ data: [{ id: 'workspace-model', providerID: 'local', status: 'active' }] });
+          case '/api/agent':
+            return createJsonResponse({ data: [{ id: 'workspace-agent', name: 'Workspace agent' }] });
+          default:
+            throw new Error(`Unexpected catalog request: ${pathAndQuery}`);
+        }
+      } });
+
+      await Promise.all([
+        expect(client.providersList()).resolves.toMatchObject([{ id: 'local', models: { 'workspace-model': {} } }]),
+        expect(client.agentsList()).resolves.toEqual([{ id: 'workspace-agent', name: 'Workspace agent' }]),
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('preserves a real V2 catalog refusal when the plugin route is absent', async () => {
+    const client = createClient({ directory: '/repo', dialect: 'v2', request: async ({ pathAndQuery }) => {
+      const path = new URL(pathAndQuery, 'http://native.invalid').pathname;
+      return path === '/api/plugin'
+        ? createErrorResponse(404, 'Not Found')
+        : createErrorResponse(401, 'Unauthorized');
+    } });
+    await expect(client.agentsList()).rejects.toMatchObject({ status: 401, code: 'opencode_server_auth_failed' });
+  });
+
   it('distinguishes unavailable V2 inventories from ready empty ones', async () => {
     let active = false;
     const client = createClient({ directory: '/repo', dialect: 'v2', request: async ({ pathAndQuery }) => {
