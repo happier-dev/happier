@@ -62,7 +62,7 @@ export type AgentConnectedAccountRuntimeFailureClassificationV1 = Readonly<{
   groupGeneration?: number | null;
   quotaScope?: ProviderAccountUsageQuotaScopeV1;
   connectedServiceRecovery?: 'available' | 'unavailable';
-  action?: Readonly<{ kind: 'open_url'; url: string }> | null;
+  action?: Readonly<{ kind: 'open_url'; labelKey?: string; url: string }> | null;
   rateLimits: unknown | null;
   source: 'structured_provider_error' | 'stable_provider_message' | 'provider_runtime_marker';
   recoveryAction?:

@@ -412,6 +412,7 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
   const action = readRecord(classification.action) ?? readRecord(rateLimits?.action);
   const actionKind = normalizeNonEmptyString(action?.kind);
   const actionUrl = actionKind === 'open_url' ? normalizeUrl(action?.url) : null;
+  const actionLabelKey = normalizeNonEmptyString(action?.labelKey);
   return {
     v: 1,
     resetAtMs: normalizeNonNegativeInteger(classification.resetsAtMs),
@@ -429,7 +430,9 @@ function buildUsageLimitDetailsFromRuntimeAuthClassification(
     ...(measured?.effectiveRemainingPct === undefined ? {} : { effectiveRemainingPct: measured.effectiveRemainingPct }),
     ...(measured?.allWindows === undefined ? {} : { allWindows: measured.allWindows }),
     planType: normalizeNonEmptyString(classification.planType),
-    ...(actionKind === 'open_url' && actionUrl ? { action: { kind: 'open_url', url: actionUrl } } : {}),
+    ...(actionKind === 'open_url' && actionUrl ? {
+      action: { kind: 'open_url', ...(actionLabelKey ? { labelKey: actionLabelKey } : {}), url: actionUrl },
+    } : {}),
     ...(hasConnectedServiceRecovery ? {
       connectedService: {
         serviceId,

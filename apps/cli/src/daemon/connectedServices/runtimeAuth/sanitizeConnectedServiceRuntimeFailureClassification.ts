@@ -133,7 +133,8 @@ function readSafeAction(
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-  return { kind: 'open_url', url: parsed.toString() };
+  const labelKey = readSafeProviderString(value.labelKey);
+  return { kind: 'open_url', ...(labelKey ? { labelKey } : {}), url: parsed.toString() };
 }
 
 function readRecoveryAction(
