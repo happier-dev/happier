@@ -4471,6 +4471,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ok: false,
             error: "RPC target unavailable",
             errorCode: 'target_unavailable',
+            effectAttempted: false,
         });
     });
 
@@ -5401,6 +5402,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ok: false,
             error: "RPC target unavailable",
             errorCode: 'target_unavailable',
+            effectAttempted: false,
         });
     });
 
@@ -5721,6 +5723,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ok: false,
             error: "RPC target unavailable",
             errorCode: 'target_unavailable',
+            effectAttempted: false,
         });
     });
 
