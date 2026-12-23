@@ -4034,12 +4034,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
   });
 
-  it('delivers encrypted terminal Session creation when its admitted wake controller is outside the target inventory', async () => {
+  it.each(['bob', 'alice'] as const)('delivers encrypted terminal Session creation when its admitted wake controller belongs to %s, outside the target inventory', async controllerCustodian => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-spawn-wake-controller-' }, async () => {
       const events: string[] = [];
       const inventoryResponses: Array<Readonly<{ path: string; rows: number }>> = [];
       const target = await home('e2ee', events, { finiteWake: true, originalOwnAction: 'session.spawn_new',
-        authenticationKind: 'terminal', custodianAccountId: 'bob', controllerCustodianAccountId: 'bob', controllerInventoryAbsent: true,
+        authenticationKind: 'terminal', custodianAccountId: 'bob', controllerCustodianAccountId: controllerCustodian, controllerInventoryAbsent: true,
         onInventoryResponse: (path, rows) => { inventoryResponses.push({ path, rows }); } });
       const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'read-only-isolation',
         executionTarget: { serverId: homeIdentityId, machineId: 'alice-machine' },
@@ -4059,6 +4059,14 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'terminal', tokenEpoch: 7 } });
       expect(delivered.executionAuthorization?.managedFiniteWake?.target.controller)
         .toEqual({ machineId: 'alice-controller', installationId: 'controller-installation' });
+      const authorization = delivered.executionAuthorization;
+      if (!authorization?.managedFiniteWake) throw new Error('Expected the exact Home finite-wake hint');
+      // The computer that wakes Bob's own Machine learns his sign-in, never an Account key.
+      const controllerContext = openExternalActionRequesterAccountContextV1({ authorization,
+        purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target },
+        machineId: 'alice-controller', installationId: 'controller-installation', serverIdentityId: homeIdentityId,
+        installationPrivateKey: target.controllerPrivateKey });
+      expect(Object.keys(controllerContext ?? {}).filter(key => key !== 'accountXWingPublicKey')).toEqual(['token']);
     });
   });
 

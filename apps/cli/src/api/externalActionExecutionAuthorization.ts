@@ -2291,9 +2291,9 @@ async function prepareOriginalAccountAction(
           if (!wakeController) return fail('admission_unavailable', 'dispatch.wake_controller');
           // Home already admitted this exact controller and key. Guest Use need
           // not grant controller inventory access, including delegated enrollment.
-          if (wake.requesterCredentialDisclosure) {
-            const refusal = await foreignSealRefusal(wake.requesterCredentialDisclosure.accountId);
-            if (refusal) return refusal;
+          // The controller only starts the sleeping Machine: it gets the sign-in and reads no Account content.
+          if (wake.requesterCredentialDisclosure && input.credentials.credentialProvenance === 'api_token') {
+            return fail('requester_account_material_unavailable');
           }
           const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
           const credentials = await encodeRequesterCredentials(input.credentials);
