@@ -1,3 +1,4 @@
+import { createSealingLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -37,10 +38,13 @@ describe('human requester handoff transport', () => {
         setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(mode === 'e2ee'
+                ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7), homeId, accountId: 'bob' }) : createPlainAccountEncryptionCurrentnessFixture());
             // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => (
-                id === 'source' ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }), installationId: 'source-install', installationPublicKey,
+                id === 'source' ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }), accessClass: 'full' as const, installationId: 'source-install', installationPublicKey,
                     access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } : null));
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
             if (path.includes('/execution-authorization')) {
@@ -70,7 +74,7 @@ describe('human requester handoff transport', () => {
         expect(admissions, JSON.stringify(result)).toHaveLength(1);
         expect(admissions[0]).toMatchObject({ handoffAdmission: {
             sessionId: 'bob-session', sourceMachineId: 'source', targetMachineId: 'target' } });
-        expect(actions).toHaveLength(1);
+        expect(actions, JSON.stringify(result)).toHaveLength(1);
         expect(actions[0]).toMatchObject({ executionAuthorization: { token: 'home-signed', binding: {
             accountId: 'bob', custodianAccountId: 'alice', installationId: 'source-install' } } });
         expect(rawRpc).not.toHaveBeenCalled();

@@ -1,19 +1,20 @@
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     computeWorkspaceSyncPolicyDigest} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import {
-    decodePlainArtifactStoredContent,
-} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readWorkspaceSyncErrorCode } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -54,7 +55,7 @@ vi.mock('socket.io-client', async (importOriginal) => {
                     machineId: request.method.slice(0, separator),
                     method: request.method.slice(separator + 1),
                     payload: request.params,
-                    serverUrl,
+                    serverUrl: new URL(serverUrl).origin,
                 }) };
             } catch (error) {
                 if (!(error instanceof Error)) throw error;
@@ -97,7 +98,7 @@ const status = {
 };
 
 const initialStorageState = getStorage().getState();
-const accountToken = createAccountTokenForTests('workspace-sync-account');
+const accountToken = createAccountTokenForTests('workspace-sync-account', { currentAccount: true });
 const features = {
     features: {},
     capabilities: {
@@ -110,6 +111,11 @@ const features = {
     },
 };
 
+const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+/** The controller as its Home lists it, with the installation key a reviewed Action seals to. */
+const controllerRow = () => createPlainMachineRowFixture({ id: 'machine-controller', accountId: 'workspace-sync-account',
+    machine: createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey }) });
+
 describe('workspace sync UI operations', () => {
     let actionServerId: string;
     let accountActionsSettings: unknown;
@@ -118,12 +124,16 @@ describe('workspace sync UI operations', () => {
         encryptionMode: 'plain',
     });
 
+    // App entry loads Sync before any Action asks it for the Machine it addresses.
+    beforeAll(async () => { await loadSyncSingletonForTests(); });
+
     beforeEach(async () => {
         accountActionsSettings = undefined;
         getStorage().setState(initialStorageState, true);
         resetServerFeaturesClientForTests();
         invalidateAccountEncryptionModeCache();
         actionServerId = (await upsertAndActivateServer({ serverUrl: 'https://workspace-sync-action.test', name: 'Home' })).id;
+        await setServerProfileIdentityForUrl('https://workspace-sync-action.test', 'srv_workspace-sync');
         getStorage().getState().activateProfileScope({ serverId: actionServerId, accountId: 'workspace-sync-account' });
         getStorage().setState({ settingsScope: { serverId: actionServerId, accountId: 'workspace-sync-account' } });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -131,23 +141,36 @@ describe('workspace sync UI operations', () => {
         vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)));
         await getServerFeaturesSnapshot({ serverId: actionServerId, force: true });
         artifacts.clear();
+        // The committed-copy inspection is Home-admitted; its receiving daemon is this suite's own Machine boundary.
+        const relay = await createServedMachineActionRelay({
+            homes: [{ serverId: actionServerId, serverUrl: 'https://workspace-sync-action.test', serverIdentityId: 'srv_workspace-sync', accountId: 'workspace-sync-account' }],
+            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect'],
+            execute: (_actionId, payload, { machineId }) => machineRpcWithServerScope({ machineId,
+                serverUrl: 'https://workspace-sync-action.test', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, payload }),
+        });
         setRuntimeFetch(async (url, init) => {
             const pathname = new URL(String(url)).pathname;
             if (pathname === '/v1/features') return Response.json(features);
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(pathname);
+            if (currentness) return currentness;
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
             if (pathname === '/v2/account/settings') return Response.json(accountActionsSettings
                 ? { content: { t: 'plain', v: { actionsSettingsV1: accountActionsSettings } }, version: 1 }
                 : { content: null, version: 0 });
+            if (pathname === '/v1/machines') return Response.json([controllerRow()]);
             if (pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
                 return createMachineReadBatchResponseFixture(init.body, id => id === 'machine-controller'
-                    ? createPlainMachineRowFixture({ id, accountId: 'workspace-sync-account' }) : null);
+                    ? controllerRow() : null);
             }
             if (pathname === '/v1/machines/machine-controller') {
-                return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine-controller', accountId: 'workspace-sync-account' }) });
+                return Response.json({ machine: controllerRow() });
             }
             const artifactResponse = artifacts.handle(pathname, init);
             if (artifactResponse) return await artifactResponse;
+            const relayed = await relay.handle({ url: new URL(String(url)), method: init?.method ?? 'GET', headers: new Headers(init?.headers),
+                body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
+            if (relayed) return relayed;
             throw new Error(`Unexpected workspace sync Action request: ${pathname}`);
         });
         machineRpcWithServerScope.mockReset();
@@ -305,7 +328,7 @@ describe('workspace sync UI operations', () => {
         expect(machineRpcWithServerScope).toHaveBeenCalledOnce();
     });
 
-    it('maps an explicitly Ask-configured conflict resolution through the persisted approval and daemon effect', async () => {
+    it('confirms an explicitly Ask-configured conflict resolution on the spot and runs the daemon effect', async () => {
         // The ordinary UI default no longer manufactures an approval Artifact; this case exercises an explicit Ask.
         accountActionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
             'workspace.sync.conflict.resolve': { approvalRequiredSurfaces: ['ui'] },
@@ -376,23 +399,8 @@ describe('workspace sync UI operations', () => {
                 },
             },
         });
-        const persistedApproval = artifacts.read(conflictRpc.payload.actionReceiptId);
-        if (typeof persistedApproval?.body !== 'string') throw new Error('Workspace conflict approval body was not persisted');
-        const persistedBodyEnvelope = decodePlainArtifactStoredContent(persistedApproval.body);
-        expect(persistedBodyEnvelope).toMatchObject({ body: expect.any(String) });
-        if (
-            !persistedBodyEnvelope
-            || typeof persistedBodyEnvelope !== 'object'
-            || !('body' in persistedBodyEnvelope)
-            || typeof persistedBodyEnvelope.body !== 'string'
-        ) {
-            throw new Error('Workspace conflict approval was not persisted through the canonical plain Artifact envelope');
-        }
-        expect(JSON.parse(persistedBodyEnvelope.body)).toMatchObject({
-            actionId: 'workspace.sync.conflict.resolve',
-            status: 'executed',
-            decision: { kind: 'approve' },
-        });
+        // A person's own press is confirmed here; nothing waits in the Inbox.
+        expect(artifacts.read(conflictRpc.payload.actionReceiptId)).toBeNull();
     });
 
     it.each([

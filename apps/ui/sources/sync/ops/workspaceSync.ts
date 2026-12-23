@@ -296,6 +296,7 @@ export async function resolveWorkspaceSyncConflict(
     let subordinateRpcFailure: unknown = null;
     const executor = createDefaultActionExecutor({
         workspaceSyncConflictResolve: async ({ actionReceiptId, input: approvedInput, signal }) => {
+            input.onPhase?.('applying');
             try {
                 const raw = await callWorkspaceSync({ ...input, ...(signal ? { signal } : {}) }, method, {
                     actionReceiptId,
@@ -321,7 +322,6 @@ export async function resolveWorkspaceSyncConflict(
     if (!approval.success) {
         return WorkspaceSyncConflictResolutionResultV1Schema.parse(requested.result);
     }
-    input.onPhase?.('applying');
     const decided = await executor.execute('approval.request.decide', {
         artifactId: approval.data.artifactId,
         decision: 'approve',
