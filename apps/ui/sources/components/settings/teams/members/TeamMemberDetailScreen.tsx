@@ -55,7 +55,7 @@ import {
     teamRoleDescription,
     teamRoleLabel,
 } from '../teamLabels';
-import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath } from '../teamsRoutes';
+import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath, teamMembersPath } from '../teamsRoutes';
 import { useDirectoryAdministration } from '../identity/useDirectoryAdministration';
 import { TeamMemberSeatSection, useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
 import type { TeamMemberSectionRenderer } from './teamMemberSectionContext';
@@ -516,6 +516,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     }
 
     if (load.kind === 'unavailable') {
+        // Someone removed since this page was linked or opened is gone; the Home did not refuse this viewer.
+        const gone = readFailure?.code === 'membership_not_found';
         return (
             <>
                 <PageHeader testID="team-member-header" title={t('teams.tabs.members')} alwaysShowTitle meta={[
@@ -526,8 +528,10 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 <SurfaceStateCard
                     testID="team-member-unavailable"
                     kind="unavailable"
-                    title={readFailure ? teamReadFailureLabel(readFailure) : t('teams.errors.notFound')}
-                    action={readFailure ? readFailureAction(readFailure, { onPress: reload }) : undefined}
+                    title={gone ? teamMemberRefusalLabel(readFailure) ?? t('teams.errors.notFound')
+                        : readFailure ? teamReadFailureLabel(readFailure) : t('teams.errors.notFound')}
+                    action={gone ? teamMemberRefusalAction(readFailure, context.address, (href) => router.dismissTo(href))
+                        : readFailure ? readFailureAction(readFailure, { onPress: reload }) : undefined}
                     accessibilitySemantics="alert"
                 />
             </>
@@ -571,7 +575,11 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         address: context.address,
         membershipId: membership.id,
         ...continuation,
-    }), () => router.back());
+    }), () => {
+        // Whoever removed themselves can no longer open this Team's roster.
+        if (membership.accountId === context.scope.accountId) context.settleLeave({ kind: 'succeeded' });
+        else router.dismissTo(teamMembersPath(context.address));
+    });
 
     const management = membership.management;
     const canOpenSource = management.kind !== 'native' && context.team.capabilities.manageAuthentication;

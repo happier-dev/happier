@@ -16,11 +16,13 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPush = vi.hoisted(() => vi.fn());
+const routerDismissTo = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => ({
-        useRouter: () => ({ push: routerPush, back: vi.fn() }),
+        useRouter: () => ({ push: routerPush, back: vi.fn(), dismissTo: routerDismissTo, replace: routerReplace }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -133,6 +135,8 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     routerPush.mockReset();
+    routerDismissTo.mockReset();
+    routerReplace.mockReset();
 });
 
 afterEach(() => {
@@ -140,13 +144,16 @@ afterEach(() => {
 });
 
 describe('TeamMemberDetailScreen management source', () => {
-    it('confirms an explicit Ask member removal locally and preserves a declined removal', async () => {
+    it.each([
+        { who: 'someone else', accountId: 'account-grace' },
+        { who: 'the viewer', accountId: 'account-ada' },
+    ])('confirms an explicit Ask removal of $who locally and preserves a declined removal', async ({ accountId }) => {
         const serverId = await addHome(teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }),
         }));
         await harness.requireUiApproval(serverId, 'teams.members.remove');
         harness.answer(serverId, MEMBER_GET_PATH, {
-            body: teamMembershipFixture({ capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true } }),
+            body: teamMembershipFixture({ accountId, capabilities: { ...NO_MEMBER_CAPABILITIES, remove: true } }),
         });
         harness.answer(serverId, MEMBER_REMOVE_PATH, {
             body: { status: 'removed', membershipId: 'membership-1' },
@@ -167,6 +174,19 @@ describe('TeamMemberDetailScreen management source', () => {
         // One declined Action confirmation and one accepted confirmation.
         expect(Modal.confirm).toHaveBeenCalledTimes(2);
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
+        // Beside the roster the member replaced the page before it, so "back" would stay on a person who is gone.
+        // Whoever removed themselves can no longer open that roster and lands on their Teams.
+        if (accountId === 'account-ada') await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/settings/teams'));
+        else await vi.waitFor(() => expect(routerDismissTo).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/members`));
+    });
+
+    it('says a member who is no longer in the Team is gone, not that access was refused', async () => {
+        const serverId = await addHome(teamSummaryFixture({}));
+        harness.answer(serverId, MEMBER_GET_PATH, { status: 404, body: { error: 'membership_not_found' } });
+        const screen = await renderDetail(serverId);
+        await waitForTestId(screen, 'team-member-unavailable');
+        expect(screen.getTextContent()).toContain('teams.members.memberUnavailable');
+        expect(screen.getTextContent()).not.toContain('errors.permissionDenied');
     });
 
     it('opens the exact identity connection that owns a JIT-managed lifetime', async () => {
