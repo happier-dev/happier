@@ -73,7 +73,7 @@ export async function machineContentRootUpgradeInTx(
     }
     const account = await tx.account.findUnique({
         where: { id: accountId, encryptionMode: "e2ee" },
-        select: { contentPublicKey: true, contentPublicKeySig: true, accountScopedWriteV2At: true },
+        select: { accountScopedWriteV2At: true },
     });
     if (!account) return forbidden;
     const machine = await tx.machine.findFirst({
@@ -135,11 +135,8 @@ export async function machineContentRootUpgradeInTx(
         if (slot && !isCurrentRequest) return forbidden;
         if (slot?.phase === "ready" && !isMachineContentRootUpgradeReady(machine, binding)) return forbidden;
         if (legacy && account.accountScopedWriteV2At !== null && slot?.phase !== "ready") return conflict;
-        const { contentPublicKey, contentPublicKeySig } = account;
         return { status: 200, state: {
             enrollment,
-            ...(contentPublicKey ? { legacyContentPublicKey: encodeCanonicalBase64Url(contentPublicKey) } : {}),
-            ...(contentPublicKeySig ? { legacyContentPublicKeySignature: encodeCanonicalBase64Url(contentPublicKeySig) } : {}),
             slot: installationRead || slot?.phase === "pending" ? slot : null,
         } };
     }

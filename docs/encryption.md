@@ -3836,8 +3836,17 @@ can't check it. A computer replaces its own waiting request when that has no pro
 computer without the 0.2 content key has to be paired again. The recovery holder seals
 the current content root to the installation's X-Wing key. The daemon fetches
 the capsule from its exact Machine upgrade route with the installation HTTP
-proof, verifies the enrolled Account and its local legacy key binding, and
-persists the root before signing its acknowledgement. The server keeps the
+proof. The delivery carries its own `accountKeyProof`, under the same 0.2 content
+key and a separate domain, over the request ID, the Account's X-Wing key and the
+capsule digest. `openMachineContentRootDeliveryV1` requires this proof before the
+daemon saves anything, because a computer that holds only that key can't verify the
+enrollment itself. The daemon then persists the root before signing its
+acknowledgement.
+
+Both proofs are only as strong as the custody of the 0.2 content key, so don't add a
+path that hands it out. A computer paired under 0.2 and later sold or lost keeps that key
+and can still read everything sealed under 0.2; the person removes that computer and
+replaces their recovery key, which also ends automatic delivery. The server keeps the
 acknowledged installation binding and removes the capsule and delivery proof.
 The hardened terminal claim or a current local recovery proof can establish
 the same ready fact without a capsule. A released Machine that holds the

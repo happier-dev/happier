@@ -21,6 +21,7 @@ import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import {
     buildMachineContentRootUpgradePathV1,
+    createMachineContentRootAccountKeyProofV1,
     createMachineContentRootDirectAcknowledgementInputV1,
     MachineContentRootUpgradeOperationV1Schema,
     type MachineContentRootUpgradeOperationV1,
@@ -266,18 +267,55 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
     });
 }, 90_000);
 
+/** An enrollment of this Account and computer, signed with one recovery secret. */
+async function enrollWith(secret: Uint8Array, installationPublicKey: Uint8Array) {
+    const locator = deriveEd25519KeyPair(secret);
+    const signingSeed = deriveAccountSigningSeedV2(secret);
+    const binding = { v: 1 as const, homeId, accountId, ed25519Pk: encodeBase64(locator.publicKey, 'base64url'),
+        predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, installationPublicKey)],
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+        xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(secret)), 'base64url') };
+    return { binding,
+        incumbentSignature: encodeBase64(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), locator.secretKey), 'base64url'),
+        possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes), 'base64url') };
+}
+
+it('saves no root the Home made up and keeps working with its 0.2 key', async () => {
+    await withPredecessorInstallation(async ({ scope, incumbent, readStoredCredentials }) => {
+        const before = await readStoredCredentials();
+        // The Home invents an Account key and enrolls it under the real Account ID.
+        const homeSecret = new Uint8Array(32).fill(77);
+        const enrollment = await enrollWith(homeSecret, incumbent.publicKey);
+        let slot: MachineContentRootUpgradeSlotV1 | null = null;
+        const sent: MachineContentRootUpgradeOperationV1[] = [];
+        const network = (await import('axios')).default;
+        vi.spyOn(network, 'get').mockImplementation(async () => ({ status: 200, data: { enrollment, slot } }));
+        vi.spyOn(network, 'post').mockImplementation(async (_url, body: unknown) => {
+            sent.push(MachineContentRootUpgradeOperationV1Schema.parse(body));
+            return { status: 200, data: { phase: 'pending' } };
+        });
+        const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
+        await upgradeOwnMachineContentRoot(scope);
+        const asked = sent[0];
+        if (asked?.op !== 'request') throw new Error('Expected the computer to ask');
+
+        // It answers the computer's real request with its own root, sealed exactly as a trusted device seals it.
+        const answer = await preparePendingMachineContentRootDeliveryV1({ homeId, accountId, machineId, recoverySecret: homeSecret,
+            randomBytes: length => new Uint8Array(randomBytes(length)), state: { enrollment, slot: { phase: 'pending', request: { ...asked,
+                accountKeyProof: createMachineContentRootAccountKeyProofV1(asked.request, deriveAccountMachineKeyFromRecoverySecret(homeSecret)) } } } });
+        if (!answer) throw new Error('Expected the Home to seal its own root');
+        slot = { phase: 'delivered', request: asked, sealed: answer.sealed };
+        await upgradeOwnMachineContentRoot(scope);
+
+        expect(await readStoredCredentials(), 'the stored 0.2 key is unchanged').toEqual(before);
+        expect(sent, 'nothing is acknowledged').toEqual([asked]);
+    }, 'data key');
+}, 90_000);
+
 it('gets the Account key for a paired 0.2 computer from a trusted device, replacing a waiting request without a key proof', async () => {
     await withPredecessorInstallation(async ({ scope, secret, incumbent, identity, readStoredCredentials }) => {
-        const locator = deriveEd25519KeyPair(secret);
-        const signingSeed = deriveAccountSigningSeedV2(secret);
         const contentRoot = deriveAccountContentRootV2(secret);
-        const binding = { v: 1 as const, homeId, accountId, ed25519Pk: encodeBase64(locator.publicKey, 'base64url'),
-            predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)],
-            mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
-            xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url') };
-        const enrollment = { binding,
-            incumbentSignature: encodeBase64(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), locator.secretKey), 'base64url'),
-            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes), 'base64url') };
+        const enrollment = await enrollWith(secret, incumbent.publicKey);
         // The Home's slot for this Machine; the Home only stores what the computer and the trusted device send.
         let slot: MachineContentRootUpgradeSlotV1 | null = null;
         const sent: MachineContentRootUpgradeOperationV1[] = [];

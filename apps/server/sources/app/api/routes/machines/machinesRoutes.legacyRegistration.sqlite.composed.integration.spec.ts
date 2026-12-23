@@ -737,7 +737,6 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             operation, enrollment, expectedAccount: binding, sealed,
             installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
             installationXWingSeed: installationSeed, legacySecret: machineKey,
-            legacyBinding: { contentPublicKey, signature: accountContentBinding.contentPublicKeySig },
         });
         if (!contentRoot || claimCurrentness.mode !== "e2ee") throw new Error("Expected the acknowledged installed root");
         onTestFinished(() => { machineKey.fill(0); contentRoot.fill(0); });
@@ -889,7 +888,6 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             operation, enrollment, expectedAccount: binding, sealed,
             installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
             installationXWingSeed: installationSeed, legacySecret: machineKey,
-            legacyBinding: { contentPublicKey, signature: accountContentBinding.contentPublicKeySig },
         });
         if (!contentRoot || claimCurrentness.mode !== "e2ee") throw new Error("Expected the acknowledged installed root");
         onTestFinished(() => { machineKey.fill(0); contentRoot.fill(0); });

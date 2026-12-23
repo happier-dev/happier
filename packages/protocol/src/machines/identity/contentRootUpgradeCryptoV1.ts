@@ -1,6 +1,5 @@
 import tweetnacl from 'tweetnacl';
 
-import { verifyAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
 import {
     ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
     ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
@@ -30,6 +29,7 @@ import {
     computeMachineContentRootRequestIdV1,
     createMachineContentRootAccountKeyProofV1,
     createMachineContentRootContextV1,
+    createMachineContentRootDeliveryAccountKeyProofV1,
     createMachineContentRootDeliveryInputV1,
     verifyMachineContentRootRequestV1,
     type MachineContentRootUpgradeDeliveryV1,
@@ -52,6 +52,7 @@ export type MachineContentRootSealedDeliveryV1 = Readonly<{
     delivery: MachineContentRootUpgradeDeliveryV1;
     deliverySignature: string;
     capsule: Uint8Array;
+    accountKeyProof: string;
 }>;
 
 /** The Home supplies the signed installation list, so being on it is no proof that a computer belongs to the person. */
@@ -82,16 +83,8 @@ async function deriveRecipientPublicKey(contentRoot: Uint8Array): Promise<string
     }
 }
 
-/** The computer must hold the Account's 0.2 content key: whatever the Home lists or signs itself gets nothing. */
-function holdsAccountContentKey(operation: MachineContentRootUpgradeRequestOperationV1, recoverySecret: Uint8Array): boolean {
-    if (!operation.accountKeyProof) return false;
-    const accountContentKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
-    try {
-        const expected = createMachineContentRootAccountKeyProofV1(operation.request, accountContentKey);
-        return tweetnacl.verify(new TextEncoder().encode(operation.accountKeyProof), new TextEncoder().encode(expected));
-    } finally {
-        accountContentKey.fill(0);
-    }
+function isSameProof(proof: string | undefined, expected: string): boolean {
+    return proof !== undefined && tweetnacl.verify(new TextEncoder().encode(proof), new TextEncoder().encode(expected));
 }
 
 /** Seal only to a listed installation whose exact request proves it holds the Account's 0.2 content key. */
@@ -100,14 +93,16 @@ export async function sealMachineContentRootDeliveryV1(input: UpgradePeers & Rea
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineContentRootSealedDeliveryV1 | null> {
     const enrollment = await admitAutomaticUpgradePeers(input);
-    if (!enrollment || input.recoverySecret.length !== contentRootBytes
-        || !holdsAccountContentKey(input.operation, input.recoverySecret)) return null;
-    const { request } = input.operation;
+    if (!enrollment || input.recoverySecret.length !== contentRootBytes) return null;
+    const { request, accountKeyProof } = input.operation;
     const recipientPublicKey = decodeCanonicalBase64UrlFixedLength(request.xwingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
     if (!recipientPublicKey) return null;
+    const accountContentKey = deriveAccountMachineKeyFromRecoverySecret(input.recoverySecret);
     const contentRoot = deriveAccountContentRootV2(input.recoverySecret);
     const signingSeed = deriveAccountSigningSeedV2(input.recoverySecret);
     try {
+        // Whatever the Home lists or signs itself can't prove this key, so it gets nothing.
+        if (!isSameProof(accountKeyProof, createMachineContentRootAccountKeyProofV1(request, accountContentKey))) return null;
         const accountXWingPk = await deriveRecipientPublicKey(contentRoot);
         if (accountXWingPk !== enrollment.binding.xWingDraft11Pk
             || encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(signingSeed)) !== enrollment.binding.mlDsa65Pk) return null;
@@ -124,8 +119,10 @@ export async function sealMachineContentRootDeliveryV1(input: UpgradePeers & Rea
             capsuleSha256: computeMachineContentRootCapsuleDigestV1(capsule),
         };
         const signature = await signAccountMlDsa65(createMachineContentRootDeliveryInputV1(delivery), signingSeed, input.randomBytes);
-        return { delivery, deliverySignature: encodeCanonicalBase64Url(signature), capsule };
+        return { delivery, deliverySignature: encodeCanonicalBase64Url(signature), capsule,
+            accountKeyProof: createMachineContentRootDeliveryAccountKeyProofV1(delivery, accountContentKey) };
     } finally {
+        accountContentKey.fill(0);
         contentRoot.fill(0);
         signingSeed.fill(0);
     }
@@ -159,21 +156,6 @@ export async function preparePendingMachineContentRootDeliveryV1(input: Readonly
     }
 }
 
-function matchesLegacyAccountBinding(
-    legacySecret: Uint8Array,
-    signer: string,
-    binding: Readonly<{ contentPublicKey?: Uint8Array; signature?: Uint8Array }> | undefined,
-): boolean {
-    if (!binding?.contentPublicKey) return binding?.signature === undefined;
-    const localPublicKey = tweetnacl.scalarMult.base(legacySecret);
-    if (!tweetnacl.verify(localPublicKey, binding.contentPublicKey)) return false;
-    if (!binding.signature) return true;
-    const accountSigningPublicKey = decodeCanonicalBase64UrlFixedLength(signer, ED25519_PUBLIC_KEY_BYTES);
-    return accountSigningPublicKey !== null && verifyAccountContentKeyBindingV1({
-        accountSigningPublicKey, contentPublicKey: binding.contentPublicKey, signature: binding.signature,
-    }) !== null;
-}
-
 export async function verifyMachineContentRootDeliveryV1(
     sealed: MachineContentRootSealedDeliveryV1,
     request: MachineContentRootUpgradeRequestOperationV1['request'],
@@ -190,17 +172,22 @@ export async function verifyMachineContentRootDeliveryV1(
         && await verifyAccountMlDsa65(createMachineContentRootDeliveryInputV1(delivery), signature, publicKey);
 }
 
-/** Prove the capsule and both bindings before the daemon writes any custody. */
+/**
+ * Prove the delivery before the daemon writes any custody. A computer that holds only the 0.2 content key has nothing
+ * to check the enrollment against, because the Home sends it: the proof under that key is what shows a device of this
+ * Account sealed this root.
+ */
 export async function openMachineContentRootDeliveryV1(input: UpgradePeers & Readonly<{
     sealed: MachineContentRootSealedDeliveryV1;
+    /** The Account's 0.2 content key this computer stored when it was paired. */
     legacySecret: Uint8Array;
-    legacyBinding?: Readonly<{ contentPublicKey?: Uint8Array; signature?: Uint8Array }>;
     installationXWingSeed: Uint8Array;
 }>): Promise<Uint8Array | null> {
     const enrollment = await admitAutomaticUpgradePeers(input);
     if (!enrollment || input.legacySecret.length !== contentRootBytes
         || input.installationXWingSeed.length !== XWING_DRAFT11_SEED_BYTES
-        || !matchesLegacyAccountBinding(input.legacySecret, input.expectedAccount.ed25519Pk, input.legacyBinding)) return null;
+        || !isSameProof(input.sealed.accountKeyProof,
+            createMachineContentRootDeliveryAccountKeyProofV1(input.sealed.delivery, input.legacySecret))) return null;
 
     const { request } = input.operation;
     if (!await verifyMachineContentRootDeliveryV1(input.sealed, request, enrollment)) return null;

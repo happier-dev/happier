@@ -4,7 +4,6 @@ import tweetnacl from 'tweetnacl';
 
 import { deriveAccountMachineKeyFromRecoverySecret } from '../../crypto/accountScopedCipher.js';
 import { deriveEd25519KeyPair, signEd25519Message } from '../../crypto/ed25519.js';
-import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
 import {
     computeAccountPqEnrollmentPredecessorInstallationId,
@@ -68,12 +67,8 @@ async function fixture(includeInstallation: boolean) {
     };
     const enrollment = await signEnrollment(recoverySecret, binding);
     const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
-    const legacyBinding = {
-        contentPublicKey,
-        signature: signAccountContentKeyBindingV1({ accountSigningSecretKey: accountLocatorKeyPair.secretKey, contentPublicKey }),
-    };
     return {
-        recoverySecret, legacySecret, root, installationKeyPair, installationXWingSeed, expectedAccount, installed, enrollment, legacyBinding,
+        recoverySecret, legacySecret, root, installationKeyPair, installationXWingSeed, expectedAccount, installed, enrollment, contentPublicKey,
         operation: {
             op: 'request' as const, request,
             installationSignature: signMachineContentRootRequestV1(request, installationKeyPair.secretKey),
@@ -83,7 +78,7 @@ async function fixture(includeInstallation: boolean) {
 }
 
 describe('Machine root BOX authenticated end to end', () => {
-    it('opens the enrolled Account root only for the exact installation and matching legacy binding', async () => {
+    it('opens the enrolled Account root only for the exact installation and the Account\'s 0.2 key', async () => {
         const f = await fixture(true);
         const sealed = await sealMachineContentRootDeliveryV1({ ...f, randomBytes: tweetnacl.randomBytes });
         expect(sealed).not.toBeNull();
@@ -119,12 +114,34 @@ describe('Machine root BOX authenticated end to end', () => {
         // The Home made this installation, listed it for signing and signs its request correctly. It never had the Account's key.
         const { accountKeyProof, ...signedByHome } = f.operation;
         const attempts = [undefined, createMachineContentRootAccountKeyProofV1(f.operation.request, new Uint8Array(32).fill(9)),
-            createMachineContentRootAccountKeyProofV1(f.operation.request, f.legacyBinding.contentPublicKey)];
+            createMachineContentRootAccountKeyProofV1(f.operation.request, f.contentPublicKey)];
         for (const forged of attempts) {
             expect(forged).not.toBe(accountKeyProof);
             expect(await sealMachineContentRootDeliveryV1({ ...f, randomBytes: tweetnacl.randomBytes,
                 operation: { ...signedByHome, ...(forged ? { accountKeyProof: forged } : {}) } })).toBeNull();
         }
+    });
+
+    it('never opens a root the Home made up for a real waiting computer', async () => {
+        const f = await fixture(true);
+        // The Home invents an Account key, enrolls it under the real Account ID and answers the real request with its own root.
+        const homeSecret = new Uint8Array(32).fill(21);
+        const homeRoot = deriveAccountContentRootV2(homeSecret);
+        const { publicKey: homeXWingPk } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(homeRoot));
+        const expectedAccount = { ...f.expectedAccount, ed25519Pk: encodeCanonicalBase64Url(deriveEd25519KeyPair(homeSecret).publicKey) };
+        const enrollment = await signEnrollment(homeSecret, { ...f.enrollment.binding, ...expectedAccount,
+            mlDsa65Pk: encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(homeSecret))),
+            xWingDraft11Pk: encodeCanonicalBase64Url(homeXWingPk) });
+        const sealed = await sealMachineContentRootDeliveryV1({ ...f, enrollment, expectedAccount, recoverySecret: homeSecret,
+            randomBytes: tweetnacl.randomBytes, operation: { ...f.operation, accountKeyProof: createMachineContentRootAccountKeyProofV1(
+                f.operation.request, deriveAccountMachineKeyFromRecoverySecret(homeSecret)) } });
+        if (!sealed) throw new Error('Expected the Home to seal its own root');
+        expect(await openMachineContentRootDeliveryV1({ ...f, enrollment, expectedAccount, sealed })).toBeNull();
+        // A real delivery's proof doesn't carry over to the Home's delivery either.
+        const real = await sealMachineContentRootDeliveryV1({ ...f, randomBytes: tweetnacl.randomBytes });
+        if (!real) throw new Error('Expected a real delivery');
+        expect(await openMachineContentRootDeliveryV1({ ...f, enrollment, expectedAccount, sealed: { ...sealed,
+            accountKeyProof: real.accountKeyProof } })).toBeNull();
     });
 
     it.each(['machine', 'X-Wing key'] as const)('refuses a real computer\'s proof copied to another %s', async changed => {

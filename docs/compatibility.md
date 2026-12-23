@@ -168,12 +168,13 @@ binding and stored formats are unchanged.
 
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
-A 0.2 computer's request for the Account's current content root carries `accountKeyProof`.
-The request schema is closed, so a Home, app or daemon from an earlier 0.3 development build
-doesn't deliver to a computer that sends it; all three must load together. A request that such
-a build left waiting has no proof, gets nothing and is replaced by the computer on its next
-check. Released 0.2 clients never send or read this request, and their stored credentials
-don't change.
+A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and
+so does the trusted device's delivery. Both schemas are closed and the delivery proof is
+required, so a Home, app or daemon from an earlier 0.3 development build can't complete a
+delivery with a current one; all three must load together. A request that such a build left
+waiting has no proof, gets nothing and is replaced by the computer on its next check. A
+delivery it left unopened can't be used, and that computer has to be paired again. Released
+0.2 clients never send or read this request, and their stored credentials don't change.
 
 ## New Sessions after Account PQ enrollment (unreleased 0.3)
 

@@ -116,7 +116,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
     let matchingLocalRecipient = false;
     const state = await transport.read(installation);
     if (!state || state.slot?.phase === 'ready') return;
-    const { enrollment, legacyContentPublicKey, legacyContentPublicKeySignature } = state;
+    const { enrollment } = state;
     const secret = scope.recovery?.secret ?? (credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null);
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
     const recoveryLocator = scope.recovery?.locator
@@ -206,10 +206,6 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
             operation: state.slot.request, enrollment, expectedAccount,
             installed: { machineId: installation.machineId, installationId: installation.identity.installationId, publicKey: installationPublicKey },
             sealed: { ...state.slot.sealed, capsule }, installationXWingSeed, legacySecret,
-            legacyBinding: {
-                ...(legacyContentPublicKey ? { contentPublicKey: decodeBase64(legacyContentPublicKey, 'base64url') } : {}),
-                ...(legacyContentPublicKeySignature ? { signature: decodeBase64(legacyContentPublicKeySignature, 'base64url') } : {}),
-            },
         });
         if (!root) return;
         try {
