@@ -118,6 +118,7 @@ export async function observeHomeAddressReadiness(
     enteredUrl: string,
     signal?: AbortSignal,
     certificateEndpoint?: PreparedHomeCertificateEndpoint | null,
+    redirect?: 'error',
 ) {
     const speculativeProbe = new AbortController();
     const featureSignal = mergeAbortSignals([signal, speculativeProbe.signal]);
@@ -139,6 +140,7 @@ export async function observeHomeAddressReadiness(
                     // The Home just answered: a failure cached before it came back (a Retry) is stale.
                     force: true,
                     signal: featureSignal.signal,
+                    redirect,
                     ...(certificateEndpoint ? { certificateEndpoint } : {}),
                 });
                 // Cancellation can settle discovery before readiness consumes it.
@@ -163,7 +165,9 @@ async function connectAtPreparedAddress(
     certificates: HomeAddressCertificateTrials,
 ): Promise<ConnectHomeAtAddressResult> {
     const certificateEndpoint = certificates.entered;
-    const { readiness, snapshot } = await observeHomeAddressReadiness(enteredUrl, input.signal, certificateEndpoint);
+    const { readiness, snapshot } = await observeHomeAddressReadiness(
+        enteredUrl, input.signal, certificateEndpoint, input.advisoryDescriptor ? 'error' : undefined,
+    );
     if (readiness.status === 'retry_later' && readiness.blockedBy === 'mixed_content') {
         return { kind: 'mixed_content' };
     }
@@ -237,9 +241,13 @@ async function connectAtPreparedAddress(
     }
 
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
-    // The answer persists only as a selection against the Home's portable identity, so it is asked only then.
-    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl && advertisedUrl !== enteredUrl
-        && (!advisoryDescriptor || !useCanonical)
+    // A linked Home can establish its exact HTTPS address without establishing
+    // the link's descriptor. Retain the verified address as the device's choice.
+    const exactLinkedHttpsAddress = advisoryDescriptor && advertisedUrl === enteredUrl
+        && resolveHomeClientCertificateOrigin(enteredUrl);
+    const choseBetweenAddresses = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
+    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
+        && (exactLinkedHttpsAddress || choseBetweenAddresses)
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     throwIfAborted(input.signal);

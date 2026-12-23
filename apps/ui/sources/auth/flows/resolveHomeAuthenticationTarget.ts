@@ -44,11 +44,19 @@ export function resolveHomeAuthenticationTarget(target: HomeTargetInput): Resolv
         if (!profile || !serverIdentityId || !addressAnchorUrl || !canonicalServerUrl) return null;
         const endpointUrl = getSavedHomeConnectionAddress({ serverIdentityId, canonicalServerUrl });
         const descriptor = buildHomeConnectionDescriptorForProfile(profile);
+        const addressSelection = readHomeAddressSelection(profile);
+        const advisoryOnly = profile.descriptorProvenance === 'advisory-only';
+        const selectedEnteredAddress = addressSelection?.enteredUrl === endpointUrl
+            && (!addressSelection.useCanonical || addressSelection.canonicalServerUrl === endpointUrl);
         return {
             endpointUrl,
             certificateTarget: resolveHomeCertificateTarget({
-                ...(profile.descriptorProvenance === 'advisory-only' ? {} : {
-                    selectedApplicationUrl: readHomeAddressSelection(profile) || endpointUrl !== addressAnchorUrl
+                ...(advisoryOnly ? {
+                    // The address owner independently verified this entered URL.
+                    // The advisory descriptor supplies no certificate destination.
+                    selectedApplicationUrl: selectedEnteredAddress ? endpointUrl : null,
+                } : {
+                    selectedApplicationUrl: addressSelection || endpointUrl !== addressAnchorUrl
                         ? endpointUrl : null,
                     savedApplicationUrl: endpointUrl,
                     descriptor,

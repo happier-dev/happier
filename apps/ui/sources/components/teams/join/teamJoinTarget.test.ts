@@ -188,6 +188,12 @@ describe('acquirePortableHomeLinkTarget', () => {
             serverId: expect.any(String),
             target: { kind: 'saved_profile', profileRef: expect.any(String) },
         });
+        if (outcome.kind !== 'acquired') throw new Error('Expected the verified Home to be acquired');
+        expect(resolveHomeAuthenticationTarget(outcome.target)?.certificateTarget).toEqual({
+            status: 'ready',
+            applicationUrl: 'https://fresh-home.example',
+        });
+        expect(buildHomeConnectionDescriptorForProfile(getServerProfileById(outcome.serverId)!)).toBeNull();
         // The acquisition is only useful if the very same link now routes, in
         // place, without the person leaving the mounted invitation.
         expect(resolvePortableHomeLinkTarget(CARRIER)).toEqual({
@@ -279,6 +285,7 @@ describe('acquirePortableHomeLinkTarget', () => {
         if (reopened.kind !== 'resolved') throw new Error(`unexpected ${reopened.kind}`);
         expect(resolveHomeAuthenticationTarget(reopened.target)).toMatchObject({
             endpointUrl: publicUrl,
+            certificateTarget: { status: 'ready', applicationUrl: publicUrl },
             canonicalServerUrl,
             addressAnchorUrl: canonicalServerUrl,
             serverIdentityId: homeServerIdentityId,
@@ -309,6 +316,7 @@ describe('acquirePortableHomeLinkTarget', () => {
         if (outcome.kind !== 'acquired') throw new Error(`unexpected ${JSON.stringify(outcome)}`);
         expect(resolveHomeAuthenticationTarget(outcome.target)).toMatchObject({
             endpointUrl: canonicalServerUrl,
+            certificateTarget: { status: 'unavailable' },
             canonicalServerUrl,
             addressAnchorUrl: canonicalServerUrl,
             serverIdentityId: homeServerIdentityId,
