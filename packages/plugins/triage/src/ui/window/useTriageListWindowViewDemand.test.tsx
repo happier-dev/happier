@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useTriageListWindowViewDemand } from './useTriageListWindowViewDemand.js';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostReadiness } from '@happier-dev/plugin-ui';
 import type { TriageListEntriesResultV1 } from '../../actions/listEntriesProtocol.js';
 import type { TriageRefreshTriggerV1 } from '../../refresh/refreshEligibility.js';
@@ -175,6 +176,44 @@ describe('the mounted Triage list view-demand producer', () => {
       nextLease?.release();
       firstLease.release();
       clock.mockRestore();
+    }
+  });
+
+  it('reads the list again when the page was rebuilt under its first read', async () => {
+    const scope = createTriageEphemeralSharedScopeFixture();
+    const readiness = Object.freeze({ pending: false, ready: true, revision: 0 });
+    let retireFirst!: (error: unknown) => void;
+    // Host Action transport is the only replaced system boundary.
+    const firstHost: TriageListWindowHostV1 = {
+      executeAction: () => new Promise((_resolve, reject) => { retireFirst = reject; }),
+    };
+    const nextHost: TriageListWindowHostV1 = {
+      async executeAction(): Promise<TriageListEntriesResultV1> {
+        return { v: 1, configuredSources: [], configuredSourcesStatus: 'complete',
+          window: { v: 1, rows: [], lanes: [], coverage: 'complete', assembledAtMs: 1 } };
+      },
+    };
+    const firstLease = acquireTriageListWindow(firstHost, scope, readiness);
+    let nextLease: ReturnType<typeof acquireTriageListWindow> | undefined;
+    let read = Promise.resolve();
+    try {
+      const readOwner = readTriageListWindowReadOwner(firstHost, scope);
+      const harness = render({ active: true, readiness, readOwner,
+        demand: trigger => read = refreshTriageListWindow(trigger, firstHost, scope) });
+      // The host retires its facade before React releases the reader that used it.
+      retireFirst(new PluginError({ code: 'plugin_action_aborted' }));
+      await read;
+      expect(readOwner?.getSnapshot().window).toBeUndefined();
+      nextLease = acquireTriageListWindow(nextHost, scope, readiness);
+      firstLease.release();
+      await harness.update({ active: true, readiness, readOwner,
+        demand: trigger => read = refreshTriageListWindow(trigger, nextHost, scope) });
+      await read;
+      expect(readOwner?.getSnapshot()).toMatchObject({ pending: 'idle', window: expect.any(Object) });
+      expect(readOwner?.getSnapshot().error).toBeUndefined();
+    } finally {
+      nextLease?.release();
+      firstLease.release();
     }
   });
 

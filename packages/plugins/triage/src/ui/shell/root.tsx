@@ -2704,8 +2704,11 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     window.readOwner,
   );
   // Reconcile pushed source rows and the initial Account read when a retained
-  // window returns after its observation was unregistered.
+  // window returns after its observation was unregistered. Each Account state asks once: an answer that
+  // fails or still differs must not ask again by itself.
+  const reconciledSources = React.useRef<typeof configuredSources.sources | null>(null);
   React.useEffect(() => {
+    if (!surfaceActivity.active) reconciledSources.current = null;
     if (!surfaceActivity.active
       || !configuredSources.loaded
       || configuredSources.unavailableReason !== null
@@ -2725,7 +2728,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       window.snapshot.configuredSources,
       durableEntries,
       { taskScoped: taskAudience !== undefined },
-    )) {
+    ) && reconciledSources.current !== configuredSources.sources) {
+      reconciledSources.current = configuredSources.sources;
       void window.refresh('view');
     }
   }, [

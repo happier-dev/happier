@@ -28,6 +28,7 @@ export function useTriageListWindowViewDemand(
     active: boolean;
     readOwner: object | null;
     readiness: PluginUiHostReadiness;
+    refresh: RefreshTriageListWindowV1;
   }> | null>(null);
 
   useEffect(() => {
@@ -41,10 +42,12 @@ export function useTriageListWindowViewDemand(
       active,
       readOwner,
       readiness,
+      refresh,
     });
 
     // Host facades/callbacks may change without replacing the shared window.
-    // Only its actual owner, activity, or admission facts produce new demand.
+    // Only its actual owner, activity, or admission facts produce new demand,
+    // or a facade that was replaced while it carried this mount's read.
     const mountOrScopeChanged = !sameOwner;
     const regainedActivity = sameOwner && !preceding.active && active;
     const recoveredFromPending = sameOwner && preceding.readiness.pending;
@@ -56,12 +59,13 @@ export function useTriageListWindowViewDemand(
     // fact gates both view demand and the shared owner's re-acquisition.
     // Readiness is supplied by the host, independently from public activity.
     // Hand the declared read's readiness edge to the same window/coalescing owner.
-    if (!active || !isReadyNow || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
+    if (!active || !isReadyNow) return;
 
     const owner = readOwner as Readonly<{
       getSnapshot?: () => Readonly<{
         pending?: string;
         freshness?: string;
+        error?: Readonly<{ code?: string }>;
         window?: Readonly<{ lanes?: readonly Readonly<{ sourceInstanceId: string; health: Readonly<{ kind: string }> }>[] }>;
         configuredSources?: readonly Readonly<{ sourceInstanceId: string; available: boolean }>[];
         sourceCompletedAtMs?: Readonly<Partial<Record<string, number>>>;
@@ -70,6 +74,10 @@ export function useTriageListWindowViewDemand(
       refreshSources?: (sourceInstanceIds: readonly string[]) => Promise<void>;
     }> | null;
     const ownerSnapshot = owner?.getSnapshot?.();
+    // A read that failed for its own reason is not repeated here: callbacks can change on every render.
+    const facadeReplacedUnread = sameOwner && preceding.refresh !== refresh
+      && ownerSnapshot?.pending === 'idle' && ownerSnapshot.error?.code === 'plugin_action_aborted';
+    if (!mountOrScopeChanged && !regainedActivity && !reacquire && !facadeReplacedUnread) return;
     // Confirming ready: true after an initial pass already ran under unspecified readiness
     // (undefined -> true, never pending or ready: false) is not an outage recovery.
     const confirmedFromUnspecified = sameOwner

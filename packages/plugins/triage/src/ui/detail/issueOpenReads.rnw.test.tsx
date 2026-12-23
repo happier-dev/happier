@@ -4,7 +4,8 @@ import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
-import { Button, Text, defineUiSurface } from '@happier-dev/plugin-ui';
+import { Button, Text, defineUiSurface, usePluginHostApi } from '@happier-dev/plugin-ui';
+import { PluginHostApiProvider } from '@happier-dev/plugin-ui/advanced';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageReobserveEntryInputV1Schema } from '../../actions/reobserveEntryProtocol.js';
@@ -99,6 +100,44 @@ describe('one opened GitHub issue read owner', () => {
       await act(async () => { await shell!.press(await shell!.getByRole('button', { name: 'Publish same source revision' })); });
       expect(reads).toBe(3);
       expect(document.body.textContent?.includes('Full notes:Source revision 2')).toBe(true);
+    } finally { await act(async () => { await shell?.dispose(); }); }
+  });
+
+  it('reads the entry again when the page was rebuilt under its opening read, and never after a completed one', async () => {
+    const entryRef = testkitEntryRef({ kindId: 'pull-request' });
+    const lanes = Object.freeze([]);
+    const selection = { sectionId: null, entryRef, sourceInstanceId: testkitObservation({}).sourceInstanceId };
+    let reads = 0;
+    const Detail = () => {
+      const detail = useTriagePostMutationRow(null, lanes, selection);
+      return <Text value={detail.readFailed ? 'Read failed' : `Full notes:${detail.exactRead?.taskFields?.body ?? 'reading'}`} />;
+    };
+    const surface = defineUiSurface(() => {
+      const hostApi = usePluginHostApi();
+      const [facade, setFacade] = React.useState(hostApi);
+      return <><PluginHostApiProvider hostApi={facade}><Detail /></PluginHostApiProvider>
+        <Button title="Rebuild page" onPress={() => { setFacade({ ...hostApi }); }} /></>;
+    });
+    let shell: Awaited<ReturnType<typeof createPluginUiTestkit>> | undefined;
+    try {
+      await act(async () => {
+        shell = await createPluginUiTestkit({ identity: { instanceId: 'rebuilt-page', mountNonce: 'rebuilt-page' },
+          authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface, surfaceContext: createSurfaceContextFixture(),
+          adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+          // The host Action transport ends the first facade's read the way a rebuilt page does.
+          handlers: { executeAction: () => {
+            if (++reads === 1) throw new PluginError({ code: 'plugin_action_aborted' });
+            return { kind: 'observed', entryRef, observation: toTriageWireObservation(testkitObservation({
+              observedAtMs: 10, outcome: testkitPresentOutcome({}) })), taskFields: { body: 'Complete' } };
+          } } });
+      });
+      await shell!.getByText('Read failed');
+      const rebuild = async () => { await act(async () => {
+        await shell!.press(await shell!.getByRole('button', { name: 'Rebuild page' })); }); };
+      await rebuild();
+      await shell!.getByText('Full notes:Complete');
+      await rebuild();
+      expect(reads).toBe(2);
     } finally { await act(async () => { await shell?.dispose(); }); }
   });
 

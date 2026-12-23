@@ -126,6 +126,16 @@ export function useTriagePostMutationRow(
       reobservation.current = null;
     };
   }, [ownerKey]);
+  // A rebuilt page ends the read its predecessor carried. Only an unanswered opening is asked again.
+  const readHost = React.useRef(hostApi);
+  const reobserveUnanswered = React.useEffectEvent(() => {
+    if (reobservation.current !== null || state.readFailed) void reobserveSelection(true);
+  });
+  React.useEffect(() => {
+    if (readHost.current === hostApi) return;
+    readHost.current = hostApi;
+    reobserveUnanswered();
+  }, [hostApi]);
   // An open entry that leaves the list (deleted elsewhere, closed, filtered out) is asked for once more by itself: its
   // last listed facts stay until that read says whether it changed or is gone, as a reload would.
   const lastListed = React.useRef<Readonly<{ ownerKey: string | null; row: TriageListRowV1 }> | null>(null);
