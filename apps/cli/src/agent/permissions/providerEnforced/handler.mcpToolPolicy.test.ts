@@ -154,8 +154,9 @@ describe('live MCP policy at the session permission owner', () => {
     Reflect.set(handler, 'mediationRecordStore', {
       read: async () => stored ? { status: 'found', stored } : { status: 'absent' },
       createExpectedAbsent: async ({ identity, kind, record }) => {
-        stored = { identity, kind, record, revision: 'ssr1.AAAACHNldHRsZW1lbnQtMwAAAAE' };
-        return { status: 'created', stored };
+        const created = { identity, kind, record, revision: 'ssr1.AAAACHNldHRsZW1lbnQtMwAAAAE' } as PermissionMediationStoredRecord;
+        stored = created;
+        return { status: 'created', stored: created };
       },
       list: async () => ({ status: 'ready', records: stored ? [stored] : [], nextCursor: null, hasNext: false }),
       pruneInactive: async () => ({ status: 'unavailable' }), compareAndSet: async () => ({ status: 'conflict' }),
