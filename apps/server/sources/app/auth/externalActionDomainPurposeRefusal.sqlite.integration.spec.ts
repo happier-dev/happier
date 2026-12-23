@@ -45,6 +45,8 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { inTx } from '@/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -134,7 +136,7 @@ async function createFixture() {
     method: string,
     path: string,
     body: unknown,
-    signer?: Readonly<{ privateKey: Uint8Array; resolveCurrentSessionMachine: () => Promise<string> }>,
+    signer?: Readonly<{ privateKey: Uint8Array; installationId?: string; resolveCurrentSessionMachine: () => Promise<string> }>,
   ) => {
     let phase: string | undefined;
     const result = await verifyExternalActionDomainExecutionRequest({
@@ -149,7 +151,7 @@ async function createFixture() {
         authorizationToken: root.token,
         effectActionId,
         target: root.binding.target,
-        installationId: machine.installationId!,
+        installationId: signer?.installationId ?? machine.installationId!,
         requestId: root.binding.requestId,
         method,
         path,
@@ -336,8 +338,46 @@ it('admits signed Machine pet Preview preparation and keeps Add behind review', 
     const machinePath = `/v1/machines/${machine.id}`;
     expect(await verify(root, effect, 'GET', machinePath, undefined, source))
       .toEqual({ admitted: true, phase: undefined });
-    expect((await verify(root, effect, 'GET', `/v1/machines/${crypto.randomUUID()}`, undefined, source)).admitted).toBe(false);
-    expect((await verify(root, effect, 'GET', '/v1/machines', undefined, source)).admitted).toBe(false);
+    // An Agent may read the computers its own requester sees when that person's own computer signs;
+    // the Machine routes then apply the person's access.
+    const inventoryPaths = ['/v1/machines', `/v1/machines/${crypto.randomUUID()}`];
+    for (const path of inventoryPaths) {
+      expect(await verify(root, effect, 'GET', path, undefined, source), path).toEqual({ admitted: true, phase: undefined });
+    }
+    // The same person's Agent on someone else's computer: that computer signs, so it reads none of this.
+    const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const foreignKeys = tweetnacl.sign.keyPair();
+    const foreign = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: outsider.id,
+      metadata: machine.metadata, metadataVersion: 1, dataEncryptionKey: machine.dataEncryptionKey,
+      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(foreignKeys.publicKey) } });
+    await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: outsider.id, machineId: foreign.id,
+      principal: { kind: 'account', accountId: account.id }, level: 'admin' }));
+    const foreignSession = await db.session.create({ data: {
+      accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',
+    } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId: foreign.id, sessionId: foreignSession.id, data: 'source' } });
+    const foreignTarget = { kind: 'machine' as const, machineId: foreign.id };
+    const foreignEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({
+      v: 1, requestId: crypto.randomUUID(), target: foreignTarget, input: { source: { ...foreignTarget, packagePath } },
+    });
+    const resolveForeignMachine = async () => foreign.id;
+    const foreignRoot = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: homeId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+      actionId: effect, machineId: foreign.id, target: foreignTarget, requestId: foreignEnvelope.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(foreignEnvelope),
+      sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({
+        v: 1, requestId: foreignEnvelope.requestId,
+        caller: { kind: 'session', sessionId: foreignSession.id, starterDepth: 1, turnDepth: 1 },
+        sourceTurnId: 'foreign-preview-turn', callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      }),
+      sessionActionSource: { machineId: foreign.id, installationId: foreign.installationId! },
+    }, { resolveCurrentSessionMachine: resolveForeignMachine });
+    for (const path of inventoryPaths) {
+      expect(await verify(foreignRoot, effect, 'GET', path, undefined, { privateKey: foreignKeys.secretKey,
+        installationId: foreign.installationId!, resolveCurrentSessionMachine: resolveForeignMachine }), path)
+        .toEqual({ admitted: false, phase: 'verification_purpose' });
+    }
     const verifyPhase = async (method: string, params: unknown) => {
       const requestId = crypto.randomUUID();
       const installationId = machine.installationId!;
