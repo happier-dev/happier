@@ -17,27 +17,19 @@ import {
 
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { Modal } from '@/modal';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider } from '@/auth/context/AuthContext';
-import { setActiveServerId } from '@/sync/domains/server/serverProfiles';
-import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { teamGroupFixture, teamMembershipFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
-import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -57,33 +49,13 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 /** The manager's real content key pair; persisted credentials carry its secret as `machineKey`. */
-const MANAGER = vi.hoisted(() => ({ serverId: '', accountId: 'manager', keys: null as null | { publicKey: Uint8Array; secretKey: Uint8Array } }));
+const MANAGER = vi.hoisted(() => ({ accountId: 'manager', keys: null as null | { publicKey: Uint8Array; secretKey: Uint8Array } }));
 const TEAM_DIRECTORY = vi.hoisted(() => ({ items: [] as Array<{
     id: string;
     name: string;
     policy: { sessionCreationPolicy: 'private_default' | 'team_default' | 'team_required'; externalSharingPolicy: 'allowed' | 'team_admins_only' | 'disabled' };
 }>, failed: false }));
 
-// Persistent credentials and HTTP are the replaced boundaries. Access projection, the
-// grant client, the recipient-key owner and its real sealing stay live below them.
-vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
-    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
-    const base64 = await import('@/encryption/base64');
-    return createTokenStorageModuleMock({
-        importOriginal,
-        tokenStorage: {
-            getCredentialsForServerUrl: async (_url, options) => options?.serverId !== MANAGER.serverId ? null : {
-                token: `e30.${Buffer.from(JSON.stringify({ sub: MANAGER.accountId })).toString('base64url')}.signature`,
-                ...(MANAGER.keys ? {
-                    encryption: {
-                        publicKey: base64.encodeBase64(MANAGER.keys.publicKey, 'base64'),
-                        machineKey: base64.encodeBase64(MANAGER.keys.secretKey, 'base64'),
-                    },
-                } : {}),
-            },
-        },
-    });
-});
 const TEAM_MEMBER_LOOKUPS = vi.hoisted(() => ({
     queries: [] as string[],
     members: [] as Array<{ accountId: string; account: AccountDisplayProfileV1 }>,
@@ -94,6 +66,7 @@ const TEAM_MEMBER_LOOKUPS = vi.hoisted(() => ({
 
 installDisconnectedServerSocketBoundary();
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
+let disposeConnection: (() => Promise<void>) | undefined;
 
 const SESSION_ID = 'collaboration-session';
 const CAPABILITIES = {
@@ -159,8 +132,6 @@ function initializeActionSettings(scope: Readonly<{ serverId: string; accountId:
 async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolean; sessionEncrypted?: boolean }>) {
     const sessionEncrypted = options.sessionEncrypted ?? options.encrypted;
     TEAM_DIRECTORY.items = [];
-    const profile = await upsertServerProfile({ name: 'Access Home', serverUrl: 'https://collaboration.example.test' });
-    MANAGER.serverId = profile.id;
     MANAGER.keys = options.encrypted ? tweetnacl.box.keyPair() : null;
 
     const features = createRootLayoutFeaturesResponse();
@@ -168,8 +139,6 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     if (!tryWriteServerEnabledBitInPlace(features, 'sharing.session', options.sharing)) {
         throw new Error('The Session sharing feature bit could not be written by its own writer');
     }
-    primeServerFeaturesSnapshot({ serverId: profile.id, snapshot: { status: 'ready', features } });
-    initializeActionSettings({ serverId: profile.id, accountId: MANAGER.accountId });
 
     // Only Session-scoped requests are recorded. Direct Account sealing precedes
     // the atomic grant request; the broader audience pass follows acknowledgement.
@@ -219,26 +188,20 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     const sessionDataKey = new Uint8Array(32).fill(11);
     // The Home stores the fingerprint of the content key this Account published:
     // the one its persisted credentials derive, exactly as the client derives it.
-    const managerCredentials = MANAGER.keys ? {
-        token: 'manager-token',
-        encryption: {
-            publicKey: encodeBase64(MANAGER.keys.publicKey, 'base64'),
-            machineKey: encodeBase64(MANAGER.keys.secretKey, 'base64'),
-        },
-    } as AuthCredentials : null;
+    const managerCredentials = readManagerCredentials();
     const currentSession = createPlainSessionCurrentProjectionRecordFixture({ id: SESSION_ID, metadata: null, metadataVersion: 4, agentStateVersion: 5 });
     if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical plain owner fixture');
-    const currentOwnerMetadata = managerCredentials ? sealSessionOwnerMetadataEnvelopeV1({
+    const currentOwnerMetadata = MANAGER.keys ? sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: resolveAccountScopedCryptoMaterialFromCredentials(managerCredentials),
         ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
     }) : currentSession.ownerMetadata;
     const [currentSharedMetadata] = sessionEncrypted ? await new AES256Encryption(sessionDataKey).encrypt([{ v: 1 }]) : [];
 
-    setRuntimeFetch(createSessionReadBatchFetchBoundary(async (url, init) => {
+    const request: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (url, init) => {
         const path = new URL(String(url)).pathname;
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
         if (path === '/v2/cursor') return Response.json({ cursor: '0' });
-        if (path === '/v1/auth/ping') return new Response('{}');
         if (path === '/v1/session-access/principals/resolve') {
             const body = JSON.parse(String(init?.body)) as { subjects: Array<{ kind: string; accountId?: string }> };
             const accountIds = body.subjects.flatMap(subject => subject.kind === 'account' ? [subject.accountId!] : []);
@@ -445,29 +408,33 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
         }
         // This Home fixture exposes only the domain surfaces exercised here.
         return Response.json({ error: 'not_found' }, { status: 404 });
-    }));
-
-    await setActiveServerId(profile.id, { scope: 'device' });
-    const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: profile.id });
-    if (!credentials) throw new Error('Expected the manager Account credentials');
-    await restoreConnectionToActiveServer(credentials);
-    // Cold restore loads this Account's persisted baseline; the test's deliberate
-    // settings belong to that actual scope after restoration.
+    };
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://collaboration.example.test',
+        accountId: MANAGER.accountId,
+        credentials: managerCredentials,
+        request,
+    });
+    disposeConnection = connection.dispose;
+    const profile = connection.home;
     initializeActionSettings({ serverId: profile.id, accountId: MANAGER.accountId });
     return { profile, paths, teamPaths, candidatePaths, envelopeStates, state, sessionDataKey, artifacts };
 }
 
 type ProbeProps = Readonly<{ serverId: string; sessionId?: string; metadataLayoutVersion?: number; detailsDemanded?: boolean; onRender: (controller: SessionAccessEditorController) => void }>;
 
-function Probe(props: ProbeProps) {
-    const credentials: AuthCredentials = {
+function readManagerCredentials(): AuthCredentials {
+    return {
         token: `e30.${Buffer.from(JSON.stringify({ sub: MANAGER.accountId })).toString('base64url')}.signature`,
         ...(MANAGER.keys ? { encryption: {
             publicKey: encodeBase64(MANAGER.keys.publicKey, 'base64'),
             machineKey: encodeBase64(MANAGER.keys.secretKey, 'base64'),
         } } : {}),
     };
-    return <AuthProvider initialCredentials={credentials}><ControllerProbe {...props} /></AuthProvider>;
+}
+
+function Probe(props: ProbeProps) {
+    return <AuthProvider initialCredentials={readManagerCredentials()}><ControllerProbe {...props} /></AuthProvider>;
 }
 
 function ControllerProbe(props: ProbeProps) {
@@ -490,10 +457,9 @@ async function mountController(serverId: string, options?: Readonly<{ metadataLa
     return () => latest!;
 }
 
-beforeEach(async () => {
+beforeEach(() => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
     webLocks = installWebLockManagerMock();
-    await loadSyncSingletonForTests();
     TEAM_DIRECTORY.failed = false;
     TEAM_MEMBER_LOOKUPS.queries = [];
     TEAM_MEMBER_LOOKUPS.members = [];
@@ -504,9 +470,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
     standardCleanup();
-    await disconnectActiveServerConnection();
+    await disposeConnection?.();
+    disposeConnection = undefined;
     storage.setState(storage.getInitialState(), true);
-    MANAGER.serverId = '';
     MANAGER.keys = null;
     webLocks.restore();
 });
