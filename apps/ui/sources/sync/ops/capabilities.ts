@@ -23,6 +23,7 @@ import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestrat
 import { ServerFetchAbortedForServerSwitchError } from '@/sync/http/client';
 import { readRpcRequestDisposition, type RpcRequestDisposition } from '@happier-dev/sync-client';
 import { readCapabilityInvokeFailure, type CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
+import { getMachineContributionRegistryProjectionRevision } from './machineContributionRegistryProjectionRevision';
 
 export type {
     CapabilitiesDescribeResponse,
@@ -41,6 +42,15 @@ function canonicalJsonValue(value: unknown): unknown {
         if (child !== undefined) sorted[key] = canonicalJsonValue(child);
     }
     return sorted;
+}
+
+/**
+ * Identical probes share one pending answer only while the Machine's registry stays the same: an answer
+ * asked before an Agent was installed or the daemon restarted never settles a check asked after it.
+ */
+function capabilityReadAdmission(method: string, machineId: string, serverId: string | null | undefined, request?: unknown) {
+    return createMachineRpcReadAdmission([method, machineId,
+        getMachineContributionRegistryProjectionRevision({ machineId, serverId: serverId ?? null }), canonicalJsonValue(request ?? null)]);
 }
 
 type CapabilityProbeError = Readonly<{
@@ -76,7 +86,7 @@ export async function machineCapabilitiesDescribe(
             serverId: options?.serverId,
             accountId: options?.accountId,
             signal: options?.signal,
-            readAdmission: createMachineRpcReadAdmission([RPC_METHODS.CAPABILITIES_DESCRIBE, machineId]),
+            readAdmission: capabilityReadAdmission(RPC_METHODS.CAPABILITIES_DESCRIBE, machineId, options?.serverId),
         });
         if (isRpcMethodNotFoundResult(result)) return { supported: false, reason: 'not-supported' };
         if (isPlainObject(result) && typeof result.error === 'string') return { supported: false, reason: 'error' };
@@ -104,7 +114,7 @@ export async function machineCapabilitiesDetect(
     try {
         const readAdmission = request.bypassCache === true
             ? undefined
-            : createMachineRpcReadAdmission([RPC_METHODS.CAPABILITIES_DETECT, machineId, canonicalJsonValue(request)]);
+            : capabilityReadAdmission(RPC_METHODS.CAPABILITIES_DETECT, machineId, options?.serverId, request);
         const result = await machineRpcWithServerScope<unknown, CapabilitiesDetectRequest>({
             machineId,
             method: RPC_METHODS.CAPABILITIES_DETECT,
@@ -154,7 +164,7 @@ export async function machineCapabilitiesInvoke(
     try {
         const bypassCache = isPlainObject(request.params) && request.params.bypassCache === true;
         const readAdmission = preflightOwnsOperation && !bypassCache
-            ? createMachineRpcReadAdmission([RPC_METHODS.CAPABILITIES_INVOKE, machineId, canonicalJsonValue(request)])
+            ? capabilityReadAdmission(RPC_METHODS.CAPABILITIES_INVOKE, machineId, options?.serverId, request)
             : undefined;
         const result = await machineRpcWithServerScope<unknown, CapabilitiesInvokeRequest>({
             machineId,

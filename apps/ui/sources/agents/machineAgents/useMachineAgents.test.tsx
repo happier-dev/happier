@@ -127,6 +127,8 @@ describe('machine inventory lifecycle boundary', () => {
             access: { custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role, resourceMode: 'plain', accessState: 'ready' },
         });
         const metadata = { ...machine.metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] as string[] } };
+        // Machine pushes arrive on the focused Home's Account socket.
+        await serverProfiles.setActiveServerId(server.id);
         storage.setState({ profileScope: scope });
         storage.getState().applyMachines([{ ...machine, metadata }], true, { sourceServerId: server.id, sourceAccountId: accountId });
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
@@ -382,9 +384,9 @@ describe('machine inventory lifecycle boundary', () => {
             await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
             const agents = Object.fromEntries(hook.getCurrent().agents.map(agent => [agent.agentId, agent]));
             expect(isAgentSelectableForNewSession({ agentId: 'review', machineAgentsById: agents })).toBe(true);
-            // One manifest for each distinct demand; mounted inventory readers
-            // share one cold acquisition and publish its readiness only once.
-            expect(manifests).toBe(2);
+            // Both demands read their sections beside each other from one manifest,
+            // and the inventory publishes its readiness only once.
+            expect(manifests).toBe(1);
             expect(readyPublications).toBe(1);
             const readyAgent = hook.getCurrent().agents[0];
             await act(async () => { actionResponse.resolve(); await unrelated; });
@@ -432,7 +434,7 @@ describe('machine inventory lifecycle boundary', () => {
         const idle = async () => {
             for (let beat = 0; beat < 30; beat++) await act(async () => {
                 await vi.advanceTimersByTimeAsync(20_000);
-                storage.setState({ machineListByServerId: { [server.id]: [{ ...machine, activeAt: Date.now() }] } });
+                await publishMachineInventoryForTest(scope, [{ ...machine, activeAt: Date.now() }]);
             });
         };
         try {
@@ -497,7 +499,7 @@ describe('machine inventory lifecycle boundary', () => {
             // actual store arrivals must not restart the unchanged detection demand.
             for (let beat = 0; beat < 3; beat++) await act(async () => {
                 await vi.advanceTimersByTimeAsync(19_000);
-                storage.setState({ machineListByServerId: { [server.id]: [{ ...machine, activeAt: Date.now() }] } });
+                await publishMachineInventoryForTest(scope, [{ ...machine, activeAt: Date.now() }]);
             });
             await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
             if (demand !== 'withdrawn') {
@@ -635,12 +637,12 @@ describe('machine inventory lifecycle boundary', () => {
                 expect.soft([...new Set(reads.mock.calls.map(([key]) => key))]).toEqual([
                     serverAccountScopedResourceKey(scope, 'machine-agents', machine.id),
                 ]);
-                expect.soft(inventoryWrites()).toHaveLength(1);
-                expect.soft(inventoryWrites().every(([key]) => key.includes(JSON.stringify(machine.id)))).toBe(true);
+                // The installation fact is the Machine's own; the saved probe answers did not change.
+                expect.soft(inventoryWrites()).toHaveLength(0);
                 expect([...hook.getCurrent()].filter(([id]) => id !== machine.id).every(([id, rows]) => rows === before.get(id))).toBe(true);
                 await act(async () => apply([machine]));
                 expect.soft(select.mock.calls).toHaveLength(1);
-                expect.soft(inventoryWrites()).toHaveLength(1);
+                expect.soft(inventoryWrites()).toHaveLength(0);
             }
             expect(rpc.mock.calls.some(([request]) => request.method === 'capabilities.detect')).toBe(false);
         } finally { stops.forEach(stop => stop()); reads.mockRestore(); writes.mockRestore(); await hook.unmount(); }
@@ -844,7 +846,9 @@ describe('machine inventory lifecycle boundary', () => {
         // A healthy answer wired to a different Agent cannot certify Review.
         const unanswered = Object.fromEntries(machineAgentInventoryStore.read(key).agents.map(agent => [agent.agentId, agent]));
         expect(unanswered.review).toMatchObject({ installed: false, stale: true, unavailableReason: { reason: 'missing_result' } });
-        expect(isAgentSelectableForNewSession({ agentId: 'review', machineAgentsById: unanswered })).toBe(false);
+        expect(isMachineAgentReady(unanswered.review)).toBe(false);
+        // An unanswered check proves nothing against the Agent, so it stays offered (ab9311f3ac9).
+        expect(isAgentSelectableForNewSession({ agentId: 'review', machineAgentsById: unanswered })).toBe(true);
         ownAnswer = 'cli.review';
         await refreshMachineAgents({ ...target, force: true });
         const read = () => useMachineAgents({ serverId: server.id, machineId: machine.id, load: false });
@@ -855,7 +859,7 @@ describe('machine inventory lifecycle boundary', () => {
             expect(isAgentSelectableForNewSession({ agentId: 'review', machineAgentsById: agents })).toBe(true);
             expect(agents['other-agent']).toMatchObject({ state: 'unknown', stale: true,
                 unavailableReason: { reason: 'probe_failed', errorCode: 'probe_failed' } });
-            expect(isAgentSelectableForNewSession({ agentId: 'other-agent', machineAgentsById: agents })).toBe(false);
+            expect(isMachineAgentReady(agents['other-agent'])).toBe(false);
         };
         const initial = await renderHook(read);
         try { assertEligibility(initial.getCurrent()); } finally { await initial.unmount(); }
@@ -940,22 +944,22 @@ describe('machine inventory lifecycle boundary', () => {
         await loadDaemonMergedProjectionInputs({ sections: 'complete', ...target });
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         const readAgent = () => machineAgentInventoryStore.read(key).agents.find(agent => agent.agentId === 'review');
-        const selectable = () => isAgentSelectableForNewSession({ agentId: 'review', machineAgentsById: { review: readAgent() } });
+        const ready = () => isMachineAgentReady(readAgent());
         await refreshMachineAgents(target);
         expect(machineAgentInventoryStore.read(key).status).toBe('ready');
         expect(readAgent()).toMatchObject({ state: 'unknown', stale: true, unavailableReason: { reason: 'probe_failed' } });
         expect(resolveMachineAgentStatus(readAgent() ?? null)).toMatchObject({ kind: 'unavailable', reason: { reason: 'probe_failed' } });
-        expect(selectable()).toBe(false);
+        expect(ready()).toBe(false);
 
-        // A healthy answer for another Agent cannot recover this Agent's eligibility.
+        // A healthy answer for another Agent cannot recover this Agent's readiness.
         answer = 'foreign';
         await refreshMachineAgents(target);
-        expect(selectable()).toBe(false);
+        expect(ready()).toBe(false);
         answer = 'ready';
         await refreshMachineAgents(target);
         expect(readAgent()).toMatchObject({ state: 'ready', installed: true, stale: false });
         expect(readAgent()?.unavailableReason).toBeUndefined();
-        expect(selectable()).toBe(true);
+        expect(ready()).toBe(true);
     });
 
     it.each(['manual', 'fleet'] as const)('releases a demanded inventory refresh on unmount and admits the next refresh of the same machine (%s)', async mode => {
@@ -1440,7 +1444,7 @@ describe('machine inventory lifecycle boundary', () => {
                 expect(JSON.stringify(payload)).not.toContain('never-sent-secret');
                 const definitions = payload?.requests?.find(request => request.id === 'tool.acpAgentInventory')?.params?.definitions ?? [];
                 return { protocolVersion: 1, results: { 'tool.acpAgentInventory': { ok: true, checkedAt: 24, data: {
-                    items: definitions.map(definition => ({ ...item, agentId: 'custom-acp', definitionId: definition.definitionId, title: definition.title,
+                    items: definitions.map(definition => ({ ...item, agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId, definitionId: definition.definitionId, title: definition.title,
                         managed: true, fit: { kind: 'can_run', via: 'npm' }, version: definition.definitionId === 'first' ? '1.0' : '2.0' })),
                 } } } };
             }
@@ -2112,6 +2116,9 @@ describe('machine inventory lifecycle boundary', () => {
         const stopOtherPublications = machineAgentInventoryStore.subscribe(otherKey, () => {
             otherPublications.push(machineAgentInventoryStore.read(otherKey).status);
         });
+        const readOther = () => storage.getState().machineListByServerId[server.id]?.find(machine => machine.id === other.id);
+        const otherRow = readOther();
+        expect(otherRow).toBeDefined();
         const inventoryReads = vi.spyOn(machineAgentInventoryStore, 'read');
         rpc.mockClear();
         const requestsBefore = network.requests.length;
@@ -2137,7 +2144,7 @@ describe('machine inventory lifecycle boundary', () => {
                 expect.soft(network.requests.slice(requestsBefore).filter(request => request.targetId === other.id)).toHaveLength(0);
                 expect(otherRenders, JSON.stringify({ otherCommits, commitsBefore, transition, otherPublications,
                     otherReads: inventoryReads.mock.calls.filter(([key]) => key === otherKey).length })).toBe(rendersBefore);
-                expect(storage.getState().machineListByServerId[server.id]?.find(machine => machine.id === other.id)).toBe(other);
+                expect(readOther()).toBe(otherRow);
             }
         } finally {
             inventoryReads.mockRestore();
@@ -2186,12 +2193,13 @@ describe('machine inventory lifecycle boundary', () => {
         const unansweredMachine = { ...machine, id: 'unanswered-auth-machine' };
         const conflictedMachine = { ...machine, id: 'conflicted-auth-machine' };
         const service = { pluginId: 'acme.review', localId: 'account' };
-        storage.setState({ machineListByServerId: { [server.id]: [machine, otherMachine, unansweredMachine, conflictedMachine] }, profileScope: scope, profile: {
+        storage.setState({ profileScope: scope, profile: {
             ...storage.getState().profile,
             connectedAccountsV4: [{ ref: { service, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
                 status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
                 displayName: 'Work account', scopes: [] }],
         } });
+        await publishMachineInventoryForTest(scope, [machine, otherMachine, unansweredMachine, conflictedMachine]);
         const descriptor = {
             id: 'account', serviceId: 'account', pluginId: service.pluginId, title: 'Review account', provenance: 'external', sourceKind: 'installed',
             authentication: { defaultModeId: 'oauth', modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback', pkce: 'required', outcomeReconciliation: 'providerCheck' }] },
@@ -2312,7 +2320,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome('https://empty-inventory.example.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: 'empty-roster', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] } });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         rpc.mockResolvedValue({ protocolVersion: 1, projection: emptyProjection });
         await refreshMachineAgents({ serverId: server.id, machineId: machine.id, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } });
         expect(machineAgentInventoryStore.read(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id))).toMatchObject({ status: 'ready', agents: [] });
@@ -2322,16 +2331,17 @@ describe('machine inventory lifecycle boundary', () => {
     it('marks retained summary facts stale on disconnect and does not probe on mount or reconnect', async () => {
         const server = await network.addHome('https://summary-inventory.example.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
-        const machine = createMachineFixture({ id: 'summary-machine', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
+        const machine = createMachineFixture({ id: 'summary-machine', active: true, activeAt: Date.now(), daemonStateVersion: 1, presenceProtocolVersion: 1 });
         storage.setState({ profileScope: scope });
         await publishMachineInventoryForTest(scope, [machine]);
+        const source = { sourceServerId: server.id, sourceAccountId: scope.accountId };
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         machineAgentInventoryStore.publish(key, { status: 'ready', items: [item], lastCheckedAt: 12 });
         const hook = await renderHook(() => useMachineAgentsByMachine({ serverId: server.id, machineIds: [machine.id], load: false }));
         await vi.waitFor(() => expect(hook.getCurrent().get(machine.id)?.agents[0]?.stale).toBe(false));
-        await act(async () => storage.setState({ machineListByServerId: { [server.id]: [{ ...machine, active: false, activeAt: 0 }] } }));
+        await act(async () => storage.getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: machine.activeAt + 1 }], source));
         expect(hook.getCurrent().get(machine.id)).toMatchObject({ status: 'offline', agents: [{ installed: true, stale: true }], lastCheckedAt: 12 });
-        await act(async () => storage.setState({ machineListByServerId: { [server.id]: [machine] } }));
+        await act(async () => storage.getState().applyMachineActivityUpdates([{ id: machine.id, active: true, activeAt: machine.activeAt + 2 }], source));
         expect(hook.getCurrent().get(machine.id)?.agents[0]?.stale).toBe(true);
         expect(rpc).not.toHaveBeenCalled();
         await hook.unmount();
