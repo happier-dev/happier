@@ -16,7 +16,7 @@ import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
 import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { findWorkflowBlock, findWorkflowBlockListRef, getWorkflowBlockList } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -816,6 +816,9 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     }
     if (run.state === 'cancelled' && run.errorCode === WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1) {
         return t('workflows.run.cleanupSkippedOffline', { machine: params.machine?.name });
+    }
+    if ((run.state === 'cancelled' || run.state === 'outcome_uncertain') && run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1) {
+        return t('workflows.run.machineEnded', { machine: params.machine?.name });
     }
     if (isWorkflowRunStopPending({ ...run, cancelRequested: params.cancelRequested })) {
         return describeWorkflowRunState(run.state, { workflowCustodyState: run.workflowCustodyState,

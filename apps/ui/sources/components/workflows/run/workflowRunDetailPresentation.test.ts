@@ -1542,6 +1542,14 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, errorCode: null }, coverage, machine })).not.toMatch(/cleanup/i);
     });
 
+    it.each(['cancelled', 'outcome_uncertain'] as const)('says that a %s Run lost its Machine for good', state => {
+        const run = createWorkflowRunSummaryFixture({ state, errorCode: 'workflow_machine_ended' });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, machine: { name: 'Cloud box' } }))
+            .toBe('Cloud box was stopped or removed before this finished');
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe('The Machine was stopped or removed before this finished');
+    });
+
     it('keeps an unloaded parked hold a full neutral sentence until its kind is known (07 §6.1)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review' });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });

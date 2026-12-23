@@ -414,6 +414,47 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         expect(await read()).toEqual({ machines: [surviving.machineId], bodies: 1 });
     });
 
+    it.each([
+        { name: 'deleted Full', accessClass: 'full', intent: 'delete', ends: true },
+        { name: 'stopped Restricted', accessClass: 'restricted', intent: 'stop', ends: true },
+        { name: 'stopped Full', accessClass: 'full', intent: 'stop', ends: false },
+    ] as const)('ends the running Run of a $name cloud computer only when nothing can finish it', async ({ accessClass, intent, ends }) => {
+        const accountId = await seedPlainAccount('owner');
+        const guest = await seedInstalledMachine(accountId, 'managed-guest');
+        await db.machine.update({ where: { id: guest.machineId }, data: { accessClass } });
+        const other = await seedInstalledMachine(accountId, 'surviving-machine');
+        const now = new Date();
+        const seedRun = async (machineId: string) => {
+            const rootId = randomUUID();
+            const run = await db.automationRun.create({ data: {
+                accountId, originKind: 'direct', causeKind: null, state: 'running', scheduledAt: now, dueAt: now, startedAt: now,
+                claimedByMachineId: machineId, claimedAt: now, leaseExpiresAt: now, attempt: 1,
+                workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: '{}', workflowCheckpointEnvelope: '{}',
+                assignments: { create: { machineId, priority: 0 } },
+                workflowInvocations: { create: { id: rootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n,
+                    attempt: 0n, lifecycle: 'running', contentEnvelope: '{}' } },
+            }, select: { id: true } });
+            return { runId: run.id, rootId };
+        };
+        const ended = await seedRun(guest.machineId);
+        const untouched = await seedRun(other.machineId);
+        const read = async ({ runId, rootId }: typeof ended) => ({
+            ...await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { state: true, errorCode: true, workflowCustodyState: true } }),
+            root: (await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId }, select: { lifecycle: true } })).lifecycle,
+        });
+        const running = { state: 'running', errorCode: null, workflowCustodyState: 'pending', root: 'running' };
+        const { report } = await seedManagedMachineWithSubmittedIntent({ custodianAccountId: accountId,
+            enrolledMachineId: guest.machineId, intent });
+        await reportManagedIntent({ ...report, result: { kind: 'unknown' },
+            observation: { observedAt: 100, availability: 'present', power: 'running' } });
+        expect(await read(ended)).toEqual(running);
+        await reportManagedIntent({ ...report, result: { kind: 'confirmed' }, observation: intent === 'delete'
+            ? { observedAt: 200, availability: 'absent' } : { observedAt: 200, availability: 'present', power: 'stopped' } });
+        expect(await read(ended)).toEqual(ends ? { state: 'outcome_uncertain', errorCode: 'workflow_machine_ended',
+            workflowCustodyState: 'settled', root: 'outcome_uncertain' } : running);
+        expect(await read(untouched)).toEqual(running);
+    });
+
     it('drops in-tx Session.findMany scans from 3 to 2 on reportManagedIntent(delete, absent) without poolTransport while closing multi-account publishers, advancing cursors, and isolating non-deleted machines', async () => {
         const ownerAccountId = await seedPlainAccount('owner');
         const collaboratorAccountId = await seedPlainAccount('collaborator');

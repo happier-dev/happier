@@ -272,6 +272,8 @@ export type WorkflowRunStepProgressCurrentnessV1 = z.infer<typeof WorkflowRunSte
 export const WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 = 'machine_start_capacity';
 export const WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 = 'workflow_cleanup_machine_offline';
 export const WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 = 'stopped_by_machine_owner';
+/** The Run's Machine was removed or stopped for good, so nothing can finish the Run. */
+export const WORKFLOW_RUN_MACHINE_ENDED_V1 = 'workflow_machine_ended';
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */

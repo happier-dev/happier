@@ -51,6 +51,7 @@ import {
 import { hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { readEndedManagedMachineRunAccountIdsInTx, settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
 import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAudienceInTx,
     readInstalledMachinePublisherSessionIdsInTx, type InstalledMachinePublisher,
@@ -517,6 +518,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     await invalidateManagedMachineInTx(tx, current);
     if (options.hostedRetentionStop) await recordManagedInfrastructureActionInTx(tx, row.id, 'stop');
     if (options.hostedRetentionStop && row.enrolledMachineId) {
+        await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date() });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }
@@ -682,6 +684,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (scope.deleted) {
                 await removeMachinePluginDeclarationsInTx(tx, { accountId: readManagedEnrollmentAccountId(row), machineId: scope.machineId });
             }
+            await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date() });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };
@@ -949,7 +952,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             const publisherAudience = await readInstalledMachinePublisherAudienceInTx(tx, scope);
             const guestAccounts = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]);
             fencedPublishers = { tx, scope, publishers: publisherAudience.publishers };
-            return [...publisherAudience.accountIds, ...guestAccounts];
+            const runAccounts = await readEndedManagedMachineRunAccountIdsInTx(tx, scope);
+            return [...publisherAudience.accountIds, ...guestAccounts, ...runAccounts];
         },
     } : undefined);
 }

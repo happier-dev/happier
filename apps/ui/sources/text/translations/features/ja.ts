@@ -24393,6 +24393,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         waitsForMachineOnlineUnknown: '割り当て先のマシンがオンラインになるのを待っています',
         waitsForMachineStartSlot: ({ machine }) => `${machine} の起動枠が空くのを待っています`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `キャンセル済み · ${machine ?? 'マシン'}がオフラインだったため、クリーンアップ手順があっても実行されませんでした`,
+        machineEnded: ({ machine }: { machine?: string }) => `完了する前に${machine ?? 'マシン'}が停止または削除されました`,
         stoppedByMachineOwner: 'マシンの所有者が停止しました',
         stopWhenMachineReconnectsUnknown: 'マシンが再接続すると停止します',
         stopRequested: ({ machine }) => `停止を要求しました。${machine} の確認を待っています。`,

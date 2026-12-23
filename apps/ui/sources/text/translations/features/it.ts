@@ -24457,6 +24457,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         waitsForMachineOnlineUnknown: 'Attende che la macchina assegnata sia online',
         waitsForMachineStartSlot: ({ machine }) => `Attende uno slot di avvio libero su ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Annullato · ${machine ?? 'La macchina'} era offline, quindi eventuali passaggi di pulizia non sono stati eseguiti`,
+        machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'La macchina'} è stata arrestata o rimossa prima della fine`,
         stoppedByMachineOwner: 'Interrotta dal proprietario della macchina',
         stopWhenMachineReconnectsUnknown: 'Si ferma quando la macchina si riconnette',
         stopRequested: ({ machine }) => `Arresto richiesto. In attesa della conferma di ${machine}.`,

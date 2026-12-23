@@ -672,6 +672,50 @@ export async function removeAutomationMachineAssignmentsTx(
     return { affectedAutomationIds, disabledAutomationIds };
 }
 
+type EndedManagedMachine = Readonly<{ machineId: string; deleted?: true }>;
+
+/**
+ * Runs that can no longer finish because their managed computer ended. A deleted
+ * computer strands every Run. A stopped one can be started again and continue, except
+ * a Restricted guest: it was enrolled for one unattended Run and nobody resumes it.
+ */
+async function readRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMachine) {
+    if (!input.deleted) {
+        const machine = await tx.machine.findUnique({ where: { id: input.machineId }, select: { accessClass: true } });
+        if (machine?.accessClass !== "restricted") return [];
+    }
+    return tx.automationRun.findMany({
+        where: { assignments: { some: { machineId: input.machineId } }, state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } },
+        select: { id: true, accountId: true },
+    });
+}
+
+function endedManagedMachineRunScope(runs: readonly Readonly<{ id: string; accountId: string }>[]): WorkflowPublicationScope {
+    return { accountId: runs[0]!.accountId, additionalAccountIds: [...new Set(runs.map(run => run.accountId))],
+        runIds: runs.map(run => run.id), includeLegacyPendingInputSessions: false };
+}
+
+/** The managed report locks this audience before it settles the same Runs. */
+export async function readEndedManagedMachineRunAccountIdsInTx(tx: Tx, input: EndedManagedMachine): Promise<readonly string[]> {
+    const runs = await readRunsOfEndedManagedMachineInTx(tx, input);
+    return runs.length === 0 ? [] : (await getWorkflowPublicationAudienceInTx(tx, endedManagedMachineRunScope(runs))).accountIds;
+}
+
+/** Called in the transaction that commits the confirmed end; temporary offline never reaches it. */
+export async function settleRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMachine & Readonly<{ now: Date }>): Promise<void> {
+    const runs = await readRunsOfEndedManagedMachineInTx(tx, input);
+    if (runs.length === 0) return;
+    await acquireWorkflowPublicationLocksInTx(tx, endedManagedMachineRunScope(runs));
+    await settleRunsStrandedByDurableMachineLossTx({
+        tx,
+        accountModes: await acquireAccountEncryptionModesBatchInTx(tx, runs.map(run => run.accountId)),
+        machineId: input.machineId,
+        now: input.now,
+        knownMaxConcurrentRunsByAutomationId: new Map(),
+        machineEnded: true,
+    });
+}
+
 async function acquireAccountEncryptionModesBatchInTx(
     tx: Tx,
     accountIds: readonly string[],
@@ -739,6 +783,8 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     machineId: string;
     now: Date;
     knownMaxConcurrentRunsByAutomationId: ReadonlyMap<string, number | null>;
+    /** The managed owner proved that this Machine's computer ended, without revoking its registration. */
+    machineEnded?: true;
 }>): Promise<void> {
     const accountIds = [...params.accountModes.keys()];
     if (accountIds.length === 0) return;
@@ -813,7 +859,8 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
         return runSnapshot.length > 0 && runSnapshot.every((row) => {
             const machine = machinesById.get(row.machineId);
             if (!machine) return false;
-            return classifyMachineAvailabilityState(machine) === "revoked";
+            return classifyMachineAvailabilityState(machine) === "revoked"
+                || (params.machineEnded === true && machine.id === params.machineId);
         });
     });
     if (strandedRunIds.length === 0) return;

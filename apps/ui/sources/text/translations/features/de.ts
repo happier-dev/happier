@@ -23969,6 +23969,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         waitsForMachineOnlineUnknown: 'Wartet darauf, dass die zugewiesene Maschine online ist',
         waitsForMachineStartSlot: ({ machine }) => `Wartet auf einen freien Startplatz auf ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Abgebrochen · ${machine ?? 'Der Computer'} war offline, daher wurden etwaige Bereinigungsschritte nicht ausgeführt`,
+        machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'Der Computer'} wurde gestoppt oder entfernt, bevor dieser Lauf fertig war`,
         stoppedByMachineOwner: 'Vom Eigentümer der Maschine gestoppt',
         stopWhenMachineReconnectsUnknown: 'Wird gestoppt, wenn der Rechner wieder verbunden ist',
         stopRequested: ({ machine }) => `Stopp angefordert. Warten auf die Bestätigung von ${machine}.`,

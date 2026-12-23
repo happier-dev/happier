@@ -24353,6 +24353,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         waitsForMachineOnlineUnknown: '等待指派的機器上線',
         waitsForMachineStartSlot: ({ machine }) => `等待 ${machine} 上的啟動名額空出`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `已取消 · ${machine ?? '機器'}當時離線，因此未執行任何清理步驟`,
+        machineEnded: ({ machine }: { machine?: string }) => `${machine ?? '機器'}在完成之前已停止或遭移除`,
         stoppedByMachineOwner: '已由機器擁有者停止',
         stopWhenMachineReconnectsUnknown: '機器重新連線後停止',
         stopRequested: ({ machine }) => `已要求停止。正在等待 ${machine} 確認。`,
