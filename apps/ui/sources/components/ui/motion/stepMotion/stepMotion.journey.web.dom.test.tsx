@@ -318,6 +318,49 @@ it.each([false, true])('commits the new step with reduced motion %s, ignores the
     }
 });
 
+it('moves focus to a heading that arrives after the step, then to its later focal element', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('CSS', { escape: (id: string) => id });
+    setReducedMotionPreferenceOverride(true);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let show = (_stage: number) => {};
+    function Scan() {
+        const heading = useStepFocal('heading');
+        const focal = useStepFocal();
+        const [stage, setStage] = React.useState(0);
+        show = setStage;
+        return <>
+            {stage > 0 && <h1 ref={heading} data-testid="late-heading">Point at your computer</h1>}
+            {stage > 1 && <div ref={focal} data-testid="late-camera" />}
+        </>;
+    }
+    function Journey() {
+        const [scan, setScan] = React.useState(false);
+        return <StepMotionStage><StepMotionLayer layerKey="workflow" stepKey={scan ? 'scan' : 'welcome'}>
+            {scan ? <Scan /> : <button data-testid="open-scan" onClick={() => runStepMove({
+                layer: 'workflow', kind: 'step', commit: () => setScan(true),
+            })}>Log in</button>}
+        </StepMotionLayer></StepMotionStage>;
+    }
+    const find = (testID: string) => container.querySelector<HTMLElement>(`[data-testid="${testID}"]`)!;
+    try {
+        await act(async () => root.render(<Journey />));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        await act(async () => { find('open-scan').focus(); find('open-scan').click(); });
+        await act(async () => show(1));
+        expect(document.activeElement).toBe(find('late-heading'));
+        await act(async () => show(2));
+        expect(document.activeElement).toBe(find('late-camera'));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        setReducedMotionPreferenceOverride(null);
+        vi.unstubAllGlobals();
+    }
+});
+
 it.each(['back', 'blur', 'settle'] as const)('keeps stage continuity when a late QR is followed by %s', async (interruption) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('CSS', { escape: (id: string) => id });

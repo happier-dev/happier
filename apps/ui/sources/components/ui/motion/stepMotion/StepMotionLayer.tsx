@@ -60,14 +60,15 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
     const ownHeading = React.useRef<FocusReturnTarget>(null);
     const ownFocal = React.useRef<FocusReturnTarget>(null);
     const awaitingFocalFrom = React.useRef<HTMLElement | null>(null);
-    const registerFocal = React.useCallback((target: FocusReturnTarget) => {
-        ownFocal.current = target;
-        if (!target || !awaitingFocalFrom.current) return;
+    const register = React.useCallback((kind: 'heading' | 'focal', target: FocusReturnTarget) => {
+        (kind === 'heading' ? ownHeading : ownFocal).current = target;
         const previous = awaitingFocalFrom.current;
-        awaitingFocalFrom.current = null;
+        if (!target || !previous) return;
+        // A step that loads after the move gets focus on its heading first; its focal element may come later still.
+        awaitingFocalFrom.current = kind === 'heading' && target instanceof HTMLElement ? target : null;
         if (previous.ownerDocument.activeElement === previous) focusStepTarget(target, previous);
     }, []);
-    const ownFocals = React.useMemo(() => ({ heading: ownHeading, focal: ownFocal, awaitingFocalFrom, registerFocal }), [registerFocal]);
+    const ownFocals = React.useMemo(() => ({ heading: ownHeading, focal: ownFocal, awaitingFocalFrom, register }), [register]);
     const parentFocals = React.useContext(StepFocalContext);
     const focals = props.shareFocalWithParent && parentFocals ? parentFocals : ownFocals;
     const parentEntranceBody = React.useContext(StepEntranceBodyContext);
