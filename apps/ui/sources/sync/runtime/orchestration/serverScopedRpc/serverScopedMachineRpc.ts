@@ -550,7 +550,7 @@ async function machineRpcWithServerTransport<R, A>(
                         serverId: context.targetServerId,
                         serverUrl: context.targetServerUrl,
                         ...homeTransportFields(context),
-                        token: context.token,
+                        credentials: credentials ?? { token: context.token },
                         machineId: context.machineId,
                         accountId: context.targetAccountId,
                         accountE2eeCustody: readAccountE2eeCustody(credentials ?? { token: context.token }),

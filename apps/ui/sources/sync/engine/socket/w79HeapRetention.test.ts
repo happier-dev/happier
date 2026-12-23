@@ -26,10 +26,6 @@ import {
   subscribeKvPrefixChanges,
 } from "./kvUpdateDispatcher";
 import {
-  getOrCreateScopedCacheTokenKey,
-  resetScopedCacheTokenKeysForTests,
-} from "@/sync/runtime/orchestration/serverScopedRpc/scopedCacheTokenKey";
-import {
   resetScopedMachineTransportCacheForTests,
   resolveScopedMachineTransport,
 } from "@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool";
@@ -74,7 +70,6 @@ function createTestAccountLifetime(scope: ServerAccountScope): ServerAccountScop
 describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
   beforeEach(() => {
     resetScopedMachineTransportCacheForTests();
-    resetScopedCacheTokenKeysForTests();
     executeFrontDoorMock.mockReset();
     executeUiAccountActionMock.mockReset();
     detectCapabilitiesMock.mockReset();
@@ -115,7 +110,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     unsub();
   });
 
-  it("U2: serverScopedRpcPool & scopedCacheTokenKey evict departed Home entries while preserving unrelated Homes", async () => {
+  it("U2: scoped Machine transport evicts departed Home evidence and preserves unrelated Homes", async () => {
     const credsA = { token: "u2-token-a", secret: "u2-secret-a" };
     const credsB = { token: "u2-token-b", secret: "u2-secret-b" };
     admitHomeCredential("srv-a", credsA);
@@ -138,7 +133,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     const resA = await resolveScopedMachineTransport({
       serverId: "srv-a",
       serverUrl: "https://a.test",
-      token: credsA.token,
+      credentials: credsA,
       machineId: "m1",
       accountId: "acct-1",
       expectedAccountMode: "plain",
@@ -147,7 +142,7 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
     const resB = await resolveScopedMachineTransport({
       serverId: "srv-b",
       serverUrl: "https://b.test",
-      token: credsB.token,
+      credentials: credsB,
       machineId: "m1",
       accountId: "acct-2",
       expectedAccountMode: "plain",
@@ -156,19 +151,10 @@ describe("UI sync/hooks heap retention & lifecycle eviction contracts", () => {
 
     expect(resA?.context?.isCurrent()).toBe(true);
     expect(resB?.context?.isCurrent()).toBe(true);
-    const keyABefore = getOrCreateScopedCacheTokenKey(credsA.token);
-    const keyBBefore = getOrCreateScopedCacheTokenKey(credsB.token);
-
-    // Depart srv-a only.
+    // A replacement Account retires only its Home's captured evidence.
     admitHomeCredential("srv-a", { token: "u2-token-a-next", secret: "u2-secret-a-next" });
-
-    // srv-a transport evidence must be evicted (no longer current) and token key evicted.
     expect(resA?.context?.isCurrent()).toBe(false);
-    expect(getOrCreateScopedCacheTokenKey(credsA.token)).not.toBe(keyABefore);
-
-    // Unrelated srv-b must keep its exact cache entry and opaque token identity.
     expect(resB?.context?.isCurrent()).toBe(true);
-    expect(getOrCreateScopedCacheTokenKey(credsB.token)).toBe(keyBBefore);
   });
 
   it("U3: sessionMessageInputSchema evicts retained schema when accountLifetime retires", async () => {

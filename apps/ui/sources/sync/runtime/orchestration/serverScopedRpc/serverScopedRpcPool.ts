@@ -1,3 +1,5 @@
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
 import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
@@ -17,11 +19,7 @@ import {
 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import {
-    deleteScopedCacheTokenKey,
-    getOrCreateScopedCacheTokenKey,
-    resetScopedCacheTokenKeysForTests,
-} from './scopedCacheTokenKey';
+import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import { readExplicitMachineTransportRow, readMachineRows, resetMachineRowReadsForTests, type PreparedMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
@@ -65,82 +63,34 @@ type MachineTransportEvidence = MachineTransportSelection & Readonly<{
     openedDataEncryptionKey: Uint8Array | null;
 }>;
 
-const machineTransportCache = new Map<string, MachineTransportSelection>();
-const cacheKeysByServerAndToken = new Map<string, Map<string, Set<string>>>();
+type MachineTransportCache = Readonly<{
+    key: string;
+    selections: Map<string, MachineTransportSelection>;
+}>;
 
-function toMachineTransportCacheKey(serverId: string, machineId: string, token: string): string {
-    const tokenKey = getOrCreateScopedCacheTokenKey(token);
-    const cacheKey = `${serverId}::${machineId}::${tokenKey}`;
-    let byToken = cacheKeysByServerAndToken.get(serverId);
-    if (!byToken) {
-        byToken = new Map();
-        cacheKeysByServerAndToken.set(serverId, byToken);
-    }
-    let keys = byToken.get(token);
-    if (!keys) {
-        keys = new Set();
-        byToken.set(token, keys);
-    }
-    keys.add(cacheKey);
-    return cacheKey;
-}
+const machineTransportCaches = new Map<string, Map<string, MachineTransportCache>>();
 
-function isTokenRetainedByAnotherServer(token: string): boolean {
-    for (const byToken of cacheKeysByServerAndToken.values()) {
-        if (byToken.has(token)) return true;
+function getMachineTransportCache(serverId: string, credentialKey: string): MachineTransportCache {
+    let byCredential = machineTransportCaches.get(serverId);
+    if (!byCredential) {
+        byCredential = new Map();
+        machineTransportCaches.set(serverId, byCredential);
     }
-    return false;
-}
-
-function evictServerTokenEntries(byToken: Map<string, Set<string>>, token: string): void {
-    const keys = byToken.get(token);
-    if (!keys) return;
-    for (const key of keys) {
-        machineTransportCache.delete(key);
+    let cache = byCredential.get(credentialKey);
+    if (!cache) {
+        cache = { key: createOpaqueTokenCacheKey(), selections: new Map() };
+        byCredential.set(credentialKey, cache);
     }
-    byToken.delete(token);
-    if (!isTokenRetainedByAnotherServer(token)) {
-        deleteScopedCacheTokenKey(token);
-    }
+    return cache;
 }
 
 subscribeHomeCredentialChange((event, { accountLeft }) => {
+    if (!accountLeft) return;
     const eventServerId = normalizeId(event.serverId);
-    const currentToken = event.credentials?.token ?? null;
-    const previousToken = event.previousCredentials?.token ?? null;
-
-    if (accountLeft) {
-        for (const [serverId, byToken] of [...cacheKeysByServerAndToken.entries()]) {
-            if (eventServerId && serverId !== eventServerId && !areServerProfileIdentifiersEquivalent(serverId, eventServerId)) {
-                continue;
-            }
-            for (const token of [...byToken.keys()]) {
-                if (currentToken && token === currentToken) continue;
-                evictServerTokenEntries(byToken, token);
-            }
-            if (byToken.size === 0) {
-                cacheKeysByServerAndToken.delete(serverId);
-            }
-        }
-        if (previousToken && previousToken !== currentToken && !isTokenRetainedByAnotherServer(previousToken)) {
-            deleteScopedCacheTokenKey(previousToken);
-        }
-        return;
-    }
-
-    if (previousToken && previousToken !== currentToken) {
-        for (const [serverId, byToken] of [...cacheKeysByServerAndToken.entries()]) {
-            if (eventServerId && serverId !== eventServerId && !areServerProfileIdentifiersEquivalent(serverId, eventServerId)) {
-                continue;
-            }
-            evictServerTokenEntries(byToken, previousToken);
-            if (byToken.size === 0) {
-                cacheKeysByServerAndToken.delete(serverId);
-            }
-        }
-        if (!isTokenRetainedByAnotherServer(previousToken)) {
-            deleteScopedCacheTokenKey(previousToken);
-        }
+    for (const [serverId, byCredential] of machineTransportCaches) {
+        if (eventServerId && serverId !== eventServerId && !areServerProfileIdentifiersEquivalent(serverId, eventServerId)) continue;
+        for (const cache of byCredential.values()) cache.selections.clear();
+        machineTransportCaches.delete(serverId);
     }
 });
 
@@ -168,7 +118,8 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
     machineId: string;
     serverId: string;
     accountId?: string;
-    cacheKey: string;
+    cache: MachineTransportCache;
+    isCacheCurrent: () => boolean;
     encryption?: MachineContextAuthority;
     decryptEncryptionKey?: (value: string) => Promise<Uint8Array | null>;
     timeoutMs: number;
@@ -192,9 +143,10 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
                 : readMachineRows({ readTransport: params.readTransport, machineIds: [params.machineId],
                     includeAccessClass: params.includeAccessClass,
                     signal: cancellation.signal }))).get(params.machineId) }
-            : await readExplicitMachineTransportRow({ ...params, authorityKey: params.cacheKey,
+            : await readExplicitMachineTransportRow({ ...params, authorityKey: `${params.cache.key}::${params.machineId}`,
                 signal: cancellation.signal ?? new AbortController().signal });
         throwIfAborted(params.signal);
+        if (!params.isCacheCurrent()) return null;
         const body = payload as {
             machine?: {
                 id?: unknown;
@@ -217,7 +169,7 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
         }
         const published = machine?.dataEncryptionKey;
         const input = readMachineEncryptionContextInput(machine ?? {}, params.accountId ?? null);
-        const cached = machineTransportCache.get(params.cacheKey);
+        const cached = params.cache.selections.get(params.machineId);
         const basis = MachineKeyBasisStoredReadV1Schema.safeParse(machine?.keyBasis);
         const metadataVersion = basis.success ? basis.data.metadataVersion : machine?.metadataVersion;
         const daemonStateVersion = basis.success ? basis.data.daemonStateVersion : machine?.daemonStateVersion;
@@ -243,7 +195,7 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
         };
         // Publish selection before opening yields so a changed key/access
         // identity retires pending work, including same-key access withdrawal.
-        machineTransportCache.set(params.cacheKey, selected);
+        params.cache.selections.set(params.machineId, selected);
         // The caller's Encryption owner alone retains openings under its own material.
         const dataKey = typeof published === 'string'
             && !isPlainMachineDataKeyMarker(published)
@@ -251,7 +203,7 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
             ? await params.decryptEncryptionKey(published)
             : null;
         throwIfAborted(params.signal);
-        const current = machineTransportCache.get(params.cacheKey);
+        const current = params.cache.selections.get(params.machineId);
         if (context?.isCurrent() === false || current?.identity !== selected.identity) return null;
         // A fresh row with the same key/access identity does not retire an
         // in-flight opening. Keep its newer row/version facts in the cache,
@@ -272,7 +224,6 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
 export async function resolveScopedMachineTransport(params: HomeTransportFields & Readonly<{
     serverId: string;
     serverUrl: string;
-    token: string;
     machineId: string;
     accountId?: string;
     /** This credential's E2EE custody, for the Account downgrade pin on Home-reported plain rows. */
@@ -290,12 +241,14 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
     observedMachine?: MachinePublishedRowV1;
     includeAccessClass?: boolean;
     signal?: AbortSignal;
-}>): Promise<ScopedMachineTransport | null> {
+}> & ({ credentials: AuthCredentials; token?: never } | { credentials?: never; token: string })): Promise<ScopedMachineTransport | null> {
     const machineId = normalizeId(params.machineId);
     const serverId = normalizeId(params.serverId);
-    const token = String(params.token ?? '');
+    const credentials = params.credentials ?? { token: params.token };
+    const credentialKey = resolveAuthCredentialsScopeKey(credentials);
+    const cache = getMachineTransportCache(serverId, credentialKey);
+    const isCacheCurrent = () => machineTransportCaches.get(serverId)?.get(credentialKey) === cache;
     const timeoutMs = typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS;
-    const keyCacheKey = toMachineTransportCacheKey(serverId, machineId, token);
     const incumbentContext = params.encryption?.getMachineEncryptionContext(machineId);
     // Use the invocation's exact Home observation to confirm envelope and authenticated access identity.
     // Only physical row work is shared. Every caller still selects and fences
@@ -304,9 +257,10 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
             serverId,
             serverUrl: params.serverUrl,
             ...homeTransportFields(params),
-            token,
+            token: credentials.token,
             machineId,
-            cacheKey: keyCacheKey,
+            cache,
+            isCacheCurrent,
             ...(params.accountId ? { accountId: params.accountId } : {}),
             ...(params.encryption ? { encryption: params.encryption } : {}),
             decryptEncryptionKey: params.decryptEncryptionKey,
@@ -323,7 +277,7 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
         const current = params.encryption.getMachineEncryptionContext(machineId);
         return current === incumbentContext || current === evidence.selectedContext;
     };
-    const isEvidenceCurrent = () => machineTransportCache.get(keyCacheKey)?.identity === evidence.identity;
+    const isEvidenceCurrent = () => cache.selections.get(machineId)?.identity === evidence.identity;
     if (!isEvidenceCurrent() || !isLocalReadCurrent()) return null;
     const expectedAccountMode = params.expectedAccountMode ?? (evidence.machine.access === undefined ? await params.readAccountMode?.() : undefined);
     throwIfAborted(params.signal);
@@ -364,8 +318,9 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
 }
 
 export function resetScopedMachineTransportCacheForTests(): void {
-    machineTransportCache.clear();
-    cacheKeysByServerAndToken.clear();
+    for (const byCredential of machineTransportCaches.values()) {
+        for (const cache of byCredential.values()) cache.selections.clear();
+    }
+    machineTransportCaches.clear();
     resetMachineRowReadsForTests();
-    resetScopedCacheTokenKeysForTests();
 }

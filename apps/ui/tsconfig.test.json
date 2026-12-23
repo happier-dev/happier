@@ -10523,7 +10523,6 @@
     "sources/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport.browserIroh.test.ts",
     "sources/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport.focusedHome.test.ts",
     "sources/sync/runtime/orchestration/serverScopedRpc/scopedBatchResolutionSingleFlight.test.ts",
-    "sources/sync/runtime/orchestration/serverScopedRpc/scopedCacheTokenKey.test.ts",
     "sources/sync/runtime/orchestration/serverScopedRpc/scopedDataKeySingleFlight.test.ts",
     "sources/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight.test.ts",
     "sources/sync/runtime/orchestration/serverScopedRpc/serverRequestAuthority.release.test.ts",

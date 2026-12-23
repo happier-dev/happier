@@ -39,7 +39,7 @@ export async function resolveMachineLiveStreamContent(
     const machine = await resolveScopedMachineTransport({
         serverId: context.targetServerId, serverUrl: context.targetServerUrl,
         ...homeTransportFields(context),
-        token: context.token, machineId, accountId: context.targetAccountId,
+        credentials, machineId, accountId: context.targetAccountId,
         accountE2eeCustody: readAccountE2eeCustody(credentials),
         readTransport: context.readTransport,
         readAccountMode: async () => (await fetchAccountEncryptionMode(credentials, {

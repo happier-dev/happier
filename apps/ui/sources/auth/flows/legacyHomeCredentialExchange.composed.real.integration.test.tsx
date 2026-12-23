@@ -328,6 +328,23 @@ const classicalExchange = [
   { path: '/v1/auth', status: 200 },
 ];
 
+async function captureMachineRead(homeId: string, accountId: string, credentials: NonNullable<StoredCredentials>) {
+  const { resolveScopedMachineTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
+  const transport = await resolveScopedMachineTransport({
+    serverId: homeId, serverUrl: homeUrl, credentials, accountId,
+    expectedAccountMode: 'e2ee', machineId: 'renewal-machine',
+    // The test Home owns issuance and renewal. The selected Machine row is the remote fixture.
+    observedMachine: {
+      id: 'renewal-machine', managedMachineRef: null, metadata: null, metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 1, dataEncryptionKey: null, storageMode: 'e2ee',
+    },
+  });
+  const context = transport?.context;
+  if (!context) throw new Error('Expected to admit the current Machine transport');
+  expect(context.isCurrent()).toBe(true);
+  return context;
+}
+
 it('renews an unenrolled Account without replacing its sign-in', async () => {
   const home = await focusHome();
   const secret = new Uint8Array(32).fill(44);
@@ -337,6 +354,7 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   });
   const credentials = { token: current.token, secret: encodeBase64(secret, 'base64url') };
   expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
+  const held = await captureMachineRead(home.id, parseToken(current.token), credentials);
   requests.length = 0;
   const renewed = await refreshStoredCredentialsForServer({ ...target, serverUrl: homeUrl, credentials, force: true });
   expect(authPaths()).toEqual(classicalExchange);
@@ -349,6 +367,9 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   if (!reopened) throw new Error('Expected the renewed sign-in in storage');
   expect(reopened.token === renewed.token).toBe(true);
   expect(await ordinaryHomeStatus(home.id, reopened)).toBe(200);
+  expect(held.isCurrent(), 'the real renewal should preserve the admitted Machine read').toBe(true);
+  await TokenStorage.removeCredentialsForServerUrl(homeUrl, { serverId: home.id });
+  expect(held.isCurrent(), 'sign-out must retire the admitted Machine read').toBe(false);
 }, integrationTimeout);
 
 describe('one-time exchange of a released 0.2 Home credential (real Home routes)', () => {
@@ -881,6 +902,8 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
       const before = await waitForFixtureSignupIssuance(released.accountId);
+      expect(parseTokenPayload(released.credentials.token).sid).toBeUndefined();
+      const held = await captureMachineRead(home.id, released.accountId, released.credentials);
       // As in the App: enrollment and the upgrade run side by side, in whichever order they land.
       enrollment = async () => {};
       screen = await renderScreen(
@@ -920,6 +943,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         { retry: 'none' },
       );
       expect(teams.status).toBe(200);
+      expect(held.isCurrent(), 'the first 0.2 exchange should preserve the admitted Machine read').toBe(true);
 
       await screen.unmount();
       screen = undefined;

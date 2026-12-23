@@ -64,7 +64,7 @@ async function resolvePreparedBirthNativeSandbox(
         const cryptoScope = { accountId: account.accountId, serverId: account.serverId, signal: scopedSignal,
             shouldContinue: account.accountLifetime.isCurrent };
         const transport = await resolveScopedMachineTransport({ machineId: machine.id, accountId: account.accountId,
-            serverId: account.serverId, serverUrl: account.endpointUrl, token: account.credentials.token,
+            serverId: account.serverId, serverUrl: account.endpointUrl, credentials: account.credentials,
             accountE2eeCustody: readAccountE2eeCustody(account.credentials), expectedAccountMode: accountMode,
             expectedRunnerBinding: trust?.expectedRunnerBinding, trustedMachineKind: trust?.trustedMachineKind,
             observedMachine: machine, signal: scopedSignal,
