@@ -4515,7 +4515,25 @@ test('rolling types reports a landed type error to its lane and never passes an 
   assert.equal(posts.length, 2);
 });
 
-test('rolling types still reports every error when one lane has ended', async t => {
+test('rolling types gives an error in an unchanged file to the lane that changed its import', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const importer = 'packages/leaf/src/consumer.ts';
+  await commit(importer, "import { shape } from './shape/index.js';\nexport const value = shape;", 'chore: importer\n\nLane: LANE-OLD');
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  await commit('packages/leaf/src/shape/index.ts', 'export const shape = 2;', 'fix: shape\n\nLane: LANE-SHAPE');
+  const head = await commit('packages/protocol/src/index.ts', 'export const value = 9;', 'fix: other\n\nLane: LANE-OTHER');
+  const posts = [];
+  assert.equal(await rollingTypesPass({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, head, log: () => {},
+    post: entry => posts.push(entry),
+    compare: async () => ({ fresh: [{ file: importer, line: 2, column: 1, code: 2322, text: 'wrong' }], unowned: [], roots: 1 }) }), 10);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], / → LANE-SHAPE — URGENT — /u);
+});
+
+test('rolling types posts the other errors when one post fails, and keeps its range open', async t => {
   const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');
@@ -4530,14 +4548,9 @@ test('rolling types still reports every error when one lane has ended', async t 
   assert.equal(await run(entry => {
     if (entry.includes(' → LANE-ENDED — ')) throw new Error('Refusing a post whose addressees have all ended');
     posts.push(entry);
-  }), 10);
-  assert.equal(posts.length, 2);
-  assert.match(posts[0], / → P03 ORCH, LANE-ENDED — URGENT — /u);
-  assert.match(posts[1], / → LANE-B — URGENT — /u);
-  assert.equal(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
-
-  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', `${head}~2`], { cwd: repo, encoding: 'utf8' }).trim());
-  assert.equal(await run(() => { throw new Error('board unavailable'); }), 75, 'an undelivered error keeps its range open');
+  }), 75);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], / → LANE-B — URGENT — /u);
   assert.notEqual(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
 });
 
@@ -5304,7 +5317,7 @@ for (const missing of ['head', 'base']) {
     assert.deepEqual([...ledger.matchAll(/ROLLING-HEAD status=INCOMPLETE .*?head=(\w+)/gu)].map(match => match[1]), [first, second]);
     assert.deepEqual(reports.map(entry => [...entry.matchAll(/(packages\/\S+:\d+:\d+ TS\d+)/gu)].map(match => match[1])),
       [[file + ':1:14 TS2322'], [file + ':2:14 TS2345']]);
-    for (const entry of reports) assert.match(entry, /→ P03 ORCH \(act\) — CLAIM — Rolling new diagnostics for packages/u);
+    for (const entry of reports) assert.match(entry, /→ P03 ORCH — CLAIM — Rolling new diagnostics for packages/u);
   });
 }
 
@@ -5417,27 +5430,31 @@ test('a restarted rolling follower posts only the causes added since its last co
     text: `Property 'missing${index}' does not exist on type 'Owner'.` }));
   let posts = [];
   const pass = rows => runRollingHeadBatches({ repo, env, log: () => {}, post: entry => {
-    if (entry.includes('→ LANE-ENDED (act)')) throw new Error('Refusing (act) for LANE-ENDED');
     posts.push(entry);
   }, remoteForScope: () => async (_tree, dirs) => new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? rows : []])) });
   const reports = () => posts.filter(entry => entry.includes('Rolling new diagnostics for apps/cli'));
   await pass([]);
   await commit(file, 'export const value = 2;', 'fix: first\n\nLane: LANE-A');
   await pass([old]);
-  assert.match(reports()[0], / → LANE-A \(act\) — CLAIM — /u);
+  assert.match(reports()[0], / → LANE-A — CLAIM — /u);
 
   posts = [];
-  const head = await commit(file, 'export const value = 3;', 'fix: second\n\nLane: LANE-ENDED');
-  await pass([old, ...uses, ...others]);
-  assert.equal(reports().length, 1);
-  const [report] = reports();
+  const other = 'apps/cli/src/other.ts';
+  await commit(other, 'export const other = 1;', 'fix: other\n\nLane: LANE-C');
+  const head = await commit(file, 'export const value = 3;', 'fix: second\n\nLane: LANE-B');
+  await pass([old, ...uses, ...others, { ...uses[0], file: other, text: "Cannot find name 'gone'." }, { ...uses[0], file: other, line: 2, text: "Cannot find name 'gone'." }]);
+  assert.equal(reports().length, 2, 'one post for each lane');
+  const report = reports().find(entry => entry.includes('→ LANE-B —'));
+  const second = reports().find(entry => entry.includes('→ LANE-C —'));
+  assert.ok(second.includes("'gone'") && !second.includes("'spare'"), second);
+  const keys = reports().map(entry => /rolling-verdict:(\w+)/u.exec(entry)[1]);
+  assert.notEqual(keys[0], keys[1], 'the board must not drop one as a repeat of the other');
   assert.ok(report.trimEnd().split('\n').length <= 15, report);
-  assert.match(report, / → P03 ORCH \(act\), LANE-ENDED — /u);
-  assert.match(report, /60 new error\(s\) from 21 cause\(s\)/u);
+  assert.match(report, /62 new error\(s\) from 22 cause\(s\)/u);
   assert.match(report, /\*\*40\*\* in 1 file\(s\): unknown name 'spare'/u);
   assert.doesNotMatch(report, /an error reported before/u);
   const list = await readFile(join(repo, `.project/tmp/rolling-types/apps-cli-${head.slice(0, 11)}.md`), 'utf8');
-  assert.equal(list.match(/^- /gmu).length, 60);
+  assert.equal(list.match(/^- /gmu).length, 62);
 });
 
 test('the first finished rolling check of a package is a starting point, not a list of new errors', async t => {
@@ -5466,7 +5483,7 @@ test('the first finished rolling check of a package is a starting point, not a l
   const head = await dated('export const value = 3;', 'fix: second\n\nLane: LANE-B', `${later + 60} +0000`);
   await pass([row('old one'), row('old two'), row('added')]);
   assert.equal(cli().length, 2);
-  assert.match(cli()[1], / → LANE-B \(act\) — CLAIM — Rolling new diagnostics for apps\/cli/u);
+  assert.match(cli()[1], / → LANE-B — CLAIM — Rolling new diagnostics for apps\/cli/u);
   assert.ok(cli()[1].includes(head) && cli()[1].includes('1 new error(s)'), cli()[1]);
 });
 
@@ -5534,7 +5551,7 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   assert.deepEqual(calls, [{ tree: treeOf(head), compiler: undefined }]);
   assert.equal(git('rev-parse', 'refs/happier/verified/v0.3'), baseline);
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), new RegExp(`ROLLING-HEAD status=RED base=${baseline} head=${head}`, 'u'));
-  assert.ok(posts.some(text => text.includes('→ LEAF-OWNER (act) — CLAIM')), 'the lane that last changed the file hears of it before attribution');
+  assert.ok(posts.some(text => text.includes('→ LEAF-OWNER — CLAIM')), 'the lane that last changed the file hears of it before attribution');
 
   // An incomplete probe cannot be cached to make progress on the next turn.
   const unavailable = await attributeRollingRange({ repo, env, post, log, oneProbe: true,

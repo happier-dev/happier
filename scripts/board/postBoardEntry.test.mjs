@@ -719,6 +719,24 @@ test('rolling type attribution reaches its origin lane or live successor or orch
   });
   assert.deepEqual(delivered, expectedDeliveries);
   await refused(f, 'Writer → PACKAGES-DONE — ASK — ordinary manual request', /PACKAGES-DONE.*ended/s);
+
+  // The other type-check notices take the same route. A lane that never named its orchestrator is
+  // routed by the lanes that report in the same folder.
+  await seed(f.directory, {
+    '.project/plans/program/lanes/PACKAGES-SILENT.md': 'STATUS: DONE — handed back\n',
+    '.project/plans/program/lanes/PACKAGES-ACTIVE.md': 'IN PROGRESS\n',
+  });
+  for (const [sender, kind, subject, key] of [
+    ['P03-COMMIT-CHECKS', 'URGENT', '2 new type error(s) at abcdef12345', 'd'],
+    ['P03-COMMIT-CHECKS', 'URGENT', 'Your commit calls code that is not on v0.3: spare', 'e'],
+    ['ROLLING-VERIFIER-1208', 'CLAIM', 'Rolling new diagnostics for apps/cli at abcdef12345', 'f'],
+  ]) {
+    await fs.writeFile(f.entryFile, `### ${utcHeading(now)} UTC — ${sender} → PACKAGES-SILENT — ${kind} — ${subject}\n\n- PACKAGES-SILENT: fix forward.\n\n<!-- rolling-verdict:${key.repeat(64)} -->\n`);
+    await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+    const latest = (await fs.readFile(f.board, 'utf8')).split('\n### ')[1];
+    assert.match(latest, / → PACKAGES-ORCH \(act\) — /u);
+    assert.ok(latest.includes('PACKAGES-SILENT'));
+  }
 });
 
 test('the first post after a UTC day boundary archives posts before the previous UTC day, once', async t => {

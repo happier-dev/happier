@@ -4770,6 +4770,18 @@ export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bu
   });
 }
 
+/** Files changed in the range that a file imports. Matches the path tail of each specifier. */
+function changedImports({ repo, git, base, head }) {
+  const stem = path => path.replace(/(?:\/index)?(?:\.d)?\.[cm]?[jt]sx?$/u, '');
+  const changed = nulList(git(['diff', '--name-only', '--no-renames', '-z', base, head])).map(path => ({ path, stem: stem(path) }));
+  return file => {
+    const source = readBlobs(repo, [`${head}:${file}`])[0] ?? '';
+    const tails = [...source.matchAll(/(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/gu)]
+      .map(([, specifier]) => stem(specifier).replace(/^(?:\.{1,2}\/)+|^@\/|^@happier-dev\/[^/]+\/?/u, '')).filter(Boolean);
+    return changed.filter(({ stem: changedStem }) => tails.some(tail => changedStem.endsWith(`/${tail}`))).map(({ path }) => path);
+  };
+}
+
 /**
  * A landed caller can name a member whose implementation was left uncommitted in the shared checkout. Its runtime
  * effect is silent: an ignored option or an undefined function. Returns the uncommitted files that add the name,
@@ -4781,7 +4793,7 @@ function uncommittedImplementations({ repo, git, head, rows }) {
   if (![...names.values()].some(Boolean)) return () => [];
   let file;
   for (const line of git(['diff', '--no-ext-diff', '--no-renames', '-U0', head, '--', ':(glob)**/*.ts', ':(glob)**/*.tsx']).split('\n')) {
-    if (line.startsWith('+++ ')) file = line.startsWith('+++ b/') && !/\.(?:test|spec|generated)\./u.test(line) ? line.slice(6) : undefined;
+    if (line.startsWith('+++ ')) file = line.startsWith('+++ b/') && !/\.(?:test|spec|generated)\.|testkit|^\+\+\+ b\/packages\/tests\//iu.test(line) ? line.slice(6) : undefined;
     else if (file && line.startsWith('+')) for (const [name] of line.matchAll(/\w+/gu)) found.set(name, (found.get(name) ?? new Set()).add(file));
   }
   const missingAtHead = (name, path) => !new RegExp(`\\b${name}\\b`, 'u').test(readBlobs(repo, [`${head}:${path}`])[0] ?? '');
@@ -4836,10 +4848,15 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
     ...result.unowned.map(file => ({ file, text: `${file}: source has no compiler project` }))];
   append(findings.length ? 'RED' : 'GREEN', `new=${findings.length} roots=${result.roots}`);
   for (const { text } of findings) log(`[rolling-types] ${head} ${text}`);
-  const byCommit = Map.groupBy(findings, ({ file }) =>
-    git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${base}..${head}`, '--', file]).split('\n')[0]);
+  const lastChange = paths => git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${base}..${head}`, '--', ...paths]).split('\n')[0];
+  const imported = changedImports({ repo, git, base, head });
+  const byCommit = Map.groupBy(findings, ({ file }) => {
+    const sources = lastChange([file]) ? [file] : imported(file);
+    return sources.length ? lastChange(sources) : '';
+  });
   try {
     const uncommitted = uncommittedImplementations({ repo, git, head, rows: result.fresh });
+    let undelivered;
     for (const [commit, items] of byCommit) {
       const halves = [...new Map(items.flatMap(({ row }) => row ? uncommitted(row).map(half => ({ ...half, row })) : [])
         .map(half => [`${half.name}\0${half.path}`, half])).values()];
@@ -4849,19 +4866,16 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
           : `${items.length} new type error(s) at ${head.slice(0, 11)}`,
         body: [
           `- ${lane ? `${lane}: fix forward` : `${ROLLING_NOTICE_OWNER}: route for a fix forward`}. Checked HEAD ${head}; ${base} does not have these errors.`,
-          commit ? `- Last change to these files in that range: ${inlineCode(commit.slice(0, 11))} (${git(['log', '-1', '--format=%an, "%s"', commit]).trim()}).`
+          commit ? `- Last change to these files, or to what they import, in that range: ${inlineCode(commit.slice(0, 11))} (${git(['log', '-1', '--format=%an, "%s"', commit]).trim()}).`
             : '- No commit in that range changed these files, so a source they import did.',
           ...halves.slice(0, 8).map(({ name, path, row }) => `- ${inlineCode(`${row.file}:${row.line}`)} uses ${inlineCode(name)}, which exists only as an uncommitted change in ${inlineCode(path)}. Land that change too, or remove the use.`),
           ...items.slice(0, 8).map(({ text }) => `  - ${text}`),
           ...(items.length > 8 ? [`  - ${items.length - 8} more in ${inlineCode('runs/rolling.log')}`] : []),
         ].join('\n') });
-      try { await send(lane); }
-      catch (error) {
-        // The board refuses a lane that has ended. One such lane must not hold back everybody's errors.
-        if (!lane) throw error;
-        await send(`${ROLLING_NOTICE_OWNER}, ${lane}`);
-      }
+      // The board sends a lane that has ended to its orchestrator. One failed post must not hold back the others.
+      try { await send(lane); } catch (error) { undelivered = error; }
     }
+    if (undelivered) throw undelivered;
   } catch (error) {
     // Keep the old checkpoint: an unreported error must stay in the next range.
     log(`[rolling-types] board post failed for ${head}: ${error.message}`);
@@ -5215,21 +5229,19 @@ function rollingCauseReport({ repo, git, scope, base, revision, items }) {
   mkdirSync(dirname(join(repo, file)), { recursive: true });
   writeFileSync(join(repo, file), [`# New type errors in ${scope} at ${revision}`, '', `Compared with ${base}.`, '',
     ...causes.flatMap(cause => [`## ${cause.rows.length} × ${cause.label}`, '', ...cause.rows.map(row => `- ${formatRollingDiagnostic(row)}`), ''])].join('\n'));
-  const lanes = new Set();
-  const lines = causes.slice(0, BOARD_CAUSES).map(cause => {
+  const byLane = Map.groupBy(causes.slice(0, BOARD_CAUSES).map(cause => {
     const files = [...new Set(cause.rows.map(row => row.file))];
     const commit = git(['--literal-pathspecs', 'log', '-1', '--first-parent', '--format=%H', `${base}..${revision}`, '--', ...files]).trim();
     const lane = commit ? commitLane(git, commit) : undefined;
-    if (lane) lanes.add(lane);
     const source = !commit ? 'none of these files changed, so a type they use did'
       : `last change ${inlineCode(commit.slice(0, 11))}${lane ? ` (${lane})` : ''}`;
-    return `- **${cause.rows.length}** in ${files.length} file(s): ${cause.label.replace(/\s+/gu, ' ')} First at ${inlineCode(formatRollingDiagnostic({ ...cause.rows[0], text: '' }).trim())}; ${source}.`;
-  });
-  return { file, lanes: [...lanes], body: [
+    return { lane, line: `- **${cause.rows.length}** in ${files.length} file(s): ${cause.label.replace(/\s+/gu, ' ')} First at ${inlineCode(formatRollingDiagnostic({ ...cause.rows[0], text: '' }).trim())}; ${source}.` };
+  }), ({ lane }) => lane);
+  return { file, notices: [...byLane].map(([lane, own]) => ({ lane, body: [
     `Exact revision: ${revision}. Compared with ${base}. ${rows.length} new error(s) from ${causes.length} cause(s).${cascades ? ` ${cascades} declaration cascade row(s) not counted.` : ''}`,
-    ...lines,
-    `- ${causes.length > lines.length ? `${causes.length - lines.length} smaller cause(s) and the full list` : 'Full list'}: ${inlineCode(file)}`,
-  ].join('\n') };
+    ...own.map(({ line }) => line),
+    `- ${causes.length > own.length ? `The other ${causes.length - own.length} cause(s) and the full list` : 'Full list'}: ${inlineCode(file)}`,
+  ].join('\n') })) };
 }
 
 /** Publish each exact batch from its own evidence while free scopes follow newer HEAD. */
@@ -5244,7 +5256,8 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
   const append = line => appendFileSync(ledger, `${new Date(now()).toISOString()} ${line}\n`);
   const announce = (kind, subject, body, lane, revision = head()) => {
     try {
-      postRollingVerdict({ repo, git, head: revision, kind: subject, status: kind, rows: [], subject, body,
+      // Several lanes can get a post with one subject. The key keeps them apart.
+      postRollingVerdict({ repo, git, head: revision, kind: lane ? `${subject} → ${lane}` : subject, status: kind, rows: [], subject, body,
         sender: 'ROLLING-VERIFIER-1208', priority: kind, lane, now, post });
       return true;
     } catch (error) {
@@ -5332,14 +5345,11 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
               for (const item of fresh) newRows.push(item);
             }
             const priors = new Set(verdict.red.map(dir => reported.get(dir)?.revision ?? baseline));
-            const announceCauses = () => {
-              const { lanes, body } = rollingCauseReport({ repo, git, scope, revision, base: priors.size === 1 ? [...priors][0] : baseline, items: newRows });
-              const subject = `Rolling new diagnostics for ${scope} at ${revision.slice(0, 11)}`;
-              const owner = `${ROLLING_NOTICE_OWNER} (act)`;
-              // The board refuses an action for a lane that has ended.
-              return (lanes.length > 0 && announce('CLAIM', subject, body, lanes.map(lane => `${lane} (act)`).join(', '), revision))
-                || announce('CLAIM', subject, body, [owner, ...lanes].join(', '), revision);
-            };
+            // The board sends a lane that has ended to its orchestrator.
+            const announceCauses = () => rollingCauseReport({ repo, git, scope, revision,
+              base: priors.size === 1 ? [...priors][0] : baseline, items: newRows }).notices
+              .map(({ lane, body }) => announce('CLAIM', `Rolling new diagnostics for ${scope} at ${revision.slice(0, 11)}`, body, lane, revision))
+              .every(Boolean);
             if (!newRows.length || announceCauses()) {
               for (const [dir, rows] of verdict.compared) {
                 if (rows.length) reported.set(dir, { revision, rows });

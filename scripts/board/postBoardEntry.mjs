@@ -385,7 +385,7 @@ async function inspectNames(board, headings, entries, actions, attributionLane) 
             latest.set(key, { parsed, file });
             if (key === attributionKey) recordBoardEnd(key, parsed, file);
           }
-          if (actionNames.has(key) && !boardOwners.has(key)) {
+          if (!boardOwners.has(key)) {
             const owner = parsed.entries.map(item => item.role ? item.base : item.raw)
               .find(name => orchestrators.has(liveNameKey(name)) || /\borch(?:estrator)?\b/iu.test(name));
             if (owner) boardOwners.set(key, owner);
@@ -410,9 +410,22 @@ async function inspectNames(board, headings, entries, actions, attributionLane) 
   }
   for (const key of ended.keys()) live.delete(key);
   const successor = (lane) => claims.find((sender) => sender.toLowerCase() === `${lane} (fresh)`.toLowerCase());
+  // A lane that never named its orchestrator still reports in its program's folder. The lanes beside
+  // it name one, on the roster or as the addressee of their own posts.
+  const programOrchestrator = key => {
+    const folders = new Set(surfaces.reports.filter(file => liveNameKey(path.basename(file, '.md')) === key).map(file => path.dirname(file)));
+    const counts = new Map();
+    for (const file of surfaces.reports) {
+      if (!folders.has(path.dirname(file))) continue;
+      const sibling = liveNameKey(path.basename(file, '.md'));
+      const owner = orchByLane.get(sibling) ?? boardOwners.get(sibling);
+      if (owner && liveNameKey(owner) !== liveNameKey(DEFAULT_ORCHESTRATOR)) counts.set(owner, (counts.get(owner) ?? 0) + 1);
+    }
+    return [...counts].sort(([, a], [, b]) => b - a)[0]?.[0];
+  };
   const orchestratorFor = lane => {
     const key = liveNameKey(lane);
-    return orchByLane.get(key) ?? boardOwners.get(key);
+    return orchByLane.get(key) ?? boardOwners.get(key) ?? programOrchestrator(key);
   };
   const attributionRecipient = async lane => {
     for (const candidate of [successor(lane), orchestratorFor(lane), DEFAULT_ORCHESTRATOR]) {
@@ -473,7 +486,8 @@ async function screenEntry(board, entry) {
   const attributionLane = headings.length === 1 && entriesToScreen.length === 1 && !recipient.role
     && rollingVerdictKey(text) && (
       generatedRed || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'ASK' && /^Please fix forward [a-f0-9]{11}$/u.test(notice.subject))
-      || (notice.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT' && /^new type errors from [a-f0-9]{11}$/u.test(notice.subject))
+      || (notice.sender === 'P03-COMMIT-CHECKS' && notice.kind === 'URGENT' && /^(?:new type errors from [a-f0-9]{11}|\d+ new type error\(s\) at [a-f0-9]{11}|Your commit calls code that is not on v0\.3: .+)$/u.test(notice.subject))
+      || (notice.sender === 'ROLLING-VERIFIER-1208' && notice.kind === 'CLAIM' && /^Rolling new diagnostics for \S+ at [a-f0-9]{11}$/u.test(notice.subject))
     ) ? recipient.raw : undefined;
   let names;
   try {
