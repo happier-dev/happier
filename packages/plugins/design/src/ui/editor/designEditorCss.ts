@@ -289,7 +289,8 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-crumbw{position:relative;display:inline-flex;align-items:center}
 .dce-lmenu{top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-lmenu .h{padding:6px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
-.dce-mi2{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}
+/* A menu that scrolls keeps every row at its own height: a shrunk row would let its second line take the next row's press. */
+.dce-mi2{display:flex;flex-shrink:0;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}
 .dce-mi2:hover,.dce-mi2.on{background:var(--dce-row-sel)}
 .dce-mi2 .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dce-mi2 .c{color:var(--dce-text3);font-size:var(--dce-meta-size)}
@@ -299,6 +300,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-mi2:has(.dce-mit){height:auto;min-height:30px;padding-top:6px;padding-bottom:6px;align-items:flex-start}
 .dce-mi2:has(.dce-mit)>svg{margin-top:2px}
 .dce-mi2 svg{color:var(--dce-text3);flex:none}
+@media (pointer:coarse){.dce-mi2,.dce-mi2:has(.dce-mit){min-height:44px}}
 .dce-mi2:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:-2px}
 /* the Studio title's menu: rename in place, then the Project the Work is linked to */
 .dce-workmenu{width:288px;padding:6px;gap:2px}
