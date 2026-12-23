@@ -594,6 +594,7 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     name="artifacts/new"
                     options={rootStackRouteOptions['artifacts/new']}
                 />
+                <Stack.Screen name="files/captured" options={rootStackRouteOptions['files/captured']} />
                 <Stack.Screen name="bot-template" options={rootStackRouteOptions['bot-template']} />
                 <Stack.Screen
                     name="artifacts/edit/[id]"

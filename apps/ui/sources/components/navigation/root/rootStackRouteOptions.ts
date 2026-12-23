@@ -195,6 +195,8 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
             // The Artifact publishes its own title once known. The route only provides the way back.
             artifactsId: pageWithBack('artifact-detail-back', '/artifacts'),
             reviewsId: pageWithBack('review-detail-back', '/reviews'),
+            // A Review's file on its captured changes: the file heads itself, the bar carries Back.
+            capturedFile: pageWithBack('captured-file-back', '/reviews'),
             artifactsNew: {
                 // The action/kind chrome is distinct from the editable entity name; the route writes a Doc,
                 // so it reads as the Docs browser's own create action does.
@@ -328,6 +330,7 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'artifacts/[id]': options.artifactsId,
         // A Review's page is the same reader under Reviews.
         'reviews/[id]': options.reviewsId,
+        'files/captured': options.capturedFile,
         'artifacts/new': options.artifactsNew,
         'bot-template': options.botTemplate,
         'artifacts/edit/[id]': options.artifactsEdit,
