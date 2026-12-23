@@ -1,12 +1,12 @@
 import type { TriageTaskOriginReviewV1 } from '../../actions/taskReviewProtocol.js';
 import { isPluginError, PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import { internalTaskAddressFromRefV1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { TriageAdmittedReviewV1, TriageEntryRefV1, TriageReviewSkipV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageReviewSkipRulesV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { CorpusCollectionsV1 } from '../collections/bindCorpusCollections.js';
 import { putCorpusRowOnce } from '../collections/putRowOnce.js';
 import { fromCorpusStoredRow } from '../collections/rowCodec.js';
+import { internalTaskLocalRefV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type {
     CorpusFixPullRequestsV1,
     CorpusTaskOriginErrorV1,
@@ -66,12 +66,10 @@ type EntryMarkAddress = Readonly<{
 }>;
 
 function entryRefForUserMark({ entryRef, viewerAccountId }: EntryMarkAddress): TriageEntryRefV1 {
-    if (!viewerAccountId) return entryRef;
-    const address = internalTaskAddressFromRefV1(entryRef, viewerAccountId);
-    if (address?.ownerAccountId !== viewerAccountId) return entryRef;
+    if (!viewerAccountId || !isPersonalTaskReferenceV1(entryRef, viewerAccountId)) return entryRef;
     // The collection already scopes this mark to the viewer. Keep the existing
     // personal encoding so earlier pins and backlinks share the same row.
-    return { source: entryRef.source, ...internalTaskLocalRefV1(address.taskId) };
+    return { source: entryRef.source, ...internalTaskLocalRefV1(entryRef.entryId) };
 }
 
 type SetPinnedCommonV1 = Readonly<{

@@ -24,8 +24,7 @@
 import * as React from 'react';
 import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
-import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
+import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
 import {
   Action,
   Badge,
