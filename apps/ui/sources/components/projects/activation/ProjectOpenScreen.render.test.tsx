@@ -124,6 +124,18 @@ async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accoun
     } };
 }
 
+/** An address is read through the Home's Action transport, so the Home is a real profile, not a bare id. */
+async function addProjectOpenHome() {
+    const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const projectOpenHome = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(projectOpenHome);
+    onTestFinished(() => projectOpenHome.reset());
+    const serverId = await projectOpenHome.addHome({ name: 'Project Open', serverUrl: 'https://home.test',
+        serverIdentityId: 'srv_project_open', accountId: 'account', currentAccount: true });
+    installFileFindAccountBoundaryMocks(serverId, 'account');
+    return { projectOpenHome, serverId };
+}
+
 describe('Project Open rendered choices', () => {
     it('keeps unrelated Home reachability out of the mounted Open screen', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
@@ -948,28 +960,29 @@ describe('Project Open rendered choices', () => {
     it('starts a clone with no repository chosen at a repository address field that asks the Machine to read it', async () => {
         // "Clone a repository…" opens Open with only the clone intent: the address is the first thing to give.
         const draftId = '00000000-0000-4000-8000-000000000081';
-        const { machine } = await seedOpenDraft(draftId);
+        const { serverId } = await addProjectOpenHome();
+        const scope = { serverId, accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId, scope);
         const { storage } = await import('@/sync/domains/state/storage');
         const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        const scope = { serverId: 'home', accountId: 'account' };
         const setMachine = (online: boolean) => {
             const next = { ...machine, active: online, activeAt: online ? Date.now() : Date.now() - 3_600_000 };
             publishMachineActivityForTest([next], { active: online, activeAt: next.activeAt });
-            storage.setState({ machines: { [machine.id]: next }, machineListByServerId: { home: [next] } });
+            storage.setState({ machines: { [machine.id]: next }, machineListByServerId: { [serverId]: [next] } });
         };
         setMachine(false);
-        writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: { selection: { serverId: 'home',
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId,
             materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } } } });
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
-        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
         const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
         await vi.waitFor(() => expect(address()).toBeDefined());
-        storage.setState({ machineListStatusByServerId: { home: 'loading' } });
-        // The typed address waits for Machine inventory rather than reporting false absence.
-        await act(async () => { address()!.props.onCommit('github.com/octocat/Hello-World'); });
-        await vi.waitFor(() => expect(address()!.props.value).toBe('github.com/octocat/Hello-World'));
+        storage.setState({ machineListStatusByServerId: { [serverId]: 'loading' } });
+        // GitHub addresses are read without a Machine; any other host needs one. The typed address waits for Machine inventory rather than reporting false absence.
+        await act(async () => { address()!.props.onCommit('git.example.test/octocat/Hello-World'); });
+        await vi.waitFor(() => expect(address()!.props.value).toBe('git.example.test/octocat/Hello-World'));
         expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
-        await act(async () => { storage.setState({ machineListStatusByServerId: { home: 'idle' } }); });
+        await act(async () => { storage.setState({ machineListStatusByServerId: { [serverId]: 'idle' } }); });
         // Settled offline inventory now supplies the real answer without retyping the address.
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.addressNoMachine')));
         // Choosing where to clone asks that Machine to read the address again; its failed check is now the answer, naming that Machine.
@@ -977,7 +990,7 @@ describe('Project Open rendered choices', () => {
         const where = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
         await act(async () => { where!.props.onSelect(machine.id); });
         // The refusal reads in its own row, which asks the same address again (RS-1), not under the field.
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.addressCheckFailed', { machine: machine.id })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.addressCheckFailed', { machine: machine.metadata!.host })));
         expect(screen.findByTestId('projects.open.subject.address.refusal:action')).not.toBeNull();
         expect(address()!.props.error).toBeUndefined();
         // Correcting the address withdraws the refusal for the old one while the person is still typing (QA D3).
@@ -988,14 +1001,7 @@ describe('Project Open rendered choices', () => {
     it('says which Machine is reading the repository address while that Machine has not answered', async () => {
         // The Machine is listed but silent: the person must see the check is under way (Source detail and New app do), not a bare field.
         const draftId = '00000000-0000-4000-8000-000000000082';
-        // The Machine is asked through the Home's Action transport, so the Home is a real profile, not a bare id.
-        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-        const projectOpenHome = createHomeGovernanceHarness();
-        installHomeGovernanceBoundaries(projectOpenHome);
-        onTestFinished(() => projectOpenHome.reset());
-        const serverId = await projectOpenHome.addHome({ name: 'Project Open', serverUrl: 'https://home.test',
-            serverIdentityId: 'srv_project_open', accountId: 'account', currentAccount: true });
-        installFileFindAccountBoundaryMocks(serverId, 'account');
+        const { projectOpenHome, serverId } = await addProjectOpenHome();
         const scope = { serverId, accountId: 'account' };
         const { machine } = await seedOpenDraft(draftId, scope);
         const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -1018,7 +1024,7 @@ describe('Project Open rendered choices', () => {
         const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
         await vi.waitFor(() => expect(address()).toBeDefined());
         await act(async () => { address()!.props.onCommit('github.com/octocat/Hello-World'); });
-        await vi.waitFor(() => expect(address()!.props.subtitle).toBe(t('projects.sources.addressResolving', { machine: machine.id })));
+        await vi.waitFor(() => expect(address()!.props.subtitle).toBe(t('projects.sources.addressResolving', { machine: machine.metadata!.host })));
         // Still asking: no refusal row, and the address stays where the person typed it.
         expect(screen.findByTestId('projects.open.subject.address.refusal')).toBeNull();
         expect(address()!.props.value).toBe('github.com/octocat/Hello-World');
