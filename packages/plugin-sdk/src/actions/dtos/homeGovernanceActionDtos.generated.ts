@@ -155,6 +155,7 @@ export type HomeGovernanceActionInputById = {
     };
     readonly "home.accounts.get": {
         accountId: string;
+        includeDisableImpact?: true | undefined;
     };
     readonly "home.accounts.role.set": {
         accountId: string;

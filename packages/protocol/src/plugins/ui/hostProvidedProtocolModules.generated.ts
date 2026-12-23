@@ -320,6 +320,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/executor/sessionVisualAdmission': () => import('../../actions/executor/sessionVisualAdmission.js'),
     '@happier-dev/protocol/actions/executor/simulator': () => import('../../actions/executor/simulator.js'),
     '@happier-dev/protocol/actions/executor/taskLinkedEvidence': () => import('../../actions/executor/taskLinkedEvidence.js'),
+    '@happier-dev/protocol/actions/executor/teamArtifactCustodyReview': () => import('../../actions/executor/teamArtifactCustodyReview.js'),
     '@happier-dev/protocol/actions/executor/teamSetup': () => import('../../actions/executor/teamSetup.js'),
     '@happier-dev/protocol/actions/executor/typedArtifactWrite': () => import('../../actions/executor/typedArtifactWrite.js'),
     '@happier-dev/protocol/actions/executor/types': () => import('../../actions/executor/types.js'),

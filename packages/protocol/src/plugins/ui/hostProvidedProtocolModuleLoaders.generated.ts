@@ -319,6 +319,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/executor/sessionVisualAdmission': () => require('@happier-dev/protocol/actions/executor/sessionVisualAdmission'),
     '@happier-dev/protocol/actions/executor/simulator': () => require('@happier-dev/protocol/actions/executor/simulator'),
     '@happier-dev/protocol/actions/executor/taskLinkedEvidence': () => require('@happier-dev/protocol/actions/executor/taskLinkedEvidence'),
+    '@happier-dev/protocol/actions/executor/teamArtifactCustodyReview': () => require('@happier-dev/protocol/actions/executor/teamArtifactCustodyReview'),
     '@happier-dev/protocol/actions/executor/teamSetup': () => require('@happier-dev/protocol/actions/executor/teamSetup'),
     '@happier-dev/protocol/actions/executor/typedArtifactWrite': () => require('@happier-dev/protocol/actions/executor/typedArtifactWrite'),
     '@happier-dev/protocol/actions/executor/types': () => require('@happier-dev/protocol/actions/executor/types'),

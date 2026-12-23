@@ -72,7 +72,7 @@ export type DiscoveryActionResultById = {
             sessionTarget?: ActionDtoShape_990e9ea08a665e3a;
             outputSchema?: Record<string, unknown> | undefined;
             sideEffectClass?: 'danger' | 'external' | 'none' | 'read' | 'write' | undefined;
-            returnsContent?: 'clipboard' | 'download' | 'files' | 'none' | 'screen_capture' | undefined;
+            returnsContent?: 'clipboard' | 'download' | 'environment_values' | 'files' | 'none' | 'screen_capture' | undefined;
             automation?: ActionDtoShape_c912f5a5d5ab95c9;
             operation?: ActionDtoShape_765d37687891704a;
             execution?: ActionDtoShape_90b861d015d745ac;
@@ -108,7 +108,7 @@ export type DiscoveryActionResultById = {
             sessionTarget?: ActionDtoShape_990e9ea08a665e3a;
             outputSchema?: Record<string, unknown> | undefined;
             sideEffectClass?: 'danger' | 'external' | 'none' | 'read' | 'write' | undefined;
-            returnsContent?: 'clipboard' | 'download' | 'files' | 'none' | 'screen_capture' | undefined;
+            returnsContent?: 'clipboard' | 'download' | 'environment_values' | 'files' | 'none' | 'screen_capture' | undefined;
             automation?: ActionDtoShape_c912f5a5d5ab95c9;
             operation?: ActionDtoShape_765d37687891704a;
             execution?: ActionDtoShape_90b861d015d745ac;
