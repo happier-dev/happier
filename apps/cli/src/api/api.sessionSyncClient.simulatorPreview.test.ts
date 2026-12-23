@@ -15,6 +15,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { updateSettings } from '@/persistence';
 import type { Credentials } from '@/persistence';
 import { createDaemonPeerMediationObservabilityStore } from '../daemon/peer/mediation/observability/store';
 import { createPluginInvocationActionsService } from '../plugins/runtime/invocation/services/actions';
@@ -236,6 +237,8 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
           HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
         reloadConfiguration();
         await seedTestServerProfile({ id: serverId, homeId: homeIdentity, serverUrl: runnerOrigin });
+        // Without an address override the CLI uses the person's selected Home, so this one is selected.
+        await updateSettings(settings => ({ ...settings, activeServerId: serverId }));
         reloadConfiguration();
         const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } =
           await import('@/features/serverFeaturesClient');
@@ -608,7 +611,8 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
     })).resolves.toBeNull();
     await expect(service.execute('localServices.inventory.list', {
       machineId: 'machine_1',
-    })).resolves.toEqual(inventorySnapshot);
+    // A registry without a Preview registration reports that none has changed yet.
+    })).resolves.toEqual({ ...inventorySnapshot, previewChangedAt: 0 });
     await expect(service.execute('peerMediation.observability.snapshot', {})).resolves.toMatchObject({
       ok: true,
       snapshot: { v: 1, scope: { kind: 'machine', accountId: 'account_1', machineId: 'machine_1' } },
