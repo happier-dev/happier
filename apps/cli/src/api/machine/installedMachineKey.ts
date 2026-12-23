@@ -92,7 +92,7 @@ export async function proposeInstalledMachineKey(input: RecordScope & Readonly<{
  * Any other key has to be replaced with a key this computer made before the daemon can use the row.
  */
 export function createInstalledMachineKeyAdmission(input: RecordScope & Readonly<{
-  isOwnAccountKey: (machine: Extract<Machine, { encryptionMode: 'e2ee' }>) => boolean;
+  isOwnAccountKey: (machine: Exclude<Machine, { encryptionMode: 'plain' }>) => boolean;
   replaceKey: (propose: (key: Uint8Array) => Promise<void>) => Promise<Machine>;
 }>): Readonly<{ admit: (machine: Machine) => Promise<Machine>; admitLoaded: (load: LoadMachine) => LoadMachine }> {
   const record = createInstalledMachineKeyRecord(input);
@@ -100,7 +100,7 @@ export function createInstalledMachineKeyAdmission(input: RecordScope & Readonly
   const admit = async (machine: Machine): Promise<Machine> => {
     // This computer's own row belongs to its stored sign-in; only then did the reader check the Account's mode.
     if (machine.access && machine.access.custodian.accountId !== input.accountId) throw new MachineKeyUnconfirmedError();
-    if (machine.encryptionMode !== 'e2ee') return machine;
+    if (machine.encryptionMode === 'plain') return machine;
     const { current, next } = await record.read();
     const key = fingerprint(machine.encryptionKey);
     if (key === current) return machine;
@@ -117,7 +117,7 @@ export function createInstalledMachineKeyAdmission(input: RecordScope & Readonly
       throw new MachineKeyUnconfirmedError();
     }
     const pending = input.replaceKey(record.propose).then(async replaced => {
-      if (replaced.encryptionMode === 'e2ee') {
+      if (replaced.encryptionMode !== 'plain') {
         const proposed = await record.read();
         const key = fingerprint(replaced.encryptionKey);
         if (proposed.current === key) return replaced;

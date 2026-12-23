@@ -65,6 +65,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import { checkManagedProviderOperationCustody, isAdmittedManagedProviderCustodyCurrent, type AdmittedManagedProviderOperationExecutionRequest,
@@ -387,7 +388,7 @@ export async function executeContributedAction(params: Readonly<{
   /** Set only by the daemon host that retains the approval waiter. */
   daemonHoldsApprovalWaiter?: true;
   /** Private admitted host context; never supplied through Action input. */
-  approvalContext?: ActionExecutorContext;
+  approvalContext?: ActionExecutorContext & Partial<Pick<RpcActionExecutorContext, 'callerInputAuthorization'>>;
   /** Exact native review; consumed only after target admission, without granting role-policy admission. */
   reviewedChild?: HostReviewedChildPortV1;
   /** Equality-only precondition from ActionsService.executeWithExecutionOrigin only. */

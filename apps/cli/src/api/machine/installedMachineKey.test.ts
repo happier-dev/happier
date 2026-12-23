@@ -19,7 +19,7 @@ async function computer() {
   /** Each call is one daemon start on this computer. */
   const start = (accountId = 'owner') => {
     const options = { activeServerDir, accountId, machineId: 'machine', replaceKey,
-      isOwnAccountKey: (row: Extract<Machine, { encryptionMode: 'e2ee' }>) => accountId === 'owner' && row.encryptionKey.every(byte => byte === 1) };
+      isOwnAccountKey: (row: Exclude<Machine, { encryptionMode: 'plain' }>) => accountId === 'owner' && row.encryptionKey.every(byte => byte === 1) };
     return createInstalledMachineKeyAdmission(options);
   };
   return { activeServerDir, replaceKey, start };
