@@ -465,8 +465,12 @@ async function answerControllerProvisioners(
     installationId: preset.controller.installationId, tokenEpoch: 0,
     execute: async (input, { target }) => {
       expect(target).toEqual({ kind: 'machine', machineId: preset.controller.machineId });
-      expect(input).toEqual({ homeId: preset.homeId, controller: preset.controller });
-      return { controller: preset.controller, provisioners: await read() };
+      expect(input).toMatchObject({ homeId: preset.homeId, controller: preset.controller });
+      const provisioners = await read();
+      if (input && typeof input === 'object' && 'contribution' in input) {
+        expect(provisioners.map(entry => entry.contribution)).toContainEqual(input.contribution);
+      }
+      return { controller: preset.controller, provisioners };
     },
   });
 }
