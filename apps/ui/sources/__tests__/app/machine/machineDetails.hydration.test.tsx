@@ -350,11 +350,13 @@ describe('MachineDetailScreen hydration', () => {
         expect(screen.findByTestId('machine-detail-menu')).not.toBeNull();
     });
 
-    it('retains the page header with not-found after a real successful empty refresh', async () => {
+    it('says the Machine is not found, with a way back, after a real successful empty refresh', async () => {
         home = await arrangeMachineDetailsHomeForTests(network, { serverUrl: 'https://machine-hydration-empty.example.test' });
         const screen = await home.render(MachineDetailScreen);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('machine.notFound'));
-        expect(screen.findAllByProps({ testID: 'machine-detail-header' }).length).toBeGreaterThan(0);
+        // The whole page says so (6ab69f5623d): nothing of the Machine's own header is true any more.
+        expect(screen.findByTestId('machine-detail-header')).toBeNull();
+        expect(screen.findByTestId('machine-detail-not-found-back')).not.toBeNull();
     });
 
     it('retries an unavailable machine without using the pull-to-refresh spinner', async () => {

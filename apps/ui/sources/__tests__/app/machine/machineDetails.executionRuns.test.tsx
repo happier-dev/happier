@@ -8,7 +8,7 @@ import { flushHookEffects, renderScreen as renderTestScreen, standardCleanup } f
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -90,7 +90,7 @@ function runRows(screen: Screen, runId: string) { return screen.findAll(row => r
 function runGroups(screen: Screen) { return screen.findAllByType(ItemGroup).filter(group => group.props.title === 'runs.title'); }
 function finishedFilters(screen: Screen) { return screen.findAllByType(Item).filter(item => item.props.title === 'runs.showFinished'); }
 function listRequests() { return rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST || request.method.endsWith(`:${RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST}`)); }
-function machineRequests() { return homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/machines'); }
+function machineRequests() { return homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/machines/read-batch'); }
 // Runs live on the machine's Runs and workflows page (Work here › Runs and workflows, lab machine-surfaces-1204).
 async function renderRunsPage() {
     route.params = { ...route.params, page: 'runs' };
@@ -121,7 +121,11 @@ beforeEach(async () => {
     serverB = await homes.addHome({ name: 'Machine B', serverUrl: 'https://machine-runs-b.test', accountId: 'account-b', currentAccount: true, active: false });
     serverA = await homes.addHome({ name: 'Machine A', serverUrl: 'https://machine-runs.test', accountId: 'account-a', currentAccount: true });
     for (const [serverId, accountId] of [[serverA, 'account-a'], [serverB, 'account-b']]) {
-        homes.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'machine-1', accountId })] });
+        const row = createPlainMachineRowFixture({ id: 'machine-1', accountId });
+        homes.answer(serverId, '/v1/machines', { body: [row] });
+        // A Machine page reads its own Machine.
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === row.id ? row : null).json() }) });
     }
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://machine-runs.test');
     if (!credentials) throw new Error('Machine Home credentials are missing');

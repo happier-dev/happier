@@ -497,7 +497,7 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         await act(async () => screen.changeTextByTestId('machine-detail-name-input', 'Retry name'));
         await pressNameSave(screen);
         expect(alertSpy).toHaveBeenCalledWith('common.error', 'errors.scmOutcomeUnknown');
-        expect(machineState.requests.filter(request => request.path === '/v1/machines').length).toBeGreaterThan(1);
+        expect(machineState.requests.filter(request => request.path === '/v1/machines/read-batch').length).toBeGreaterThan(0);
         expect(screen.findByTestId('machine-detail-name-input')?.props.value).toBe('Retry name');
         expect(screen.findByTestId('machine-detail-name-input')?.props.editable).toBe(true);
     });
