@@ -59,6 +59,8 @@ import {
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
+import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { readCliActionBoundSessionId, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget, supportsAccountPendingForCliSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
 export { resolveProtectedSessionInputActionTarget } from '@/session/services/sessionInputAdmissionIdentity';
@@ -2043,6 +2045,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
             ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
             return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
+          }
+          if (!requireDaemonIngress && context.authority === 'present_user'
+            && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
+            && (isSessionCrewRowActionIdV1(actionId) || actionId === CREW_UPDATE_ACTION_ID_V1)) {
+            // The signed-in owner edits saved Crew metadata in this process.
+            return { context, preparedSessionInput: { ...readRecord(admittedInput), sessionId: transport.sessionId } };
           }
           if (machineCliSignIn && !requireDaemonIngress && context.authority !== 'account_automation'
             && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'

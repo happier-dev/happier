@@ -2,6 +2,7 @@ import axios from 'axios';
 import { expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { SessionMetadataOwnerPatchV1Schema, createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -67,6 +68,69 @@ it.each(['execute', 'prepare'] as const)('keeps paired-terminal Role %s edits on
         }));
       }
       expect(actionRelay).not.toHaveBeenCalled();
+    } finally {
+      resetActiveAccountSettingsSnapshotForTests();
+      vi.restoreAllMocks();
+      network.io.mockReset();
+    }
+  });
+});
+
+it('saves and removes Crew rows for the paired-terminal owner while the Session is asleep', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'happier-cli-crew-ingress-' }, async () => {
+    const serverApiUrl = 'https://crew-home.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'crew-owner', tokenEpoch: 1,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const sessionId = 'c123456789012345678901234';
+    const machineId = 'crew-machine';
+    const session = createSessionRecordFixture({ id: sessionId, active: false, machineId,
+      encryptionMode: 'plain', share: null, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: { path: '/fixture', host: 'fixture' } }),
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+    });
+    const scopeKey = runWithServerHttpBaseUrl(serverApiUrl, () => resolveAccountSettingsScopeKey(credentials));
+    setActiveAccountSettingsSnapshot({ scopeKey, source: 'network', settings: accountSettingsParse({}),
+      rawSettings: {}, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
+      promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      throw new Error(`Unexpected fixture Home read: ${new URL(url).pathname}`);
+    });
+    const relay = vi.spyOn(axios, 'post').mockRejectedValue(new Error('The saved Crew has no Session Action relay'));
+    vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+      expect(url).toBe(`${serverApiUrl}/v2/sessions/${sessionId}`);
+      const change = SessionMetadataOwnerPatchV1Schema.parse(body);
+      session.ownerMetadata = change.ownerMetadata;
+      session.metadata = change.sharedMetadata.ciphertext;
+      session.metadataVersion += 1;
+      return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: session.metadataVersion }, agentState: { version: 1 } } };
+    });
+    try {
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverApiUrl, machineId,
+        serverId: configuration.activeServerId, serverIdentityId: 'srv_crew_home',
+        actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+          approvalWaivedSurfaces: { 'session.roles.add': ['cli'], 'session.roles.remove': ['cli'] } }) },
+      });
+      const context = { surface: 'cli', authority: 'present_user' } as const;
+      const row = { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read the release notes' };
+      expect(await executor.execute('session.roles.add', { sessionId, row }, context))
+        .toMatchObject({ ok: true, result: { updated: true } });
+      expect(session.ownerMetadata).toMatchObject({ t: 'plain', v: {
+        work: { sessionRolesV1: { crew: { rows: [expect.objectContaining(row)] } } },
+      } });
+      expect(await executor.execute('session.roles.remove', { sessionId, rowId: 'scout' }, context))
+        .toMatchObject({ ok: true, result: { updated: true } });
+      expect(session.ownerMetadata).toMatchObject({ t: 'plain', v: {
+        work: { sessionRolesV1: { crew: { rows: [] } } },
+      } });
+      expect(session.active).toBe(false);
+      expect(relay).not.toHaveBeenCalled();
     } finally {
       resetActiveAccountSettingsSnapshotForTests();
       vi.restoreAllMocks();
