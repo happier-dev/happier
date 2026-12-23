@@ -10811,7 +10811,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 	        pendingMessages: {
 	            title: 'Offene Nachrichten',
 	            indicator: ({ count }: { count: number }) => `${count} in Warteschlange`,
-	            badgeLabel: ({ count }: { count: number }) => (count > 0 ? `Offen (+${count})` : 'Offen'),
+	            badgeLabel: ({ count }: { count: number }) => (count > 0 ? `In Warteschlange (+${count})` : 'In Warteschlange'),
 	            updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 Update wartet auf den nächsten Zug' : `${count} Updates warten auf den nächsten Zug`,
 	            deliveryStatus: {
 	                blocked: 'Blockiert',

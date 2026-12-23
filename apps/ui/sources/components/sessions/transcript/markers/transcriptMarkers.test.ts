@@ -434,6 +434,24 @@ describe('transcript markers', () => {
     expect(insertTranscriptMarkers({ ...inputs, isSeqRangeLoaded: (from, to) => from >= 1 && to <= 4 })).toBe(rows);
   });
 
+  it('keeps the line of a stopped turn whose stop record has no visible row once later turns arrive', () => {
+    const { rows, getMessageById } = rowsFor([user(5), agent(7), user(9), user(11), agent(12)]);
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'stopped-mid-answer', status: 'cancelled', startedAt: 0, updatedAt: 16_000, terminalAt: 16_000,
+        transcriptAnchors: { startUserMessageSeq: 5, userMessageSeqs: [5], startSeqInclusive: 5, endSeqInclusive: 8, finalAssistantMessageSeq: 7 } },
+      { turnId: 'stopped-before-a-word', status: 'cancelled', startedAt: 20_000, updatedAt: 24_000, terminalAt: 24_000,
+        transcriptAnchors: { startUserMessageSeq: 9, userMessageSeqs: [9], startSeqInclusive: 9, endSeqInclusive: 10, finalAssistantMessageSeq: null } },
+      { turnId: 'next', status: 'completed', startedAt: 30_000, updatedAt: 32_000, terminalAt: 32_000,
+        transcriptAnchors: { startUserMessageSeq: 11, startSeqInclusive: 11, endSeqInclusive: 12, finalAssistantMessageSeq: 12 } },
+    ]);
+    const result = insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds });
+    expect(shape(result)).toEqual([
+      'm5', 'm7', 'transcript-marker:turn-end:stopped-mid-answer',
+      'm9', 'transcript-marker:turn-end:stopped-before-a-word',
+      'm11', 'm12', 'transcript-marker:turn-end:next',
+    ]);
+  });
+
   it('allows a loaded target-window end that was absorbed into a visible row', () => {
     const { rows, getMessageById } = rowsFor([user(1), agent(2)]);
     const turnEnds = projectTranscriptTurnEnds([

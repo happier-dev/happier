@@ -19,8 +19,8 @@ export type TranscriptTurnEndFact = Readonly<{
   turnId: string;
   startSeq: number | null;
   endSeq: number | null;
-  /** The recorded final reply can represent a completed turn whose range ends on an omitted row. */
-  finalAssistantSeq?: number;
+  /** The final reply, or a stopped turn's last prompt when it never answered: stands for a range end on an omitted row. */
+  lastOwnRowSeq?: number;
   promptSeqs: readonly number[];
   /** Where the next turn starts; rows between this turn's end anchor and it (its error, late tool rows) are still this turn's. */
   nextTurnStartSeq: number | null;
@@ -92,11 +92,12 @@ export function projectTranscriptTurnEnds(
     const promptSeqs = firstPromptSeq !== undefined ? [firstPromptSeq, ...otherPromptSeqs]
       : otherPromptSeqs.length > 0 ? otherPromptSeqs
       : startSeq !== null ? [startSeq] : [];
+    const lastOwnRowSeq = finalAssistantSeq ?? (outcome === 'stopped' ? readSeq(promptSeqs.at(-1)) : null);
     const fact: TurnEnd = {
       turnId: turn.turnId,
       startSeq,
       endSeq,
-      ...(outcome === 'worked' && finalAssistantSeq !== null && finalAssistantSeq !== endSeq ? { finalAssistantSeq } : {}),
+      ...(lastOwnRowSeq !== null && lastOwnRowSeq !== endSeq ? { lastOwnRowSeq } : {}),
       promptSeqs,
       nextTurnStartSeq: null,
       outcome,
@@ -334,10 +335,10 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
         && closingSeq !== latestNonRenderableSeq
         && !isSeqRangeLoaded?.(Math.min(endBlock.maxSeq, closingSeq), closingSeq))
     ) {
-      // On the tail, the exact final reply can stand for a range end on an omitted record.
+      // On the tail, the turn's exact last row can stand for a range end on an omitted record.
       // A historical window still waits for its loaded range to reach the recorded end.
-      if (fact.finalAssistantSeq === undefined || isSeqRangeLoaded?.(fact.finalAssistantSeq, fact.finalAssistantSeq)) continue;
-      closingSeq = fact.finalAssistantSeq;
+      if (fact.lastOwnRowSeq === undefined || isSeqRangeLoaded?.(fact.lastOwnRowSeq, fact.lastOwnRowSeq)) continue;
+      closingSeq = fact.lastOwnRowSeq;
       blockIndex = lastBlockStartingAtOrBefore(blocks, closingSeq);
       const replyBlock = blocks[blockIndex];
       if (!replyBlock || !blockRepresentsSeq(replyBlock, closingSeq)) continue;
