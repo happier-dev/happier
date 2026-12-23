@@ -26,6 +26,8 @@ export type OpenCodePromptSendMeta = Readonly<{
   userMessageSeqs?: readonly number[];
   promptParts?: readonly import('./promptParts.js').OpenCodePromptPart[];
   delivery?: 'steer';
+  /** Called immediately before the input leaves for OpenCode. Until then nothing was sent; throwing keeps it unsent. */
+  onDispatch?: () => void;
 }>;
 
 export type OpenCodeSessionOpenRequest =

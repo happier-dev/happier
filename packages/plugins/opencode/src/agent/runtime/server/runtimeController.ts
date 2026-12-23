@@ -2922,6 +2922,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               ));
             }
           };
+          meta?.onDispatch?.();
           messageHandlers.add(retirePendingCallback);
           try {
             nativeInputDispatched = true;
@@ -2971,6 +2972,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             ));
           }
         };
+        meta?.onDispatch?.();
         pendingPromptAcceptance = acceptanceForThisSend = awaitingResponse;
         messageHandlers.add(retireAcceptance);
         nativeInputDispatched = true;

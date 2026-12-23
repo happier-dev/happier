@@ -2147,6 +2147,34 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it('does not claim a first message may have been sent when the runtime stops while OpenCode is starting', async () => {
+    const client = createClientFixture();
+    let snapshot = managedServiceSnapshot({ state: 'starting' });
+    const operations = await createStartedRuntime({ client, readManagedServiceSnapshot: () => snapshot });
+    const runtime = createOpenCodeSessionRuntime({ operations,
+      request: { kind: 'create', sessionId: 'happy-session-1', cwd: '/repo' },
+      disposeOperations: async () => {
+        // OpenCode becomes ready while the runtime is already stopping.
+        snapshot = managedServiceSnapshot({ state: 'healthy' });
+        await operations.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+        await operations.observeManagedServiceSnapshot({ snapshot });
+        await flushMicrotasks();
+        await operations.resetOrDisposeRuntime();
+      } });
+    const events: Array<{ kind: string }> = [];
+    runtime.watch((event) => events.push(event));
+    const sending = runtime.send({ inputIds: ['input-starting'], input: { text: 'First message' },
+      delivery: { kind: 'newTurn', turnId: 'turn-starting' } });
+    await flushMicrotasks();
+    await runtime.dispose();
+
+    await expect(sending).resolves.toMatchObject({ status: 'rejected', retryable: true });
+    expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+    expect(events.filter((event) => event.kind.startsWith('input-'))).toEqual([
+      expect.objectContaining({ kind: 'input-rejected', inputIds: ['input-starting'], retryable: true }),
+    ]);
+  });
+
   it('accepts after the exact OpenCode message request succeeds when no earlier commit evidence arrives', async () => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();

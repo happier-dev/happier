@@ -27,7 +27,7 @@ function createOperationsFixture() {
     readPermissionIntentChangeRefusal: intent => readOpenCodePermissionIntentChangeRefusal(undefined, intent),
     beginTurnLifecycle: vi.fn(),
     openSession: vi.fn(async () => 'provider-session-child'),
-    sendTurnPrompt: vi.fn(async () => ({
+    sendTurnPrompt: vi.fn<OpenCodeRuntimeTurnOperations['sendTurnPrompt']>(async () => ({
       providerUserMessageId: 'provider-user-message-1',
     })),
     steerInFlightTurn: vi.fn(async () => ({
@@ -852,7 +852,10 @@ describe('createOpenCodeSessionRuntime', () => {
     const promptAcknowledgement = createDeferred<Readonly<{
       providerUserMessageId: string;
     }>>();
-    operations.sendTurnPrompt.mockReturnValueOnce(promptAcknowledgement.promise);
+    operations.sendTurnPrompt.mockImplementationOnce(async (_prompt, meta) => {
+      meta?.onDispatch?.();
+      return await promptAcknowledgement.promise;
+    });
 
     const sending = runtime.send({
       inputIds: ['input-disposed'],
@@ -911,7 +914,8 @@ describe('createOpenCodeSessionRuntime', () => {
     modelSource?.subscribe((snapshot) => {
       if (snapshot.currentModelId) void runtime.dispose();
     });
-    operations.sendTurnPrompt.mockImplementationOnce(async () => {
+    operations.sendTurnPrompt.mockImplementationOnce(async (_prompt, meta) => {
+      meta?.onDispatch?.();
       operations.readModelCatalog.mockReturnValue({ observedAt: 0, models: null, currentModelId: 'anthropic/sonnet' });
       publish({ kind: 'model-catalog-observed', sessionId: 'happier-session-child', emittedAtMs: 1 });
       return { providerUserMessageId: 'provider-projection-dispose-message' };

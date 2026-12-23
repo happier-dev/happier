@@ -484,7 +484,13 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           retryable: true,
         };
       }
+      const dispatchingSend = ownedPendingSend;
       const meta = {
+        onDispatch: () => {
+          // Stopping already reported this input as not sent; sending it now could deliver it twice.
+          if (disposed) throw new Error('OpenCode stopped before the message was sent.');
+          dispatchingSend.providerInvocationStarted = true;
+        },
         localInputId: request.inputIds[0],
         localInputIds: request.inputIds,
         modelId: null,
@@ -500,7 +506,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
             retryable: false,
           };
         }
-        ownedPendingSend.providerInvocationStarted = true;
         ({ providerUserMessageId } =
           await steerInFlightTurn(request.input.text, meta));
       } else {
@@ -515,7 +520,6 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
             retryable: false,
           };
         }
-        ownedPendingSend.providerInvocationStarted = true;
         ({ providerUserMessageId } =
           await params.operations.sendTurnPrompt(request.input.text, meta));
       }
@@ -694,15 +698,14 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       if (disposed) return;
       disposed = true;
       const disposingPendingSend = pendingSend;
-      if (
-        disposingPendingSend?.custody === 'pending'
-        && disposingPendingSend.providerInvocationStarted
-      ) {
+      if (disposingPendingSend?.custody === 'pending') {
+        const started = disposingPendingSend.providerInvocationStarted;
         publishInputCustody(
           disposingPendingSend,
-          'unknown',
-          'opencode_input_custody_unknown',
-          'OpenCode runtime was disposed while provider input custody was unresolved.',
+          started ? 'unknown' : 'rejected',
+          started ? 'opencode_input_custody_unknown' : 'opencode_input_rejected',
+          started ? 'OpenCode runtime was disposed while provider input custody was unresolved.'
+            : 'OpenCode stopped before the message was sent.',
         );
       }
       try {
