@@ -2252,7 +2252,7 @@ function deferActionPort<T>(create: () => T): () => T {
         bindings: parsed.data.connectedServices, resolveServiceTitle, suppressedServiceIds,
         formatNativeTitle: service => t('machineRequester.nativeSignInPurpose', { service }) }));
       return { ...defaultPreview, requesterCredentialDisclosure: disposition.disclosure,
-        summary: [t('machineRequester.fullSignIn', { machine: machineId }),
+        summary: [t(disposition.disclosure.fullSignIn ? 'machineRequester.fullSignIn' : 'machineRequester.scopedSignIn', { machine: machineId }),
           t('machineRequester.osVisibility', { owner: disposition.disclosure.custodian.displayName
             || disposition.disclosure.custodian.accountId, machine: machineId }),
           ...(signInPurposes.length ? [t('machineRequester.signInPurposes', { purposes: [...new Set(signInPurposes)].join(', ') })] : []),

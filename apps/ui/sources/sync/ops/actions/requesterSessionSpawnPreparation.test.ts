@@ -97,6 +97,7 @@ describe('requester Session spawn credential disposition', () => {
                 access: { ...access, access: { ...access.access, effectiveAccessClass, ...(sessionStart ? { sessionStart } : {}) } } });
             if (answered.kind !== 'requester') throw new Error('Expected a requester start');
             expect(answered.sessionStart).toBe(sessionStart);
+            expect(answered.disclosure.fullSignIn).toBe(effectiveAccessClass === 'full' && sessionStart === undefined);
         }
         for (const unavailable of [
             { kind: 'refused', code: 'access_denied' },

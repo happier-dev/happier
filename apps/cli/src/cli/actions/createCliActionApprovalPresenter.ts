@@ -33,7 +33,7 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
         const runId = readNonEmptyString(readRecord(input).runId);
         const machineId = readNonEmptyString(disclosure.machineId);
         const custodianId = readNonEmptyString(custodian.accountId);
-        if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !runId || !machineId || !custodianId || disclosure.fullSignIn !== true) {
+        if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !runId || !machineId || !custodianId || typeof disclosure.fullSignIn !== 'boolean') {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
         }
         if (context.signal?.aborted) {
@@ -44,7 +44,7 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
           throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' });
         }
         const label = readNonEmptyString(custodian.displayName) ?? custodianId;
-        console.error(`Workflow Run ${terminalText(runId)} will use your full sign-in on Machine ${terminalText(machineId)}, operated by ${terminalText(label)}. Its operator can inspect the local process.`);
+        console.error(`Workflow Run ${terminalText(runId)} will use ${disclosure.fullSignIn ? 'your full sign-in' : 'a sign-in limited to this Run'} on Machine ${terminalText(machineId)}, operated by ${terminalText(label)}. Its operator can inspect the local process.`);
         if (!prompt) return true;
         const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
         try {

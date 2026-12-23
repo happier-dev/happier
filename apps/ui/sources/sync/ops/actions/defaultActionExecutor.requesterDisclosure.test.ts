@@ -962,7 +962,8 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read
     // Machine grants once; no per-invocation custody carrier is kept between the two presses.
-    it('confirms a carried daemon review with at most two Machine grants reads (P03 R11)', async () => {
+    it.each(['full', 'restricted before the review'] as const)('confirms a carried daemon review with at most two Machine grants reads (P03 R11, %s)', async access => {
+        let requesterDispatches = 0;
         const homeId = 'srv_requester_confirm';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Original requester Home', serverUrl: 'https://requester-confirm.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
@@ -975,11 +976,13 @@ describe('requester credential disclosure at the human Action front door', () =>
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine);
-        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
+        // The review describes the access that holds when it is shown, not when the start was first pressed.
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { select: () => ({ body: {
             machineId: 'alice-machine', custodian,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready',
+                ...(access !== 'full' && requesterDispatches > 0 ? { effectiveAccessClass: 'restricted' } : {}) },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
-        } });
+        } }) });
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirm-root', binding: {
@@ -989,7 +992,6 @@ describe('requester credential disclosure at the human Action front door', () =>
                 target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
             } }) };
         } });
-        let requesterDispatches = 0;
         harness.answer(serverId, '/v1/actions/session.spawn_new', { select: body => {
             const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             requesterDispatches += 1;
@@ -1016,7 +1018,10 @@ describe('requester credential disclosure at the human Action front door', () =>
         // The carried review is completed by the person's own preview builder, so the requester's custody is disclosed.
         expect(previews).toHaveLength(1);
         expect(previews[0]).toMatchObject({ requesterCredentialDisclosure: {
-            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine' } });
+            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: access === 'full' } });
+        const { t } = await import('@/text');
+        expect(previews[0]).toMatchObject({ summary: expect.stringContaining(
+            t(access === 'full' ? 'machineRequester.fullSignIn' : 'machineRequester.scopedSignIn', { machine: 'alice-machine' })) });
         expect(requesterDispatches).toBe(2);
         expect(harness.requestsFor('/v1/machines/alice-machine/access').length).toBeLessThanOrEqual(2);
     });

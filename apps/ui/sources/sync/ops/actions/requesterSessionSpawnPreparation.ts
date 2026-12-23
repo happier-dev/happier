@@ -70,7 +70,10 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     } };
     const effective = access.access.effectiveAccessClass;
     return access.custodian.accountId === params.accountId ? { kind: 'own' } : { kind: 'requester', machineAccess: access.access, disclosure: {
-        ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: params.accountId, machineId: params.machineId }),
+        ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: params.accountId, machineId: params.machineId,
+            effectiveAccessClass: effective }),
+        // The Home can also start Full access without the sign-in.
+        ...(access.access.sessionStart === 'scoped' ? { fullSignIn: false } : {}),
         custodian: access.custodian,
     }, ...(effective ? { accessClass: { effective, restrictableSources: access.ownAccessSources
         .filter(source => source.accessClass !== undefined && source.selfRestricted !== true)

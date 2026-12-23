@@ -49,10 +49,12 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
       if (actionId === 'session.spawn_new' && admitted?.actionId === actionId && admitted.accountId !== admitted.custodianAccountId) {
         const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
         if (parsed.success && parsed.data.executionTarget?.machineId === admitted.machineId) {
+          const effectiveAccessClass = readAdmittedRequesterAccessClassV1(admitted);
           return { ...defaultPreview, requesterCredentialDisclosure: {
             ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: admitted.accountId,
-              machineId: admitted.machineId, custodian: { accountId: admitted.custodianAccountId, displayName: admitted.custodianDisplayName ?? '' } }),
-            effectiveAccessClass: readAdmittedRequesterAccessClassV1(admitted),
+              machineId: admitted.machineId, custodian: { accountId: admitted.custodianAccountId, displayName: admitted.custodianDisplayName ?? '' },
+              effectiveAccessClass }),
+            effectiveAccessClass,
           } };
         }
       }

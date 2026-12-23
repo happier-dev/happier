@@ -65,6 +65,11 @@ describe('CLI Action approval presenter', () => {
     expect(present, 'prepared Workflow confirmation').toBeTypeOf('function');
     await expect(present?.(workflowReview)).resolves.toBe(true);
     expect(output).toHaveBeenCalledWith(expect.stringMatching(/the-reviewed-run.*selected-machine.*Machine operator/));
+    expect(output).toHaveBeenLastCalledWith(expect.stringContaining('your full sign-in'));
+    const { requesterCredentialDisclosure } = workflowReview.preview;
+    await expect(present?.({ ...workflowReview, preview: {
+      requesterCredentialDisclosure: { ...requesterCredentialDisclosure, fullSignIn: false } } })).resolves.toBe(true);
+    expect(output).toHaveBeenLastCalledWith(expect.stringContaining('a sign-in limited to this Run'));
     await expect(present?.({ ...workflowReview, preview: undefined }))
       .rejects.toMatchObject({ errorCode: 'approval_context_unavailable' });
   });

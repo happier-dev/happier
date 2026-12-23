@@ -48,6 +48,13 @@ const request = {
 } as const;
 
 describe('requester bootstrap installation confidentiality', () => {
+  it.each(['restricted', 'full', undefined] as const)('discloses the full sign-in except for Restricted access (%s)', effectiveAccessClass => {
+    expect(bootstrap.projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
+      accountId: 'requester', machineId: 'machine', effectiveAccessClass })).toMatchObject({
+      fullSignIn: effectiveAccessClass !== 'restricted', selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
+    });
+  });
+
   it('carries a current-format API-token invocation and only its exact Session key to the pinned installation', () => {
     const installed = tweetnacl.sign.keyPair();
     const otherInstallation = tweetnacl.sign.keyPair();

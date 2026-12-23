@@ -119,10 +119,12 @@ export function projectRequesterSessionCredentialDisclosure(input: Readonly<{
   accountId: string;
   machineId: string;
   custodian?: AccessibleMachineAccessV1['custodian'];
+  effectiveAccessClass?: AccessibleMachineAccessV1['effectiveAccessClass'];
 }>) {
   return { disposition: input.disposition, accountId: input.accountId, machineId: input.machineId,
     ...(input.custodian ? { custodian: input.custodian } : {}),
-    fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true } as const;
+    // Restricted access always places a sign-in limited to the work it starts.
+    fullSignIn: input.effectiveAccessClass !== 'restricted', selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true } as const;
 }
 
 export const SessionRequesterBootstrapV1Schema = lazyZodSchema(() => z.union([
