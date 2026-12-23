@@ -60,8 +60,7 @@ export type SessionRuntimeControls = {
   /** The incumbent host permission owner; Session-owned Runs retain its live callbacks. */
   readPermissionHandler?: () => import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionHandler | null;
   /** Safe identities from this generation's applied model and auth owners. */
-  readAppliedChildSelection?: () => import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection
-    | Promise<import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection>;
+  readAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
   /** Current prepared coding policy, projected by the Session prompt-plan owner. */
   readCodingPromptBehavior?: () => import('@happier-dev/protocol').CodingPromptBehaviorV1 | null;
   /** Host-owned effective configuration, not caller metadata or provider guesses. */

@@ -36,8 +36,7 @@ export function createSessionRoleContext(params: Readonly<{
   /** Existing Session-admitted Agent registry; selection policy stays with inventory. */
   readAgentCatalogSnapshot?: typeof import('@/agent/catalog/snapshot').readAgentCatalogSnapshot;
   /** Read from the same admitted native-selection owner as child execution. */
-  readAppliedChildSelection?: () => import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection
-    | Promise<import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection>;
+  readAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
 }>) {
   let roleSourceInventory: Awaited<ReturnType<RoleSourceReader>> | undefined;
   let resolvedRoles: Readonly<{ status: 'ready' | 'partial'; roles: ResolvedRolesSnapshotV1; selectedRefusal?: RoleSelectionRefusalV1 }> = { status: 'partial', roles: {} };
