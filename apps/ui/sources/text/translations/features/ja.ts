@@ -4202,6 +4202,7 @@ const artifactsBrowserTranslations = { ja: {
         },
         openAsPage: 'ページとして開く',
         actions: {
+            copyTo: 'コピー先を選択…',
             edit: '編集',
             history: '履歴',
             share: '共有',

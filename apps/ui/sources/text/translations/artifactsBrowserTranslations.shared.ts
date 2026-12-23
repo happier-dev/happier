@@ -113,6 +113,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
     }>;
     openAsPage: string;
     actions: Readonly<{
+        copyTo: string;
         edit: string;
         history: string;
         share: string;
@@ -536,6 +537,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         },
         openAsPage: 'Open as page',
         actions: {
+            copyTo: 'Copy to…',
             edit: 'Edit',
             history: 'History',
             share: 'Share',

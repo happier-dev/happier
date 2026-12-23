@@ -3,6 +3,8 @@ import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
+import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -34,21 +36,41 @@ export function openRoleCollectionHref(router: ReturnType<typeof useRouter>, hre
     if (result !== true) fireAndForget(result, { tag });
 }
 
-type RoleGroup = Readonly<{ id: RoleCatalogEntry['source']; title: string; entries: ReadonlyArray<RoleCatalogEntry> }>;
+type RoleGroup = Readonly<{ id: string; title: string; entries: readonly RoleCatalogEntry[] }>;
 
-/** Built-in, yours, shared with you and from plugins, in that order; empty groups drop out. */
-export function groupRoleCatalog(entries: ReadonlyArray<RoleCatalogEntry>, query: string): ReadonlyArray<RoleGroup> {
-    const needle = query.trim().toLowerCase();
-    const matches = (entry: RoleCatalogEntry) => !needle || roleDisplayName(entry.role).toLowerCase().includes(needle);
-    const groups: RoleGroup[] = [
-        { id: 'built_in', title: t('roles.settings.groupBuiltIn'), entries: [] },
-        { id: 'user', title: t('roles.settings.groupYours'), entries: [] },
-        { id: 'shared', title: t('roles.settings.groupShared'), entries: [] },
-        { id: 'plugin', title: t('roles.settings.groupPlugins'), entries: [] },
-    ];
-    return groups
-        .map((group) => ({ ...group, entries: entries.filter((entry) => entry.source === group.id && matches(entry)) }))
-        .filter((group) => group.entries.length > 0);
+export function useRoleCollectionView(entries: readonly RoleCatalogEntry[], query: string) {
+    const inventory = React.useMemo(() => {
+        const builtIn: RoleCatalogEntry[] = [];
+        const plugins: RoleCatalogEntry[] = [];
+        const authored: RoleCatalogEntry[] = [];
+        const teamNames = new Map<string, string>();
+        for (const entry of entries) {
+            if (entry.source === 'built_in') builtIn.push(entry);
+            else if (entry.source === 'plugin') plugins.push(entry);
+            else {
+                authored.push(entry);
+                if (entry.owner?.kind === 'team' && entry.ownerDisplayName) teamNames.set(entry.owner.teamId, entry.ownerDisplayName);
+            }
+        }
+        const ownerGroups = groupArtifactsByOwner(authored, entry => ({
+            yours: entry.source === 'user', teamId: entry.owner?.kind === 'team' ? entry.owner.teamId : null,
+        }), teamId => teamNames.get(teamId) ?? null);
+        return { ownerGroups, groups: [
+            { id: 'built_in', title: t('roles.settings.groupBuiltIn'), entries: builtIn },
+            ...ownerGroups.map(group => ({ id: group.key, title: group.title, entries: group.items })),
+            { id: 'plugin', title: t('roles.settings.groupPlugins'), entries: plugins },
+        ] satisfies readonly RoleGroup[] };
+    }, [entries]);
+    const { owner, picker } = useArtifactOwnerFilter(inventory.ownerGroups, 'settings.roles.ownerFilter');
+    const groups = React.useMemo(() => {
+        const needle = query.trim().toLocaleLowerCase();
+        return inventory.groups.flatMap(group => {
+            if (owner && group.id !== owner) return [];
+            const matches = needle ? group.entries.filter(entry => roleDisplayName(entry.role).toLocaleLowerCase().includes(needle)) : group.entries;
+            return matches.length > 0 ? [{ ...group, entries: matches }] : [];
+        });
+    }, [inventory, owner, query]);
+    return { groups, picker };
 }
 
 /**
@@ -66,7 +88,7 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
     const roleMark = useRoleMark();
     const [query, setQuery] = React.useState('');
     const searchable = catalog.entries.length > SEARCH_THRESHOLD;
-    const groups = groupRoleCatalog(catalog.entries, searchable ? query : '');
+    const { groups, picker } = useRoleCollectionView(catalog.entries, searchable ? query : '');
     const migratedNames = readMigratedRoleNames(catalog.entries);
     const selectedRoleId = selection.kind === 'role' ? selection.roleId : null;
 
@@ -75,6 +97,7 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
             testID="settings.roles.rail"
             title={t('roles.rail.label')}
             count={catalog.status === 'ready' ? catalog.entries.length : undefined}
+            viewOptions={picker}
             headerAction={(
                 <IconButton
                     testID="settings.roles.rail.add"

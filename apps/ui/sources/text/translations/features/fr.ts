@@ -4281,6 +4281,7 @@ const artifactsBrowserTranslations = { fr: {
         },
         openAsPage: 'Ouvrir en page',
         actions: {
+            copyTo: 'Copier vers…',
             edit: 'Modifier',
             history: 'Historique',
             share: 'Partager',

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { RoleArtifactV1Schema, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -13,7 +15,7 @@ import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contribut
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
-import { createDeferred, createMachineFixture, renderHook, renderScreen, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, renderInCollectionLayout, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { List } from '@happier-dev/plugin-ui/components';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
@@ -21,6 +23,7 @@ import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
@@ -82,6 +85,7 @@ let roleId: string;
 let initialState = storage.getState();
 let disposeExecutor: (() => void) | undefined;
 let roleListReads = 0;
+const teamOwner = { kind: 'team', teamId: 'release-team' } as const;
 
 async function createRole(role: RoleArtifactV1 = ownRole): Promise<string> {
     const result = await roleActions.create(role);
@@ -152,6 +156,25 @@ async function restoreRoleHome(accountId = 'account-a') {
         handleRequest: async (path, init) => {
             const url = new URL(path, 'https://role-fixture.test');
             if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') roleListReads += 1;
+            if (url.pathname === '/v1/teams/list') return Response.json({ items: [
+                teamSummaryFixture({ id: teamOwner.teamId, name: 'Release Team', capabilities: teamCapabilitiesFixture({ manageSettings: true }) }),
+                teamSummaryFixture({ id: 'outside-team', name: 'Outside Team', capabilities: teamCapabilitiesFixture({ manageSettings: false }) }),
+            ], nextCursor: null });
+            if (url.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                const input = readRecord(JSON.parse(String(init.body)));
+                const owner = ArtifactOwnerV1Schema.safeParse(input.owner);
+                if (typeof input.id === 'string' && owner.success && owner.data.kind === 'team') {
+                    if (owner.data.teamId !== teamOwner.teamId) return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                    const response = await home.artifacts.handle(url.pathname, init);
+                    if (!response?.ok) return response;
+                    const { ownerAccountId: _ownerAccountId, ...stored } = home.artifacts.read(input.id)!;
+                    const row = { ...stored, owner: owner.data, ownerDisplayName: 'Release Team', access: 'admin' as const,
+                        canManageGrants: true, canDelete: true };
+                    home.artifacts.replaceStoredRow(row);
+                    home.artifacts.seedAccountGrant(row.id, home.scope.accountId, 'admin');
+                    return Response.json({ ...projectArtifactBoundaryReadRow(row), created: true });
+                }
+            }
             if (url.pathname.startsWith('/v1/account/entity-rows/prompt-library')) return rows.handle(url.pathname, init);
             return createPlainMachineReadHttpResponseFixture(url.pathname, init, accountId);
         },
@@ -185,6 +208,28 @@ afterEach(async () => {
 });
 
 describe('Settings › Roles detail', () => {
+    it('opens a Team role and filters the already loaded collection by Team owner', async () => {
+        const teamRole = await sharedRole('view');
+        const { ownerAccountId: _ownerAccountId, ...stored } = home.artifacts.read(teamRole)!;
+        home.artifacts.replaceStoredRow({ ...stored, owner: teamOwner, ownerDisplayName: 'Release Team',
+            sharedTeamIds: [teamOwner.teamId], sharedWithTeamScope: 'team' });
+        invalidateRoleCatalog();
+        const screen = await renderInCollectionLayout(<RoleCollectionRail />, 'split');
+        const groupForRole = () => (screen.findByType(List).props.sections as readonly {
+            key: string; data: readonly { roleId: string }[];
+        }[]).find(group => group.data.some(entry => entry.roleId === teamRole));
+        await vi.waitFor(() => expect(groupForRole()).toBeDefined());
+        expect(groupForRole()?.key).toBe(`team:${teamOwner.teamId}`);
+        const reads = roleListReads;
+        await screen.pressByTestIdAsync('settings.roles.ownerFilter');
+        await screen.pressByTestIdAsync(`settings.roles.ownerFilter:team:${teamOwner.teamId}`);
+        expect(screen.findByType(List).props.sections.map((section: { key: string }) => section.key)).toEqual([`team:${teamOwner.teamId}`]);
+        expect(roleListReads).toBe(reads);
+        await screen.pressByTestIdAsync(`settings.roles.row.${teamRole}`);
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/roles/${teamRole}`);
+        expect((await renderRole(teamRole)).findByTestId('settings.roles.detail.title')).toBeNull();
+    });
+
     it.each(['split', 'stacked'] as const)('confirms a bulk removal count and deletes through the role Action (%s)', async (mode) => {
         const second = await createRole({ ...ownRole, name: 'Second builder' });
         await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings, actionsSettingsV1: { v: 1 } })); });
@@ -450,12 +495,12 @@ describe('Settings › Roles detail', () => {
         expect(previewText(screen)).toContain('Consider a second opinion');
         expect(previewText(screen)).toContain('session.spawn_new');
     });
-    it('scopes Share, Duplicate, Reset and Delete to the actual Artifact access', async () => {
+    it('scopes Share, Copy to, Duplicate, Reset and Delete to the actual Artifact access', async () => {
         const ids = (screen: Screen) => [...(shareButton(screen) ? ['share'] : []),
             ...(screen.findHostByTestId('settings.roles.detail.instructions.reset') ? ['reset'] : []), ...menuActions(screen).map(action => action.id)];
         expect(ids(await renderRole('orchestrator'))).toEqual(['reset', 'duplicate']);
-        expect(ids(await renderRole())).toEqual(['share', 'duplicate', 'delete']);
-        for (const access of ['edit', 'view'] as const) expect(ids(await renderRole(await sharedRole(access)))).toEqual(['share', 'duplicate']);
+        expect(ids(await renderRole())).toEqual(['share', 'duplicate', 'copyTo', 'delete']);
+        for (const access of ['edit', 'view'] as const) expect(ids(await renderRole(await sharedRole(access)))).toEqual(['share', 'duplicate', 'copyTo']);
     });
     it.each(['admin', 'edit', 'view'] as const)('opens the document share sheet for a shared %s role without writing', async access => {
         const id = await sharedRole(access);
@@ -504,6 +549,59 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
     });
+    it('creates a new role under the selected Team', async () => {
+        const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Release reviewer'); });
+        await screen.pressByTestIdAsync('settings.roles.draft.owner.trigger');
+        await vi.waitFor(() => expect(screen.findByTestId(`settings.roles.draft.owner:${teamOwner.teamId}`)).toBeTruthy());
+        expect(screen.findByTestId('settings.roles.draft.owner:outside-team')).toBeNull();
+        await screen.pressByTestIdAsync(`settings.roles.draft.owner:${teamOwner.teamId}`);
+        // The menu returns its selection after restoring the trigger's focus.
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
+            .toContain('Release Team'));
+        await screen.pressByTestIdAsync('settings.roles.draft.create');
+        const created = await vi.waitFor(() => {
+            const row = home.artifacts.list().find(row => row.id !== roleId);
+            expect(row?.owner).toEqual(teamOwner);
+            return row!;
+        });
+        await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
+    });
+
+    it('copies a saved role to a Team and back to Yours without editing either source', async () => {
+        const original = home.artifacts.read(roleId);
+        const source = storedRole();
+        async function copyRole(sourceId: string, ownerId: string) {
+            const before = home.artifacts.list();
+            const screen = await renderRole(sourceId);
+            await act(async () => { await menuActions(screen).find(action => action.id === 'copyTo')?.onSelect(); });
+            const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+            expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
+            if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
+            const destination = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+            const option = `artifact-copy-destination:${ownerId}`;
+            await vi.waitFor(() => expect(destination.findByTestId(option)).toBeTruthy());
+            await destination.pressByTestIdAsync(option);
+            expect(home.artifacts.list()).toEqual(before);
+            await destination.pressByTestIdAsync('artifact-copy-destination.copy');
+            const created = await vi.waitFor(() => {
+                const list = home.artifacts.list();
+                expect(list).toHaveLength(before.length + 1);
+                return list.find(item => !before.some(row => row.id === item.id))!;
+            });
+            await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
+            return created;
+        }
+        const teamCopy = await copyRole(roleId, teamOwner.teamId);
+        expect(teamCopy.owner).toEqual(teamOwner);
+        expect(storedRole(teamCopy.id).instructions).toEqual(source.instructions);
+        const personalCopy = await copyRole(teamCopy.id, 'yours');
+        expect(personalCopy.ownerAccountId).toBe(home.scope.accountId);
+        expect(storedRole(personalCopy.id).instructions).toEqual(source.instructions);
+        expect(home.artifacts.read(teamCopy.id)).toEqual(teamCopy);
+        expect(home.artifacts.read(roleId)).toEqual(original);
+    });
+
     it('duplicates the effective role without editing its original source', async () => {
         const screen = await renderRole('orchestrator');
         await act(async () => { await menuActions(screen).find(action => action.id === 'duplicate')!.onSelect(); });

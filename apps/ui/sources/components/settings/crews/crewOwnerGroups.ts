@@ -1,8 +1,8 @@
 import * as React from 'react';
 
+import { groupArtifactsByOwner, type ArtifactOwnerGroup } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
-import { t } from '@/text';
 
 import type { CrewSummary } from './crewEditorActions';
 
@@ -18,7 +18,7 @@ export function readCrewOwnership(crew: OwnedCrew): Readonly<{ teamId: string | 
     return { teamId, yours: isOwner, canShare, canDelete: teamId === null ? isOwner : canManage };
 }
 
-export type CrewOwnerGroup = Readonly<{ key: string; title: string; items: readonly CrewSummary[] }>;
+export type CrewOwnerGroup = ArtifactOwnerGroup<CrewSummary>;
 
 /**
  * The Crews home and its rail group the same way (lab crewsHome): yours, then one group per Team that owns crews
@@ -31,27 +31,8 @@ export function groupCrewsByOwner(
     query = '',
 ): readonly CrewOwnerGroup[] {
     const needle = query.trim().toLocaleLowerCase();
-    const yours: CrewSummary[] = [];
-    const shared: CrewSummary[] = [];
-    const teams = new Map<string, CrewSummary[]>();
-    for (const item of items) {
-        if (needle && !item.name.toLocaleLowerCase().includes(needle)) continue;
-        const { teamId, yours: own } = readCrewOwnership(item);
-        if (teamId) {
-            const list = teams.get(teamId);
-            if (list) list.push(item);
-            else teams.set(teamId, [item]);
-        } else if (own) yours.push(item);
-        else shared.push(item);
-    }
-    const groups: CrewOwnerGroup[] = [];
-    if (yours.length > 0) groups.push({ key: 'yours', title: t('crews.yourCrews'), items: yours });
-    for (const [teamId, teamItems] of teams) {
-        const name = teamName(teamId);
-        groups.push({ key: `team:${teamId}`, title: name ? t('crews.fromTeam', { name }) : t('crews.fromYourTeam'), items: teamItems });
-    }
-    if (shared.length > 0) groups.push({ key: 'shared', title: t('crews.factShared'), items: shared });
-    return groups;
+    const matches = needle ? items.filter(item => item.name.toLocaleLowerCase().includes(needle)) : items;
+    return groupArtifactsByOwner(matches, readCrewOwnership, teamName);
 }
 
 /** Team names for the owner groups, read only while some listed crew is Team-owned. */

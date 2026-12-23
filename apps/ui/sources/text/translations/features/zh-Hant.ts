@@ -4168,6 +4168,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
         },
         openAsPage: '以頁面開啟',
         actions: {
+            copyTo: '複製到…',
             edit: '編輯',
             history: '歷史',
             share: '分享',

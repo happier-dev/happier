@@ -38,6 +38,8 @@ export const RoleActionEntryV1Schema = lazyZodSchema(() => z.strictObject({
   shared: z.boolean(),
   viewOnly: z.boolean(),
   migratedFromV0_2: z.boolean(),
+  owner: z.optional(ArtifactOwnerV1Schema),
+  ownerDisplayName: z.optional(z.nullable(z.string())),
   pluginDisplayName: z.optional(z.string().check(z.minLength(1))),
 }));
 export type RoleActionEntryV1 = z.infer<typeof RoleActionEntryV1Schema>;

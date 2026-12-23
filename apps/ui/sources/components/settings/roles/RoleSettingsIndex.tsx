@@ -14,7 +14,7 @@ import { CollectionLandingState } from '@/components/ui/lists/collection/Collect
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { groupRoleCatalog, openRoleCollectionHref, readMigratedRoleNames } from './RoleCollectionRail';
+import { openRoleCollectionHref, readMigratedRoleNames, useRoleCollectionView } from './RoleCollectionRail';
 import { RoleCollectionList } from './RoleCollectionList';
 import { newRoleRoute, readLastVisitedRoleId, roleRoute } from './roleCollectionRoutes';
 
@@ -63,12 +63,13 @@ const RoleCollectionPage = React.memo(function RoleCollectionPage() {
     const addRole = () => openRoleCollectionHref(router, newRoleRoute(), false, 'RoleCollectionPage.add');
     usePublishPageCreateAction({ label: t('roles.settings.newRole'), testID: 'settings.roles.page.add', onPress: addRole });
     const catalog = useRoleCatalog();
-    const groups = groupRoleCatalog(catalog.entries, '');
+    const { groups, picker } = useRoleCollectionView(catalog.entries, '');
     const migratedNames = readMigratedRoleNames(catalog.entries);
     return (
         <ItemList testID="settings.roles.page">
             {phone ? <SettingsPageHeader description={t('roles.settings.description')} /> : null}
-            <RoleCollectionList groups={groups} presentation="page"
+            {picker ? <ItemGroup surface="none">{picker}</ItemGroup> : null}
+            <RoleCollectionList groups={groups} allEntries={catalog.entries} presentation="page"
                 onOpen={roleId => openRoleCollectionHref(router, roleRoute(roleId), false, 'RoleCollectionPage.open')} />
             {migratedNames.length > 0 ? (
                 <Item

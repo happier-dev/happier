@@ -55,10 +55,15 @@ import { Typography } from '@/constants/Typography';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
@@ -154,7 +159,7 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
   const catalog = useRoleCatalogEntry(
     props.target.kind === 'role' ? props.target.roleId : null,
   );
-  if (props.target.kind === 'draft') return <RoleDraft />;
+  if (props.target.kind === 'draft') return <ScopedRoleDraft />;
   const entry = catalog.entry;
   if (!entry) {
     return (
@@ -290,6 +295,25 @@ const RoleDetail = React.memo(function RoleDetail(
           if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.duplicated');
         },
       },
+      ...((entry.source === 'user' || entry.source === 'shared') ? [{
+        id: 'copyTo',
+        title: t('artifacts.browser.actions.copyTo'),
+        testID: 'settings.roles.detail.copyTo',
+        opensChooser: true,
+        onSelect: (intent?: Parameters<PageHeaderMenuAction['onSelect']>[0]) => {
+          const scope = getActiveServerAccountScope();
+          if (!scope) return;
+          showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
+            const result = await roleActions.create({ ...resolvedRoleToArtifact(role),
+              name: t('roles.settings.duplicateName', { name: role.name }),
+            }, action.execute, owner);
+            if (!(await reportFailure(result)) || !result.ok) return false;
+            const createdRoleId = readCreatedRoleId(result.result);
+            if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.copied');
+            return true;
+          } }, intent?.anchor);
+        },
+      }] : []),
       ...(isRoleRemovable(entry)
         ? [
             {
@@ -627,12 +651,18 @@ function RoleInstructionsField(
   );
 }
 
-/** A new role: its name and instructions, created as your own role. */
-const RoleDraft = React.memo(function RoleDraft() {
+function ScopedRoleDraft() {
+  const scope = useActiveServerAccountScope();
+  return <RoleDraft key={scope ? serverAccountScopeKeySuffix(scope) : 'unavailable'} scope={scope} />;
+}
+
+const RoleDraft = React.memo(function RoleDraft({ scope }: Readonly<{ scope: ServerAccountScope | null }>) {
   const roleDraftTitle = useCollectionDraftTitle();
   const router = useRouter();
+  const action = useMountedActionExecution(scope);
   const [name, setName] = React.useState('');
   const [instructions, setInstructions] = React.useState('');
+  const [owner, setOwner] = React.useState<ArtifactTeamOwner>();
   const [saving, setSaving] = React.useState(false);
   React.useEffect(
     () => () => {
@@ -649,7 +679,7 @@ const RoleDraft = React.memo(function RoleDraft() {
       workspaceWrites: 'allow',
       secondOpinion: 'off',
       enabled: true,
-    });
+    }, action.execute, owner);
     setSaving(false);
     if (!(await reportFailure(result)) || !result.ok) return;
     // The new role is what the reader goes on with: open it, not the role visited before the draft.
@@ -685,6 +715,10 @@ const RoleDraft = React.memo(function RoleDraft() {
           placeholder={t('roles.settings.newRoleName')}
           autoFocus
         />
+      </ItemGroup>
+      <ItemGroup title={t('teams.role.owner')} surface="none">
+        <ArtifactCreateOwnerField testID="settings.roles.draft.owner" serverId={scope?.serverId ?? null}
+          owner={owner} onChange={setOwner} disabled={saving} />
       </ItemGroup>
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}

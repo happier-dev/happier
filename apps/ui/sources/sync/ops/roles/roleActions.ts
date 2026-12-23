@@ -1,5 +1,6 @@
 import type {
     ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { SessionCrewRowInputV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import type {
     RoleArtifactV1} from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -43,7 +44,8 @@ function runSession(
 
 export const roleActions = {
     setApprovalReviewer: (sessionId: string, enabled: boolean | null, scope?: SessionRoleActionScope) => runSession('session.approval_reviewer.set', sessionId, { enabled }, scope),
-    create: (role: RoleArtifactV1, executeAction: RoleActionExecute = run) => executeAction('roles.create', { role }),
+    create: (role: RoleArtifactV1, executeAction: RoleActionExecute = run, owner?: ArtifactOwnerV1) =>
+        executeAction('roles.create', { role, ...(owner ? { owner } : {}) }),
     update: (roleId: string, role: RoleArtifactV1, expectedRevision: RoleArtifactRevision) =>
         run('roles.update', { roleId, role, expectedRevision }),
     // A mounted author can supply the existing captured Action/approval owner; the role intent stays here.

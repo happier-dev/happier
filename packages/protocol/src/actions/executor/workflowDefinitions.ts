@@ -60,6 +60,7 @@ export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number; updatedAt: number;
   /** A Team-owned row names its Team and has no owner Account. */
   ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
+  ownerDisplayName?: string | null;
   sharedTeamIds?: readonly string[];
   body?: ArtifactBodyV1 | null; bodyVersion?: number;
   provenance?: ArtifactRevisionProvenanceV1;
@@ -68,6 +69,7 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
   /** A Team-owned row names its Team and has no owner Account. */
   ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
+  ownerDisplayName?: string | null;
   canDelete?: boolean;
   sharedTeamIds?: readonly string[];
   shared?: boolean;

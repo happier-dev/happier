@@ -41,6 +41,8 @@ export type RoleCatalogEntry = Readonly<{
     override?: RoleInstructionsOverrideV1;
     /** Current Artifact revision; viewOnly controls whether it may be written. */
     revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
+    owner?: RolesListItem['owner'];
+    ownerDisplayName?: RolesListItem['ownerDisplayName'];
     pluginId?: string;
     pluginDisplayName?: string;
     /** Shared with the reader to use only: the document is read-only; the reader's own overrides still apply. */
@@ -117,6 +119,7 @@ export function createRoleCatalogProjection(): (input: RoleCatalogInput) => Read
                 viewOnly: item.viewOnly,
                 migratedFromV0_2: item.migratedFromV0_2,
                 ...(item.revision ? { revision: item.revision } : {}),
+                ...(item.owner ? { owner: item.owner, ownerDisplayName: item.ownerDisplayName } : {}),
                 ...(pluginId ? { pluginId } : {}),
                 ...(item.pluginDisplayName ? { pluginDisplayName: item.pluginDisplayName } : {}),
             };

@@ -4147,6 +4147,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
         },
         openAsPage: '作为页面打开',
         actions: {
+            copyTo: '复制到…',
             edit: '编辑',
             history: '历史',
             share: '分享',
