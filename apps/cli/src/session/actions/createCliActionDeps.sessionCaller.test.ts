@@ -586,7 +586,8 @@ describe('daemon Account Action Session caller context', () => {
     const callerStart = { resolveAgentStartContext: async () => start };
     const writes: unknown[] = [];
     // The Account's approval and Artifact stores and the Session's journal are the boundaries; admission on both sides stays real.
-    const session = createActionExecutor({ ...createCliActionDeps({ ...fixture.params, sessionId: fixture.sessionId, serverId: sessionHost.serverId,
+    const session = createActionExecutor({ ...createCliActionDeps({ ...fixture.params, sessionId: fixture.sessionId,
+      serverId: sessionHost.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       readServerIdentityId: () => scenario === 'another Home' ? 'srv_other_home' : identity.serverIdentityId,
       getCurrentSessionMetadata: () => fixture.metadata, stageSessionStateMutation: async mutation => { writes.push(mutation); } }), ...approvals, ...callerStart,
       ...(scenario === 'unreadable' || scenario === 'asked only by the daemon' ? { approvalsGet: async () => { throw new Error('No key for this Account'); } } : {}),
@@ -594,7 +595,8 @@ describe('daemon Account Action Session caller context', () => {
         return { artifactId: crewId, revision: { headerVersion: 2, bodyVersion: 4 } }; },
       prepareCrewUpdateAcknowledgement: () => ({ ok: true, acknowledge: async () => {} }) });
     const deliveries: unknown[] = [];
-    const host = createActionExecutor({ ...createCliActionDeps({ ...fixture.params, serverId: identity.serverId,
+    const host = createActionExecutor({ ...createCliActionDeps({ ...fixture.params,
+      serverId: identity.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       sessionActionRpcTransport: async request => {
         deliveries.push(request.origin);
         const receive = () => session.execute(actionId, request.input, { ...buildActionExecutorContextForRpc({
@@ -606,7 +608,7 @@ describe('daemon Account Action Session caller context', () => {
           expect(await receive()).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
         }
         return unwrapActionResultForRpc(actionId, received);
-      } }), ...approvals, ...callerStart, machineId: 'caller-machine' });
+      } }), ...approvals, ...callerStart });
     try {
       const asked = await host.execute(actionId, input, { ...identity, ...accountSettings, surface: 'agent', authority: 'account_automation',
         defaultSessionId: agentSessionId, defaultSessionMachineId: 'caller-machine', actionRequestId: 'agent-request',
