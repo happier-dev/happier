@@ -1,4 +1,5 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
@@ -45,7 +46,16 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
       : undefined;
     sourcePromise?.catch(() => undefined);
     const snapshot = await params.resolveServerFeaturesSnapshot();
-    if (signal?.aborted || !snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
+    if (signal?.aborted) return false;
+    if (snapshot?.status === 'error' && snapshot.reason === 'response_status' && snapshot.httpStatus === 429) {
+      const retryAfterMs = snapshot.retryLater?.retryAfterMs;
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'rate_limited', effectAttempted: false,
+        error: 'Home is rate limiting approval checks. Wait briefly, then try again.',
+        ...(retryAfterMs === undefined ? {} : { details: { retryAfterMs } }),
+      });
+    }
+    if (!snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
       || (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
         : origin.serverId !== params.serverId)) return false;
     if (!signed) return true;

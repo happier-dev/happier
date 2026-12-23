@@ -1,7 +1,8 @@
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildApprovalExecutionOriginV1, classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/actionExecutor';
+import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -11,6 +12,42 @@ import { createHostApprovalOriginCurrentness } from './hostOriginCurrentness';
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('createHostApprovalOriginCurrentness', () => {
+  it('preserves the Home retry delay on a rate-limited Team credential approval', async () => {
+    const actionId = 'teams.credentials.delete';
+    const actionArgs = { resourceId: 'c71810d6-0873-401f-9cad-e93a0981e677', expectedRevision: 3 };
+    const origin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null, context: {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-profile',
+      serverIdentityId: 'srv_home', runtimeAccountId: 'account-1', actionRequestId: 'withdrawal-1',
+    } });
+    if (!origin) throw new Error('Owner approval origin was unavailable');
+    const request = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'system' }, requestedSurface: 'cli',
+      actionId, actionArgs, summary: 'Remove Team credential',
+      decision: { kind: 'approve', decidedAtMs: 2 }, approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: origin,
+    });
+    const claims = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
+    const token = `e30.${claims}.sig`;
+    const serverApiUrl = 'https://home.example';
+    const isCurrent = createHostApprovalOriginCurrentness({
+      credentials: { token, encryption: { type: 'dataKey', machineKey: new Uint8Array(32), publicKey: new Uint8Array(32) } },
+      serverId: 'home-profile', serverApiUrl,
+      resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ token, serverUrl: serverApiUrl, fetchImpl: async (url, init) => {
+        expect(String(url)).toBe('https://home.example/v1/features/authenticated');
+        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+        return new Response(null, { status: 429, headers: { 'Retry-After': '4' } });
+      } }),
+    });
+
+    await expect(classifyApprovalExecutionOriginCurrentness({
+      check: reportStale => isCurrent({ origin, request, reportStale }),
+    })).resolves.toMatchObject({
+      status: 'read_failed',
+      failure: { errorCode: 'rate_limited', details: { retryAfterMs: 4_000 } },
+      error: { effectAttempted: false },
+    });
+  });
+
   it('keeps an approved host child step of a signed Account root current under its own Action and operands', async () => {
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
     const target = { kind: 'machine' as const, machineId: 'controller' };
