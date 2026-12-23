@@ -431,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "檔案",
   "plugins.github.ui.tab.checks": "檢查",
   "plugins.github.ui.tab.feedback": "回饋",
+  "plugins.github.ui.tab.review": "審查",
   "plugins.github.ui.tab.comments": "留言",
   "plugins.github.ui.tab.workSessions": "工作工作階段",
   "plugins.github.ui.detailTabs": "GitHub 項目詳細資料",

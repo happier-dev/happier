@@ -432,6 +432,7 @@
   "plugins.github.ui.field.changed_files": "Files",
   "plugins.github.ui.tab.checks": "Checks",
   "plugins.github.ui.tab.feedback": "Feedback",
+  "plugins.github.ui.tab.review": "Review",
   "plugins.github.ui.tab.comments": "Comments",
   "plugins.github.ui.tab.workSessions": "Work Sessions",
   "plugins.github.ui.detailTabs": "GitHub entry detail",

@@ -431,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "Fitxers",
   "plugins.github.ui.tab.checks": "Comprovacions",
   "plugins.github.ui.tab.feedback": "Comentaris",
+  "plugins.github.ui.tab.review": "Revisió",
   "plugins.github.ui.tab.comments": "Comentaris",
   "plugins.github.ui.tab.workSessions": "Sessions de treball",
   "plugins.github.ui.detailTabs": "Detall de l’entrada de GitHub",

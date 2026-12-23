@@ -431,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "Archivos",
   "plugins.github.ui.tab.checks": "Comprobaciones",
   "plugins.github.ui.tab.feedback": "Comentarios",
+  "plugins.github.ui.tab.review": "Revisión",
   "plugins.github.ui.tab.comments": "Comentarios",
   "plugins.github.ui.tab.workSessions": "Sesiones de trabajo",
   "plugins.github.ui.detailTabs": "Detalle de la entrada de GitHub",

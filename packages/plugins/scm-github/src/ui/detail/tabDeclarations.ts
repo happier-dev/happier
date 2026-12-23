@@ -21,10 +21,9 @@ import { GITHUB_TRIAGE_KIND_IDS_V1 } from '../../triage/types.js';
  * tab declares, so neither lifetime re-asks GitHub on a tab switch; they live
  * and die with the mounted detail body, never longer.
  *
- * Which tabs exist is a function of the entry KIND, not of a read. A pull
- * request has changed files and checks; an issue has neither, and an issue is
- * not shown an empty Files tab — an empty tab and an inapplicable one must not
- * look alike.
+ * The entry kind determines the provider tabs. Only a pull request has Files
+ * and Checks. The saved Review tab also requires an admitted Review round in
+ * the launch input.
  */
 
 export type GithubDetailTabIdV1 =
@@ -35,6 +34,7 @@ export type GithubDetailTabIdV1 =
   | 'checks'
   | 'feedback'
   | 'comments'
+  | 'review'
   | 'work-sessions';
 
 /** Which read a panel's content comes from. */
@@ -62,7 +62,9 @@ export type GithubDetailTabReadPlaneV1 =
    */
   | 'feedback'
   /** The bounded linked-Session projection the launch input carried. */
-  | 'linkedSessions';
+  | 'linkedSessions'
+  /** The admitted Review the launch input bound; the host's Review owner reads it, never GitHub. */
+  | 'admittedReview';
 
 export type GithubDetailTabDeclarationV1 = Readonly<{
   id: GithubDetailTabIdV1;
@@ -171,6 +173,19 @@ export const GITHUB_DETAIL_TABS_V1: readonly GithubDetailTabDeclarationV1[] = Ob
     kinds: PULL_REQUEST_ONLY,
   }),
   Object.freeze({
+    id: 'review' as const,
+    // The saved Review of this pull request: its round's walkthrough and changes, read by the host's one Review
+    // changes owner. Present only while the launch input binds an admitted Review (`githubVisibleDetailTabs`).
+    title: 'Review',
+    titleKey: 'plugins.github.ui.tab.review',
+    glyph: 'review' as const,
+    retention: 'retain' as const,
+    retainedState: 'the hosted Review changes view and its Walkthrough/Files choice; its reads are the host Review owner\'s',
+    readPlane: 'admittedReview' as const,
+    scrollOwner: 'list' as const,
+    kinds: PULL_REQUEST_ONLY,
+  }),
+  Object.freeze({
     id: 'comments' as const,
     title: 'Comments',
     titleKey: 'plugins.github.ui.tab.comments',
@@ -224,8 +239,11 @@ export function githubDetailTabDeclaration(
  */
 export function githubVisibleDetailTabs(
   kindId: GithubTriageKindIdV1,
+  /** Whether the launch input binds an admitted Review; without one the Review tab is absent, not empty. */
+  options?: Readonly<{ admittedReview?: boolean }>,
 ): readonly GithubDetailTabDeclarationV1[] {
-  return GITHUB_DETAIL_TABS_V1.filter((tab) => tab.kinds.includes(kindId));
+  return GITHUB_DETAIL_TABS_V1.filter((tab) => tab.kinds.includes(kindId)
+    && (tab.readPlane !== 'admittedReview' || options?.admittedReview === true));
 }
 
 /** The tab a body opens on, and the one a removed selection falls back to. */

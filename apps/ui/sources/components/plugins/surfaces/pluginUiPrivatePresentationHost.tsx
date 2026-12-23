@@ -196,6 +196,9 @@ const LazyReviewFindingPluginContent = retryableLazy(async () => ({
     default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
 }));
 
+const LazyReviewRoundChanges = retryableLazy(async () => ({
+    default: (await import('@/components/reviews/ReviewRoundChanges')).ReviewRoundChanges,
+}));
 const LazyReviewDetailHost = retryableLazy(async () => ({
     default: (await import('@/components/reviews/detail/ReviewDetailHost')).ReviewDetailHost,
 }));
@@ -1092,6 +1095,11 @@ export function createPluginUiPrivatePresentationHost(
             renderReviewFindingExtensions(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewFindingExtensions']>>[0]) {
                 return <React.Suspense fallback={null}>
                     <LazyReviewFindingPluginContent {...input} serverId={markdownWorkspace.serverId} />
+                </React.Suspense>;
+            },
+            renderReviewRoundChanges(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewRoundChanges']>>[0]) {
+                return <React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
+                    <LazyReviewRoundChanges {...input} serverId={markdownWorkspace.serverId} />
                 </React.Suspense>;
             },
             // The Review page's own findings (decisions, questions, paging), embedded in the plugin's page (FINALISE B3).

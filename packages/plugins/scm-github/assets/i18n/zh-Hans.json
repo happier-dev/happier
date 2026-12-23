@@ -431,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "文件",
   "plugins.github.ui.tab.checks": "检查",
   "plugins.github.ui.tab.feedback": "反馈",
+  "plugins.github.ui.tab.review": "审查",
   "plugins.github.ui.tab.comments": "评论",
   "plugins.github.ui.tab.workSessions": "工作会话",
   "plugins.github.ui.detailTabs": "GitHub 条目详情",

@@ -227,6 +227,7 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
   navigation?: Array<PluginUiPageNavigationV1 | null>;
   reads?: string[];
   renderMarkdown?: (input: MarkdownProps) => React.ReactElement;
+  renderReviewRoundChanges?: (input: Readonly<{ reviewId: string; roundOrdinal: number }>) => React.ReactElement;
   visible?: () => boolean;
   refreshGeneration?: () => number;
   readCapabilities?: (signal: AbortSignal) => Promise<JsonValue>;
@@ -261,9 +262,10 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
         } });
         // The SDK artifact boundary returns an opaque UI element; the RNW host requires a real React element.
         if (body !== null && !React.isValidElement(body)) throw new Error('Expected a React-native author surface');
-        const content = body === null || options.renderMarkdown === undefined ? body
+        const content = body === null || (options.renderMarkdown === undefined && options.renderReviewRoundChanges === undefined) ? body
           : React.cloneElement(body as React.ReactElement<{ presentationHost?: unknown }>, {
-            presentationHost: { renderMarkdown: options.renderMarkdown, renderIcon: () => null },
+            presentationHost: { renderMarkdown: options.renderMarkdown, renderIcon: () => null,
+              renderReviewRoundChanges: options.renderReviewRoundChanges },
           });
         const offered = options.primaryWrites === undefined && options.primaryValue === undefined ? content : <TriageEvidenceDisclosureProvider disclosure={{
           available: false, disclose: async () => ({ kind: 'inert' }),
@@ -417,6 +419,14 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
 }
 
 describe('the GitHub detail as Triage panels', () => {
+  it('opens the admitted Review tab through the shared round renderer', async () => {
+    const detail = await mountPanel('review', {
+      admittedReview: () => ({ reviewId: 'github-saved-review', roundOrdinal: 2 }),
+      renderReviewRoundChanges: ({ reviewId, roundOrdinal }) => <Text>{`Saved comparison ${reviewId}, round ${roundOrdinal}`}</Text>,
+    });
+    await expect(detail.getByText('Saved comparison github-saved-review, round 2')).resolves.toBeDefined();
+  });
+
   it.each([false, true])('shows the exact admitted Happier Review on the ordinary PR overview (direct=%s)', async direct => {
     const openedResources: unknown[] = [];
     const reads: unknown[] = [];

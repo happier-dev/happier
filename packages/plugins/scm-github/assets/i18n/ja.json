@@ -431,6 +431,7 @@
   "plugins.github.ui.field.changed_files": "ファイル",
   "plugins.github.ui.tab.checks": "チェック",
   "plugins.github.ui.tab.feedback": "フィードバック",
+  "plugins.github.ui.tab.review": "レビュー",
   "plugins.github.ui.tab.comments": "コメント",
   "plugins.github.ui.tab.workSessions": "作業セッション",
   "plugins.github.ui.detailTabs": "GitHub 項目の詳細",

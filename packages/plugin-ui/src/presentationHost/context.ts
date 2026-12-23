@@ -589,6 +589,8 @@ export type PluginUiPresentationHost = Readonly<{
   renderExecutableParticipantPicker?(input: ExecutableParticipantPickerProps): ReactNode;
   /** Shared Review runner rows; admission and the selected model/account controls stay with their owners. */
   renderReviewRunnerPicker?(input: ReviewRunnerPickerProps): ReactNode;
+  /** Open the host's shared changes and walkthrough for an admitted Review. */
+  renderReviewRoundChanges?(input: Readonly<{ reviewId: string; roundOrdinal: number; observedHead?: string }>): ReactNode;
   /**
    * An admitted Review's findings through the host's one Review findings owner (the Review page's rows, decisions,
    * questions and paging), pinned to a round when given. Absent where the host cannot read Reviews: the caller keeps
