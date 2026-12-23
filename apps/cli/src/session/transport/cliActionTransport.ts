@@ -69,7 +69,7 @@ export type CliSessionActionTransport = Readonly<{
   resumeInactiveSessionTransport: (input: Readonly<{
     transport: ResolvedSessionTransport;
     localId: string;
-    effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer' | typeof SESSION_ROLLBACK_ACTION_ID_V1;
+    effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer' | 'session.message.send' | typeof SESSION_ROLLBACK_ACTION_ID_V1;
     context?: ActionExecutorContext;
     /** Admitted invocation authority when the caller has no Session-Resume context to lend. */
     executionAuthority?: ActionExecutorContext['authority'];
@@ -206,7 +206,7 @@ export function createCliSessionActionTransport(
   const resumeInactiveSessionTransport = async (input: Readonly<{
     transport: ResolvedSessionTransport;
     localId: string;
-    effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer' | typeof SESSION_ROLLBACK_ACTION_ID_V1;
+    effectActionId: 'execution.run.start' | 'session.open' | 'session.user_action.answer' | 'session.message.send' | typeof SESSION_ROLLBACK_ACTION_ID_V1;
     context?: ActionExecutorContext;
     /** Admitted invocation authority when the caller has no Session-Resume context to lend. */
     executionAuthority?: ActionExecutorContext['authority'];
@@ -243,7 +243,8 @@ export function createCliSessionActionTransport(
     const explicitResumeRequestedAt = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
       && authorization?.provenance === 'user_request' && authorization.requestId === input.localId
       ? authorization.requestedAt : undefined;
-    const automaticWake = input.effectActionId === 'session.user_action.answer' || input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
+    const automaticWake = input.effectActionId === 'session.user_action.answer' || input.effectActionId === 'session.message.send'
+      || input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
     const { requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
     return await requestInactiveSessionResume({
       credentials: params.credentials,
@@ -251,7 +252,7 @@ export function createCliSessionActionTransport(
       localId: input.localId,
       rawSession: input.transport.rawSession,
       metadata,
-      // Answer and rewind may wake their lost host. Explicit Resume owns clearing Stop.
+      // Answer, message and rewind may wake their lost host. Explicit Resume owns clearing Stop.
       ...(automaticWake ? { executionAuthority: 'account_automation' as const }
         : (input.executionAuthority ?? input.context?.authority) ? { executionAuthority: input.executionAuthority ?? input.context?.authority } : {}),
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}),

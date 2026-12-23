@@ -83,7 +83,7 @@ function projectSessionMessageSendActionResult(
 }
 export function createCliMessageActionDeps(
   params: CliActionDepsParams,
-  { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
+  { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{
     assertProjectRequesterCurrent: (context?: ActionExecutorContext) => Promise<void>;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     callSessionRpcForTransport: CliSessionActionTransport['callSessionRpcForTransport'];
@@ -98,6 +98,7 @@ export function createCliMessageActionDeps(
     readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     resolveTransportForSession: CliSessionActionTransport['resolveTransportForSession'];
+    resumeInactiveSessionTransport: CliSessionActionTransport['resumeInactiveSessionTransport'];
     withProjectHome: <T>(operation: () => Promise<T>) => Promise<T>;
   }>,
 ): MessageActionDeps {
@@ -444,6 +445,11 @@ export function createCliMessageActionDeps(
           rejoinedMessageMeta = persisted.meta;
           admittedComposerAttachments = persisted.composerAttachments;
         } else if (prepareAttachmentsOnSession) {
+          // The Session prepares its own attachments before the message that would wake it.
+          const resumed = await resumeInactiveSessionTransport({ transport, localId: pluginLocalId,
+            effectActionId: 'session.message.send', waitForReady: true,
+            ...(context ? { context } : {}), ...(signal ? { signal } : {}) });
+          if (!resumed.ok) return rejectUnavailableSessionInputV1('session.message.attachment_resume', resumed);
           const rawResponse = await callSessionRpcForTransport(transport,
             SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
             { localId: pluginLocalId, text: authoredMessageText, structuredInput }, signal, null, { authorityCeiling: 'account_automation' });

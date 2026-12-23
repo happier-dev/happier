@@ -22,6 +22,8 @@ import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliAction
 import { prepareComposerAttachmentDraftsForSendV1 } from '@/session/composer/prepareComposerAttachmentDraftsForSendV1';
 import { admitSessionStructuredInputV1, validateSessionStructuredInputIngressV1 } from '@/session/services/admitSessionStructuredInputV1';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { activate, manifest } from './accountComposerAttachment.testkit';
@@ -40,6 +42,7 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({
         sub: accountId, tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' },
     })).toString('base64url')}.signature`, encryption: null, credentialProvenance: 'stored_session' as const };
+    let sessionActive = true;
     const app = fastify();
     const missingHomeRoutes: string[] = [];
     const relayResponses: Array<{ route: string; status: number }> = [];
@@ -54,8 +57,9 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
     app.get('/v1/features', async () => features);
     app.get('/v1/features/authenticated', async () => features);
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createCurrentSessionProjectionRecordFixture({
-        id: sessionId, active: true, activeAt: 1, machineId, encryptionMode: 'plain',
-        metadata: JSON.stringify({ machineId, permissionMode: 'yolo' }),
+        id: sessionId, active: sessionActive, activeAt: 1, machineId, encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId, permissionMode: 'yolo', path: '/workspace',
+            acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'composer-agent', title: 'Composer agent' } }),
         effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
             capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
     }) }));
@@ -157,6 +161,7 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
     const rpcResults: unknown[] = [];
     const rpcAuthorityCeilings: unknown[] = [];
     const socket = vi.spyOn(sessionRpc, 'callSessionRpc').mockImplementation(async request => {
+        if (!sessionActive) throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
         // Nested plugin work keeps its admitted automation authority at the Socket boundary.
         rpcAuthorityCeilings.push(request.authorityCeiling);
         expect(request.authorityCeiling).toBe('account_automation');
@@ -165,6 +170,15 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
         return response;
     });
     onTestFinished(() => socket.mockRestore());
+    // The Session's Machine starts its stopped host.
+    const resumedSessions: unknown[] = [];
+    const machine = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async ({ method, request }) => {
+        if (method !== RPC_METHODS.SPAWN_HAPPY_SESSION) return { type: 'success', sessionId };
+        resumedSessions.push(request);
+        sessionActive = true;
+        return { type: 'success', sessionId };
+    });
+    onTestFinished(() => machine.mockRestore());
     const writes: SessionPendingEnqueueByMachineRequestV1[] = [];
     const admit = async (request: Parameters<Parameters<typeof installDaemonMachineAdmissionTransport>[0]['transport']>[0]) => {
         if (request.v !== 1) throw new Error('Expected ordinary Session input');
@@ -245,6 +259,15 @@ it('settles Account Action sends across the Home relay and the daemon Machine ad
             } });
             expect(writes).toHaveLength(2);
             expect(preparedLocalIds).toHaveLength(2);
+
+            sessionActive = false;
+            const waking = await send('issue-43');
+            expect(waking, JSON.stringify({ waking, resumedSessions, missingHomeRoutes })).toMatchObject({
+                matched: true, result: { ok: true, result: { status: 'accepted' } } });
+            expect(resumedSessions).toEqual([expect.objectContaining({ type: 'resume-session', sessionId })]);
+            expect(preparedLocalIds).toHaveLength(3);
+            writes.splice(2);
+            preparedLocalIds.pop();
 
             expect(await send('issue-42')).toMatchObject({ matched: true, result: { ok: true, result: { status: 'alreadyAccepted' } } });
             expect(writes[2]?.content).toEqual(writes[1]?.content);
