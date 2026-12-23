@@ -79,7 +79,7 @@ import { useLentHeaderMenuSection } from '@/components/sessions/files/comparison
 import { ScmFileViewedFact, ScmFileViewedMark, ScmFilesViewedCount } from '@/components/sessions/files/comparison/ScmFileViewedMark';
 import { ScmComparisonHeaderEdge } from '@/components/sessions/files/comparison/ScmComparisonHeader';
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
-import type { ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
+import type { ScmFileViewedProgress, ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
 import { DiffFileActionsMenu, type DiffFileSourceLink } from '@/components/ui/code/diff/DiffFileActionsMenu';
 import { useHunkReviewSource, useChangedFilesReviewPathFileReview, type ChangedFilesReviewHunkReviewSource } from './changedFilesReviewHunkReviewSource';
@@ -130,6 +130,21 @@ function ReviewFileActionsMenu(props: React.ComponentProps<typeof DiffFileAction
     const { reviewSource, ...menu } = props;
     const fileReview = useChangedFilesReviewPathFileReview(reviewSource, props.filePath);
     return <DiffFileActionsMenu {...menu} fileReview={fileReview} />;
+}
+
+/**
+ * Whether the Viewed marks and count observe their source. Hiding and showing the Review changes only this, so
+ * it reaches them through context rather than the row renderer and list header, which would redraw every
+ * mounted row and remount the header.
+ */
+const ReviewFileViewedActiveContext = React.createContext(true);
+
+function ReviewRowFileViewedMark(props: Omit<React.ComponentProps<typeof ScmFileViewedMark>, 'active'>) {
+    return <ScmFileViewedMark {...props} active={React.useContext(ReviewFileViewedActiveContext)} />;
+}
+
+function ReviewFileViewedFact(props: Omit<React.ComponentProps<typeof ScmFileViewedFact>, 'active'>) {
+    return <ScmFileViewedFact {...props} active={React.useContext(ReviewFileViewedActiveContext)} />;
 }
 
 function ReviewListDiff(props: Readonly<{
@@ -230,6 +245,8 @@ type ChangedFilesReviewProps = {
     fileViewed?: ScmFileViewedSource | null;
     hideViewed?: boolean;
     localViewedPaths?: ReadonlySet<string>;
+    /** The local Viewed owner's coverage fact for the header count (`projectCapturedScmViewed`). */
+    localViewedProgress?: ScmFileViewedProgress;
     localChangedSinceViewedCount?: number;
     viewedFilter?: React.ReactNode;
     /** Show the viewed files again: the hidden line's Show (the host's own Hide viewed path). */
@@ -1266,7 +1283,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     // The source's Viewed facts (GitHub): one count in the header, one mark per file header row.
     const setFileViewed = controller.setFileViewed;
     const viewedTotal = props.fileViewedTotal ?? coverage.fileCount;
-    const localViewedCount = props.localViewedPaths?.size;
+    const localViewedProgress = props.localViewedProgress;
     const viewedFilter = props.viewedFilter;
     const forgeChangeCount = React.useSyncExternalStore(
         React.useCallback(listener => {
@@ -1281,10 +1298,10 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const changedSinceViewedCount = props.localChangedSinceViewedCount ?? forgeChangeCount;
     const streamHeader = React.useMemo(
         () => (renderComparisonHeader ? renderComparisonHeader(coverage, { viewed: fileViewed
-            ? <ScmFileViewedFact source={fileViewed} total={viewedTotal} active={fileViewedActive} />
-            : localViewedCount === undefined ? null : <ScmFilesViewedCount count={localViewedCount} total={viewedTotal} />,
+            ? <ReviewFileViewedFact source={fileViewed} total={viewedTotal} />
+            : localViewedProgress === undefined ? null : <ScmFilesViewedCount progress={localViewedProgress} />,
             viewedFilter, changedSinceViewedCount }) : null),
-        [coverage, renderComparisonHeader, fileViewed, viewedTotal, fileViewedActive, localViewedCount, viewedFilter, changedSinceViewedCount],
+        [coverage, renderComparisonHeader, fileViewed, viewedTotal, localViewedProgress, viewedFilter, changedSinceViewedCount],
     );
     // The stream's index rows are the list's own leading rows (one scroll; only rows on screen mount).
     // While any of them is on screen the index is still in view; the jump menu takes over past it.
@@ -1542,8 +1559,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                             <ReviewFileActionsMenu filePath={file.fullPath} sourceLink={fileSourceLink?.(file.fullPath) ?? null}
                                 reviewSource={hunkReviewSource}
                                 onOpenFile={props.evidenceOnly ? undefined : () => deferOnWeb(() => onFilePress(file))} />
-                            {fileViewed ? <ScmFileViewedMark source={fileViewed} path={file.fullPath} setFileViewed={setFileViewed}
-                                active={fileViewedActive} /> : null}
+                            {fileViewed ? <ReviewRowFileViewedMark source={fileViewed} path={file.fullPath} setFileViewed={setFileViewed} /> : null}
                         </View>
                     )}
                     onPressPinned={onFilePressPinned ? () => deferOnWeb(() => onFilePressPinned(file)) : undefined}
@@ -1597,7 +1613,6 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         props.evidenceOnly,
         highlightedPath,
         fileViewed,
-        fileViewedActive,
         setFileViewed,
         hunkReviewSource,
         fileSourceLink,
@@ -1789,6 +1804,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             ) : null}
             <View ref={reviewViewportRef} collapsable={false} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
                 <ChangedFilesReviewIndexRowsScope rows={streamIndexRows.rows}>
+                <ReviewFileViewedActiveContext.Provider value={fileViewedActive}>
                 <DiffFilesListView
                     ref={listRef as any}
                     testID="scm-review-list"
@@ -1815,6 +1831,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                     onViewableItemsChanged={prefetch.onViewableItemsChanged as any}
                     scrollEventThrottle={16}
                 />
+                </ReviewFileViewedActiveContext.Provider>
                 </ChangedFilesReviewIndexRowsScope>
                 {indexFloating ? (
                     <ChangedFilesReviewFileWidget

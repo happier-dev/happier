@@ -27,7 +27,7 @@ import { useCapturedComparisonEvidence } from './useCapturedComparisonEvidence';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 type ReviewProps = React.ComponentProps<typeof ChangedFilesReview>;
-type ViewedControls = Pick<ReviewProps, 'localViewedPaths' | 'localChangedSinceViewedCount' | 'viewedFilter' | 'hideViewed' | 'onShowViewed'>;
+type ViewedControls = Pick<ReviewProps, 'localViewedPaths' | 'localViewedProgress' | 'localChangedSinceViewedCount' | 'viewedFilter' | 'hideViewed' | 'onShowViewed'>;
 const HIDE_VIEWED_COMMAND = 'review.detail.hide_viewed';
 const NO_ATTRIBUTED_FILES: ReviewProps['sessionAttributedFiles'] = [];
 const NO_FILES: ReviewProps['repositoryOnlyFiles'] = [];
@@ -198,7 +198,8 @@ function CapturedReviewControls(props: Readonly<{
         icon="eye-slash" label={t('hunkReview.hideViewed')} value={hideViewed} onChange={onChange} /> : null,
     [available, hideViewed, local, onChange]);
     return props.children(review, available ? {
-        localViewedPaths: localViewed?.viewedPaths, localChangedSinceViewedCount: localViewed?.changedSinceViewedCount,
+        localViewedPaths: localViewed?.viewedPaths, localViewedProgress: localViewed?.progress,
+        localChangedSinceViewedCount: localViewed?.changedSinceViewedCount,
         viewedFilter: filter, hideViewed, onShowViewed: onShow,
     } : undefined);
 }

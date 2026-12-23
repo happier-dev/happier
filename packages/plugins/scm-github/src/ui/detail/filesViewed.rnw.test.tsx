@@ -127,6 +127,12 @@ function createHostViewedSource(
     subscribeStatus: () => () => {},
     subscribeChanges: () => () => {},
     getViewedPaths: () => new Set([...files].filter(([, file]) => file.state === 'viewed').map(([path]) => path)),
+    // As the app owner reports it: this read returned every one of the PR's files, so its count covers a matching total.
+    getProgress: total => {
+      const viewed = [...files.values()].filter(file => file.state === 'viewed').length;
+      return total === null || files.size > total ? { viewed, total, coverage: 'unknown' }
+        : { viewed, total, coverage: files.size === total ? 'complete' : 'partial' };
+    },
     setViewed: async (path, viewed) => { writes.push({ path, viewed }); return false; },
     refresh: async () => { refreshes++; },
   };

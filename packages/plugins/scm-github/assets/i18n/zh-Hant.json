@@ -372,6 +372,7 @@
   "plugins.github.ui.fileViewed": "已檢視",
   "plugins.github.ui.fileViewedNotSaved": "未儲存到 GitHub",
   "plugins.github.ui.filesViewedOf": "已檢視 {viewed}/{total}",
+  "plugins.github.ui.filesViewedAtLeast": "已檢視至少 {viewed}/{total}",
   "plugins.github.ui.filesViewedCount": "已檢視 {viewed} 個",
   "plugins.github.ui.checkStatus.completed": "已完成",
   "plugins.github.ui.checkStatus.in_progress": "進行中",

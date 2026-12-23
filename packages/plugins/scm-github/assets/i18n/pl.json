@@ -372,6 +372,7 @@
   "plugins.github.ui.fileViewed": "Przejrzane",
   "plugins.github.ui.fileViewedNotSaved": "Nie zapisano w GitHub",
   "plugins.github.ui.filesViewedOf": "Przejrzane: {viewed} z {total}",
+  "plugins.github.ui.filesViewedAtLeast": "Przejrzane: co najmniej {viewed} z {total}",
   "plugins.github.ui.filesViewedCount": "Przejrzane: {viewed}",
   "plugins.github.ui.checkStatus.completed": "Ukończono",
   "plugins.github.ui.checkStatus.in_progress": "W toku",

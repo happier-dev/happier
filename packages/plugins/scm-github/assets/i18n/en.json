@@ -373,6 +373,7 @@
   "plugins.github.ui.fileViewed": "Viewed",
   "plugins.github.ui.fileViewedNotSaved": "Not saved to GitHub",
   "plugins.github.ui.filesViewedOf": "{viewed} of {total} viewed",
+  "plugins.github.ui.filesViewedAtLeast": "At least {viewed} of {total} viewed",
   "plugins.github.ui.filesViewedCount": "{viewed} viewed",
   "plugins.github.ui.checkStatus.completed": "Completed",
   "plugins.github.ui.checkStatus.in_progress": "In progress",

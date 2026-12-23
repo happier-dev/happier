@@ -1703,6 +1703,8 @@ const hunkReviewTranslations = {
     viewedNotSaved: 'Non enregistré sur GitHub',
     viewedA11y: ({ name }) => `${name}, vu sur GitHub`,
     viewedCount: ({ count, total }) => `${count} sur ${total} vus`,
+    viewedAtLeast: ({ count, total }) => `Au moins ${count} sur ${total} vus`,
+    viewedCountOnly: ({ count }) => `${count} vus`,
     viewedUnavailable: 'Vu indisponible',
     hideViewed: 'Masquer les vus',
     viewedHidden: ({ count }) => (count === 1 ? '1 fichier vu masqué' : `${count} fichiers vus masqués`),

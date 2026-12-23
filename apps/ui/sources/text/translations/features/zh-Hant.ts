@@ -1671,6 +1671,8 @@ const hunkReviewTranslations = {
     viewedNotSaved: '未儲存到 GitHub',
     viewedA11y: ({ name }) => `${name}，已在 GitHub 檢視`,
     viewedCount: ({ count, total }) => `已檢視 ${count} / ${total}`,
+    viewedAtLeast: ({ count, total }) => `已檢視至少 ${count} / ${total}`,
+    viewedCountOnly: ({ count }) => `已檢視 ${count}`,
     viewedUnavailable: '無法讀取已檢視狀態',
     hideViewed: '隱藏已檢視',
     viewedHidden: ({ count }) => (count === 1 ? '已隱藏 1 個已檢視檔案' : `已隱藏 ${count} 個已檢視檔案`),

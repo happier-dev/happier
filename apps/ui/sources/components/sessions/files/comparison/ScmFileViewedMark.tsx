@@ -13,7 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { useDeviceType } from '@/utils/platform/responsive';
-import type { ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
+import type { ScmFileViewedProgress, ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { t } from '@/text';
 import {
@@ -134,7 +134,8 @@ export const ScmFileViewedMark = React.memo(function ScmFileViewedMark(
 
 /**
  * The comparison header's Viewed fact ("3 of 9 viewed"), beside the source's own coverage. It is the
- * source's count, not the person's local Keep marks; an unavailable source says so once, here.
+ * source's count, not the person's local Keep marks; an unavailable source says so once, here. Whether
+ * "of {total}" holds is the source's coverage decision (`getProgress`), never this header's.
  */
 export function ScmFileViewedFact(
   props: Readonly<{
@@ -145,15 +146,29 @@ export function ScmFileViewedFact(
 ) {
   const active = props.active !== false;
   const status = useScmFileViewedStatus(props.source, active);
-  const count = React.useSyncExternalStore(
+  // A primitive snapshot: the source builds a new progress object per read. A source that cannot attest its coverage
+  // states a bare count.
+  const readProgress = React.useCallback((): string => {
+    const progress = props.source.getProgress?.(props.total);
+    return progress === undefined ? `${props.source.getViewedPaths().size}:unknown` : `${progress.viewed}:${progress.coverage}`;
+  }, [props.source, props.total]);
+  const progressKey = React.useSyncExternalStore(
     React.useCallback(
-      (listener: () => void) =>
-        active ? props.source.subscribeChanges(() => listener()) : () => {},
+      (listener: () => void) => {
+        if (!active) return () => {};
+        const offChanges = props.source.subscribeChanges(() => listener());
+        const offStatus = props.source.subscribeStatus(listener);
+        return () => { offChanges(); offStatus(); };
+      },
       [props.source, active],
     ),
-    () => props.source.getViewedPaths().size,
-    () => props.source.getViewedPaths().size,
+    readProgress,
+    readProgress,
   );
+  const progress = React.useMemo((): ScmFileViewedProgress => {
+    const [viewed, coverage] = progressKey.split(':');
+    return { viewed: Number(viewed), total: props.total, coverage: coverage as ScmFileViewedProgress['coverage'] };
+  }, [progressKey, props.total]);
   if (status.status === 'error') {
     return (
       <ScmComparisonFact testID="scm-file-viewed-fact-unavailable" icon="eye">
@@ -162,19 +177,24 @@ export function ScmFileViewedFact(
     );
   }
   if (status.headOid === null) return null;
-  return <ScmFilesViewedCount count={count} total={props.total} />;
+  return <ScmFilesViewedCount progress={progress} />;
 }
 
-export function ScmFilesViewedCount({ count, total }: Readonly<{ count: number; total: number }>) {
+/** "N of M viewed" only over a complete read; a partial read is a floor ("At least N of M"); otherwise a bare count. */
+export function ScmFilesViewedCount({ progress }: Readonly<{ progress: ScmFileViewedProgress }>) {
+  const { viewed: count, total, coverage } = progress;
+  const known = total !== null && coverage !== 'unknown';
   return (
     <ScmComparisonFact
       testID="scm-file-viewed-fact"
       icon="eye"
-      tone={total > 0 && count >= total ? 'success' : 'neutral'}
+      tone={known && coverage === 'complete' && total > 0 && count >= total ? 'success' : 'neutral'}
     >
       <ScmComparisonFactSentence
-        sentence={t('hunkReview.viewedCount', { count, total })}
-        counts={[count, total]}
+        sentence={!known ? t('hunkReview.viewedCountOnly', { count })
+          : coverage === 'complete' ? t('hunkReview.viewedCount', { count, total })
+            : t('hunkReview.viewedAtLeast', { count, total })}
+        counts={known ? [count, total] : [count]}
       />
     </ScmComparisonFact>
   );

@@ -26,6 +26,13 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 });
 installSessionFilesViewBoundaries({ renderItemLimit: 25, emitViewability: false });
 
+const { act } = await import('react-test-renderer');
+const { ChangedFilesReview: ViewedVisibilityReview } = await import('./ChangedFilesReview');
+const { createScmFileViewedOperations } = await import('@/sync/ops/scmDiffSummary/fileViewed');
+const { ScmComparisonFactSentence } = await import('@/components/sessions/files/comparison/ScmComparisonHeader');
+const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+
+
 describe('Review work follows file and control demand', () => {
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
     beforeAll(prepareSessionFilesViewTestkit);
@@ -118,6 +125,48 @@ describe('Review work follows file and control demand', () => {
             expect(unseenRowReads, 'restoring focus and changing the renderer must not scan held rows').toBe(0);
             expect(screen.findByTestId('scm-change-row-container:src_return-0.ts')).toBe(row);
             expect(screen.tree.root.findByType(DiffFilesListView).props.files).toBe(held);
+        } finally { await screen.unmount(); }
+    });
+
+    it('reopens the retained Review with fresh Viewed facts without redrawing its file cells', async () => {
+        fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            const response = path === '/v2/sessions' || path === '/v2/sessions/active'
+                ? createEmptyAccountBootstrapHttpResponse(path, init) : null;
+            return response ?? new Response(null, { status: 404 });
+        } });
+        const paths = Array.from({ length: 30 }, (_, index) => `src/visibility-${index}.ts`);
+        let firstState: 'unviewed' | 'viewed' = 'unviewed';
+        const actions = { read: { action: { pluginId: 'example.forge', localId: 'read-viewed' } },
+            set: { action: { pluginId: 'example.forge', localId: 'set-viewed' } } };
+        const viewed = createScmFileViewedOperations({ actions, execute: async () => ({ kind: 'ready', headOid: 'head',
+            files: paths.map((path, index) => ({ path, state: index === 0 ? firstState : 'unviewed' })) }) });
+        await viewed.refresh();
+        const props = { sessionId: fixture.session.id, workspaceScope: fixture.scope, theme: createThemeFixture(),
+            snapshot: fileViewSnapshot(), changedFilesViewMode: 'repository' as const,
+            allRepositoryChangedFiles: paths.map(path => scmFileStatusFromChange({ path, changeKind: 'modified', added: 1, removed: 0 })),
+            sessionAttributedFiles: [], repositoryOnlyFiles: [], maxFiles: 1, maxChangedLines: 1, onFilePress() {},
+            initialCollapsedPaths: paths, fileViewed: viewed, fileViewedTotal: paths.length,
+            comparisonChrome: { indexPlacement: 'phone' as const, renderBarLeading: () => null,
+                renderHeader: (_coverage: unknown, facts?: { viewed: React.ReactNode }) => facts?.viewed ?? null } };
+        const renderReview = (presented: boolean) => <ViewedVisibilityReview {...props} activeReviewFile={{ key: 'retained-viewed', presented }} />;
+        const screen = await renderScreen(renderReview(true));
+        try {
+            const firstMark = () => screen.findByTestId('scm-file-viewed-src_visibility-0.ts')?.props.accessibilityState?.checked;
+            const viewedCounts = () => screen.tree.root.findByType(ScmComparisonFactSentence).props.counts;
+            expect(firstMark()).toBe(false);
+            expect(viewedCounts()).toEqual([0, paths.length]);
+            expect(cellRenders).toBeGreaterThan(0);
+            cellRenders = 0;
+            await screen.update(renderReview(false));
+            firstState = 'viewed';
+            await act(async () => { await viewed.refresh(); });
+            expect(firstMark()).toBe(false);
+            expect(viewedCounts()).toEqual([0, paths.length]);
+            await screen.update(renderReview(true));
+            expect(firstMark()).toBe(true);
+            expect(viewedCounts()).toEqual([1, paths.length]);
+            expect(cellRenders, 'hiding and reopening should leave recycled file cells in place').toBe(0);
         } finally { await screen.unmount(); }
     });
 

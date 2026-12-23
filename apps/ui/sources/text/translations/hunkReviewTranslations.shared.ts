@@ -36,6 +36,10 @@ export type Labels = Readonly<{
   viewedNotSaved: string;
   viewedA11y: (params: Name) => string;
   viewedCount: (params: Readonly<{ count: number; total: number }>) => string;
+  /** The Viewed read covered only some of the files: the count is a floor. */
+  viewedAtLeast: (params: Readonly<{ count: number; total: number }>) => string;
+  /** The Viewed read cannot attest its coverage: a bare count. */
+  viewedCountOnly: (params: Readonly<{ count: number }>) => string;
   viewedUnavailable: string;
   hideViewed: string;
   viewedHidden: (params: Count) => string;
@@ -125,6 +129,8 @@ export const hunkReviewTranslations = {
     viewedNotSaved: 'Not saved to GitHub',
     viewedA11y: ({ name }) => `${name}, viewed on GitHub`,
     viewedCount: ({ count, total }) => `${count} of ${total} viewed`,
+    viewedAtLeast: ({ count, total }) => `At least ${count} of ${total} viewed`,
+    viewedCountOnly: ({ count }) => `${count} viewed`,
     viewedUnavailable: 'Viewed unavailable',
     hideViewed: 'Hide viewed',
     viewedHidden: ({ count }) => (count === 1 ? '1 viewed file hidden' : `${count} viewed files hidden`),

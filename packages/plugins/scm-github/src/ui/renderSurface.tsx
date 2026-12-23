@@ -122,7 +122,7 @@ import {
   TriageDetailChangeSummary,
   TriageChangedFilesLoading,
   TriageChangedFilesProgress,
-  useTriageViewedFileCount,
+  useTriageViewedProgress,
   TriageChecksRollupLine,
   TriageDetailChecks,
   type TriageDetailChecksRollupV1,
@@ -2633,7 +2633,9 @@ function FilesPanel({
   const { active } = useTabPanelActivity();
   // GitHub's Viewed marks for this PR and head, from the host's one Viewed owner.
   const viewed = useGithubFileViewedSource(input, overview, state.rows.length);
-  const viewedCount = useTriageViewedFileCount(viewed);
+  // GitHub's own total when the Overview has it; else the rows read, but only once the walk has no page left.
+  const total = totalFiles ?? (state.canLoadMore ? undefined : state.rows.length);
+  const viewedProgress = useTriageViewedProgress(viewed, total ?? null);
   // The page's one refresh re-reads the files and their Viewed marks; this panel draws no refresh of its own.
   useTriagePageRefresh(() => { controller.refresh(); void viewed?.refresh(); });
   const openCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => state.rows
@@ -2675,16 +2677,19 @@ function FilesPanel({
     ),
   );
 
-  // GitHub's own total when the Overview has it; else the rows read, but only once the walk has no page left.
-  const total = totalFiles ?? (state.canLoadMore ? undefined : state.rows.length);
   // The tab already counts the files; above them the panel says only what the tab cannot: the reader's progress.
+  // "Of {total}" only when the Viewed owner's read covered every file counted; a partial read is a floor.
+  const viewedLine = viewedProgress === null ? null : viewedProgress.total === null || viewedProgress.coverage === 'unknown'
+    ? text('plugins.github.ui.filesViewedCount', '{viewed} viewed', { viewed: formatGithubNumber(locale, viewedProgress.viewed) })
+    : viewedProgress.coverage === 'complete'
+      ? text('plugins.github.ui.filesViewedOf', '{viewed} of {total} viewed', {
+        viewed: formatGithubNumber(locale, viewedProgress.viewed), total: formatGithubNumber(locale, viewedProgress.total) })
+      : text('plugins.github.ui.filesViewedAtLeast', 'At least {viewed} of {total} viewed', {
+        viewed: formatGithubNumber(locale, viewedProgress.viewed), total: formatGithubNumber(locale, viewedProgress.total) });
   const notices = (
     <>
       {/* Held empty until the Viewed marks answer, so the rows do not move when the count lands. */}
-      {viewed === null ? null : <TriageChangedFilesProgress value={viewedCount === null ? null : total === undefined
-        ? text('plugins.github.ui.filesViewedCount', '{viewed} viewed', { viewed: formatGithubNumber(locale, viewedCount) })
-        : text('plugins.github.ui.filesViewedOf', '{viewed} of {total} viewed', {
-          viewed: formatGithubNumber(locale, viewedCount), total: formatGithubNumber(locale, total) })} />}
+      {viewed === null ? null : <TriageChangedFilesProgress value={viewedLine} />}
       <PageFailureBanner state={state} />
       {incomplete === null
         ? null

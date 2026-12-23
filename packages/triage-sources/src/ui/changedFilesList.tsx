@@ -63,13 +63,18 @@ function useFileViewed(
   return React.useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+/** The Viewed owner's progress fact: how many files are viewed and whether its read covered every file counted. */
+export type TriageViewedProgressV1 = ReturnType<NonNullable<ScmFileViewedSource['getProgress']>>;
+
 /**
- * How many files the source has as viewed, once its Viewed owner has answered: the reader's progress through the
- * files, the one fact a Files panel adds above its rows (the tab already counts the files).
+ * The reader's progress through the files, once the source's Viewed owner has answered: the one fact a Files panel
+ * adds above its rows (the tab already counts the files). Whether "of {total}" holds is the owner's coverage decision
+ * (`getProgress`); a source that cannot attest its coverage states a bare count.
  */
-export function useTriageViewedFileCount(
+export function useTriageViewedProgress(
   source: ScmFileViewedSource | null,
-): number | null {
+  total: number | null,
+): TriageViewedProgressV1 | null {
   const subscribe = React.useCallback(
     (notify: () => void) => {
       if (source === null) return NO_SUBSCRIPTION();
@@ -82,14 +87,20 @@ export function useTriageViewedFileCount(
     },
     [source],
   );
-  const snapshot = React.useCallback(
-    () =>
-      source === null || source.getSnapshot().status !== 'ready'
-        ? NO_COUNT()
-        : source.getViewedPaths().size,
-    [source],
-  );
-  return React.useSyncExternalStore(subscribe, snapshot, snapshot);
+  // A primitive snapshot: the owner builds a new progress object per read, and the store compares by identity.
+  const snapshot = React.useCallback((): string | null => {
+    if (source === null || source.getSnapshot().status !== 'ready') return NO_COUNT();
+    const progress = source.getProgress?.(total);
+    return progress === undefined
+      ? `${source.getViewedPaths().size}:unknown`
+      : `${progress.viewed}:${progress.coverage}`;
+  }, [source, total]);
+  const key = React.useSyncExternalStore(subscribe, snapshot, snapshot);
+  return React.useMemo(() => {
+    if (key === null) return null;
+    const [viewed, coverage] = key.split(':');
+    return { viewed: Number(viewed), total, coverage: coverage as TriageViewedProgressV1['coverage'] };
+  }, [key, total]);
 }
 
 /**

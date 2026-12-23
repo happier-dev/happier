@@ -1663,6 +1663,8 @@ const hunkReviewTranslations = {
     viewedNotSaved: 'GitHub に保存されていません',
     viewedA11y: ({ name }) => `${name}、GitHub で表示済み`,
     viewedCount: ({ count, total }) => `${count} / ${total} 件表示済み`,
+    viewedAtLeast: ({ count, total }) => `${total} 件中 ${count} 件以上表示済み`,
+    viewedCountOnly: ({ count }) => `${count} 件表示済み`,
     viewedUnavailable: '表示済みを読み込めません',
     hideViewed: '表示済みを隠す',
     viewedHidden: ({ count }) => (count === 1 ? '表示済みのファイル1件を非表示' : `表示済みのファイル${count}件を非表示`),

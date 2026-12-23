@@ -1684,6 +1684,8 @@ const hunkReviewTranslations = {
     viewedNotSaved: 'No desat a GitHub',
     viewedA11y: ({ name }) => `${name}, vist a GitHub`,
     viewedCount: ({ count, total }) => `${count} de ${total} vistos`,
+    viewedAtLeast: ({ count, total }) => `Almenys ${count} de ${total} vistos`,
+    viewedCountOnly: ({ count }) => `${count} vistos`,
     viewedUnavailable: 'Vist no disponible',
     hideViewed: 'Amaga els vistos',
     viewedHidden: ({ count }) => (count === 1 ? '1 fitxer vist amagat' : `${count} fitxers vistos amagats`),

@@ -181,6 +181,26 @@ describe('ScmFileViewedMark', () => {
     expect(fact()).toContain('2');
   });
 
+  it('states a fraction only when the source read every file the total counts', async () => {
+    const { t } = await import('@/text');
+    const fact = () =>
+      document.querySelector('[data-testid="scm-file-viewed-fact"]')
+        ?.textContent;
+    // The read returned 3 rows of a 4-file pull request: 1 viewed is a floor, not 1 of 4.
+    const { viewed } = source();
+    render(<ScmFileViewedFact source={viewed} total={4} />);
+    expect(fact()).toBe(t('hunkReview.viewedAtLeast', { count: 1, total: 4 }));
+    act(() => root?.unmount());
+    // Every file read: the exact fraction.
+    render(<ScmFileViewedFact source={viewed} total={3} />);
+    expect(fact()).toBe(t('hunkReview.viewedCount', { count: 1, total: 3 }));
+    act(() => root?.unmount());
+    // A source that cannot attest its coverage says only how many it saw.
+    const { getProgress: _unattested, ...withoutProgress } = viewed;
+    render(<ScmFileViewedFact source={withoutProgress} total={3} />);
+    expect(fact()).toBe(t('hunkReview.viewedCountOnly', { count: 1 }));
+  });
+
   it('says once in the header that the source is unavailable', () => {
     const state = createScmFileViewedState();
     state.fail('insufficient_scope');

@@ -372,6 +372,7 @@
   "plugins.github.ui.fileViewed": "Просмотрено",
   "plugins.github.ui.fileViewedNotSaved": "Не сохранено в GitHub",
   "plugins.github.ui.filesViewedOf": "Просмотрено: {viewed} из {total}",
+  "plugins.github.ui.filesViewedAtLeast": "Просмотрено: не менее {viewed} из {total}",
   "plugins.github.ui.filesViewedCount": "Просмотрено: {viewed}",
   "plugins.github.ui.checkStatus.completed": "Завершено",
   "plugins.github.ui.checkStatus.in_progress": "Выполняется",

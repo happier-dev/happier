@@ -1670,6 +1670,8 @@ const hunkReviewTranslations = {
     viewedNotSaved: 'Nie zapisano w GitHub',
     viewedA11y: ({ name }) => `${name}, przejrzane w GitHub`,
     viewedCount: ({ count, total }) => `${count} z ${total} przejrzanych`,
+    viewedAtLeast: ({ count, total }) => `Co najmniej ${count} z ${total} przejrzanych`,
+    viewedCountOnly: ({ count }) => `Przejrzane: ${count}`,
     viewedUnavailable: 'Przejrzane niedostępne',
     hideViewed: 'Ukryj przejrzane',
     viewedHidden: ({ count }) => (count === 1 ? 'Ukryto 1 przejrzany plik' : `Ukryte przejrzane pliki: ${count}`),
