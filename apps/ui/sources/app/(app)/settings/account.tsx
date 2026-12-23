@@ -24,7 +24,7 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
 import { accountErasureDeploymentRecovery, accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
@@ -102,6 +102,16 @@ export const WorkspaceRouteBody = React.memo(() => {
         setUsernameCheck(null);
         setProfileDraft({ name: profile.name ?? '', username: profile.username ?? '' });
     };
+    // Public profile sends the person here for a username (`?edit=username`): the editor opens on that field, once.
+    const usernameRequested = useLocalSearchParams<{ edit?: string }>().edit === 'username';
+    const [startAtUsername, setStartAtUsername] = useState(false);
+    React.useEffect(() => {
+        if (!usernameRequested || !canSetUsername || !profile.id) return;
+        setStartAtUsername(true);
+        openProfileEditor();
+        router.setParams({ edit: undefined });
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the request itself opens the editor, not later profile changes
+    }, [usernameRequested, canSetUsername, profile.id]);
     const nameChanged = profileDraft !== null && profileDraft.name.trim() !== (profile.name ?? '');
     const usernameChanged = canSetUsername && profileDraft !== null && profileDraft.username.trim() !== (profile.username ?? '');
     // The service's answer is advisory; a service that cannot answer still decides on Save.
@@ -297,7 +307,7 @@ export const WorkspaceRouteBody = React.memo(() => {
                         display="secondary"
                         title={profile.name ? t('settingsAccount.editProfile') : t('settingsAccount.addName')}
                         accessibilityHint={canSetUsername && !profile.username ? t('friends.username.required') : undefined}
-                        onPress={openProfileEditor}
+                        onPress={() => { setStartAtUsername(false); openProfileEditor(); }}
                         disabled={profileDraft !== null}
                     />
                 )}
@@ -336,7 +346,7 @@ export const WorkspaceRouteBody = React.memo(() => {
                             value={profileDraft.name}
                             onChangeText={(name) => { setNameError(null); setProfileDraft({ ...profileDraft, name }); }}
                             error={nameError}
-                            autoFocus
+                            autoFocus={!startAtUsername}
                             editable={!savingProfile}
                             returnKeyType={canSetUsername ? 'next' : 'done'}
                             onSubmitEditing={saveProfile}
@@ -352,6 +362,7 @@ export const WorkspaceRouteBody = React.memo(() => {
                                 currentUsername={profile.username ?? null}
                                 check={usernameCheck}
                                 error={usernameError}
+                                autoFocus={startAtUsername}
                                 editable={!savingProfile && !releasingUsername}
                                 onBlur={checkDraftUsername}
                                 onSubmitEditing={saveProfile}

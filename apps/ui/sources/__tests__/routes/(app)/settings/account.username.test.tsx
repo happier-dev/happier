@@ -58,6 +58,34 @@ async function restoreAccount() {
     storage.setState({ isDataReady: true, profileScope: account.scope });
 }
 
+async function restoreAccountWithoutUsername() {
+    await restoreAccount();
+    storage.getState().applyProfile({ ...profileDefaults, id: account!.scope.accountId, linkedProviders: [], username: null });
+
+    let usernameOnHome: string | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = getRequestUrl(input);
+        if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {
+            return Response.json({});
+        }
+        if (isFeaturesRequest(url)) {
+            return Response.json(createAccountFeaturesResponse());
+        }
+        if (isUsernameRequest(url)) {
+            const body: unknown = JSON.parse(String(init?.body));
+            if (!body || typeof body !== 'object' || typeof Reflect.get(body, 'username') !== 'string') throw new Error('Invalid username request');
+            usernameOnHome = String(Reflect.get(body, 'username'));
+            return Response.json({ username: usernameOnHome });
+        }
+        if (new URL(url).pathname === '/v1/account/security') return Response.json({ v: 1, encryptionMode: 'plain',
+            nativeEmail: null, password: { status: 'not_enrolled', revision: null } });
+        return account!.request(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+    setRuntimeFetch(fetchMock as unknown as typeof fetch);
+    return { fetchMock, usernameOnHome: () => usernameOnHome };
+}
+
 async function renderAccount() {
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { default: AccountScreen } = await import('@/app/(app)/settings/account');
@@ -77,35 +105,13 @@ describe('Settings → Account (username)', () => {
         routerMockRef.current?.spies.push.mockReset();
         routerMockRef.current?.spies.back.mockReset();
         routerMockRef.current?.spies.replace.mockReset();
-        routerMockRef.current?.spies.setParams.mockReset();
+        routerMockRef.current?.spies.setParams.mockClear();
+        routerMockRef.current?.resetParams();
         standardCleanup();
     });
 
     it('offers the username in the identity header\'s profile editor and saves it when friendsAllowUsername is enabled', async () => {
-        await restoreAccount();
-        storage.getState().applyProfile({ ...profileDefaults, id: account!.scope.accountId, linkedProviders: [], username: null });
-
-        let usernameOnHome: string | null = null;
-        const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = getRequestUrl(input);
-            if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {
-                return Response.json({});
-            }
-            if (isFeaturesRequest(url)) {
-                return Response.json(createAccountFeaturesResponse());
-            }
-            if (isUsernameRequest(url)) {
-                const body: unknown = JSON.parse(String(init?.body));
-                if (!body || typeof body !== 'object' || typeof Reflect.get(body, 'username') !== 'string') throw new Error('Invalid username request');
-                usernameOnHome = String(Reflect.get(body, 'username'));
-                return Response.json({ username: usernameOnHome });
-            }
-            if (new URL(url).pathname === '/v1/account/security') return Response.json({ v: 1, encryptionMode: 'plain',
-                nativeEmail: null, password: { status: 'not_enrolled', revision: null } });
-            return account!.request(input, init);
-        });
-        vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-        setRuntimeFetch(fetchMock as unknown as typeof fetch);
+        const { fetchMock, usernameOnHome } = await restoreAccountWithoutUsername();
 
         await import('@/modal');
 
@@ -126,7 +132,22 @@ describe('Settings → Account (username)', () => {
             expect.stringContaining('/v1/account/username'),
             expect.objectContaining({ method: 'POST' }),
         );
-        expect(usernameOnHome).toBe('alice');
+        expect(usernameOnHome()).toBe('alice');
         expect(storage.getState().profile.username).toBe('alice');
+    }, 40_000);
+
+    it('opens on the username when another page asks for one', async () => {
+        await restoreAccountWithoutUsername();
+        await import('expo-router');
+        routerMockRef.current.module.useRouter().setParams({ edit: 'username' });
+
+        const screen = await renderAccount();
+
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-username-field')).not.toBeNull());
+        expect(screen.findByTestId('settings-account-username-field')!.props.autoFocus).toBe(true);
+        expect(screen.findByTestId('settings-account-name-field')!.props.autoFocus).toBe(false);
+        // The request is used once: Cancel closes the editor and it stays closed.
+        await screen.pressByTestIdAsync('settings-account-profile-cancel');
+        expect(screen.findByTestId('settings-account-username-field')).toBeNull();
     }, 40_000);
 });

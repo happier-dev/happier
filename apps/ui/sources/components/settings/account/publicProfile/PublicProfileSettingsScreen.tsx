@@ -204,7 +204,7 @@ export const PublicProfileSettingsScreen = React.memo(
             } : {
               testID: 'settings-public-profile-choose-username',
               label: t('publicIdentity.profile.chooseUsername'),
-              onPress: () => router.push(SETTINGS_ROUTES.account),
+              onPress: () => router.push(`${SETTINGS_ROUTES.account}?edit=username`),
             }}
           />
         </ItemList>
@@ -290,7 +290,7 @@ export const PublicProfileSettingsScreen = React.memo(
                   size="small"
                   display="secondary"
                   title={t('publicIdentity.profile.change')}
-                  onPress={() => router.push(SETTINGS_ROUTES.account)}
+                  onPress={() => router.push(`${SETTINGS_ROUTES.account}?edit=username`)}
                 />
               }
             />

@@ -31,6 +31,7 @@ export function AccountUsernameField(
     currentUsername: string | null;
     check: AccountUsernameCheck | null;
     error?: string | null;
+    autoFocus?: boolean;
     editable?: boolean;
     onBlur?: () => void;
     onSubmitEditing?: () => void;
@@ -69,6 +70,7 @@ export function AccountUsernameField(
         invalid={answer !== null && !available}
         autoCapitalize="none"
         autoComplete="username"
+        autoFocus={props.autoFocus}
         editable={props.editable}
         onBlur={props.onBlur}
         onSubmitEditing={props.onSubmitEditing}
