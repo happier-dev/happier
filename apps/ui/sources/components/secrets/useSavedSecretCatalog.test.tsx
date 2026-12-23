@@ -103,16 +103,45 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(hook.getCurrent().personalSecrets).toHaveLength(1);
     });
 
-    it('keeps the private creation Home cause when rejecting the promise consumed by editors', async () => {
+    it('shows the private creation Home cause in the picker and keeps the draft', async () => {
         const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
         home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path =>
             path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']
                 ? Response.json({ error: 'resource_changed' }, { status: 409 }) : null });
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
-        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
-        await expect(hook.getCurrent().personalMutations.create({ name: 'Kept draft', value: 'private-secret-value' }))
-            .rejects.toMatchObject({ code: 'resource_changed', requestId: expect.any(String),
-                failureCause: expect.objectContaining({ errorCode: 'resource_changed', phase: 'dispatch' }) });
+        const { SecretsList } = await import('./SecretsList');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const scope = home.scope;
+        function Picker() {
+            const current = useSavedSecretCatalog({ scope, includeMaterial: true });
+            return React.createElement(SecretsList, {
+                secrets: current.picker.personalSecrets,
+                onCreatePersonal: current.personalMutations.create,
+            });
+        }
+
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderScreen(React.createElement(Picker));
+        await screen.pressByTestIdAsync('saved-secret-add');
+        await act(async () => {
+            screen.changeTextByTestId('saved-secret-add-name', 'Kept draft');
+            screen.changeTextByTestId('saved-secret-add-value', 'private-secret-value');
+        });
+        const save = screen.findAllByType(RoundButton).find(button => button.props.title === t('common.save'));
+        expect(save?.props.disabled).toBe(false);
+        await act(async () => { void save?.props.onPress(); });
+
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+        const details = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details).toBeDefined();
+        details?.onPress?.();
+        const technicalDetails = vi.mocked(Modal.alert).mock.calls.at(-1)?.[1];
+        expect(technicalDetails).toContain('resource_changed');
+        expect(technicalDetails).toContain('dispatch');
+        expect(technicalDetails).not.toContain('private-secret-value');
+        expect(screen.findByTestId('saved-secret-add-name')?.props.value).toBe('Kept draft');
     });
 
     it.each(['denied', 'private_error'] as const)('retains only typed currentness failure metadata before personal rename (%s)', async refusal => {

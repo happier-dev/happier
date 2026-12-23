@@ -24,7 +24,9 @@ import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } fro
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { OlderSecretsNotice, type OlderSecretsState } from './OlderSecretsNotice';
+import { alertSavedSecretOperationFailure } from './savedSecretFailureAlerts';
 import { sharedSecretProvenanceSegments, sharedSecretStatusLabel } from './savedSecretRowCopy';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -122,7 +124,9 @@ export function SecretsList(props: SecretsListProps) {
         addIntentRef.current = intent;
         const createdId = await onCreatePersonal?.({ name, value }).catch(error => {
             if (mountedRef.current && addIntentRef.current === intent) {
-                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('secrets.catalog.operationFailed')));
+                const { reason, failure } = projectSavedSecretResourceOperationError(error);
+                if (failure) alertSavedSecretOperationFailure(reason, failure);
+                else Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('secrets.catalog.operationFailed')));
             }
             return null;
         });
