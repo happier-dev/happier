@@ -10,6 +10,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import type { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceRefreshCoordinator';
 
 import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { classifyProviderLimitEvidence } from '../quotas/normalization/classifyProviderLimitEvidence';
 import {
     decideConnectedServiceRecovery,
     type ConnectedServiceRecoveryPolicyDecision,
@@ -159,9 +160,17 @@ function buildClassification(
     input: ConnectedAccountRequestAuthRecoveryInput,
 ): QualifiedConnectedServiceRuntimeFailureClassification {
     const evidence = input.failure.evidence;
+    // A consumer that cannot tell who owns the limit reports the provider's code; the limit
+    // classifier decides what that code means.
+    const named = input.failure.class === 'quota' && evidence.quotaScope === 'unknown' && evidence.providerCode
+        ? classifyProviderLimitEvidence({ code: evidence.providerCode })
+        : null;
+    const { category: limitCategory, quotaScope } = named && named.quotaScope !== 'unknown'
+        ? named
+        : { category: evidence.limitCategory, quotaScope: evidence.quotaScope };
     return {
-        kind: runtimeFailureKindForCategory(evidence.limitCategory),
-        limitCategory: evidence.limitCategory,
+        kind: runtimeFailureKindForCategory(limitCategory),
+        limitCategory,
         serviceId: input.resolved.account.service,
         profileId: input.resolved.account.accountId,
         groupId: input.resolved.group?.groupId ?? null,
@@ -171,7 +180,7 @@ function buildClassification(
         retryAfterMs: evidence.retryAfterMs ?? null,
         planType: null,
         providerLimitId: evidence.providerCode ?? null,
-        quotaScope: evidence.quotaScope,
+        quotaScope,
         rateLimits: null,
         source: evidence.evidenceSource.kind === 'structured'
             ? 'structured_provider_error'

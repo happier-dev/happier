@@ -1,9 +1,12 @@
 package managedruntime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -211,6 +214,10 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 			return nil, err
 		}
 	}
+	refusal, err := readProviderLimitRefusal(response)
+	if err != nil {
+		return nil, err
+	}
 	status := response.StatusCode
 	switch status {
 	case http.StatusUnauthorized:
@@ -232,9 +239,23 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 			}
 		}
 	case http.StatusTooManyRequests:
+		failure := normalizedHTTPFailure("quota", response)
+		failure.Evidence.ProviderCode = refusal.code
 		_, _ = t.broker.ReportQuotaFailure(request.Context(), ConnectedAccountQuotaFailureRequest{
 			CredentialContext: lease.CredentialContext,
-			NormalizedFailure: normalizedHTTPFailure("quota", response),
+			NormalizedFailure: failure,
+		})
+	case http.StatusPaymentRequired, http.StatusForbidden:
+		// A 403 is about permission unless it names the key's own spending limit.
+		if refusal.code == "" || (status == http.StatusForbidden && refusal.scope != "key_limit") {
+			break
+		}
+		failure := normalizedHTTPFailure("quota", response)
+		failure.Evidence.ProviderCode = refusal.code
+		failure.Evidence.ResetAtMS = refusal.resetAtMS
+		_, _ = t.broker.ReportQuotaFailure(request.Context(), ConnectedAccountQuotaFailureRequest{
+			CredentialContext: lease.CredentialContext,
+			NormalizedFailure: failure,
 		})
 	default:
 		if status >= http.StatusInternalServerError && status <= 599 {
@@ -271,6 +292,8 @@ func normalizedHTTPFailure(class string, response *http.Response) ConnectedAccou
 		limitCategory = "auth_invalid"
 	} else if status >= http.StatusInternalServerError && status <= 599 {
 		limitCategory = "capacity"
+	} else if status == http.StatusPaymentRequired || status == http.StatusForbidden {
+		limitCategory = "usage_limit"
 	}
 	evidence := BoundedProviderFailureEvidence{
 		HTTPStatus:    &status,
@@ -285,6 +308,69 @@ func normalizedHTTPFailure(class string, response *http.Response) ConnectedAccou
 		evidence.RetryAfterMS = retryAfter
 	}
 	return ConnectedAccountConsumerFailure{Class: class, Evidence: evidence}
+}
+
+type providerLimitRefusal struct {
+	code      string
+	scope     string
+	resetAtMS *int64
+}
+
+// readProviderLimitRefusal reads which limit a refused request names and leaves
+// the body unchanged for the client. The daemon decides what the code means.
+func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, error) {
+	var refusal providerLimitRefusal
+	switch response.StatusCode {
+	case http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+	default:
+		return refusal, nil
+	}
+	if response.Body == nil {
+		return refusal, nil
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		return refusal, err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	var envelope struct {
+		Error struct {
+			Code     any `json:"code"`
+			Type     any `json:"type"`
+			Metadata struct {
+				LimitSource string `json:"limit_source"`
+				Reason      string `json:"reason"`
+				Scope       string `json:"scope"`
+				ResetsAt    string `json:"resets_at"`
+			} `json:"metadata"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return refusal, nil
+	}
+	failure := envelope.Error
+	code := strings.TrimSpace(failure.Metadata.LimitSource)
+	if code != "" {
+		if reason := strings.TrimSpace(failure.Metadata.Reason); reason != "" {
+			code += ":" + reason
+		}
+	}
+	for _, candidate := range []any{failure.Code, failure.Type} {
+		if text, ok := candidate.(string); ok && code == "" {
+			code = strings.TrimSpace(text)
+		}
+	}
+	// The request-auth wire accepts at most 128 characters.
+	if len(code) <= 128 {
+		refusal.code = code
+	}
+	refusal.scope = failure.Metadata.Scope
+	if resetAt, errParse := time.Parse(time.RFC3339, failure.Metadata.ResetsAt); errParse == nil && resetAt.UnixMilli() >= 0 {
+		resetAtMS := resetAt.UnixMilli()
+		refusal.resetAtMS = &resetAtMS
+	}
+	return refusal, nil
 }
 
 func parseRetryAfterMS(value string, now time.Time) *int64 {

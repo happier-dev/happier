@@ -145,6 +145,44 @@ describe('ConnectedAccountRequestAuthRecovery', () => {
         });
     });
 
+    // Codes as the managed runtime reports them from OpenRouter's documented refusals:
+    // https://openrouter.ai/docs/api_reference/limits.md#handling-402-errors
+    it.each([
+        ['openrouter_credits', 402],
+        ['openrouter_key_limit', 402],
+        ['openrouter_key_limit', 403],
+        ['credit_balance_exhausted', 402],
+    ] as const)('moves the pool on when %s (%i) says the account is used up', async (providerCode, httpStatus) => {
+        const switchAfterClassifiedFailure = vi.fn(async () => ({ status: 'switched' }));
+        const recordTemporaryRetry = vi.fn(async () => ({ status: 'recorded' as const }));
+        await expect(applyConnectedAccountRequestAuthRecovery(recoveryInput({
+            failure: { class: 'quota', evidence: { httpStatus, providerCode, resetAtMs: 1_791_763_200_000,
+                limitCategory: 'usage_limit', quotaScope: 'unknown', evidenceSource: { kind: 'structured' } } },
+            switchAfterClassifiedFailure, recordTemporaryRetry,
+        }))).resolves.toMatchObject({ effect: 'switch_account' });
+        expect(switchAfterClassifiedFailure).toHaveBeenCalledWith(expect.objectContaining({
+            groupId: 'fallbacks', observedProfileId: 'primary', reason: 'usage_limit',
+            limitCategory: 'usage_limit', resetsAtMs: 1_791_763_200_000,
+        }));
+        expect(recordTemporaryRetry).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['openrouter_in_flight_budget:in_flight_budget_exhausted', 402, 'usage_limit'],
+        ['openrouter_credits:weight_exceeds_budget', 402, 'usage_limit'],
+        ['openrouter_free_tier_daily', 429, 'rate_limit'],
+        ['insufficient_quota', 429, 'rate_limit'],
+        [undefined, 429, 'rate_limit'],
+    ] as const)('stays on the account for %s (%i)', async (providerCode, httpStatus, limitCategory) => {
+        const switchAfterClassifiedFailure = vi.fn(async () => ({ status: 'switched' }));
+        await expect(applyConnectedAccountRequestAuthRecovery(recoveryInput({
+            failure: { class: 'quota', evidence: { httpStatus, ...(providerCode ? { providerCode } : {}),
+                limitCategory, quotaScope: 'unknown', evidenceSource: { kind: 'structured' } } },
+            switchAfterClassifiedFailure,
+        }))).resolves.toMatchObject({ effect: 'temporary_retry' });
+        expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
+    });
+
     it.each(['provider', 'unknown'] as const)(
         'keeps %s-scoped rate limits on the same account without arming session continuation',
         async (quotaScope) => {

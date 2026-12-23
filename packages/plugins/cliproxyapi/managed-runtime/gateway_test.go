@@ -530,6 +530,93 @@ func TestParseRetryAfterMSRejectsOverflowingIntegerSeconds(t *testing.T) {
 	}
 }
 
+// OpenRouter's documented refusals (2026-12-23):
+// https://openrouter.ai/docs/api_reference/limits.md#handling-402-errors
+// https://openrouter.ai/docs/api_reference/errors-and-debugging.md#budget-errors
+func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
+	t.Parallel()
+
+	resetAt := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC).UnixMilli()
+	for _, testCase := range []struct {
+		name         string
+		status       int
+		retryAfter   string
+		body         string
+		wantReported bool
+		wantCode     string
+		wantCategory string
+		wantResetAt  *int64
+	}{
+		{name: "account credits", status: 402, wantReported: true, wantCode: "openrouter_credits", wantCategory: "usage_limit",
+			body: `{"error":{"code":402,"message":"Insufficient credits","metadata":{"limit_source":"openrouter_credits","remedy_hint":"Add credits"}}}`},
+		{name: "key limit", status: 402, wantReported: true, wantCode: "openrouter_key_limit", wantCategory: "usage_limit",
+			body: `{"error":{"code":402,"message":"Key limit exceeded","metadata":{"limit_source":"openrouter_key_limit"}}}`},
+		{name: "key limit with its reset", status: 403, wantReported: true, wantCode: "openrouter_key_limit", wantCategory: "usage_limit", wantResetAt: &resetAt,
+			body: `{"error":{"code":403,"message":"Key limit exceeded","metadata":{"limit_source":"openrouter_key_limit","scope":"key_limit","limit_usd":50,"spend_usd":52,"resets_at":"2026-10-12T00:00:00.000Z"}}}`},
+		{name: "one request too large for the balance", status: 402, wantReported: true, wantCode: "openrouter_credits:weight_exceeds_budget", wantCategory: "usage_limit",
+			body: `{"error":{"code":402,"metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_credits"}}}`},
+		{name: "requests in flight", status: 402, retryAfter: "8", wantReported: true, wantCode: "openrouter_in_flight_budget:in_flight_budget_exhausted", wantCategory: "usage_limit",
+			body: `{"error":{"code":402,"metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}}`},
+		{name: "free-model daily limit", status: 429, wantReported: true, wantCode: "openrouter_free_tier_daily", wantCategory: "rate_limit",
+			body: `{"error":{"code":429,"message":"Daily free-model limit reached","metadata":{"limit_source":"openrouter_free_tier_daily"}}}`},
+		{name: "plain 429", status: 429, wantReported: true, wantCategory: "rate_limit",
+			body: `{"error":{"code":429,"message":"Rate limited"}}`},
+		{name: "another service's code", status: 402, wantReported: true, wantCode: "credit_balance_exhausted", wantCategory: "usage_limit",
+			body: `{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota"}}`},
+		{name: "a 402 that names no limit", status: 402, body: `{"error":{"code":402,"message":"Payment required"}}`},
+		{name: "a 403 set by the organization", status: 403,
+			body: `{"error":{"code":403,"metadata":{"limit_source":"openrouter_guardrail_budget","scope":"member","resets_at":"2026-10-12T00:00:00.000Z"}}}`},
+		{name: "a 403 about permission", status: 403, body: `{"error":{"type":"permission_error","message":"Forbidden"}}`},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			broker := &sequenceBroker{leases: []RequestAuthHeaders{validLease("member-a", nil)}}
+			upstream := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				header := make(http.Header)
+				if testCase.retryAfter != "" {
+					header.Set("Retry-After", testCase.retryAfter)
+				}
+				return &http.Response{StatusCode: testCase.status, Header: header,
+					Body: io.NopCloser(strings.NewReader(testCase.body)), Request: request}, nil
+			})
+			provider, err := newLeaseRoundTripperProvider(
+				[]AuthEntry{testLeaseAuthEntry("codex", ProviderCodex, "openai-upstream")}, broker, upstream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "https://upstream.invalid/v1/responses", strings.NewReader("{}"))
+			response, err := provider.RoundTripperFor(&coreauth.Auth{ID: "codex", Provider: "codex"}).RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != testCase.status || string(body) != testCase.body {
+				t.Fatalf("client saw %d %q (%v), want the refusal unchanged", response.StatusCode, body, err)
+			}
+			if !testCase.wantReported {
+				if len(broker.quotaFailures) != 0 {
+					t.Fatalf("reported %+v, want no report", broker.quotaFailures)
+				}
+				return
+			}
+			if len(broker.quotaFailures) != 1 {
+				t.Fatalf("reports = %d, want 1", len(broker.quotaFailures))
+			}
+			evidence := broker.quotaFailures[0].NormalizedFailure.Evidence
+			if evidence.ProviderCode != testCase.wantCode || evidence.LimitCategory != testCase.wantCategory || evidence.QuotaScope != "unknown" {
+				t.Fatalf("evidence = %+v, want code %q category %q", evidence, testCase.wantCode, testCase.wantCategory)
+			}
+			if (evidence.ResetAtMS == nil) != (testCase.wantResetAt == nil) ||
+				(evidence.ResetAtMS != nil && *evidence.ResetAtMS != *testCase.wantResetAt) {
+				t.Fatalf("resetAtMs = %v, want %v", evidence.ResetAtMS, testCase.wantResetAt)
+			}
+			if (evidence.RetryAfterMS != nil) != (testCase.retryAfter != "") {
+				t.Fatalf("retryAfterMs = %v", evidence.RetryAfterMS)
+			}
+		})
+	}
+}
+
 func TestLeaseTransportNeverRetriesQuotaOrUnsafeAuthBody(t *testing.T) {
 	t.Parallel()
 

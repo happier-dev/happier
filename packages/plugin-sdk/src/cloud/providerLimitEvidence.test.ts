@@ -234,6 +234,16 @@ describe('provider limit evidence classification', () => {
       expect(classifyProviderLimitEvidence({ status: 429, error: { code, type: 'insufficient_quota', message: 'x' } }))
         .toMatchObject({ category: 'usage_limit', confidence: 'high', quotaScope });
     }
+    // https://openrouter.ai/docs/api_reference/limits.md#handling-402-errors
+    for (const [code, category, quotaScope] of [
+      ['openrouter_credits', 'usage_limit', 'account'],
+      ['openrouter_key_limit', 'usage_limit', 'account'],
+      ['openrouter_credits:weight_exceeds_budget', 'unknown', 'unknown'],
+      ['openrouter_in_flight_budget:in_flight_budget_exhausted', 'unknown', 'unknown'],
+      ['openrouter_free_tier_daily', 'unknown', 'unknown'],
+    ] as const) {
+      expect(classifyProviderLimitEvidence({ code })).toMatchObject({ category, quotaScope });
+    }
     // Kimi platform error reference (https://platform.kimi.ai/docs/api/errors).
     for (const [type, category] of [
       ['exceeded_current_quota_error', 'usage_limit'],
