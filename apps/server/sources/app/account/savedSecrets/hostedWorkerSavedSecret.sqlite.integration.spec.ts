@@ -591,7 +591,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
     it.each(['withdrawal', 'replacement', 'held Secret replacement', 'disconnect', 'turning encryption off'] as const)(
         'erases an admitted Cloud credential copy after %s and keeps it out of owner reads', async invalidation => {
         const signing = tweetnacl.sign.keyPair();
-        const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
         const heldRecipient = invalidation === 'held Secret replacement' ? await createSavedSecretWriteRecipient(105) : undefined;
         const owner = heldRecipient ?? await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'),
