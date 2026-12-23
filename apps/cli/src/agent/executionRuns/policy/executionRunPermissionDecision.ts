@@ -24,7 +24,6 @@ import {
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 
 export type ExecutionRunPermissionCallContext = Parameters<ProviderEnforcedPermissionHandler['handleToolCall']>[3];
-type ObservedPermissionResult = Pick<Parameters<ProviderEnforcedPermissionHandler['settleObservedDecision']>[0], 'decision' | 'answers' | 'answerDetails'>;
 export type ExecutionRunPermissionResponder = (toolCallId: string, response: boolean | PermissionResult) =>
   boolean | PermissionResult | null | Promise<boolean | PermissionResult | null>;
 
@@ -91,7 +90,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   // own preparation without cancelling the underlying catalog work.
   const preparing = new Map<string, () => void>();
 
-  const toCompletion = (result: ObservedPermissionResult): PermissionRequestCoordinatorCompletedRequest => ({
+  const toCompletion = (result: Pick<PermissionResult, 'decision' | 'answers' | 'answerDetails'>): PermissionRequestCoordinatorCompletedRequest => ({
     status: result.decision === 'abort' ? 'canceled' : result.decision,
     decision: result.decision,
     ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
@@ -99,7 +98,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
     extraCompletedFields: { responseTarget: undefined },
   });
   const settleObservedDecision: ProviderEnforcedPermissionHandler['settleObservedDecision'] = async observed => {
-    const result: ObservedPermissionResult = { decision: observed.decision,
+    const result: PermissionResult = { decision: observed.decision,
       ...(observed.answers === undefined ? {} : { answers: observed.answers }),
       ...(observed.answerDetails === undefined ? {} : { answerDetails: observed.answerDetails }) };
     return coordinator.observePublishedResponse({ ...observed, completion: { result, completedRequest: toCompletion(result) } });

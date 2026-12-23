@@ -7,6 +7,7 @@ import {
   type AgentExecutionRunConversationEventV1,
   type AgentExecutionRunConversationRuntimeV1,
   type AgentSessionOpenRequest,
+  type AgentSessionRuntimeFactory,
   type AgentSessionRuntime,
   type AgentSessionRuntimeEvent,
   AgentRuntimeJsonValueSchema,
@@ -76,12 +77,12 @@ async function openGeminiConversation(
 ): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
   if ('runId' in request) {
     const open = requireAcpExecutionRunConversation(host.protocols.acp);
-    const runtime = await openGeminiAcpRuntime(request, host, request.nativeStateRetention, open);
+    const runtime = await openGeminiAcpRuntime(request, host, open);
     return { ...runtime, watch(listener: Parameters<typeof runtime.watch>[0]) {
       return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event)));
     } };
   }
-  const runtime = await openGeminiAcpRuntime(request, host, 'retained',
+  const runtime = await openGeminiAcpRuntime(request, host,
     (preparedRequest, options) => host.protocols.acp.open(preparedRequest, options));
   return { ...runtime, watch(listener: Parameters<typeof runtime.watch>[0]) {
     return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event)));
@@ -94,7 +95,6 @@ async function openGeminiAcpRuntime<
 >(
   request: Request,
   context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
-  retention: AgentExecutionRunOpenRequest['nativeStateRetention'],
   open: (
     request: Request,
     options: Parameters<AgentRuntimeContext['protocols']['acp']['open']>[1],
@@ -118,13 +118,11 @@ async function openGeminiAcpRuntime<
   const noTools = request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length === 0;
   const providerAuth = request.providerBinding ? { type: 'gemini-api-key' as const, cwd: request.cwd } : undefined;
   const providerModel = request.providerBinding?.model;
-  const journalHome = retention
-    ? resolveGeminiSessionHome(buildGeminiLaunchEnvironment(launchValues, requestedLaunchEnvironment.unset, {}))
-      ?? (retention === 'retained_with_installed_home'
-        ? resolveGeminiSessionHome(buildGeminiLaunchEnvironment(inherited, requestedLaunchEnvironment.unset, {}))
-        : undefined)
-    : undefined;
-  const configSourceHome = providerAuth && journalHome && nativeConfigSource && isAbsolute(nativeConfigSource)
+  // The Session launch preference names the reusable native home. HOME by
+  // itself is also present on launches with no admitted journal placement.
+  const { GEMINI_CLI_HOME: selectedHome } = readGeminiNativePathEnvironment(launchValues, requestedLaunchEnvironment.unset, {});
+  const journalHome = resolveGeminiSessionHome({ GEMINI_CLI_HOME: selectedHome });
+  const configSourceHome = (selectedHome === '' || (providerAuth && journalHome)) && nativeConfigSource && isAbsolute(nativeConfigSource)
     && !requestedLaunchEnvironment.unset.some(key => key.toUpperCase() === GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY)
     ? nativeConfigSource : journalHome;
   const configSourceEnv = configSourceHome ? { ...sourceEnv, GEMINI_CLI_HOME: configSourceHome } : sourceEnv;
@@ -204,8 +202,23 @@ async function openGeminiAcpRuntime<
   }
 }
 
+const ephemeralRunIsolation: NonNullable<AgentSessionRuntimeFactory['ephemeralRunIsolation']> = {
+  async prepare({ launchEnvironment }) {
+    // Keep the selected settings source. The opener's private launch tree
+    // holds the conversation for this one-off Run and removes it on dispose.
+    const { GEMINI_CLI_HOME: selectedHome } = readGeminiNativePathEnvironment(launchEnvironment.values, launchEnvironment.unset, {});
+    const home = resolveGeminiSessionHome({ GEMINI_CLI_HOME: selectedHome });
+    if (!home) return { status: 'admitted' };
+    return { status: 'admitted', environment: {
+      GEMINI_CLI_HOME: '',
+      [GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY]: home,
+    } };
+  },
+};
+
 export const createGeminiAgentRuntime = ((_context?: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: {
     open: Object.assign(openGeminiConversation, { acceptsExecutionRunContextV1: true as const }) satisfies AgentConversationOpener,
+    ephemeralRunIsolation,
   },
 })) satisfies AgentRuntimeFactory;

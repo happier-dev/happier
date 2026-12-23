@@ -55,20 +55,25 @@ async function runtimeWithHome(platform: NodeJS.Platform) {
 
 describe('Gemini native environment at the factory boundary', () => {
   it.each([
-    { retention: 'retained', selection: 'GEMINI_CLI_HOME', expected: 'selected' },
-    { retention: 'retained_with_installed_home', selection: 'HOME', expected: 'selected' },
-    { retention: 'retained_with_installed_home', selection: undefined, expected: 'inherited' },
-    { retention: undefined, selection: 'GEMINI_CLI_HOME', expected: 'temporary' },
-    { retention: 'retained', selection: undefined, expected: 'temporary' },
-  ] as const)('uses the admitted Run home ($retention, $selection)', async ({ retention, selection, expected }) => {
+    { selected: true, ephemeral: false },
+    { selected: true, ephemeral: true },
+    { selected: false, ephemeral: false },
+  ])('keeps only the selected reusable Gemini home (selected=$selected, ephemeral=$ephemeral)', async ({ selected, ephemeral }) => {
     const { runtime, home } = await runtimeWithHome(process.platform);
     const inheritedHome = join(home, 'machine-owner');
     const selectedHome = join(home, 'admitted-run');
-    const io = boundary({ GEMINI_CLI_HOME: inheritedHome });
+    const io = boundary({ GEMINI_CLI_HOME: inheritedHome, HOME: inheritedHome });
     const chat = ['.gemini', 'tmp', 'workspace', 'chats', 'session-new.jsonl'];
+    mkdirSync(join(selectedHome, '.gemini'), { recursive: true });
+    writeFileSync(join(selectedHome, '.gemini', 'settings.json'), JSON.stringify({ general: { vimMode: true } }));
+    let privateHome: string | undefined;
     const open = async (request: AgentExecutionRunOpenRequest) => {
       const launchHome = request.launchEnvironment?.values.GEMINI_CLI_HOME;
       if (!launchHome) throw new Error('Gemini process has no selected home');
+      privateHome = launchHome;
+      expect(request.launchEnvironment?.values.GEMINI_API_KEY).toBe('admitted-gemini-key');
+      if (selected) expect(JSON.parse(readFileSync(join(launchHome, '.gemini', 'settings.json'), 'utf8')))
+        .toMatchObject({ general: { vimMode: true } });
       mkdirSync(join(launchHome, ...chat.slice(0, -1)), { recursive: true });
       writeFileSync(join(launchHome, ...chat), 'answer');
       return { send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {} };
@@ -79,16 +84,23 @@ describe('Gemini native environment at the factory boundary', () => {
       executionRun: { id: 'run', services: {} },
       protocols: { acp: { ...io.context.protocols.acp, openExecutionRunConversationV1: open } },
     } as unknown as AgentExecutionRunRuntimeContextV1;
+    const values = { GEMINI_API_KEY: 'admitted-gemini-key', HOME: inheritedHome, ...(selected ? { GEMINI_CLI_HOME: selectedHome } : {}) };
+    const launchEnvironment = { values, unset: [] };
+    const isolation = ephemeral
+      ? await runtime.sessions.ephemeralRunIsolation.prepare({ runId: 'run', cwd: home, launchEnvironment })
+      : undefined;
+    if (ephemeral) expect(isolation).toMatchObject({ status: 'admitted' });
     const conversation = await runtime.sessions.open({
       kind: 'create', cwd: home, runId: 'run', profile: { pluginId: 'happier.agent.gemini', localId: 'agent' },
       input: { text: 'Start a turn' },
-      ...(retention ? { nativeStateRetention: retention } : {}),
-      launchEnvironment: { values: { GEMINI_API_KEY: 'fixture', ...(selection ? { [selection]: selectedHome } : {}) },
-        unset: [] },
+      launchEnvironment: { ...launchEnvironment, values: { ...values,
+        ...(isolation?.status === 'admitted' ? isolation.environment : {}) } },
     }, context);
     await conversation.dispose();
-    expect(existsSync(join(inheritedHome, ...chat))).toBe(expected === 'inherited');
-    expect(existsSync(join(selectedHome, ...chat))).toBe(expected === 'selected');
+    expect(privateHome).toBeDefined();
+    expect(existsSync(privateHome!)).toBe(false);
+    expect(existsSync(join(inheritedHome, ...chat))).toBe(false);
+    expect(existsSync(join(selectedHome, ...chat))).toBe(selected && !ephemeral);
   });
 
   it.each(['selected Gemini home', 'local Gemini home', 'local user home', 'unadmitted user home', 'unreadable registry'] as const)(

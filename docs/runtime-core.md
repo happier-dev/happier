@@ -1438,6 +1438,12 @@ service composition. A declaration-only projection cannot supply those executabl
 hooks. A retained Session runner keeps its exact admitted contribution and catalog
 entry, so its services remain bound to that generation.
 
+Gemini Sessions and resumable Runs use the native home named by the Agent's
+Session launch preference or an explicit credential placement. The Run launcher
+uses the process's home only for the installed Account. Gemini's ephemeral Run
+facet keeps the selected settings source and leaves the conversation in the
+private launch directory, which the opener removes on disposal.
+
 Long-lived Runs retain their native interaction until host settlement under both
 ephemeral and resumable retention. Retention determines recovery after settlement,
 not whether a running conversation accepts another turn. Session-owned Runs

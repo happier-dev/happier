@@ -30,6 +30,41 @@ function providerBoundary() {
 }
 
 describe('Run recovery turn identity', () => {
+    it('does not open a second Gemini process when Stop wins during resume preparation', async () => {
+        const first = providerBoundary();
+        const resumed = providerBoundary();
+        const openSession = vi.fn(async () => resumed.session);
+        const preparationReached = Promise.withResolvers<void>();
+        const releasePreparation = Promise.withResolvers<void>();
+        const runtime = createRecoveringAgentSessionRuntime({
+            session: first.session, openSession,
+            request: { kind: 'create', sessionId: 'run', cwd: '/repo' },
+            recover: async () => ({ status: 'continue', input: 'Continue', async prepareResume() {
+                preparationReached.resolve();
+                await releasePreparation.promise;
+                return { values: { GEMINI_CLI_HOME: '/admitted-home' }, unset: [] };
+            } }),
+            signal: new AbortController().signal,
+        });
+        const events: AgentSessionRuntimeEvent[] = [];
+        runtime.watch(event => events.push(event));
+        try {
+            await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery: { kind: 'newTurn', turnId: 'outer' } });
+            first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host' });
+            first.emit({ kind: 'turn-failed', turnId: 'outer', diagnostic: { code: 'usage_limit', severity: 'error' } });
+            await preparationReached.promise;
+            await expect(runtime.cancel!({ turnId: 'outer', reason: 'user' })).resolves.toEqual({ status: 'requested', turnId: 'outer' });
+            releasePreparation.resolve();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(events.filter(event => event.kind === 'turn-cancelled')).toEqual([expect.objectContaining({ turnId: 'outer' })]);
+            expect(openSession).not.toHaveBeenCalled();
+            expect(resumed.send).not.toHaveBeenCalled();
+        } finally {
+            releasePreparation.resolve();
+            await runtime.dispose();
+        }
+    });
+
     it.each(['turn-complete', 'turn-cancelled'] as const)('steers the continuation and projects %s onto the original turn', async terminal => {
         const first = providerBoundary();
         const resumed = providerBoundary();

@@ -58,8 +58,6 @@ export type AgentExecutionRunOpenRequest =
     /** Runner Agent-owned translation of those selected credentials for the engine. */
     runnerConnectedAccountMaterialization?: AgentSessionProviderBinding['materialization'];
     launchEnvironment?: AgentLaunchEnvironment;
-    /** A resumable Run may retain vendor state in its selected home. Only the installed Account may use its inherited native home. */
-    nativeStateRetention?: 'retained' | 'retained_with_installed_home';
     modelSelection?: ProviderBoundModelRef;
     configuration?: AgentSessionConfigurationSnapshot;
     providerBinding?: AgentSessionProviderBinding;
@@ -179,12 +177,15 @@ export interface AgentConversationOpener {
     AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
 }
 
+function acceptsExecutionRunContext(open: unknown): open is AgentConversationOpener {
+  return typeof open === 'function' && 'acceptsExecutionRunContextV1' in open && open.acceptsExecutionRunContextV1 === true;
+}
+
 export function readAgentConversationOpener(
   factory: AgentSessionRuntimeFactory | undefined,
 ): AgentConversationOpener | undefined {
   const open = factory?.open;
-  return typeof open === 'function' && 'acceptsExecutionRunContextV1' in open && open.acceptsExecutionRunContextV1 === true
-    ? open : undefined;
+  return acceptsExecutionRunContext(open) ? open : undefined;
 }
 
 export function readAgentExecutionRunConversationFactory(

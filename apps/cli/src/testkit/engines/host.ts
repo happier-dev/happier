@@ -28,6 +28,7 @@ import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/se
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
@@ -40,7 +41,7 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
-import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
+import { projectAgentCliSessionCommandCatalogEntry, projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -86,9 +87,18 @@ export interface EngineConversation {
 }
 
 function readAgent(engine: SimulatedEngine) {
-  const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(engine.agentId as never);
-  if (!agent?.pluginId) throw new Error(`Agent '${engine.agentId}' is not in the catalog`);
-  return { agent, pluginId: agent.pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id) };
+  const declared = readAgentCatalogSnapshot().agentDefinitionsById.get(engine.agentId as never);
+  if (!declared?.pluginId) throw new Error(`Agent '${engine.agentId}' is not in the catalog`);
+  const { pluginId } = declared;
+  const agent = declared.catalogEntry && (engine.cliSessionCommand || engine.connectedAccountLaunch) ? {
+    ...declared, catalogEntry: {
+      ...declared.catalogEntry,
+      ...(engine.cliSessionCommand ? projectAgentCliSessionCommandCatalogEntry({ agentId: declared.id, cliSessionCommand: engine.cliSessionCommand }) : {}),
+      ...(engine.connectedAccountLaunch ? projectAgentConnectedAccountLaunchCatalogEntry({ pluginId, agentId: declared.id,
+        connectedAccountLaunch: engine.connectedAccountLaunch, hostAccess: declared.hostAccess, isCurrent: () => true }) : {}),
+    },
+  } : declared;
+  return { agent, pluginId, backend: projectEngineRuntimeContributionFromAgent(agent, agent.id) };
 }
 
 /** A configured Agent starts from the definition that came with the start; no Account is signed in here. */
@@ -182,6 +192,9 @@ export async function openSession(engine: SimulatedEngine, text: string, stored?
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
   const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
   const configured = await readConfigured(engine);
+  const nativeHome = await resolveAgentNativeHomeLaunchEnvironment({
+    agent: agent.catalogEntry, settings: {}, environment: engine.env ?? {}, directory: engine.cwd,
+  });
   const plan = await createNativeAgentRuntimeSessionPlanFixture({
     ...(configured ? { sessionCapabilities: configured.sessionCapabilities, sessionProjection: configured.sessionProjection,
       resolveAcpHostLaunch: configured.resolveHostLaunch, acpRuntimeDefinition: configured.runtimeDefinition } : {}),
@@ -191,7 +204,7 @@ export async function openSession(engine: SimulatedEngine, text: string, stored?
       credentials, directory: engine.cwd,
       backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
       ...(resume ? { resume } : {}),
-      environmentVariables: { ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
+      environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
   const opened = await plan.config.createSessionRuntime({
@@ -321,10 +334,7 @@ export async function openSession(engine: SimulatedEngine, text: string, stored?
 
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
 export async function resolveRunEngine(engine: SimulatedEngine) {
-  const { agent: declared, pluginId, backend } = readAgent(engine);
-  const agent = engine.connectedAccountLaunch && declared.catalogEntry ? { ...declared, catalogEntry: { ...declared.catalogEntry,
-    ...projectAgentConnectedAccountLaunchCatalogEntry({ pluginId, agentId: declared.id, connectedAccountLaunch: engine.connectedAccountLaunch,
-      hostAccess: declared.hostAccess, isCurrent: () => true }) } } : declared;
+  const { agent, pluginId, backend } = readAgent(engine);
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
   const configured = await readConfigured(engine);

@@ -9,6 +9,8 @@ import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
 import { createGeminiAgentRuntime } from '../../../../../packages/plugins/gemini/src/agent/runtime/factory';
+import { GEMINI_PLUGIN } from '../../../../../packages/plugins/gemini/src/manifest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createKiloAgentRuntime } from '../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { createCursorAgentRuntime } from '../../../../../packages/plugins/cursor/src/agent/runtime/engine';
 import { createCopilotAgentRuntime } from '../../../../../packages/plugins/copilot/src/agent/runtime/factory';
@@ -253,9 +255,15 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         return { dispose() {} };
       },
     };
+    let geminiActivation: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
     try {
+      if (wire.journal === 'gemini') {
+        geminiActivation = await createPluginTestkit({ manifest: GEMINI_PLUGIN.manifest, module: { activate: GEMINI_PLUGIN.activate } });
+      }
+      const registration = geminiActivation?.registration('agents', 'gemini');
       const runtime = await createRuntime({ plugin: { id: `happier.agent.${agentId}`, version: '0.0.0' }, agent: { id: agentId }, signal });
       await runInHostedSessionScope({ environment: { ...process.env, ...env } }, () => run({ agentId, cwd, runtime, env,
+        ...(registration ? { cliSessionCommand: registration.cliSessionCommand, connectedAccountLaunch: registration.connectedAccountLaunch } : {}),
         ...(wire.configured ? { configuredAcp: { id: 'own-agent', name: 'own-agent', title: 'My own agent', createdAt: 1, updatedAt: 1, env: {},
           launch: { kind: 'command' as const, command: process.execPath, args: [relay] },
           capabilities: { supportsLoadSession: true, supportsModes: 'unknown' as const, supportsModels: 'unknown' as const, supportsConfigOptions: 'unknown' as const, promptImageSupport: 'unknown' as const } } } : {}),
@@ -303,6 +311,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     } finally {
       for (const socket of sockets) socket.destroy();
       await new Promise(resolve => server.close(resolve));
+      await geminiActivation?.dispose();
     }
   });
 

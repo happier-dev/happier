@@ -80,6 +80,7 @@ import { assertExecutionRunStructuredAnalysisModelAllowed, readExecutionRunSelec
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
 import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
@@ -577,7 +578,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 releaseSecretReferenceTranscript = diagnosticValues.filter(value => value.length > 0)
                     .map(registerSessionTranscriptSecret);
             }
-            const composeIsolationEnvironment = (connected: typeof connectedServicesEnv) => {
+            const composeIsolationEnvironment = async (connected: typeof connectedServicesEnv) => {
                 const prepared = { ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
                 const unset = normalizeUnsetEnvKeys([
                     ...(connected?.unsetEnvKeys ?? []),
@@ -589,11 +590,20 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     }) : []),
                 ]);
                 const host = pluginIsolationBundle?.env ?? {};
+                const nativeHome = opts.filterHostEnvironment === false && opts.start?.retentionPolicy === 'resumable'
+                    ? await resolveAgentNativeHomeLaunchEnvironment({
+                        agent: credentialResolution.agent.catalogEntry,
+                        settings: opts.accountSettings ?? {},
+                        environment: stripUnsetEnvironmentVariables({ ...sessionProcessEnvironment(), ...prepared }, unset),
+                        directory: opts.cwd,
+                        signal,
+                    }) : {};
                 return { unset, env: stripUnsetEnvironmentVariables({
-                    ...(opts.filterHostEnvironment ? stripSessionControlEnvOverrides(host) : host), ...prepared,
+                    ...(opts.filterHostEnvironment ? stripSessionControlEnvOverrides(host) : host), ...nativeHome, ...prepared,
                 }, unset) };
             };
-            let { env: isolationEnv, unset: isolationUnsetEnvKeys } = composeIsolationEnvironment(connectedServicesEnv);
+            let isolationEnv: ReturnType<typeof stripUnsetEnvironmentVariables>;
+            let isolationUnsetEnvKeys: ReturnType<typeof normalizeUnsetEnvKeys>;
             const prepareRunnerAccount = credentialResolution.agent.catalogEntry?.prepareConnectedAccountLaunchEnvironment;
             const prepareRunnerLaunch = () => {
                 if (!opts.runnerAgentTarget) return undefined;
@@ -610,7 +620,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 return { purposes: prepared?.purposes ?? purposes, materialization: prepared?.materialization };
             };
             let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
-            try { runnerAccount = prepareRunnerLaunch(); }
+            try {
+                ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(connectedServicesEnv));
+                runnerAccount = prepareRunnerLaunch();
+            }
             catch (error) {
                 return await failStartup(error);
             }
@@ -648,9 +661,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             const next = await incumbent.rematerializeForRecovery(input.providerSessionId);
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
-                            ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = composeIsolationEnvironment(next));
-                            runnerAccount = prepareRunnerLaunch();
+                            ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(next));
                             input.signal.throwIfAborted();
+                            runnerAccount = prepareRunnerLaunch();
                             await opts.onConnectedServicesRegistration?.(next.registration);
                         }
                         input.signal.throwIfAborted();
@@ -665,9 +678,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
                 cwd: opts.cwd,
                 scope: opts.scope,
-                ...(opts.start?.retentionPolicy === 'resumable' ? {
-                    nativeStateRetention: opts.filterHostEnvironment === false ? 'retained_with_installed_home' as const : 'retained' as const,
-                } : {}),
                 nativeProcessOwner: opts.nativeProcessOwner,
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,

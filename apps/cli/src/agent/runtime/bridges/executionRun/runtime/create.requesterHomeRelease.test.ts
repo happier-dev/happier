@@ -12,6 +12,9 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 }));
 
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
 
 beforeEach(() => {
@@ -41,4 +44,33 @@ it.each([
   expect(createExecutionRunBackend).not.toHaveBeenCalled();
   expect(daemon.release).toHaveBeenCalledTimes(1);
   expect(daemon.release).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-with-home', activationId: 'home-activation' }));
+});
+
+it.each([undefined, '/guest/native-home'])('uses only the guest’s admitted Gemini home (%s)', async home => {
+  const env = home === undefined ? {} : { GEMINI_CLI_HOME: home };
+  daemon.prepare.mockResolvedValue({ ok: true, result: { activationId: 'guest-home', env } } as never);
+  const stopped = new Error('Stopped at the Agent process boundary');
+  let launchEnvironment: ReturnType<typeof buildLaunchEnvironment> | undefined;
+  const resolution = { backendId: 'gemini', agentId: 'gemini', provenance: 'first_party', backend: { id: 'gemini', agentId: 'gemini' },
+    agent: { id: 'gemini', provenance: 'first_party', catalogEntry: {
+      getConnectedServiceStateSharingDescriptor: async () => ({ nativeHome: { environmentKey: 'GEMINI_CLI_HOME' } }),
+      // An Agent preference may fall back to the computer owner's home.
+      resolveSessionRuntimePreferences: async () => ({ environmentVariables: { GEMINI_CLI_HOME: '/machine-owner-home' } }),
+    } },
+    engineAdapter: { runtimeCore: { createExecutionRunBackend(options: CreateCliExecutionRunBackendParams) {
+      launchEnvironment = buildLaunchEnvironment(options);
+      throw stopped;
+    } } }, executionSurfaces: {}, diagnostics: [] };
+  const runtime = createExecutionRunRuntime({ cwd: '/repo', scope: 'detached', runId: 'guest-run', backendId: 'gemini',
+    requesterHome: true, filterHostEnvironment: true, permissionMode: 'default', connectedServices: null,
+    start: { intent: 'agent', retentionPolicy: 'resumable' }, engineRegistry: { resolveForBackendId: async () => resolution,
+      contributions: { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
+
+  await runInHostedSessionScope({ environment: {
+    ...process.env, HOME: '/machine-owner-home', GEMINI_CLI_HOME: '/machine-owner-home', GEMINI_API_KEY: 'machine-owner-key',
+  } }, async () => {
+    await expect(runtime.provisionRuntime()).rejects.toBe(stopped);
+  });
+  expect(launchEnvironment?.values.GEMINI_CLI_HOME).toBe(home);
+  expect(launchEnvironment?.values).not.toHaveProperty('GEMINI_API_KEY');
 });
