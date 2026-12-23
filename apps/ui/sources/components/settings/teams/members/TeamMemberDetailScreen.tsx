@@ -55,6 +55,7 @@ import {
     teamRoleDescription,
     teamRoleLabel,
 } from '../teamLabels';
+import { recordTeamMembersCollectionVisit } from '../collection/teamsCollection';
 import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath, teamMembersPath } from '../teamsRoutes';
 import { useDirectoryAdministration } from '../identity/useDirectoryAdministration';
 import { TeamMemberSeatSection, useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
@@ -577,8 +578,16 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         ...continuation,
     }), () => {
         // Whoever removed themselves can no longer open this Team's roster.
-        if (membership.accountId === context.scope.accountId) context.settleLeave({ kind: 'succeeded' });
-        else router.dismissTo(teamMembersPath(context.address));
+        if (membership.accountId === context.scope.accountId) {
+            context.settleLeave({ kind: 'succeeded' });
+            return;
+        }
+        // Beside the rail the members page opens the person seen last, and the last-known roster still lists
+        // whoever was just removed: it opens the viewer instead.
+        const own = getTeamMembersSnapshot(context.scope, context.address, teamMembersQueryKey('all'))?.data
+            ?.find(({ accountId: id }) => id === context.scope.accountId);
+        if (own) recordTeamMembersCollectionVisit({ address: context.address, membershipId: own.id });
+        router.dismissTo(teamMembersPath(context.address));
     });
 
     const management = membership.management;

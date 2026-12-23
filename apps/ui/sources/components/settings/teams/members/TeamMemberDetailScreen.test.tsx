@@ -38,7 +38,8 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 vi.doUnmock('@/sync/domains/state/storage');
 const { Platform } = await import('react-native');
-const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
+const { applyTeamMembersPage, resetTeamsSnapshotsForTests, teamMembersQueryKey } = await import('@/sync/store/teams/teamsSnapshots');
+const { recordTeamMembersCollectionVisit, resolveTeamMembersCollectionLanding } = await import('../collection/teamsCollection');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { TeamMemberDetailScreen } = await import('./TeamMemberDetailScreen');
 
@@ -158,6 +159,10 @@ describe('TeamMemberDetailScreen management source', () => {
         harness.answer(serverId, MEMBER_REMOVE_PATH, {
             body: { status: 'removed', membershipId: 'membership-1' },
         });
+        const address = { serverId, teamId: 'team-1' };
+        applyTeamMembersPage({ scope: { serverId, accountId: 'account-ada' }, address, queryKey: teamMembersQueryKey('all'), nextCursor: null,
+            items: [teamMembershipFixture({ accountId: 'account-grace' }), teamMembershipFixture({ id: 'membership-own', accountId: 'account-ada' })] });
+        recordTeamMembersCollectionVisit({ address, membershipId: 'membership-1' });
         const screen = await renderDetail(serverId);
         await waitForTestId(screen, 'team-member-remove');
         const { Modal } = await import('@/modal');
@@ -177,7 +182,11 @@ describe('TeamMemberDetailScreen management source', () => {
         // Beside the roster the member replaced the page before it, so "back" would stay on a person who is gone.
         // Whoever removed themselves can no longer open that roster and lands on their Teams.
         if (accountId === 'account-ada') await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/settings/teams'));
-        else await vi.waitFor(() => expect(routerDismissTo).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/members`));
+        else {
+            await vi.waitFor(() => expect(routerDismissTo).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/members`));
+            // The roster read before the removal still lists the person; the members page must not open them again.
+            expect(resolveTeamMembersCollectionLanding(['membership-1', 'membership-own'], address)).toBe('membership-own');
+        }
     });
 
     it('says a member who is no longer in the Team is gone, not that access was refused', async () => {
