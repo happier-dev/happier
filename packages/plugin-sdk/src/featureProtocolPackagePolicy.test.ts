@@ -148,6 +148,11 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
     ProtocolComposerReferenceResolutionV1Schema: 'feature-protocol',
     ProtocolJsonValue: 'feature-protocol',
     ProtocolJsonValueOptions: 'feature-protocol',
+    AccountNoticeActivityV1ProtocolSchema: 'feature-protocol',
+    ApprovalProfileIdV1ProtocolSchema: 'feature-protocol',
+    ProtocolCollectionContractRefV1Schema: 'feature-protocol',
+    TodoClaimMutationV1ProtocolSchema: 'feature-protocol',
+    TodoReadinessV1ProtocolSchema: 'feature-protocol',
     ProtocolLaunchProfileIdV2Schema: 'feature-protocol',
     ProtocolNumberOptions: 'feature-protocol',
     ProtocolObjectEvolutionPolicy: 'feature-protocol',
@@ -628,11 +633,15 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
     ]),
     [`${SDK_PACKAGE_NAME}/webhooks`]: new Set([
         'PluginWebhookConversationOriginV1Schema',
+        'PluginWebhookEndpointBindingV1ProtocolSchema',
         'PluginWebhookEndpointIdV1',
         'PluginWebhookEndpointIdV1JsonSchema',
         'PluginWebhookEndpointIdV1Schema',
         'PluginWebhookEndpointSetupV1',
+        'PluginWebhookEndpointSetupV1ProtocolSchema',
         'PluginWebhookEndpointSetupV1Schema',
+        'PluginWebhookExecutionTargetV1ProtocolSchema',
+        'PluginWebhookInstallationAuthorizationRefV1ProtocolSchema',
     ]),
     [`${SDK_PACKAGE_NAME}/sessions`]: new Set([
         'AgentPermissionIntentV1',
@@ -1347,7 +1356,7 @@ async function readGenericHostSources(): Promise<Readonly<Record<string, string>
             if (entry.isDirectory()) {
                 await readSources(hostName, sourceRoot, path);
             } else if (/\.[cm]?[jt]sx?$/u.test(entry.name)
-                && !/\.(?:spec|test|test-support)\.[cm]?[jt]sx?$/u.test(entry.name)) {
+                && !/\.(?:spec|test|test-support|testkit)\.[cm]?[jt]sx?$/u.test(entry.name)) {
                 const sourcePath = relative(sourceRoot, path).split('\\').join('/');
                 sources[`${hostName}/${sourcePath}`] = await readFile(path, 'utf8');
             }

@@ -4,7 +4,7 @@ export const rejectUnsupportedBrowserBuiltins: NonNullable<BuildOptions['rollupO
     onwarn(warning, warn) {
         // Vite warns for real builtin misses. An explicit browser:false package
         // mapping silently resolves to the empty __vite-browser-external module.
-        if (warning.plugin === 'vite:resolve' && warning.message.includes('has been externalized for browser compatibility')) {
+        if (warning.message.includes('has been externalized for browser compatibility')) {
             throw new Error(warning.message);
         }
         warn(warning);

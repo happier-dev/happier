@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import { build } from 'vite';
 import { describe, expect, it } from 'vitest';
 
+import { isUnsupportedBrowserBuiltin, rejectUnsupportedBrowserBuiltins } from './test-support/browserBuiltins.js';
+
 const protocolRoot = resolve(import.meta.dirname, '../../protocol/src/index.ts');
 const protocolAutomationResultDelivery = resolve(
     import.meta.dirname,
@@ -196,7 +198,7 @@ async function bundleNodeReach(bundleCase: (typeof bundleCases)[number]): Promis
             target: 'es2022',
             write: false,
             rollupOptions: {
-                external: (id) => id.startsWith('node:'),
+                ...rejectUnsupportedBrowserBuiltins,
                 input: 'virtual:plugin-sdk-publication-realm-entry',
                 preserveEntrySignatures: 'strict',
                 output: {
@@ -220,7 +222,7 @@ async function bundleNodeReach(bundleCase: (typeof bundleCases)[number]): Promis
         visited.add(current.id);
         for (const importedId of moduleGraph.get(current.id) ?? []) {
             const path = [...current.path, importedId];
-            if (importedId.startsWith('node:') || importedId.includes('__vite-browser-external')) {
+            if (isUnsupportedBrowserBuiltin(importedId)) {
                 reach.push(path.join(' -> '));
             } else {
                 pending.push({ id: importedId, path });
