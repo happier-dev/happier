@@ -1,7 +1,9 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
-import type {
-  PluginProcessResult,
-} from '@happier-dev/plugin-sdk/exec';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import {
   type AgentRuntimeHandoffSurface,
   type AgentTerminalSessionStateUpdate,
@@ -14,15 +16,14 @@ import {
   type OpenCodeSessionAffinity,
 } from '../../../identity/affinity.js';
 import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../../identity/runtimeDescriptor.js';
+import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../systemTool.js';
-import type { OpenCodeExternalSessionSource } from '../external/client.js';
+import { describeOpenedOpenCodeTranscriptSource, type OpenCodeExternalSessionSource } from '../external/client.js';
 import {
   extractOpenCodeSessionHandoffAgentBundleRecords,
-  normalizeOpenCodeSessionExportForHandoffComparison,
+  readOpenCodeSessionExport,
 } from './exportRecords.js';
-
-const OPEN_CODE_IMPORT_EXPORT_JSON_MAX_BYTES = 8 * 1024 * 1024;
-const OPEN_CODE_EXPORT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+import { cleanUpAfterHandoff, readOpenCodeSessionFromServer } from './sessionExport.js';
 
 type OpenCodeSessionBundle = Readonly<{
   agentId: 'opencode';
@@ -30,34 +31,6 @@ type OpenCodeSessionBundle = Readonly<{
   exportJsonBase64: string;
   affinity: OpenCodeSessionAffinity;
 }>;
-
-function estimateBase64DecodedBytes(value: string): number {
-  const paddingBytes = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
-  return Math.floor((value.length * 3) / 4) - paddingBytes;
-}
-
-function decodeOpenCodeImportExportJson(exportJsonBase64: string): string {
-  if (readPaddedBase64DecodedLength(exportJsonBase64) === null) {
-    throw new Error('Invalid OpenCode handoff export payload encoding');
-  }
-
-  const decoded = Buffer.from(exportJsonBase64, 'base64').toString('utf8');
-  try {
-    JSON.parse(decoded);
-  } catch {
-    throw new Error('Invalid OpenCode handoff export payload JSON');
-  }
-  return decoded;
-}
-
-function isOpenCodeMissingSessionExport(
-  stderr: string,
-  providerSessionId: string,
-): boolean {
-  // OpenCode v1.14.41 at 8ba2a9171597262df9d19516c82a5e14f18f5c63 emits this
-  // exact marker from its export command when the native session is absent.
-  return stderr.includes(`Session not found: ${providerSessionId}`);
-}
 
 function sessionStateUpdatesForImportedSession(params: Readonly<{
   providerSessionId: string;
@@ -84,71 +57,75 @@ function sessionStateUpdatesForImportedSession(params: Readonly<{
   ];
 }
 
+/** Where this conversation lives: the server the person runs, or OpenCode's own data on this computer. */
+function readSessionSource(directory: string, affinity: OpenCodeSessionAffinity | undefined): OpenCodeExternalSessionSource {
+  const source = describeOpenedOpenCodeTranscriptSource(
+    directory,
+    affinity?.serverBaseUrlExplicit && affinity.serverBaseUrl ? affinity.serverBaseUrl : undefined,
+  );
+  if (!source) throw new Error('The OpenCode server address of this conversation is not usable');
+  return source;
+}
+
 function importedSessionResult(params: Readonly<{
   providerSessionId: string;
   targetDirectory: string;
-  affinity: OpenCodeSessionAffinity;
+  source: OpenCodeExternalSessionSource;
 }>) {
-  const backendMode = 'server';
-  const serverBaseUrl = params.affinity.serverBaseUrlExplicit ? params.affinity.serverBaseUrl : null;
-  const source: OpenCodeExternalSessionSource = {
-    kind: 'opencodeServer',
-    ...(serverBaseUrl ? { baseUrl: serverBaseUrl } : {}),
-    directory: params.targetDirectory,
-  };
-
+  const session = {
+    backendMode: 'server',
+    ...(params.source.baseUrl ? { serverBaseUrl: params.source.baseUrl, serverBaseUrlExplicit: true } : {}),
+  } as const;
   return {
     ok: true,
     value: {
       providerSessionId: params.providerSessionId,
-      source,
+      source: params.source,
       launch: {
         directory: params.targetDirectory,
-        environmentVariables: buildOpenCodeSessionEnvironmentVariables({
-          backendMode,
-          serverBaseUrl,
-          serverBaseUrlExplicit: params.affinity.serverBaseUrlExplicit,
-        }),
-        sessionStateUpdates: sessionStateUpdatesForImportedSession({
-          providerSessionId: params.providerSessionId,
-          backendMode,
-          ...(serverBaseUrl ? { serverBaseUrl } : {}),
-          serverBaseUrlExplicit: params.affinity.serverBaseUrlExplicit,
-        }),
+        environmentVariables: buildOpenCodeSessionEnvironmentVariables(session),
+        sessionStateUpdates: sessionStateUpdatesForImportedSession({ ...session, providerSessionId: params.providerSessionId }),
       },
     },
   } as const;
 }
 
-function readProcessResult(result: PluginProcessResult): Readonly<{
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}> {
-  return {
-    exitCode: result.termination.observed.kind === 'exit'
-      ? result.termination.observed.exitCode
-      : null,
-    stdout: Buffer.from(result.stdout).toString('utf8'),
-    stderr: Buffer.from(result.stderr).toString('utf8'),
-  };
-}
-
-async function resolveOpenCodeExecutable(
-  exec: import('@happier-dev/plugin-sdk/exec').ExecService,
-  purpose: string,
-) {
-  return (await exec.systemTools.resolve({
-    toolId: OPEN_CODE_SYSTEM_TOOL_ID,
-    purpose,
-  })).executable;
+/** OpenCode imports from a file only. Its data stays where the started server reads it. */
+async function importOpenCodeSession(params: Readonly<{
+  context: PluginInvocationContext;
+  dialect: OpenCodeServerDialect;
+  exportJson: string;
+}>): Promise<void> {
+  const { exec } = params.context.services;
+  const folder = createSecureTempDirectorySync({ prefix: 'opencode-handoff' });
+  try {
+    const file = join(folder.path, 'session.json');
+    await writeFile(file, params.exportJson, { mode: 0o600 });
+    const { executable } = await exec.systemTools.resolve({
+      toolId: OPEN_CODE_SYSTEM_TOOL_ID,
+      purpose: 'Import an OpenCode conversation from another computer',
+    });
+    const result = await exec.run({
+      executable,
+      // V2 otherwise starts OpenCode's own background service and leaves it running.
+      args: params.dialect === 'v2' ? ['session', 'import', '--standalone', file] : ['import', file],
+      cwd: { root: 'workspace', relativePath: '' },
+      requiredFiles: [file],
+      unsetEnvKeys: ['XDG_DATA_HOME', 'OPENCODE_DB'],
+    }, { signal: params.context.signal });
+    const { observed } = result.termination;
+    if (observed.kind !== 'exit' || observed.exitCode !== 0) {
+      throw new Error(Buffer.from(result.stderr).toString('utf8').trim() || 'OpenCode could not import the conversation');
+    }
+  } finally {
+    await cleanUpAfterHandoff(params.context, folder.cleanup);
+  }
 }
 
 export const openCodeHandoffSurface = {
     extractMediaScannableRecords: ({ bundle }) =>
       extractOpenCodeSessionHandoffAgentBundleRecords(bundle),
     exportBundle: async (params, context) => {
-      const exec = context.services.exec;
       const providerSessionId = params.sessionId;
       if (!isNativeOpenCodeSessionId(providerSessionId)) {
         return {
@@ -159,31 +136,20 @@ export const openCodeHandoffSurface = {
       }
 
       try {
-        const executable = await resolveOpenCodeExecutable(exec, 'Export an OpenCode session for handoff');
-        const result = readProcessResult(await exec.run(
-          {
-            executable,
-            args: ['export', providerSessionId],
-            maxStdoutBytes: OPEN_CODE_EXPORT_MAX_BUFFER_BYTES,
-          },
-          { signal: context.signal },
-        ));
-        if (result.exitCode !== 0) {
-          return {
-            ok: false,
-            code: 'handoff_failed',
-            message: result.stderr.trim() || 'OpenCode handoff export failed',
-          };
+        const affinity = readOpenCodeSessionAffinityFromMetadata(params.metadata);
+        const { exportJson } = await readOpenCodeSessionFromServer({
+          context,
+          source: readSessionSource(params.directory, affinity),
+          sessionId: providerSessionId,
+        });
+        if (exportJson === null) {
+          return { ok: false, code: 'handoff_failed', message: `OpenCode no longer has the conversation ${providerSessionId}` };
         }
-        if (Buffer.byteLength(result.stdout, 'utf8') > OPEN_CODE_IMPORT_EXPORT_JSON_MAX_BYTES) {
-          throw new Error(`OpenCode handoff export payload exceeds size limit (${OPEN_CODE_IMPORT_EXPORT_JSON_MAX_BYTES} bytes)`);
-        }
-
         const bundle: OpenCodeSessionBundle = {
           agentId: 'opencode',
           remoteSessionId: providerSessionId,
-          exportJsonBase64: Buffer.from(result.stdout, 'utf8').toString('base64'),
-          affinity: readOpenCodeSessionAffinityFromMetadata(params.metadata),
+          exportJsonBase64: Buffer.from(exportJson, 'utf8').toString('base64'),
+          affinity,
         };
         return { ok: true, value: { bundle } };
       } catch (error) {
@@ -195,7 +161,6 @@ export const openCodeHandoffSurface = {
       }
     },
     importBundle: async (params, context) => {
-      const exec = context.services.exec;
       const bundle = params.bundle as Partial<OpenCodeSessionBundle>;
       if (bundle.agentId !== 'opencode' || typeof bundle.remoteSessionId !== 'string' || typeof bundle.exportJsonBase64 !== 'string') {
         return {
@@ -211,92 +176,55 @@ export const openCodeHandoffSurface = {
           message: 'OpenCode handoff import requires a native OpenCode session id',
         };
       }
-      if (estimateBase64DecodedBytes(bundle.exportJsonBase64) > OPEN_CODE_IMPORT_EXPORT_JSON_MAX_BYTES) {
+      const exportJson = readPaddedBase64DecodedLength(bundle.exportJsonBase64) === null
+        ? '' : Buffer.from(bundle.exportJsonBase64, 'base64').toString('utf8');
+      const incoming = readOpenCodeSessionExport(exportJson, bundle.remoteSessionId);
+      if (!incoming) {
         return {
           ok: false,
           code: 'bundle_invalid',
-          message: `OpenCode handoff import export payload exceeds size limit (${OPEN_CODE_IMPORT_EXPORT_JSON_MAX_BYTES} bytes)`,
+          message: 'The transferred OpenCode conversation is incomplete or damaged',
         };
       }
 
-      const affinity = bundle.affinity ?? {
-        backendMode: null,
-        serverBaseUrl: null,
-        serverBaseUrlExplicit: false,
-      };
       try {
-        const executable = await resolveOpenCodeExecutable(exec, 'Import or compare an OpenCode handoff session');
-        const sourceExport = decodeOpenCodeImportExportJson(bundle.exportJsonBase64);
-        const normalizedSource = normalizeOpenCodeSessionExportForHandoffComparison(
-          sourceExport,
-          bundle.remoteSessionId,
-        );
-        if (!normalizedSource) {
+        const source = readSessionSource(params.targetDirectory, bundle.affinity);
+        const imported = importedSessionResult({
+          providerSessionId: bundle.remoteSessionId,
+          targetDirectory: params.targetDirectory,
+          source,
+        });
+        const target = await readOpenCodeSessionFromServer({
+          context,
+          source,
+          sessionId: bundle.remoteSessionId,
+        });
+        if (target.exportJson !== null) {
+          return readOpenCodeSessionExport(target.exportJson, bundle.remoteSessionId)?.messages === incoming.messages
+            ? imported
+            : {
+              ok: false,
+              code: 'target_identity_conflict',
+              message: `This computer already has the OpenCode conversation ${bundle.remoteSessionId} with other messages`,
+            };
+        }
+        if (source.baseUrl) {
           return {
             ok: false,
-            code: 'bundle_invalid',
-            message: 'OpenCode handoff export payload has an invalid vendor session shape',
+            code: 'target_import_failed',
+            message: `The OpenCode server ${source.baseUrl} does not have this conversation`,
           };
         }
-
-        const existingExport = readProcessResult(await exec.run(
-          {
-            executable,
-            args: ['export', bundle.remoteSessionId],
-            cwd: { root: 'workspace', relativePath: '' },
-            maxStdoutBytes: OPEN_CODE_EXPORT_MAX_BUFFER_BYTES,
-          },
-          { signal: context.signal },
-        ));
-
-        if (existingExport.exitCode === 0) {
-          const normalizedExisting = Buffer.byteLength(existingExport.stdout, 'utf8') <= OPEN_CODE_IMPORT_EXPORT_JSON_MAX_BYTES
-            ? normalizeOpenCodeSessionExportForHandoffComparison(
-              existingExport.stdout,
-              bundle.remoteSessionId,
-            )
-            : null;
-          if (normalizedExisting === normalizedSource) {
-            return importedSessionResult({
-              providerSessionId: bundle.remoteSessionId,
-              targetDirectory: params.targetDirectory,
-              affinity,
-            });
-          }
+        if (target.dialect !== incoming.dialect) {
+          const [from, to] = [incoming.dialect, target.dialect].map(dialect => dialect === 'v2' ? 'OpenCode 2' : 'OpenCode 1');
           return {
             ok: false,
-            code: 'target_identity_conflict',
-            message: `OpenCode target session ${bundle.remoteSessionId} already exists with divergent data`,
+            code: 'agent_version_unsupported',
+            message: `This conversation was made with ${from}. The other computer has ${to}, which can't open it.`,
           };
         }
-        if (!isOpenCodeMissingSessionExport(existingExport.stderr, bundle.remoteSessionId)) {
-          return {
-            ok: false,
-            code: 'target_identity_conflict',
-            message: `OpenCode target session ${bundle.remoteSessionId} could not be compared safely`,
-          };
-        }
-
-        const versionResult = readProcessResult(await exec.run(
-          {
-            executable,
-            args: ['--version'],
-            cwd: { root: 'workspace', relativePath: '' },
-          },
-          { signal: context.signal },
-        ));
-        const version = versionResult.exitCode === 0 && versionResult.stdout.trim()
-          ? versionResult.stdout.trim()
-          : 'unknown version';
-        // The same pinned version's import command upserts the session and merges
-        // messages/parts on conflict. Until an exact resolved binary proves a
-        // conditional absent-create primitive, invoking it would violate
-        // create-or-identical by racing the read above.
-        return {
-          ok: false,
-          code: 'agent_version_unsupported',
-          message: `OpenCode ${version} cannot safely create an absent handoff target`,
-        };
+        await importOpenCodeSession({ context, dialect: target.dialect, exportJson });
+        return imported;
       } catch (error) {
         return {
           ok: false,

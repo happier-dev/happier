@@ -1,0 +1,68 @@
+import { projectPluginFailureText, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
+
+import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
+import { readOpenCodeV2Data } from '../../../runtime/server/openCodeV2Wire.js';
+import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from '../../../runtime/server/timeoutPolicy.js';
+import type { OpenCodeExternalSessionSource } from '../external/client.js';
+import {
+  resolveOpenCodeExternalSessionsDialect,
+  resolveOpenCodeExternalSessionsManagedService,
+} from '../external/managedServer.js';
+
+/** A clean-up that fails is told in the log. It never replaces what the move already produced. */
+export async function cleanUpAfterHandoff(
+  context: PluginInvocationContext,
+  cleanUp: () => void | Promise<void>,
+): Promise<void> {
+  try {
+    await cleanUp();
+  } catch (error) {
+    context.services.logger.warn('OpenCode handoff clean-up failed', { error: projectPluginFailureText(error) });
+  }
+}
+
+/**
+ * One whole conversation as OpenCode's own export document, plus the generation
+ * that answered. `exportJson` is `null` when OpenCode does not have it.
+ *
+ * It is read from the server, not from the export command: OpenCode 1.x exits
+ * before a pipe has taken more than its buffer and reports success for the cut
+ * document (1.14.41 and 1.19.6: 3.2 MB conversation, 64 to 440 KB received).
+ */
+export async function readOpenCodeSessionFromServer(params: Readonly<{
+  context: PluginInvocationContext;
+  source: OpenCodeExternalSessionSource;
+  sessionId: string;
+}>): Promise<Readonly<{ dialect: OpenCodeServerDialect; exportJson: string | null }>> {
+  const { exec, managedServices } = params.context.services;
+  const { signal } = params.context;
+  const spec = await resolveOpenCodeExternalSessionsManagedService({ source: params.source, exec, signal });
+  if (!spec) throw new Error('The OpenCode server address of this conversation is not usable');
+  const server = await managedServices.supervise({ ...spec, id: `handoff/${spec.id}` }, { signal });
+  try {
+    await server.waitUntilHealthy({ timeoutMs: OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS, signal });
+    const dialect = await resolveOpenCodeExternalSessionsDialect({
+      source: params.source,
+      managedEndpointRead: async (request) => await server.request({ ...request, method: 'GET', signal }),
+      signal,
+    });
+    const read = async (pathAndQuery: string): Promise<unknown> => {
+      const response = toManagedServiceResponse(await server.request({ pathAndQuery, method: 'GET', signal }));
+      if (response.ok) return await response.json() as unknown;
+      await response.body?.cancel();
+      if (response.status === 404) return null;
+      throw new Error(`OpenCode could not read the conversation (HTTP ${response.status})`);
+    };
+    const id = encodeURIComponent(params.sessionId);
+    if (dialect === 'v2') {
+      const response = await read(`/api/experimental/session/${id}/export`);
+      return { dialect, exportJson: response === null ? null : JSON.stringify(readOpenCodeV2Data(response)) };
+    }
+    const info = await read(`/session/${id}`);
+    const messages = info === null ? null : await read(`/session/${id}/message`);
+    return { dialect, exportJson: messages === null ? null : JSON.stringify({ info, messages }) };
+  } finally {
+    await cleanUpAfterHandoff(params.context, async () => await server.dispose());
+  }
+}

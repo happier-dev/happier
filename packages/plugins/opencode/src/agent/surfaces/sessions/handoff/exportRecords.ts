@@ -1,3 +1,5 @@
+import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -19,55 +21,37 @@ function normalizeJsonValue(value: unknown): unknown {
   );
 }
 
-export function normalizeOpenCodeSessionExportForHandoffComparison(
+/**
+ * What a target must know about one exported conversation: which OpenCode
+ * generation can open it, and whether another copy holds the same messages.
+ * `null` is not an export of this conversation.
+ *
+ * Only messages decide sameness. OpenCode gives an imported conversation the
+ * project, folder and time of its new computer.
+ */
+export function readOpenCodeSessionExport(
   text: string,
   expectedSessionId: string,
-): string | null {
+): Readonly<{ dialect: OpenCodeServerDialect; messages: string }> | null {
+  let parsed: Record<string, unknown> | null;
   try {
-    const parsed = asRecord(JSON.parse(text) as unknown);
-    const info = asRecord(parsed?.info);
-    const messages = parsed?.messages;
-    if (!parsed || !info || info.id !== expectedSessionId || !Array.isArray(messages)) {
-      return null;
-    }
-
-    for (const messageValue of messages) {
-      const message = asRecord(messageValue);
-      const messageInfo = asRecord(message?.info);
-      const parts = message?.parts;
-      if (
-        !message
-        || !messageInfo
-        || typeof messageInfo.id !== 'string'
-        || messageInfo.sessionID !== expectedSessionId
-        || !Array.isArray(parts)
-      ) {
-        return null;
-      }
-      for (const partValue of parts) {
-        const part = asRecord(partValue);
-        if (
-          !part
-          || typeof part.id !== 'string'
-          || part.sessionID !== expectedSessionId
-          || part.messageID !== messageInfo.id
-        ) {
-          return null;
-        }
-      }
-    }
-
-    const {
-      projectID: _projectID,
-      ...portableInfo
-    } = info;
-    return JSON.stringify(normalizeJsonValue({
-      info: portableInfo,
-      messages,
-    }));
+    parsed = asRecord(JSON.parse(text) as unknown);
   } catch {
     return null;
   }
+  const messages = parsed?.messages;
+  if (asRecord(parsed?.info)?.id !== expectedSessionId || !Array.isArray(messages)) return null;
+  // V1 wraps each message as `{ info, parts }`; V2 messages are flat and typed.
+  const isV1 = messages.every((message) => {
+    const record = asRecord(message);
+    return asRecord(record?.info)?.sessionID === expectedSessionId && Array.isArray(record?.parts);
+  });
+  const isV2 = messages.every((message) => typeof asRecord(message)?.type === 'string');
+  // An empty conversation carries no messages to tell by; V2 alone nests its folder.
+  const dialect = messages.length === 0
+    ? asRecord(asRecord(parsed?.info)?.location) ? 'v2' : 'v1'
+    : isV1 ? 'v1' : isV2 ? 'v2' : null;
+  return dialect && { dialect, messages: JSON.stringify(normalizeJsonValue(messages)) };
 }
 
 export function parseOpenCodeSessionExportRecords(text: string): readonly unknown[] {
