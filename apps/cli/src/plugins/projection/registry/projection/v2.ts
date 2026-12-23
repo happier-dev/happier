@@ -1027,13 +1027,32 @@ export function buildPluginWorkflowMaterializationProjectionV2(params: Pick<
     Parameters<typeof buildPluginProjectionV2>[0],
     'registry' | 'generation' | 'pluginExecutionOriginsByPluginId' | 'resolveActionPresentUserGatePolicy'
     | 'pluginFinalPolicyCurrentRuntimesById' | 'introspectionRuntimeSnapshot'
->): PluginProjectionV2 {
+> & Readonly<{
+    actionPluginIds?: readonly string[];
+}>): PluginProjectionV2 {
+    const selectedActionPluginIds = params.actionPluginIds ? new Set(params.actionPluginIds) : null;
+    const actionRegistry = selectedActionPluginIds
+        ? {
+            ...params.registry,
+            actions: params.registry.actions.filter(
+                (action) => action.pluginId !== undefined && selectedActionPluginIds.has(action.pluginId),
+            ),
+        }
+        : params.registry;
+    const purposeRegistry = selectedActionPluginIds
+        ? {
+            agents: [],
+            activationTargets: params.registry.activationTargets.filter(
+                (target) => selectedActionPluginIds.has(target.pluginId),
+            ),
+        }
+        : params.registry;
     return {
         ...createEmptyPluginProjectionV2(params.generation),
         agentsById: buildAgentsById(params.registry, params.generation),
         actionsById: buildActionsById(
-            params.registry,
-            deriveRegistryConnectedAccountPurposeAuthorizations(params.registry),
+            actionRegistry,
+            deriveRegistryConnectedAccountPurposeAuthorizations(purposeRegistry),
             params.pluginExecutionOriginsByPluginId,
             params.resolveActionPresentUserGatePolicy,
             params.pluginFinalPolicyCurrentRuntimesById,

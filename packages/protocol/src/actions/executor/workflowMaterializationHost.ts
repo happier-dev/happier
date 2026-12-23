@@ -50,11 +50,18 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     const call = (method: string, request: unknown) => deps.callMachineAction({
       machineId: target.machineId, method, request, ...(target.signal ? { signal: target.signal } : {}),
     });
-    const observeRoster = async (selection: 'agents' | 'workflowMaterialization') => {
+    const observeRoster = async (
+      selection: 'agents' | 'workflowMaterialization',
+      actionPluginIds?: readonly string[],
+    ) => {
       try {
         return DaemonContributionRegistryProjectionDescribeResponseSchema.parse(await call(
           RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-          { machineId: target.machineId, selection },
+          {
+            machineId: target.machineId,
+            selection,
+            ...(actionPluginIds ? { actionPluginIds } : {}),
+          },
         ));
       } catch (error) {
         throwIfAborted(target.signal);
@@ -63,8 +70,21 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     };
     let agentRosterObservation: ReturnType<typeof observeRoster> | undefined;
     let actionRosterObservation: ReturnType<typeof observeRoster> | undefined;
-    const readAgentRoster = () => actionRosterObservation ?? (agentRosterObservation ??= observeRoster('agents'));
+    const pluginActionRosterByPluginId = new Map<string, ReturnType<typeof observeRoster>>();
+    const readAgentRoster = () =>
+      actionRosterObservation
+      ?? pluginActionRosterByPluginId.values().next().value
+      ?? (agentRosterObservation ??= observeRoster('agents'));
     const readActionRoster = () => actionRosterObservation ??= observeRoster('workflowMaterialization');
+    const readPluginActionRoster = (pluginId: string) => {
+      if (actionRosterObservation) return actionRosterObservation;
+      let existing = pluginActionRosterByPluginId.get(pluginId);
+      if (!existing) {
+        existing = observeRoster('workflowMaterialization', [pluginId]);
+        pluginActionRosterByPluginId.set(pluginId, existing);
+      }
+      return existing;
+    };
     type InventoryProjection = ReturnType<typeof projectMachineAgentsDetectResponse>;
     type DetachedObservation = Readonly<{
       detachedFacts: Readonly<Record<string, unknown>> | null;
@@ -206,11 +226,11 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     const observeActionContract: NonNullable<Materialization['effects']['readActionContract']> = async (actionId) => {
       // Native and contributed Action contracts do not consume Agent launch
       // readiness; a missing requester OS user must not hide their schemas.
-      const roster = await readActionRoster();
-      if (!roster) return null;
       // Workflow executable IDs and the roster/schema RPC's contribution keys
       // use their respective canonical identity owners.
       const identity = parseQualifiedPluginActionId(actionId);
+      const roster = identity ? await readPluginActionRoster(identity.pluginId) : await readActionRoster();
+      if (!roster) return null;
       const contributionKey = identity ? buildQualifiedPluginContributionKey(identity) : actionId;
       const contributed = roster.projection.actionsById[contributionKey];
       if (contributed?.execution.target === 'client') return null;

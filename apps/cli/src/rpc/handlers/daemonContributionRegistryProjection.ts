@@ -460,11 +460,17 @@ async function resolveHostedWebFeatureDecision(
         }));
 }
 
+function normalizeActionPluginIds(pluginIds?: readonly string[]): readonly string[] | undefined {
+    if (!pluginIds) return undefined;
+    return Object.freeze([...new Set(pluginIds)].sort((left, right) => left.localeCompare(right)));
+}
+
 type ProjectionOutputContext = Readonly<{
     eventObservationBindings?: boolean;
     externalSessionNativeImport?: boolean;
     actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
+    actionPluginIds?: readonly string[];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     requestedLocale?: string;
 }>;
@@ -475,6 +481,8 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
     const reactNative = input.pluginUiHostRuntime?.reactNativeBundles;
     return {
         selection: input.selection ?? 'full',
+        actionPluginIds: input.selection === 'workflowMaterialization' && input.actionPluginIds
+            ? normalizeActionPluginIds(input.actionPluginIds) : null,
         eventObservationBindings: full && input.eventObservationBindings === true,
         externalSessionNativeImport: input.externalSessionNativeImport === true,
         actionSecretInputPaths: full && input.actionSecretInputPaths === true,
@@ -1519,6 +1527,7 @@ type ProjectionClientContext = Readonly<{
     actionSecretInputPaths?: boolean;
     sectionRead?: Exclude<DaemonContributionRegistryProjectionDescribeRequest, { selection: string }>['sectionRead'];
     selection?: Exclude<DaemonContributionRegistryProjectionDescribeRequest['selection'], 'skills' | 'mountedActions'>;
+    actionPluginIds?: readonly string[];
     locale?: string;
     reactNativeHostRuntimeIdentity?: DaemonReactNativeHostRuntimeIdentityV1;
     hostedWebFrameCapability?: DaemonHostedWebFrameCapabilityV1;
@@ -1599,10 +1608,15 @@ async function withProjectionBuild<T>(
         // than being read and serialized again for every body page.
         const complete = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
         if (context.sectionRead && complete) return await consume(complete, lease);
+        const normalizedActionPluginIds = context.selection === 'workflowMaterialization'
+            ? normalizeActionPluginIds(context.actionPluginIds)
+            : undefined;
+        const selectedActionPluginIdSet = normalizedActionPluginIds ? new Set(normalizedActionPluginIds) : undefined;
         const pluginExecutionOriginsByPluginId = execution ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () => resolvePluginExecutionOriginsForProjection(
             opts,
             lease.registry,
             lease.runtimeRegistry,
+            selectedActionPluginIdSet,
         )) : {};
         const baseInputs: ProjectionBuildInputs = {
             generation,
@@ -1610,6 +1624,7 @@ async function withProjectionBuild<T>(
             externalSessionNativeImport: context.externalSessionNativeImport,
             actionSecretInputPaths: context.actionSecretInputPaths,
             ...(context.selection ? { selection: context.selection } : {}),
+            ...(normalizedActionPluginIds ? { actionPluginIds: normalizedActionPluginIds } : {}),
             ...(resolvedPluginUiHostRuntime ? { resolvedPluginUiHostRuntime } : {}),
             brandAssetsByPluginId: {},
             pluginExecutionOriginsByPluginId,
@@ -1670,7 +1685,7 @@ async function withProjectionBuild<T>(
             const prepared = capture({ ...baseInputs, installedPackages,
                 pluginExecutionOriginsByPluginId: execution
                     ? await timeWebLatencyPhase('pluginProjection.refreshExecutionOrigins', () =>
-                        resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry)) : {},
+                        resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry, selectedActionPluginIdSet)) : {},
             });
             const cachedAfterPreparation = readCached(prepared.inputKey);
             if (cachedAfterPreparation) return cachedAfterPreparation;
@@ -1749,6 +1764,7 @@ type ProjectionBuildInputs = Readonly<{
     externalSessionNativeImport?: boolean;
     actionSecretInputPaths?: boolean;
     selection?: ProjectionClientContext['selection'];
+    actionPluginIds?: readonly string[];
     resolvedPluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     installedPackages: readonly PluginCatalogEntry[];
     brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
@@ -1805,6 +1821,7 @@ function buildSelectedProjection(
     if (inputs.selection === 'workflowMaterialization') return { protocolVersion: 1,
         projection: buildPluginWorkflowMaterializationProjectionV2({
             registry: lease.registry, generation: inputs.generation,
+            ...(inputs.actionPluginIds ? { actionPluginIds: inputs.actionPluginIds } : {}),
             pluginExecutionOriginsByPluginId: inputs.pluginExecutionOriginsByPluginId,
             resolveActionPresentUserGatePolicy: lease.runtimeRegistry?.resolveActionPresentUserGatePolicy,
             pluginFinalPolicyCurrentRuntimesById: inputs.pluginFinalPolicyCurrentRuntimesById,

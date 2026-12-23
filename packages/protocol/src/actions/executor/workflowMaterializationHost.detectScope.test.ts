@@ -4,6 +4,7 @@ import {
   PluginProjectionV2Schema,
 } from '../../daemon/contributionRegistryProjection.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { createWorkflowMaterializationHostV1 } from './workflowMaterializationHost.js';
 
 function makeAgentEntry(pluginId: string, localId: string) {
@@ -125,5 +126,70 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
     } finally {
       parseSpy.mockRestore();
     }
+  });
+  it("narrows workflowMaterialization describe by actionPluginIds for qualified plugin actions and reuses its agentsById", async () => {
+    const describeRequests: Array<Record<string, unknown>> = [];
+    const host = createWorkflowMaterializationHostV1({
+      serverId: "srv-1",
+      readAuthorizedSession: async () => null,
+      isHomeEquivalent: () => true,
+      readRoleSelection: async () => ({}),
+      readLaunchProfile: async () => null,
+      readWorkflowDefinition: async () => null,
+      readHostActionContract: async (actionId) => ({
+        inputSchema: { type: "object", properties: { from: { const: actionId } } },
+        outputSchema: { type: "object" },
+      }),
+      callMachineAction: async ({ method, request }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          describeRequests.push(request as Record<string, unknown>);
+          return {
+            protocolVersion: 1,
+            projection: {
+              v: 2,
+              generation: 1,
+              agentsById: { "acme.agent-0/agent": makeAgentEntry("acme.agent-0", "agent") },
+              actionsById: {},
+              familiesById: {},
+            },
+          };
+        }
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+          return {
+            protocolVersion: 1,
+            results: {
+              "cli.acme.agent-0/agent": {
+                ok: true,
+                data: {
+                  installed: true, version: null, latestVersion: null,
+                  update: { supported: false, command: null },
+                  signIn: { status: "unknown", loginSupport: "unsupported" },
+                  platform: { supported: true },
+                  install: { available: false, mode: "none", sizeBytes: null, guideUrl: null },
+                  dependencies: [],
+                },
+              },
+              "tool.executionRuns": {
+                ok: true,
+                data: { available: true, features: { detachedScope: true }, backends: { "acme.agent-0/agent": { available: true } } },
+              },
+            },
+          };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    });
+    const materialization = await host({ machineId: "machine-1", directory: "/repo" });
+    await materialization.effects.readActionContract!(formatQualifiedPluginActionId({ pluginId: "acme.design", localId: "work/read" }));
+    await materialization.effects.readActionContract!(formatQualifiedPluginActionId({ pluginId: "acme.design", localId: "panel/summary" }));
+    const avail = await materialization.effects.resolveTargetAvailability({
+      kind: "step",
+      executionTarget: { kind: "detached_run" },
+      selection: { agentTarget: { kind: "agent", identity: { pluginId: "acme.agent-0", localId: "agent" } } },
+    } as never, { sessionIds: [] });
+    expect(avail).toBe(true);
+    expect(describeRequests).toEqual([
+      { machineId: "machine-1", selection: "workflowMaterialization", actionPluginIds: ["acme.design"] },
+    ]);
   });
 });

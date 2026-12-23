@@ -394,10 +394,15 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
     selection: z.optional(z.enum(['agents', 'settings', 'connectedAccountAdmission', 'workflowMaterialization', 'machineRecipes'])),
     /** Omitted selects the family; an explicit empty selection reads no recipe bodies. */
     recipeRefs: z.optional(z.readonly(z.array(MachineRecipeReferenceV1Schema))),
+    /** Safely ignorable hint for workflowMaterialization: narrow actionsById to these plugins; older daemons ignore it and return all Actions. */
+    actionPluginIds: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
   }).check(z.superRefine((value, context) => {
     rejectMismatchedClientPlatforms(value, context);
     if (value.recipeRefs !== undefined && value.selection !== 'machineRecipes') {
       context.addIssue({ code: 'custom', path: ['recipeRefs'], message: 'Recipe refs require the machineRecipes selection' });
+    }
+    if (value.actionPluginIds !== undefined && value.selection !== 'workflowMaterialization') {
+      context.addIssue({ code: 'custom', path: ['actionPluginIds'], message: 'Action plugin ids require the workflowMaterialization selection' });
     }
     if ('skillIds' in value) context.addIssue({ code: 'custom', path: ['skillIds'], message: 'Skill ids require the skills selection' });
     if (value.automationEventsOnly && (value.selection !== undefined || value.knownProjectionDigest !== undefined

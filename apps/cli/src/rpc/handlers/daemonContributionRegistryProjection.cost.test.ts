@@ -1208,4 +1208,25 @@ describe('generated plugin UI artifact graph parallel read cost contract', () =>
             await fixture.dispose();
         }
     });
+    it("narrows workflowMaterialization actionsById to actionPluginIds while matching full entry parity", async () => {
+        const { buildPluginWorkflowMaterializationProjectionV2 } = await import("@/plugins/projection/registry/projection/v2");
+        const base = getResolvedContributionRegistry();
+        const occurrenceIdsByPluginId = Object.fromEntries(
+            (base.pluginDeclarations ?? []).map((plugin, index) => [plugin.pluginId, `occ-wf-scope-${index}`]),
+        );
+        const registry = { ...base, occurrenceIdsByPluginId: occurrenceIdsByPluginId as NonNullable<typeof base.occurrenceIdsByPluginId> };
+        const fullWorkflow = buildPluginWorkflowMaterializationProjectionV2({ registry, generation: 1 });
+        const scopedDesign = buildPluginWorkflowMaterializationProjectionV2({
+            registry,
+            generation: 1,
+            actionPluginIds: ["happier.design"],
+        });
+        const expectedDesignActions = Object.fromEntries(
+            Object.entries(fullWorkflow.actionsById).filter(([, action]) => action.pluginId === "happier.design"),
+        );
+        expect(Object.keys(expectedDesignActions).length).toBeGreaterThan(0);
+        expect(Object.keys(scopedDesign.actionsById).length).toBeLessThan(Object.keys(fullWorkflow.actionsById).length);
+        expect(scopedDesign.actionsById).toEqual(expectedDesignActions);
+        expect(scopedDesign.agentsById).toEqual(fullWorkflow.agentsById);
+    });
 });
