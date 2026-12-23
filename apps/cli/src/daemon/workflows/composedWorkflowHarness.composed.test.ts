@@ -580,7 +580,7 @@ function workflowDaemonProcess(input: Readonly<{
     callMachineAction: async () => { throw new Error('Existing Session must not inspect Agent launch inventory'); },
     readWorkflowDefinition: async () => { throw new Error('Frozen predecessor template must not read saved Workflows'); },
   }) : undefined;
-  return createProductionWorkflowRunCoordinator({
+  const coordinate = createProductionWorkflowRunCoordinator({
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
     token: 'token',
     accountId: input.accountId ?? accountId,
@@ -633,6 +633,7 @@ function workflowDaemonProcess(input: Readonly<{
     onReviewEntered: input.onReviewEntered ?? vi.fn(),
     storage: input.storage as never,
   });
+  return (claim: Parameters<typeof coordinate>[0]) => coordinate(claim);
 }
 
 /** Loses exactly one terminal parent settlement, leaving every durable row intact. */
@@ -3253,7 +3254,7 @@ describe('composed Workflow front door and claimed execution', () => {
       // claim; lease renewal no longer polls persisted Workflow control.
       kit.requestControl('cancel_requested');
       workerLifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
-      await expect(running).resolves.toBeUndefined();
+      await expect(running).resolves.toEqual({ custodySettled: false });
 
       expect(sessionInput.cancel).toHaveBeenCalledOnce();
       expect(sessionInput.cancel).toHaveBeenCalledWith(expect.objectContaining({ sessionId, localId: 'active' }));
