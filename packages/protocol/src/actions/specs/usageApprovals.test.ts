@@ -139,6 +139,51 @@ it.each(['usage.sources.consent.set', 'usage.sources.stop', 'usage.sources.histo
         expect(readable(described.rows).slice(0, 2)).toEqual([named, machine]);
     });
 
+const PRIVATE_RECAP = 'usage.recap.private.deliver';
+const recap = (request: object) => ({ query: { period: { relative: '30days' } }, intent: 'save', ...request });
+const facts = (actionId: string, actionArgs: unknown, status: 'open' | 'executed') => {
+    const described = describeRequest(actionId, actionArgs, status);
+    expect(described.unrepresentable).toBeNull();
+    return Object.fromEntries(readable(described.rows).map(row => [row.title, 'value' in row ? row.value : null]));
+};
+
+describe.each(['open', 'executed'] as const)('an %s usage recap approval', status => {
+    it.each([
+        ['copy', /clipboard of the device you approve on.*isn’t sent anywhere/u],
+        ['save', /Saved as a file on the device you approve on/u],
+        ['share', /doesn’t say who gets it; you choose there/u],
+    ])('says what %s does to the image and where', (intent, outcome) => {
+        expect(facts(PRIVATE_RECAP, recap({ intent }), status)).toMatchObject({ Image: expect.stringMatching(outcome), Period: 'Last 30 days' });
+    });
+
+    it('takes costs, names and content from the admitted request, its defaults included', () => {
+        expect(facts(PRIVATE_RECAP, recap({}), status)).toMatchObject({ Costs: 'Not shown', Names: expect.stringMatching(/^None\. Projects, people/u),
+            'Also shows': 'Tokens, Active days, Model mix, Cache, Rhythm, Highlights', Usage: 'Whole usage' });
+        expect(facts(PRIVATE_RECAP, recap({ selectedFields: ['tokens', 'agentMix', 'modelMix', 'names', 'dollars'], sourceSelection: 'happier_only' }), status))
+            .toMatchObject({ Costs: 'Shown on the image', Names: expect.stringMatching(/^Agents and AI models\./u), 'Also shows': 'Tokens, Model mix, Agent mix', Usage: 'Happier only' });
+        // The image names Agents without the names choice, and never a model.
+        expect(facts(PRIVATE_RECAP, recap({ selectedFields: ['agentMix', 'modelMix'] }), status)).toMatchObject({ Names: expect.stringMatching(/^Agents\. /u) });
+    });
+
+    it('states the period, or that the request leaves it open', () => {
+        expect(facts(PRIVATE_RECAP, recap({ query: { period: { startMs, endMs } } }), status))
+            .toMatchObject({ Period: 'The dates below', From: String(startMs), Until: String(endMs) });
+        expect(facts(PRIVATE_RECAP, recap({ query: {} }), status)).toMatchObject({ Period: 'All time' });
+        expect(facts('usage.recap.deliver', { source: { kind: 'public_profile' }, intent: 'share' }, status)).toMatchObject({
+            Period: expect.stringMatching(/^Not stated in the request/u), Costs: 'Not shown', Usage: 'What your public profile shows' });
+    });
+
+    it('says that a filtered request covers only part of the usage', () => {
+        expect(facts(PRIVATE_RECAP, recap({ query: { period: { relative: 'all' }, projects: ['project-1'] } }), status))
+            .toMatchObject({ 'Limited to': expect.stringMatching(/^Only part of your usage/u) });
+        expect(facts(PRIVATE_RECAP, recap({}), status)).not.toHaveProperty('Limited to');
+    });
+});
+
+it('still opens a recap settled before its facts were kept', () => {
+    expect(describeApprovalActionFields({ actionId: PRIVATE_RECAP, actionArgs: null, status: 'executed' })).toMatchObject({ rows: [], unrepresentable: null });
+});
+
 it('leaves a settled Session reset to its own notice', () => {
     expect(settledRows('session.usageLimit.consumeResetCredit', sessionReset, 'executed', { ok: true, result: { ok: true } })
         .map(row => row.path)).toEqual(['sessionId', 'limit']);

@@ -1,3 +1,4 @@
+import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ROTATED_E2EE_REENABLE_UNAVAILABLE } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -222,6 +223,21 @@ function readAgentInstallApproval(actionArgs: unknown): Readonly<{ agentId: stri
     return typeof agentId === 'string' && agentId.trim() ? { agentId: agentId.trim(), update: intent === 'update' } : null;
 }
 
+const USAGE_RECAP_TITLES = {
+    'approvals.usageReview.recapCopies': ['approvals.usageReview.recapCopyTitle', 'approvals.usageReview.recapCopyCostsTitle'],
+    'approvals.usageReview.recapSaves': ['approvals.usageReview.recapSaveTitle', 'approvals.usageReview.recapSaveCostsTitle'],
+    'approvals.usageReview.recapShares': ['approvals.usageReview.recapShareTitle', 'approvals.usageReview.recapShareCostsTitle'],
+} as const;
+
+/** The Inbox answers a recap from its row, so the title says what happens to the image and that it shows costs, from the page's own facts. */
+function readUsageRecapTitle(input: ActionApprovalPresentationInput): string | null {
+    if (input.actionId !== USAGE_PRIVATE_RECAP_ACTION_IDS.deliver && input.actionId !== USAGE_PUBLIC_RECAP_ACTION_IDS.deliver) return null;
+    const { rows } = describeApprovalActionFields({ actionId: input.actionId, actionArgs: input.actionArgs, status: input.status });
+    const fact = (path: string) => rows.flatMap(row => row.kind === 'value' && row.path === path ? row.selectedOptions ?? [] : [])[0]?.labelKey;
+    const titles = Object.entries(USAGE_RECAP_TITLES).find(([outcome]) => outcome === fact('outcome'))?.[1];
+    return titles ? t(titles[fact('costs') === 'approvals.usageReview.recapCostsShown' ? 1 : 0]) : null;
+}
+
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
@@ -359,7 +375,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
     const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
         : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
-    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1

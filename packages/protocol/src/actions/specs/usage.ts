@@ -5,6 +5,7 @@ import { UsageQueryBatchResultSchema } from '../../usage/projectUsageQueryDelive
 import { UsageExportInputSchema, UsageFileResultSchema } from '../../usage/usageExport.js';
 import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapComposeResultSchema, UsageRecapExportResultSchema, UsageRecapPrivateDeliveryInputSchema, UsageRecapPublicDeliveryInputSchema, UsageRecapDeliveryResultSchema, USAGE_RECAP_STYLES, USAGE_RECAP_FORMATS } from '../../usage/usageRecap.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
+import { usageRecapReview } from './usageRecapReview.js';
 import { UsageCalendarExportInputSchema } from '../../usage/usageCalendarExport.js';
 import { UsageModelPriceReadInputSchema, UsageModelPriceReadResultSchema } from '../../usage/usageModelPriceDelivery.js';
 import type { InputFieldHint } from '../../inputs/inputFields.js';
@@ -66,13 +67,13 @@ function createUsageActionSpecs(): UsageActionSpecs {
     inputHints: { description: 'Collect missing usage details from Sessions for a selected period, check progress or stop the read.', fields: [{ path: 'query', title: 'Usage query', widget: 'json', required: true, inputType: { hostType: 'usageQuery' } },
       { path: 'operation', title: 'Operation', widget: 'select', options: USAGE_HISTORY_OPERATIONS.map(value => ({ value, label: value })) }] } },
   { ...common, id: USAGE_PUBLIC_RECAP_ACTION_IDS.deliver, approval: {result: 'none'}, title: 'Copy, save or share a usage recap',
-    approvalPolicy: { uiConfirmation: 'direct' },
+    approvalPolicy: { uiConfirmation: 'direct' }, approvalPresentation: usageRecapReview,
     safety: 'danger', sideEffectClass: 'external', executionPlacement: 'client',
     description: 'Compose and render selected admitted facts, then perform the explicit device delivery intent. Cancellation and unconfirmed system-sheet outcomes are reported without claiming delivery. Native Save opens the system sheet; it does not promise a photo-library write.',
     bindings: { mcpToolName: 'usage_recap_deliver' }, inputSchema: UsageRecapPublicDeliveryInputSchema, outputSchema: UsageRecapDeliveryResultSchema,
     inputHints: { description: 'Render a recap from your published Usage and copy, save or share it on this device.', fields: [...publicRecapFields, recapDeliveryField] } },
   { ...common, id: USAGE_PRIVATE_RECAP_ACTION_IDS.deliver, approval: { result: 'none' }, title: 'Copy, save or share a private usage recap',
-    approvalPolicy: { uiConfirmation: 'direct' }, safety: 'danger', sideEffectClass: 'external', executionPlacement: 'client',
+    approvalPolicy: { uiConfirmation: 'direct' }, approvalPresentation: usageRecapReview, safety: 'danger', sideEffectClass: 'external', executionPlacement: 'client',
     description: 'Compose and render selected authorized private Usage facts, then perform the explicit device delivery intent. Cancellation and unconfirmed system-sheet outcomes do not claim delivery. Caller-provided bytes and paths are refused.',
     bindings: { mcpToolName: 'usage_recap_private_deliver' }, inputSchema: UsageRecapPrivateDeliveryInputSchema, outputSchema: UsageRecapDeliveryResultSchema,
     inputHints: { description: 'Render a recap from your selected private Usage and copy, save or share it on this device.', fields: [...privateRecapFields, recapDeliveryField] } },

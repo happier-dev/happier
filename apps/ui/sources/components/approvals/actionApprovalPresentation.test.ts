@@ -9,6 +9,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { readActionApprovalReview } from './actionApprovalReview';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board/item';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
@@ -277,6 +278,20 @@ describe('the shared Action approval presentation owner', () => {
         const result = presentActionApproval({ actionId: 'registries.sources.delete', actionArgs: { sourceId: 'registry' } });
         expect(result).toMatchObject({ confirmLabel: t('capabilities.registries.detail.remove'),
             summary: t('capabilities.registries.detail.removeConfirm') });
+    });
+    it.each([
+        ['copy', 'Copy a usage recap image', 'Copy a usage recap image that shows costs'],
+        ['save', 'Save a usage recap image', 'Save a usage recap image that shows costs'],
+        ['share', 'Share a usage recap image', 'Share a usage recap image that shows costs'],
+    ] as const)('says in the title, which the Inbox answers from, what a recap %s does and whether it shows costs', (intent, plain, withCosts) => {
+        const request = { query: { period: { relative: '30days' } }, intent };
+        const title = (actionArgs: unknown, status: 'open' | 'executed' = 'open') =>
+            presentActionApproval({ actionId: 'usage.recap.private.deliver', actionArgs, status }).title;
+        expect(title(request)).toBe(plain);
+        const costs = { ...request, selectedFields: ['tokens', 'dollars'] };
+        expect(title(costs)).toBe(withCosts);
+        expect(title(settleApprovalRequestActionArgs({ v: 1, status: 'open', actionId: 'usage.recap.private.deliver', actionArgs: costs } as never), 'executed')).toBe(withCosts);
+        expect(presentActionApproval({ actionId: 'usage.recap.deliver', actionArgs: { source: { kind: 'public_profile' }, intent } }).title).toBe(plain);
     });
     it('removes a provider with one verb across its menu, confirmation title and button', () => {
         const result = presentActionApproval({ actionId: 'providers.connections.delete',

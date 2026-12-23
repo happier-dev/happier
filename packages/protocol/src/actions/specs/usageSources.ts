@@ -2,6 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
+import { reviewLine } from './usageReviewLine.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../../usage/usageSourcesActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS as inputs, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS as outputs,
   USAGE_SOURCE_CONSENT_DISCLOSURE, usageSourceInventoryReadsDismissals, type UsageSourceActionId } from '../../usage/usageSources.js';
@@ -25,9 +26,6 @@ function sourceReview(fields: ReviewFields, review: Pick<SourceReview, 'inputSch
     ] },
   };
 }
-const reviewLine = (path: string, title: string, ...options: readonly (readonly [value: string, label: string, labelKey: string])[]) => ({
-  path, title, widget: 'select' as const, options: options.map(([value, label, key]) => ({ value, label, labelKey: key })),
-});
 const deletion = inputs[USAGE_SOURCE_HISTORY_DELETE_ACTION_ID];
 /** What the admitted deletion removes. The collector withdraws consent for every deletion, a dated one included. */
 const deletionReviewSchema = lazyZodSchema(() => z.strictObject({
