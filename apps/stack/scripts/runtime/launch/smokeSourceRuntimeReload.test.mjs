@@ -23,6 +23,7 @@ async function createServerFixture(root, provider, witness) {
     const provider = process.env.HAPPIER_DB_PROVIDER;
     if (provider === 'sqlite' && !process.env.DATABASE_URL.startsWith('file:')) throw new Error('wrong sqlite scratch database');
     if (provider === 'pglite' && !process.env.HAPPIER_SERVER_LIGHT_DB_DIR.endsWith('/pglite')) throw new Error('wrong pglite scratch database');
+    if (process.env.HAPPIER_STACK_SOURCE_GUEST_PACKAGE) throw new Error('a smoke boot must not build the guest package');
     writeFileSync(${JSON.stringify(witness)}, provider);
     createServer((_request,response)=>{
       response.setHeader('content-type','application/json');
@@ -36,7 +37,7 @@ async function createServerFixture(root, provider, witness) {
     entrypoint,
     serverComponent: 'happier-server-light',
     dbProvider: provider,
-    env: { HAPPIER_DB_PROVIDER: provider },
+    env: { HAPPIER_DB_PROVIDER: provider, HAPPIER_STACK_SOURCE_GUEST_PACKAGE: '{}' },
     migration: { mode: 'disabled' },
   };
 }

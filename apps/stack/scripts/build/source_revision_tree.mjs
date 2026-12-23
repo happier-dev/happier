@@ -18,6 +18,7 @@ import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './s
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { shareRevisionPayload } from './source_immutable_payload.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
+import { SOURCE_GUEST_PACKAGE_ENV, SOURCE_GUEST_PACKAGE_WORKER, sourceGuestPackageWorkerArgs } from './source_guest_package.mjs';
 import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { runHostAdmittedTask } from '../utils/proc/admission_client.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
@@ -53,6 +54,7 @@ import { deriveOverlayServerClients, deriveRevisionGeneratedInputs, isRevisionGe
  */
 const BASE_MARKER = '.happier-revision-tree.json';
 const DESCRIBED_SUFFIX = '.described';
+const GUEST_PACKAGE_METADATA_ENV = 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA';
 /** Products built from a base: the server and daemon trees and the web export. */
 const BASE_COMPONENTS = ['server', 'daemon', 'expo'];
 const runGit = promisify(execFile);
@@ -940,26 +942,32 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
       base: tree.base, capturedAt: new Date().toISOString(), inputIdentity: createHash('sha256').update(tree.key).digest('hex') };
     const targets = requiresManagedGuest ? readSourceGuestPayloadTargets(env) : null;
     let guestPayload;
+    let guestPackageRequest;
     if (targets) {
       // The selected clone already owns these authored bytes and its pinned install.
       // Keep mutable build outputs in the payload and Rust intermediates in the host store.
       const selectedRepoDir = await realpath(t);
-      const code = `const { buildSourceGuestPayload } = await import(${JSON.stringify(new URL('./source_guest_payload.mjs', import.meta.url).href)});
-const timings = [];
-const payload = await buildSourceGuestPayload({ ...JSON.parse(process.argv[1]), env: process.env, onTiming: timing => timings.push(timing) });
-console.log('HSTACK_GUEST_PAYLOAD ' + JSON.stringify({ payload, timings }));`;
-      const output = await runCapture(process.execPath, sourceBuildNodeArgs({ repoDir: selectedRepoDir, scriptPath: '--input-type=module',
-        args: ['-e', code, JSON.stringify({ repoDir: selectedRepoDir, sourceRepoDir: repoDir,
+      const args = sourceBuildNodeArgs({ repoDir: selectedRepoDir, scriptPath: SOURCE_GUEST_PACKAGE_WORKER,
+        args: sourceGuestPackageWorkerArgs({ repoDir: selectedRepoDir, sourceRepoDir: repoDir,
           dependencyRootDir: dependencyInstallDir, outputDir: t, targets, sourceCapture,
-          retention: { baseDir: tree.baseDir, supportFingerprint: tree.supportFingerprint, installIdentity: tree.installIdentity } })] }),
-      { cwd: selectedRepoDir, env: { ...env, CARGO_TARGET_DIR: join(supportStoreDir(treesRoot), 'cargo-target') }, signal });
-      const line = String(output).split(/\r?\n/u).find(line => line.startsWith('HSTACK_GUEST_PAYLOAD '));
-      if (!line) throw new Error('[source-tree] guest payload preparation returned no artifact');
-      const { payload, timings } = JSON.parse(line.slice('HSTACK_GUEST_PAYLOAD '.length));
-      guestPayload = payload;
-      finishPhase('guest-payload-worker');
-      for (const { phase, target, elapsedMs } of timings) {
-        logger.error(`[source-tree] phase=${phase} component=${component} target=${target} elapsedMs=${elapsedMs}`);
+          retention: { baseDir: tree.baseDir, supportFingerprint: tree.supportFingerprint, installIdentity: tree.installIdentity } }) });
+      const buildEnv = { CARGO_TARGET_DIR: join(supportStoreDir(treesRoot), 'cargo-target') };
+      if (component === 'server') {
+        // The Home builds its package after it starts serving. Its launch hides
+        // operator metadata until then, and the build gets that metadata back.
+        const withheld = [GUEST_PACKAGE_METADATA_ENV, 'HAPPIER_SOURCE_RUNTIME_ONE_SHOT', 'HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR'];
+        guestPackageRequest = { args, cwd: selectedRepoDir,
+          env: { ...buildEnv, ...Object.fromEntries(withheld.map(name => [name, env[name] ?? null])) } };
+      } else {
+        const output = await runCapture(process.execPath, args, { cwd: selectedRepoDir, env: { ...env, ...buildEnv }, signal });
+        const line = String(output).split(/\r?\n/u).find(line => line.startsWith('HSTACK_GUEST_PAYLOAD '));
+        if (!line) throw new Error('[source-tree] guest payload preparation returned no artifact');
+        const { payload, timings } = JSON.parse(line.slice('HSTACK_GUEST_PAYLOAD '.length));
+        guestPayload = payload;
+        finishPhase('guest-payload-worker');
+        for (const { phase, target, elapsedMs } of timings) {
+          logger.error(`[source-tree] phase=${phase} component=${component} target=${target} elapsedMs=${elapsedMs}`);
+        }
       }
     }
     let record;
@@ -992,7 +1000,13 @@ console.log('HSTACK_GUEST_PAYLOAD ' + JSON.stringify({ payload, timings }));`;
         finishPhase('public-renderer-assets');
       }
       const entrypoint = join(serverDir, 'sources/main.mjs');
-      await writeOwnFile(entrypoint, sourceLauncher(t, `await import(${JSON.stringify(pathToFileURL(join(serverDir, 'sources',
+      const homeEnvModule = join(serverDir, 'sources/app/home/settings/startupHomeEnv.ts');
+      // A missing or failing package never stops the Home from starting.
+      const publishGuestPackage = guestPackageRequest ? `await import(${JSON.stringify(pathToFileURL(SOURCE_GUEST_PACKAGE_WORKER).href)})
+  .then(owner => owner.publishSourceGuestPackage(${JSON.stringify({ homeEnvModule: existsSync(homeEnvModule) ? pathToFileURL(homeEnvModule).href : null })}))
+  .catch(error => console.error('[guest-package] failed to start: ' + error.message));
+` : '';
+      await writeOwnFile(entrypoint, sourceLauncher(t, `${publishGuestPackage}await import(${JSON.stringify(pathToFileURL(join(serverDir, 'sources',
         serverComponent === 'happier-server-light' ? 'main.light.ts' : 'main.ts')).href)});`));
       const provider = dbProvider ?? (serverComponent === 'happier-server-light' ? 'sqlite' : 'postgres');
       const migrate = join(serverDir, 'scripts/migrate.mjs');
@@ -1022,6 +1036,8 @@ await runSqliteMigrationDeploy({ serverRoot: ${JSON.stringify(serverDir)}, runSc
       record.guestPayload = guestPayload;
       Object.assign(record.env, sourceGuestPayloadEnvironment(guestPayload));
     }
+    if (guestPackageRequest) Object.assign(record.env, { [GUEST_PACKAGE_METADATA_ENV]: 'null',
+      [SOURCE_GUEST_PACKAGE_ENV]: JSON.stringify(guestPackageRequest) });
     // The tree runs its base's pinned installation snapshot: launches never consult
     // the moving checkout's dependency publication (the captured-closure contract).
     const runtimeDependencyClosure = tree.installIdentity ? { captured: true, identity: tree.installIdentity, imports: [] } : null;
@@ -1044,7 +1060,9 @@ export async function prepareCommittedSourceRuntimeComponents({ repoDir, stackBa
     const treesRoot = sourceRevisionTreesRoot(stackBaseDir);
     const { descriptorPath } = await resolveSourceTreeRevision({ repoDir, treesRoot, rev: sourceRevision?.rev, outputDir });
     const prepared = await prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir, descriptorPath, env, signal, logger,
-      warmServerTransforms: true, components: components.map(role => ({ ...role, requiresManagedGuest: env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1' })) });
+      warmServerTransforms: true, components: components.map(role => ({ ...role,
+        // The daemon installs the archive its exporting Home serves.
+        requiresManagedGuest: role.component === 'server' && env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1' })) });
     await recordSourceTreeBases({ treesRoot, bases: Object.values(prepared).map(role => role.sourceTree.base) });
     return prepared;
   } finally {

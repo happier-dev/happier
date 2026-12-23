@@ -14,6 +14,7 @@ import { buildServerRuntimeEnv } from '../../utils/server/server_env.mjs';
 import { applyServerLightEnvDefaults } from '../../utils/server/apply_server_light_env_defaults.mjs';
 import { applyRuntimeServerDatabaseEnv, applySharedDatabaseSourceEnv } from '../../utils/server/apply_runtime_server_database_env.mjs';
 import { fetchHappierHealth, waitForServerReady } from '../../utils/server/server.mjs';
+import { SOURCE_GUEST_PACKAGE_ENV } from '../../build/source_guest_package.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { spawnRuntimeServerAfterMigration } from './runServerRuntimeMigration.mjs';
 import { assertWebArtifactPayload } from '../shared/web_payload.mjs';
@@ -79,6 +80,8 @@ export async function smokeSourceRuntimeReload({ stackBaseDir, components, ui, e
       HAPPIER_SQLITE_AUTO_MIGRATE: '1', HAPPY_SQLITE_AUTO_MIGRATE: '1',
       HAPPIER_STACK_SHARED_DB_SOURCE_STACK: '', HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: '',
       HAPPIER_STACK_MIGRATE_MODE: '', HAPPIER_STACK_LOG_TEE_DIR: '', METRICS_ENABLED: 'false' };
+    // Only the started Home builds its guest package, never this trial boot.
+    delete isolated[SOURCE_GUEST_PACKAGE_ENV];
     // Legacy aliases must not repoint a scratch smoke to retained directories.
     for (const key of ['HAPPY_SERVER_LIGHT_DATA_DIR', 'HAPPY_SERVER_LIGHT_FILES_DIR',
       'HAPPY_SERVER_LIGHT_PRIVATE_FILES_DIR', 'HAPPY_SERVER_LIGHT_DB_DIR', 'HAPPY_SQLITE_MIGRATIONS_DIR']) delete isolated[key];

@@ -711,7 +711,7 @@ Select `--ui=borrowed` at source startup to use the producer named by
 `HAPPIER_STACK_EXPO_SOURCE_STACK`. Reopen the browser after the producer loads
 a new App revision.
 
-On a revision-tree source Stack, include `--managed-guest` on the reload when the daemon will install a source-built CLI into a managed guest. Ordinary daemon reloads skip the native guest payload. Source Homes configured to export guest CLI archives still prepare their advertised payloads.
+On a revision-tree source Stack, include `--managed-guest` on the reload when the daemon will install a source-built CLI into a managed guest. Ordinary daemon reloads skip the native guest payload. Source Homes configured to export guest CLI archives build them after they start: guest setup refuses with `guest_payload_missing` until the Server log shows `[guest-package] ready`.
 
 Native development reloads check the served iOS and Android Metro JavaScript with the React Native installation’s pinned Hermes compiler before publishing readiness. A rejected bundle reports `EHERMESBUNDLE`, the platform and bundle position, and the original module when Metro supplies a matching source map.
 

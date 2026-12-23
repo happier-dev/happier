@@ -2,15 +2,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { prepareSourceTreeRuntimeComponents, resolveSourceTreeRevision } from './source_revision_tree.mjs';
+import { prepareCommittedSourceRuntimeComponents, prepareSourceTreeRuntimeComponents, resolveSourceTreeRevision } from './source_revision_tree.mjs';
 import { resolveCliRuntimeLaunchSpec } from '../runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { readSourceRuntimeBundleRecord, projectRemoteGuestCliPayloadEnvironment } from '../runtime/shared/source_bundle_record.mjs';
 import { chmod, copyFile, mkdir, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
@@ -21,6 +23,7 @@ import { readWorkspaceBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { resolveInstalledRuntimePackage } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { buildSourceRuntimeBundle, setBundleReadOnly } from './build_source_runtime.mjs';
+import { pickNextFreeTcpPort } from '../utils/net/ports.mjs';
 import { runCapture } from '../utils/proc/proc.mjs';
 import { adoptDependencyInstallation, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import cliDistBuildManifest from '../../../../packages/cli-common/cliDistBuildManifest.cjs';
@@ -569,7 +572,24 @@ test('tree reload publishes a native guest payload from the selected revision in
   await mkdir(join(repoDir, 'apps/server/scripts'), { recursive: true });
   await writeFile(join(repoDir, 'apps/server/package.json'), JSON.stringify({ name: '@happier-dev/server',
     dependencies: { '@happier-dev/cli-common': 'workspace:*' } }));
-  await writeFile(join(repoDir, 'apps/server/sources/main.light.ts'), 'export const server = true;');
+  // The Home answers from a frozen copy of its startup environment, like the real Server.
+  await mkdir(join(repoDir, 'apps/server/sources/app/home/settings'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/server/sources/app/home/settings/startupHomeEnv.ts'), `
+    let base: NodeJS.ProcessEnv | null = null;
+    export const readRuntimeHomeBaseEnv = () => base;
+    export const freezeRuntimeHomeBaseEnv = (env: NodeJS.ProcessEnv) => (base = Object.freeze({ ...env }));
+  `);
+  await writeFile(join(repoDir, 'apps/server/sources/main.light.ts'), `
+    import { createServer } from 'node:http';
+    import { freezeRuntimeHomeBaseEnv, readRuntimeHomeBaseEnv } from './app/home/settings/startupHomeEnv';
+    freezeRuntimeHomeBaseEnv(process.env);
+    createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(request.url === '/guest'
+        ? JSON.stringify([process.env, readRuntimeHomeBaseEnv()!].map(env => JSON.parse(env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA!)))
+        : JSON.stringify({ status: 'ok', service: 'happier-server' }));
+    }).listen(Number(process.env.PORT), '127.0.0.1', () => console.log('API ready'));
+  `);
   await writeFile(join(repoDir, 'apps/server/scripts/migrate.sqlite.deploy.ts'), 'export const migration = true;');
   // Resolve the real support owner; only the compiler processes above are fixtures.
   await writeFile(join(repoDir, 'apps/stack/scripts/build/build_daemon_artifact.mjs'), `
@@ -685,25 +705,38 @@ test('tree reload publishes a native guest payload from the selected revision in
     assert.notEqual(changed.guestPayload.identity, daemon.guestPayload.identity);
   });
 
-  const exportDiagnostics = [];
-  const { daemon: exportingDaemon, server } = await prepareTree({
-    repoDir, stackBaseDir: fixture.path('stacks/tree-home'), descriptorPath: revision.descriptorPath,
-    components: [{ component: 'daemon', requiresManagedGuest: true }, { component: 'server', requiresManagedGuest: true }],
-    env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
-    logger: { error(message) { exportDiagnostics.push(message); } },
+  await t.test('a Home that exports guest packages starts first and publishes this version afterwards', async t => {
+    const diagnostics = [];
+    const homeEnv = { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' };
+    const prepared = await prepareCommittedSourceRuntimeComponents({ repoDir, stackBaseDir: fixture.path('stacks/tree-home'),
+      sourceRevision: { rev: revision.revision }, components: [{ component: 'daemon' }, { component: 'server' }], env: homeEnv,
+      logger: { error(message) { diagnostics.push(message); } } });
+    assert.deepEqual(diagnostics.filter(message => message.includes('phase=guest-')), [], 'a reload performs no guest package work');
+    assert.equal(prepared.daemon.guestPayload, undefined, 'the daemon installs the archive its Home serves');
+
+    const launch = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: prepared.server });
+    const port = await pickNextFreeTcpPort(41_000);
+    const home = spawn(launch.command, launch.args, { cwd: prepared.server.serverDir, stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...homeEnv, ...launch.env, PORT: String(port) } });
+    t.after(async () => { if (home.exitCode === null) { home.kill('SIGKILL'); await once(home, 'exit'); } });
+    const lines = createInterface({ input: home.stdout });
+    let withheld;
+    let published;
+    for await (const line of lines) {
+      if (line.startsWith('API ready')) withheld = await (await fetch(`http://127.0.0.1:${port}/guest`)).json();
+      if (line.startsWith('[guest-package]') && line.includes('failed')) assert.fail(line);
+      if (line.startsWith('[guest-package] ready')) {
+        published = await (await fetch(`http://127.0.0.1:${port}/guest`)).json();
+        break;
+      }
+    }
+    assert.deepEqual(withheld, [null, null], 'no package is offered before this version has one');
+    const [live, answered] = published;
+    assert.deepEqual(answered, live, 'the Home answers with the published package without a restart');
+    assert.equal(live.identity, daemon.guestPayload.identity, 'the package comes from the selected revision');
+    const [archive] = live.archives;
+    assert.equal(archive.sha256, createHash('sha256').update(await readFile(archive.archivePath)).digest('hex'));
+    assert.equal((await import(pathToFileURL(join(live.root, 'package-dist/index.mjs')))).snapshot, 'captured',
+      'Home exports its selected source revision');
   });
-  assert.equal(exportDiagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 0,
-    `archive export reuses the native payload already built on this cut\n${exportDiagnostics.join('\n')}`);
-  assert.equal(exportingDaemon.guestPayload.identity, daemon.guestPayload.identity);
-  assert.equal(exportDiagnostics.filter(message => message.includes('phase=guest-archive-export')).length, 1);
-  assert.equal(server.guestPayload.identity, exportingDaemon.guestPayload.identity);
-  assert.equal(server.guestPayload.archives[0].sha256, exportingDaemon.guestPayload.archives[0].sha256);
-  assert.equal(server.guestPayload.archives[0].archivePath, exportingDaemon.guestPayload.archives[0].archivePath);
-  const serverRecord = JSON.parse(await readFile(join(server.runtimeDir, '../../source-bundle.json'), 'utf8'));
-  assert.deepEqual(serverRecord.guestPayload, server.guestPayload);
-  assert.equal(serverRecord.env.HAPPIER_DEV_GUEST_CLI_EXPORT, undefined, 'producer metadata never enables the runtime operator setting');
-  const archive = serverRecord.guestPayload.archives[0];
-  assert.equal(archive.sha256, createHash('sha256').update(await readFile(archive.archivePath)).digest('hex'));
-  assert.equal((await import(pathToFileURL(join(serverRecord.guestPayload.root, 'package-dist/index.mjs')))).snapshot,
-    'captured', 'Home exports its selected source revision');
 });

@@ -370,9 +370,11 @@ HAPPIER_DEV_GUEST_CLI_EXPORT=1
 ```
 
 Use the source-stack restart command above so preparation includes the server.
-Preparation builds the CLI for the available native targets through the existing
-payload producer and retains the archives with that server runtime. This can take
-longer than a server-only rebuild. A daemon-only reload or browser refresh does
+On a source-tree stack, the Home starts first and then builds the CLI for the
+available native targets. New guests can't install from this Home until the server
+log shows `[guest-package] ready`; if it shows `[guest-package] failed`, fix the
+cause and reload. Other source stacks build the archives before they start, which
+can take longer than a server-only rebuild. A daemon-only reload or browser refresh does
 not enable an older running server. Changing the setting also requires a server
 restart; leaving it unset or setting it to `0` disables serving, even if retained
 producer archives exist.

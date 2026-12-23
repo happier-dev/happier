@@ -419,6 +419,16 @@ Stack tree retains its base and payload. The same
 producer retains a checksum-verified archive when a Home opts into export.
 The completed `source-bundle.json` record and launch environment
 (`sourceRuntimeLaunch.env`) publish the selected root and metadata.
+A revision-tree Home that opts into export is the exception: its reload doesn't build
+the guest package. The started Home builds it from its own selected tree through
+the same producer, then adds the archives to its answers without a restart
+(`apps/stack/scripts/build/source_guest_package.mjs`). Until then it advertises no
+archive, so guest setup refuses with `guest_payload_missing`; it never offers
+another version's archive. The Server log reports `[guest-package] ready` with the
+identity and root, or `[guest-package] failed` with the cause. A failed build leaves
+the Home running; reload to retry. A trial boot never builds the package. A committed
+development daemon carries no guest payload of its own and installs its Home's archive.
+A daemon reload with `--managed-guest`, and bundle reloads, still build before the switch.
 Preparation preserves the operator's input directory. The daemon consumes
 the replacement root, and reload READY records its identity and source capture in
 `identities.daemon.guestPayload` alongside the loaded daemon identity. A payload
@@ -2637,7 +2647,9 @@ the original and canonical paths before passing the admitted cwd to the launch
 shim. A helper that rejects the control frame leaves member launch unavailable
 with `workspace_not_ready` until a matching managed payload is installed.
 The selected daemon's runtime record publishes the revision-matched native
-payload path as `guestPayload.root`. Reload keeps any managed CLI already
+payload path as `guestPayload.root`. On a committed development Stack whose Home exports guest
+packages, use the root and identity from the Server log's `[guest-package] ready` line.
+Reload keeps any managed CLI already
 installed in an identity's CLI home. The reload verdict checks that the managed
 CLI is present at its existing path.
 Before a Separate users Agent turn on a source Stack, install that payload for the
