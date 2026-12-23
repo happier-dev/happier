@@ -84,6 +84,21 @@ describe('Another Machine configuration through existing Setup children', () => 
         expect(JSON.stringify(requests)).not.toContain(senderIdentity.repositoryPassword.ref);
     });
 
+    it('adds the receiver beside an Agent the Machine setup already installs', async () => {
+        const agent = { kind: 'agent' as const, agentId: 'claude' };
+        const requests: Parameters<HostReviewedChildPortV1['invoke']>[0][] = [];
+        const invoke: HostReviewedChildPortV1['invoke'] = async request => {
+            requests.push(request);
+            return request.action === 'machines.setup.plan'
+                ? { ok: true, result: MachineSetupPlanResultV1Schema.parse({ ...plan(), sources: [{ kind: 'direct', setup: { items: [agent] } }] }) }
+                : { ok: true, result: { operationId: 'receiver-operation', runId: 'receiver-run' } };
+        };
+        await prepareBackupAnotherMachineForHost({ serverId: 'home', setup,
+            context: { surface: 'agent', hostReviewedChild: { invoke } } }, host);
+        const reviewed = requests.find(request => request.action === 'machines.setup.plan' && 'sources' in (request.input as object));
+        expect(reviewed?.input).toMatchObject({ sources: [{ kind: 'direct', setup: { items: [agent, { kind: 'setupRecipe' }] } }] });
+    });
+
     it('retains sender refs and setup operation when a settled receiver has no host-key evidence', async () => {
         const invoke: HostReviewedChildPortV1['invoke'] = async request => request.action === 'machines.setup.plan'
             ? { ok: true, result: plan() } : { ok: true, result: { operationId: 'receiver-operation', runId: 'receiver-run' } };

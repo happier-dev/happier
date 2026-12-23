@@ -11,7 +11,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { BackupReceiverEndpointV1Schema } from '@happier-dev/protocol/machines/setup/backupReceiverV1';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
-import { readMachineSetupRecipeIdentityV1, type MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { isMachineSetupRecipeItemV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { readSharedPrivateNetworkAddresses } from '@/machines/reachability/sharedPrivateNetworkAddresses';
 import { DeploymentBackupReceiverSetupOperationV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupAnotherMachineV1';
@@ -32,7 +32,7 @@ function receiverSources(sources: MachineSetupPlanResultV1['sources'], item: Mac
     const direct = sources.find(source => source.kind === 'direct');
     if (!direct) return [...sources, { kind: 'direct', setup: { items: [item] } }];
     const items = direct.setup.items ?? [];
-    const matches = (entry: MachinePresetItemV1) => entry.kind !== 'app'
+    const matches = (entry: MachinePresetItemV1) => isMachineSetupRecipeItemV1(entry)
         && readMachineSetupRecipeIdentityV1(entry.selection.ref) === identity;
     const replacement = items.some(matches) ? items.map(entry => matches(entry) ? item : entry) : [...items, item];
     return sources.map(source => source === direct ? { ...source, setup: { ...source.setup, items: replacement } } : source);
