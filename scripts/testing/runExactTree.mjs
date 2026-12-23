@@ -486,7 +486,9 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     return failures;
   } catch (error) {
     needsBuild = focusedSourceClaimed && error.code === FOCUSED_PREPARATION_NEEDS_BUILD;
-    completedTest = seedCount === undefined && error.code === 'exact-tree-test-assertion-failure';
+    // The tests ran, so the next claim can reset this checkout like any other.
+    completedTest = seedCount === undefined
+      && ['exact-tree-test-assertion-failure', 'exact-tree-test-unrelated-failure'].includes(error.code);
     throw error;
   } finally {
     const cleanupStarted = performance.now();

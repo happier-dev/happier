@@ -1470,7 +1470,9 @@ workerTest('ordinary UI checkout custody carries pre-payload assets into a secon
           const digest = createHash('sha256').update(prepared).digest('hex');
           const scope = readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1);
           console.log('SCOPE ' + scope + ' INODE ' + statSync('../..').ino + ' ASSET ' + digest);
-          if (process.env.PILOT_CASE === 'first') writeFileSync(output, 'payload rewrote the generated asset');
+          if (process.env.PILOT_CASE !== 'first') return;
+          writeFileSync(output, 'payload rewrote the generated asset');
+          throw new TypeError('the lane has a broken test');
         });
       `);
     },
@@ -1502,7 +1504,7 @@ else
   exec /usr/bin/mktemp "$@"
 fi
 ` });
-  const run = async (label, scratch, extraArgs = []) => {
+  const run = async (label, scratch, { extraArgs = [], status = 0 } = {}) => {
     writeFileSync(workerRequest, JSON.stringify({ ...request, red: undefined, focusedWorktree: true,
       literalTests: ['case.test.mjs'], command: [...request.command, ...extraArgs] }));
     const custody = new URL('../../apps/stack/scripts/utils/dev_targets/remote_execution_custody.sh', import.meta.url).pathname;
@@ -1519,7 +1521,7 @@ fi
     for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
     const exited = once(child, 'close');
     t.after(async () => { child.stdin.end(); await exited; });
-    assert.deepEqual(await exited, [0, null], output);
+    assert.deepEqual(await exited, [status, null], output);
     assert.equal(existsSync(scratch), false, output);
     const match = /SCOPE (happier-jobs-[^ ]+\.scope) INODE (\d+) ASSET ([\da-f]{64})/u.exec(output);
     assert.ok(match, output);
@@ -1527,8 +1529,8 @@ fi
     t.diagnostic(label + ': ' + output.split('\n').filter(line => /checkout=|SCOPE |source-asset-input-reuse|retained focused checkout/u.test(line)).join('\n'));
     return { scope: match[1], inode: match[2], asset: match[3], counts };
   };
-  const alternate = await run('alternate', join(sandbox, 'hstack-uip000'), ['--config', 'vitest.integration.config.ts']);
-  const first = await run('first', join(sandbox, 'hstack-uip001'));
+  const alternate = await run('alternate', join(sandbox, 'hstack-uip000'), { extraArgs: ['--config', 'vitest.integration.config.ts'] });
+  const first = await run('first', join(sandbox, 'hstack-uip001'), { status: 83 });
   const second = await run('second', join(sandbox, 'hstack-uip002'));
   assert.notEqual(first.scope, second.scope);
   assert.equal(alternate.inode, first.inode);
