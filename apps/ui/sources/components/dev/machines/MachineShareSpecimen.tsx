@@ -157,6 +157,8 @@ function readController(id: StateId): Controller {
     viewerRow: null,
     inherited: [],
     canLeave: false,
+    isCustodian: true,
+    grantCount: 3,
     accessClass: {
       own: null, reason: null, restrictedChoiceEnabled: false, canChooseRestrictedForMe: false, restrictedForMe: false,
       toggleOperation: { kind: 'idle' }, setRestrictedForMe: noop, machineRestricted: false, setGrantAccessClass: noop,

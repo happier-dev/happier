@@ -71,7 +71,7 @@ export async function publishMachineOwnerShareChange(params: Readonly<{
     if (prepared.encryptionMode !== 'e2ee' || prepared.row.installationId !== identity.installationId) return 'unavailable';
     const contentRoot = await encryption.copyCurrentAccountContentRoot();
     if (!contentRoot) return 'locked';
-    let initial: typeof observed = prepared.row;
+    let initial: Awaited<ReturnType<typeof readMachine>> = prepared.row;
     let basis: { key: string | null; codec: Awaited<ReturnType<typeof encryption.openEncryption>> } | undefined;
     let socket: Awaited<ReturnType<typeof createEphemeralServerSocketClient>> | undefined;
     const open = async (codec: Awaited<ReturnType<typeof encryption.openEncryption>>, ciphertext: string) => {

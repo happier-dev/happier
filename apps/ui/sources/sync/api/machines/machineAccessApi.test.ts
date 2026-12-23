@@ -140,7 +140,7 @@ describe('Machine access through the real Action front door', () => {
         };
         const socket = vi.spyOn(scopedSocket, 'createEphemeralServerSocketClient').mockResolvedValue({
             connected: true, emit: vi.fn(), emitWithAck, disconnect: vi.fn(),
-        } as Awaited<ReturnType<typeof scopedSocket.createEphemeralServerSocketClient>>);
+        } as unknown as Awaited<ReturnType<typeof scopedSocket.createEphemeralServerSocketClient>>);
         try {
             const scope = { serverId: home.homes.machine!.id, accountId };
             const input = { serverId: scope.serverId, machineId, principal };

@@ -35,7 +35,7 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     const randomBytes = (n: number) => new Uint8Array(n).fill(++nonce);
     const capsule = sealAccountRecoveryHistoryV1({ scope, recoverySecret, legacyContentKey: new Uint8Array(32).fill(28),
         legacySecretboxKey: new Uint8Array(32).fill(29), predecessorContentRoots: [previousRoot], randomBytes });
-    let contentRoot = previousRoot;
+    let contentRoot: Uint8Array = previousRoot;
     const readHistory = async () => contentRoot === previousRoot ? null : openAccountRecoveryHistoryV1({ capsule, scope, contentRoot });
     const boundary = {
         machineId: identity.machineId,
