@@ -222,7 +222,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         const scope = createServerAccountScope('home-a', 'member-a')!;
         const address = createTeamAddress('home-a', 'team-a')!;
         const publish = (modelId: string) => applyTeamProjection({ scope, address, observedAt: 1,
-            team: teamSummaryFixture({ policy: teamPolicyFixture({ managedDefaultsStatus: 'available',
+            team: teamSummaryFixture({ id: 'team-a', policy: teamPolicyFixture({ managedDefaultsStatus: 'available',
                 managedDefaults: { team: { modelByAgentTargetKey: { [agentTargetKey]: nativeSelection(agentTargetKey, modelId, 1) } }, groups: {} },
             }) }),
         });
@@ -262,7 +262,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         } finally { await hook.unmount(); storageWrite.mockRestore(); resetTeamsSnapshotsForTests(); }
     });
 
-    it('keeps a managed Team V2 source when a personal V1 fallback cannot represent it', async () => {
+    it('keeps a managed Team source ahead of a remembered personal model', async () => {
         const agentTargetKey = 'agent:happier.agent.claude/claude';
         const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
             source: 'team_resource', teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
@@ -277,7 +277,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         } });
         try {
             expect(hook.getCurrent().modelMode).toBe('team-model');
-            expect(hook.getCurrent().modelSelection).toBeNull();
+            expect(hook.getCurrent().modelSelection).toEqual(selection);
             expect(hook.getCurrent().modelSelectionV2).toEqual(selection);
             expect(hook.getCurrent().teamCredentialModel).toMatchObject({ teamId: 'team-a', resourceId: 'resource-a', modelId: 'team-model' });
         } finally { await hook.unmount(); }

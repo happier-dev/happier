@@ -161,7 +161,7 @@ describe('NewSessionScreen settings-write cost', () => {
                 expect(getStorage().getState().projectAccountRows?.status).toBe('ready');
                 expect(screen.tree.root.findAllByProps({ testID: 'new-session-composer-input' }).length).toBeGreaterThan(0);
             });
-            expect(overlapReads).toBe(2);
+            expect(overlapReads).toBe(1);
         } finally {
             release.resolve();
             await screen.unmount();

@@ -327,7 +327,8 @@ afterEach(async () => {
 });
 
 describe('new Session Connected Accounts from the machine catalog', () => {
-    it.each(['muse', 'pi', 'opencode', 'ohMyPi'] as const)('offers own Muse for %s and authors the direct launch binding', async (agentId) => {
+    // Pi and OpenCode reach Muse through a managed Provider, not through its account.
+    it.each(['muse', 'ohMyPi'] as const)('offers own Muse for %s and authors the direct launch binding', async (agentId) => {
         const { AuthProvider } = await import('@/auth/context/AuthContext');
         const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
         const serviceKey = buildQualifiedPluginContributionKey(service);

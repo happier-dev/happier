@@ -966,8 +966,15 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             }
             if (request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
                 const answer = await describeProviderModelsMock(request.payload);
+                // One picker read answers for saved connections and managed sources together.
+                const combined = request.payload && typeof request.payload === 'object'
+                    && 'includeSavedConnections' in request.payload && request.payload.includeSavedConnections === true;
                 return { ok: true, result: DaemonProviderModelProjectionResponseV1Schema.parse({
                     ...answer, currentSelectionRecovery: null,
+                    ...(combined && answer.status === 'success' ? { combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: answer.groups.length },
+                        managedSources: { status: 'success' },
+                    } } : {}),
                 }) };
             }
             return { ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
