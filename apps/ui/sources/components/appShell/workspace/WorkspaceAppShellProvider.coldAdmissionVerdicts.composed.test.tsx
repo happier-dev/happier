@@ -55,3 +55,7 @@ it('applies sign-out during a failed cold restore and stops requests with the pr
 it('replaces an already-open token-only workspace with the Home sign-in action after opt-in', async () => {
     await expectColdHomeLaunch('home', 'token-only-live-opt-in');
 });
+
+it('finishes an interrupted first-key setup when the page is reloaded', async () => {
+    await expectColdHomeLaunch('home', 'interrupted-first-key');
+});

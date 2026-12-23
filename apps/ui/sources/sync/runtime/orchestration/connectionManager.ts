@@ -238,21 +238,33 @@ export function isAppliedActiveServerCredentialAdmitted(serverId: string, creden
         && appliedCredentialScopeKey === readCredentialScopeKey(credentials);
 }
 
+/** The sign-in this page applied while its first-key setup was already interrupted. A setup running on this page is not. */
+let interruptedFirstKeySetup: string | null = null;
+
 function checkAppliedAccountEncryption(credentials: AuthCredentials | null, observed?: AccountEncryptionObservationBinding): void {
     if (!isAppliedActiveServerRuntimeAvailable()) return;
     const snapshot = getActiveServerSnapshot();
     if (!credentials || holdsAccountE2eeMaterial(credentials) || !isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials)) return;
-    const observation = observed ?? sync.getAccountEncryptionObservationBinding(credentials, snapshot.serverId);
-    if (!observation || !areServerProfileIdentifiersEquivalent(observation.serverId, snapshot.serverId)
-        || !matchesAccountEncryptionObservationCredentials(observation, credentials) || observation.peek()?.mode !== 'e2ee') return;
+    const scopeKey = readCredentialScopeKey(credentials);
 
     fireAndForget((async () => {
         const { guardAccountEncryptionFirstKeyCredentialMutation } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
         // The Home publishes to the writer before its migration response arrives.
         // The pending first key belongs to that device's ongoing conversion.
-        const mustSignInAgain = async () => (await guardAccountEncryptionFirstKeyCredentialMutation(snapshot)).kind === 'allowed'
-            && capturePublicationTargetForSnapshot(snapshot) !== null
+        const guard = await guardAccountEncryptionFirstKeyCredentialMutation(snapshot);
+        if (!observed) interruptedFirstKeySetup = guard.kind === 'finish_encryption_setup' ? scopeKey : null;
+        const observation = observed ?? sync.getAccountEncryptionObservationBinding(credentials, snapshot.serverId);
+        if (!observation || !areServerProfileIdentifiersEquivalent(observation.serverId, snapshot.serverId)
+            || !matchesAccountEncryptionObservationCredentials(observation, credentials) || observation.peek()?.mode !== 'e2ee') return;
+        const stillApplies = () => capturePublicationTargetForSnapshot(snapshot) !== null
             && isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials) && observation.peek()?.mode === 'e2ee';
+        if (guard.kind !== 'allowed') {
+            if (interruptedFirstKeySetup !== scopeKey || !stillApplies()) return;
+            interruptedFirstKeySetup = null;
+            await resumeInterruptedFirstKeySetup(snapshot, credentials);
+            return;
+        }
+        const mustSignInAgain = async () => (await guardAccountEncryptionFirstKeyCredentialMutation(snapshot)).kind === 'allowed' && stillApplies();
         // Signing in replaces the open page: its drafts flush locally, and any other unsaved editor asks first.
         // Keep editing leaves the page open, where the Home already refuses its Plain writes.
         if (!await mustSignInAgain() || !await prepareMountedWindowPresentationTransfer() || !await mustSignInAgain()) return;
@@ -262,6 +274,29 @@ function checkAppliedAccountEncryption(credentials: AuthCredentials | null, obse
         abortServerFetches();
         publishHomeAdmission(snapshot, readHomeOpenFailure(new AccountRecoverySignInRequiredError()), accountId);
     })(), { tag: 'connectionManager.checkAppliedAccountEncryption' });
+}
+
+/** The Home already uses the key an earlier page left pending: save it, or ask how to continue. */
+async function resumeInterruptedFirstKeySetup(target: Readonly<{ serverId: string; serverUrl: string }>, currentCredentials: AuthCredentials): Promise<void> {
+    const [{ getCurrentAuth }, { guardAccountEncryptionFirstKeyCredentialMutation, retryPendingAccountEncryptionFirstKeyExternalAuth }] = await Promise.all([
+        import('@/auth/context/currentAuth'), import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth'),
+    ]);
+    const auth = getCurrentAuth();
+    if (!auth) return;
+    const home = { serverId: target.serverId, serverUrl: target.serverUrl };
+    const resumed = await retryPendingAccountEncryptionFirstKeyExternalAuth({
+        currentCredentials, target: home, persistCredentials: auth.loginWithCredentials,
+    }).catch(() => null);
+    if (resumed) return;
+    const { presentFirstKeyCredentialLifecycle } = await import('@/components/account/presentFirstKeyCredentialLifecycle');
+    await presentFirstKeyCredentialLifecycle({
+        run: async () => {
+            const guard = await guardAccountEncryptionFirstKeyCredentialMutation(home);
+            return guard.kind === 'allowed' ? { kind: 'completed' } : guard;
+        },
+        // Without the key this page needs the Home's sign-in card.
+        onCompleted: () => checkAppliedAccountEncryption(currentCredentials),
+    });
 }
 
 subscribeKeylessEncryptedAccount(observation => checkAppliedAccountEncryption(observation.credentials, observation));

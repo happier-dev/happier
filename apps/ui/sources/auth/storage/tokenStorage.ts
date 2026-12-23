@@ -214,7 +214,7 @@ export function subscribeHomeCredentialMutations(
     listener: HomeCredentialMutationListener,
 ): () => void {
     homeCredentialMutationListeners.add(listener);
-    stopBrowserHomeCredentialObserver ??= observeBrowserHomeCredentialRemoval();
+    stopBrowserHomeCredentialObserver ??= observeBrowserHomeCredentials();
     return () => {
         homeCredentialMutationListeners.delete(listener);
         if (homeCredentialMutationListeners.size === 0) {
@@ -224,22 +224,33 @@ export function subscribeHomeCredentialMutations(
     };
 }
 
-function observeBrowserHomeCredentialRemoval(): (() => void) | undefined {
+/** Another tab removed a Home's sign-in, or gave the same Account's sign-in its first key. */
+function observeBrowserHomeCredentials(): (() => void) | undefined {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || desktopHostKind() !== null || usesVolatileBrowserStorage()) return;
     const target = window;
-    const onStorage = ({ key, newValue, storageArea }: StorageEvent) => {
-        if (!key?.startsWith(`${AUTH_KEY}__srv_`) || newValue !== null || !storageArea || storageArea !== target.localStorage) return;
-        // Another tab's removal may be followed by a rollback before it releases the Home lock.
-        fireAndForget(withHomeMutationAuthority(undefined, async () => {
+    const onStorage = ({ key, oldValue, newValue, storageArea }: StorageEvent) => {
+        if (!key?.startsWith(`${AUTH_KEY}__srv_`) || !storageArea || storageArea !== target.localStorage) return;
+        const previous = newValue === null ? null : parseCredentialsRaw(oldValue);
+        if (newValue !== null && (!previous || holdsAccountE2eeMaterial(previous))) return;
+        // Another tab's write may be followed by a rollback before it releases the Home lock.
+        fireAndForget(withHomeMutationAuthority(undefined, async (authority) => {
             for (const { serverUrl, serverId } of listKnownServerCleanupTargets()) {
                 const lookup = { serverId };
                 const keys = await getAuthKeys(serverUrl, lookup);
                 if (!keys || (key !== keys.primary && !keys.legacy.includes(key))) continue;
+                if (previous) {
+                    const current = await getHomeCredentialsUnderMutationAuthority(authority, serverUrl, lookup);
+                    if (current && holdsAccountE2eeMaterial(current) && homeAccountCredentialScope(serverId, current.token)?.accountId
+                        === homeAccountCredentialScope(serverId, previous.token)?.accountId) {
+                        emitHomeCredentialMutation('credentials_set', serverUrl, lookup, current, previous);
+                    }
+                    continue;
+                }
                 if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
                     emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
                 }
             }
-        }), { tag: 'TokenStorage.browserHomeCredentialRemoval', logError: false });
+        }), { tag: 'TokenStorage.browserHomeCredentialChange', logError: false });
     };
     target.addEventListener('storage', onStorage);
     return () => target.removeEventListener('storage', onStorage);

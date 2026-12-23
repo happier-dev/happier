@@ -69,3 +69,38 @@ it('retires only the held Home credential binding when another browser tab remov
         browser.restore();
     }
 });
+
+it('reports the first key another tab gave the same Account, and nothing for an ordinary renewal', async () => {
+    const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test' });
+    const { storage, window } = browser;
+    const home = homeProfileForTests('keyed', 'https://keyed.example.test', { serverIdentityId: 'srv_keyed' });
+    const token = createAccountTokenForTests('keyed-account');
+    const keyed = { token, secret: Buffer.alloc(32, 9).toString('base64url') };
+    const { TokenStorage: storageOwner, subscribeHomeCredentialMutations } = await import('./tokenStorage');
+    const { withHomeMutationAuthority: settle } = await import('@/sync/domains/server/homeMutationLock');
+    const seen: unknown[] = [];
+    let stop: (() => void) | undefined;
+    try {
+        await seedPersistedHomeProfilesForTests({ profiles: [home], activeServerId: home.id, browserStorage: storage });
+        await expect(storageOwner.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token })).resolves.toBe(true);
+        stop = subscribeHomeCredentialMutations(event => seen.push([event.kind, event.credentials]));
+        const writeFromPeer = async (credentials: { token: string; secret?: string }) => {
+            const before = new Map(Array.from({ length: storage.length }, (_, index) => storage.key(index)!).map(key => [key, storage.getItem(key)]));
+            vi.resetModules();
+            const peer = await import('./tokenStorage');
+            await expect(peer.TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials)).resolves.toBe(true);
+            for (const [key, oldValue] of before) {
+                const newValue = storage.getItem(key);
+                if (newValue !== oldValue) window.dispatchEvent(new window.StorageEvent('storage', { key, oldValue, newValue, storageArea: storage }));
+            }
+            await settle(undefined, () => undefined);
+        };
+        await writeFromPeer({ token: createAccountTokenForTests('keyed-account', { currentAccount: true }) });
+        expect(seen).toEqual([]);
+        await writeFromPeer(keyed);
+        expect(seen).toEqual([['credentials_set', expect.objectContaining({ secret: keyed.secret })]]);
+    } finally {
+        stop?.();
+        browser.restore();
+    }
+});

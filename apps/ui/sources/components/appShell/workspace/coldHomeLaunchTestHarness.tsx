@@ -67,9 +67,9 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | RefusalFixture = 'blocked',
 ) {
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in') {
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -136,7 +136,9 @@ export async function expectColdHomeLaunch(
     let machineResponses = 0;
     const token = createAccountTokenForTests(accountId);
     const liveOptIn = connection === 'token-only-live-opt-in';
-    const credentials = liveOptIn || (typeof connection === 'object' && connection.tokenOnly)
+    const firstKey = connection === 'interrupted-first-key'
+        ? await (await import('@/dev/testkit/fixtures/accountEncryptionFirstKey')).createAccountEncryptionFirstKeyFixture({ accountId }) : null;
+    const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || (typeof connection === 'object' && connection.tokenOnly)
         ? { token }
         : { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
@@ -263,12 +265,30 @@ export async function expectColdHomeLaunch(
     let activeSocket: Parameters<typeof configureConnectedServerSocketBoundary>[0] | undefined;
     // What the Home answers after opt-in, the same as the change it announces.
     let encryptedCurrentness: Record<string, unknown> | null = null;
+    if (firstKey) {
+        const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
+        encryptedCurrentness = { ...createAccountEncryptionCurrentnessFixtureForCredentials(firstKey.proposedCredentials),
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(Buffer.from(firstKey.request.keyProof!.publicKey, 'base64url'))) };
+    }
     // Every connected socket first receives the Home's current answer.
     let firstMessageLost = false;
     setSocketInitialCurrentnessBoundary(() => firstMessageLost ? null : encryptedCurrentness);
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
+        ...(firstKey ? { prepareHome: async (home: Readonly<{ serverUrl: string; id: string }>) => {
+            const { TokenStorage, ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS } = await import('@/auth/storage/tokenStorage');
+            const { createAccountEncryptionMigrateRequestBindingDigestV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
+            const now = Date.now();
+            expect(await TokenStorage.setPendingExternalAuth({ serverId: home.id, serverUrl: home.serverUrl,
+                provider: 'email_password', proof: 'first-key-step-up-proof', secret: firstKey.proposedCredentials.secret, returnTo: '/settings/account',
+                accountEncryptionFirstKey: { accountId, pending: 'first-key-step-up-pending', migrationSubmissionAttempted: true,
+                    requestJson: JSON.stringify(firstKey.request), requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
+                        request: firstKey.request, accountId, sourceMode: 'plain' }),
+                    createdAt: now, expiresAt: now + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS },
+            }, { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        } } : {}),
         ...(carrierFailure || dualCarrier ? { prepareHome: async (home: Readonly<{ serverUrl: string }>) => {
             const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
             await adoptHomeProfile({
@@ -319,6 +339,9 @@ export async function expectColdHomeLaunch(
             }
             if (path === '/health') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: encryptedCurrentness ? 'e2ee' : 'plain', updatedAt: 0 });
+            if (firstKey && path === '/v1/account/encryption/migrate') {
+                return Response.json({ error: 'migration_inventory_changed' }, { status: 400 });
+            }
             if (path === '/v1/account/encryption/currentness') {
                 if (connection === 'slow') {
                     accountReadStarted.resolve();
@@ -617,6 +640,17 @@ export async function expectColdHomeLaunch(
             expect(readHomeShownUnavailable(null)).toBe(false);
             expect(screen.findAllByTestId('workspace-account-restoring')).not.toHaveLength(0);
             await act(async () => { accountRead.resolve(); });
+        }
+        if (firstKey) {
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            // The reloaded page saves the key its Home already uses, without asking the person to sign in.
+            await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId }))
+                .toMatchObject({ secret: firstKey.proposedCredentials.secret }), { timeout: 8000 });
+            // The record goes only after the key is saved.
+            await vi.waitFor(async () => expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(serverUrl, { serverId: restore.serverId })).value).toBeNull(), { timeout: 8000 });
+            await vi.waitFor(() => expect(admit()).toBe(1), { timeout: 8000 });
+            expect(screen.findHostByTestId('home-admission-restore')).toBeNull();
+            return;
         }
         await vi.waitFor(() => expect(admit()).toBe(1), { timeout: 5000 });
         if (dualCarrier) {
