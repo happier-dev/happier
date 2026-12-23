@@ -299,14 +299,16 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   const displayName = 'Vendor key';
   const revision = 1;
   const written: unknown[] = [];
-  const host = new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, sendAcp: async (...row) => { written.push(row); },
+  const accountId = 'fixture-account';
+  const host = new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
+    sendAcp: async (...row) => { written.push(row); },
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
     ...(launchSecret ? { resolveAccountSettingsSnapshot: async () => ({
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
       mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
       savedSecretResources: [{
-        resourceId: secretId, ownerAccountId: 'fixture-account', displayName, kind: 'apiKey',
+        resourceId: secretId, ownerAccountId: accountId, displayName, kind: 'apiKey',
         encryptionMode: 'plain', revision, materialStatus: 'ready',
         storedContent: sealSavedSecretResourceStoredContentV1({
           resourceId: secretId, mode: 'plain', content: { v: 1, name: displayName, kind: 'apiKey', value: launchSecret.value },
@@ -316,7 +318,8 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   });
   let inputs = 0;
   const nextInput = () => `input-${++inputs}`;
-  const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, intent: 'agent', modelSelection: null, modelId: engine.model,
+  const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, admittedAccountId: accountId,
+    intent: 'agent', modelSelection: null, modelId: engine.model,
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
     retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {

@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type {
+  AgentExecutionRunOpenRequest,
+  AgentExecutionRunRuntimeContextV1,
+  AgentSessionOpenRequest,
+  AgentSessionRuntimeContext,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { GEMINI_PLUGIN } from '../../manifest.js';
@@ -49,6 +54,41 @@ async function runtimeWithHome(platform: NodeJS.Platform) {
 }
 
 describe('Gemini native environment at the factory boundary', () => {
+  it.each([
+    { retain: true, selected: true },
+    { retain: undefined, selected: true },
+    { retain: true, selected: false },
+  ])('uses a retained Run journal only with the host-selected home ($retain, $selected)', async ({ retain, selected }) => {
+    const { runtime, home } = await runtimeWithHome(process.platform);
+    const inheritedHome = join(home, 'machine-owner');
+    const selectedHome = join(home, 'admitted-run');
+    const io = boundary({ GEMINI_CLI_HOME: inheritedHome });
+    const chat = ['.gemini', 'tmp', 'workspace', 'chats', 'session-new.jsonl'];
+    const open = async (request: AgentExecutionRunOpenRequest) => {
+      const launchHome = request.launchEnvironment?.values.GEMINI_CLI_HOME;
+      if (!launchHome) throw new Error('Gemini process has no selected home');
+      mkdirSync(join(launchHome, ...chat.slice(0, -1)), { recursive: true });
+      writeFileSync(join(launchHome, ...chat), 'answer');
+      return { send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {} };
+    };
+    // The test replaces the ACP process boundary and uses no Happier Session.
+    const context = {
+      ...io.context, session: undefined, scope: { kind: 'execution_run', executionRunId: 'run' },
+      executionRun: { id: 'run', services: {} },
+      protocols: { acp: { ...io.context.protocols.acp, openExecutionRunConversationV1: open } },
+    } as unknown as AgentExecutionRunRuntimeContextV1;
+    const conversation = await runtime.sessions.executionRunContextV1!.openConversation({
+      kind: 'create', cwd: home, runId: 'run', profile: { pluginId: 'happier.agent.gemini', localId: 'agent' },
+      input: { text: 'Start a turn' },
+      ...(retain ? { nativeStateRetention: 'retained' } : {}),
+      launchEnvironment: { values: { GEMINI_API_KEY: 'fixture', ...(selected ? { GEMINI_CLI_HOME: selectedHome } : {}) },
+        unset: [] },
+    }, context);
+    await conversation.dispose();
+    expect(existsSync(join(inheritedHome, ...chat))).toBe(false);
+    expect(existsSync(join(selectedHome, ...chat))).toBe(Boolean(retain && selected));
+  });
+
   it.each(['selected Gemini home', 'local Gemini home', 'local user home', 'unadmitted user home', 'unreadable registry'] as const)(
     'uses the admitted native journal when opening from the %s', async (homeKind) => {
       const { runtime, home } = await runtimeWithHome(process.platform);

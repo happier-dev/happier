@@ -27,6 +27,7 @@ import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { VendorPrompt, WithSimulatedEngine } from './types';
 
@@ -255,7 +256,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     };
     try {
       const runtime = await createRuntime({ plugin: { id: `happier.agent.${agentId}`, version: '0.0.0' }, agent: { id: agentId }, signal });
-      await run({ agentId, cwd, runtime, env,
+      await runInHostedSessionScope({ environment: { ...process.env, ...env } }, () => run({ agentId, cwd, runtime, env,
         ...(wire.configured ? { configuredAcp: { id: 'own-agent', name: 'own-agent', title: 'My own agent', createdAt: 1, updatedAt: 1, env: {},
           launch: { kind: 'command' as const, command: process.execPath, args: [relay] },
           capabilities: { supportsLoadSession: true, supportsModes: 'unknown' as const, supportsModels: 'unknown' as const, supportsConfigOptions: 'unknown' as const, promptImageSupport: 'unknown' as const } } } : {}),
@@ -298,7 +299,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           refuseStart(reason) { refusal = reason; },
           loseNextAnswer() { answerLost = true; },
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
-        } });
+        } }));
     } finally {
       for (const socket of sockets) socket.destroy();
       await new Promise(resolve => server.close(resolve));

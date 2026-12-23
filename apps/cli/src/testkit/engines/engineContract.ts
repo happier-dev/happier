@@ -43,8 +43,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   ...Object.fromEntries(['Kimi', 'Antigravity'].map(agent =>
     [`${agent}, Session: runs a tool`, 'A3: Session denial closes the native connection before delivering the refusal'])),
   'Kimi, background Run: runs a tool': 'A3: Run denial closes the native connection before delivering the refusal',
-  ...Object.fromEntries(['says that the usage limit', 'never sends a message twice', 'continues its own vendor conversation'].map(name =>
-    [`Gemini, background Run: ${name}`, 'A Run keeps Gemini\'s conversation in a temporary home that is deleted when its process ends, so it cannot be reopened'])),
   ...Object.fromEntries(['Session', 'background Run'].map(surface =>
     [`Custom ACP, ${surface}: adds a message`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn'])),
   'Copilot, Session: shows the model and effort': 'B1c: the Session picker hides the effort the native model reports when its request override is absent',
