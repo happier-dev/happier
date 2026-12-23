@@ -36,7 +36,8 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
   connectedAccountGroupsV4: [{ v: 1, ref: group, incarnation: 'group-1', displayName: 'Native Group',
     policy: { autoSwitch: false }, activeConnectedAccountId: 'work', generation: 4, runtimeStateRevision: 0,
     state: {}, createdAt: 1, updatedAt: 1, members: [{ v: 1, connectedAccountId: 'work', priority: 100,
-      enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] }] });
+      enabled: true, state: {}, createdAt: 1, updatedAt: 1 }, { v: 1, memberKey: 'borrowed', priority: 50,
+      teamCredential: { teamId: 'other-team', resourceId: 'shared-account' }, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] }] });
   const profileReads = new Set<string>();
   vi.spyOn(axios, 'get').mockImplementation(async (input, options) => {
     const url = new URL(String(input));
@@ -91,7 +92,7 @@ it.each(['ready', 'partial', 'unavailable'] as const)('projects real connected i
     profileOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ profileId: 'work', label: accountLabel,
       status: 'connected', kind: 'oauth', providerEmail: 'work@example.test' }] },
     groupOptionsByServiceId: { 'happier.agent.codex/openai-codex': [{ groupId: 'team', label: groupLabel,
-      activeProfileId: 'work', memberProfileIds: ['work'], generation: 4, enabledMemberCount: 1, autoSwitch: false, status: 'ready' }] },
+      activeProfileId: 'work', memberProfileIds: ['work'], generation: 4, enabledMemberCount: 2, autoSwitch: false, status: 'ready' }] },
     items: [{ value: 'happier.agent.codex/openai-codex:profile:work', label: accountLabel }] });
   expect(profileReads).toEqual(new Set(['https://bob-inventory.test Bearer bob-inventory']));
   expect(JSON.stringify(result)).not.toContain('private-provider-identity');

@@ -319,6 +319,8 @@ describe('headless settings conditional writes', () => {
         expect(await patch({ kind: 'sessionWork', rowLayout: { preset: 'custom', custom: layout } })).toMatchObject({ anchor });
         expect(await patch({ kind: 'sessionWork', rowLayout: { preset: 'compact' } })).toMatchObject({ anchor });
         expect(await patch({ kind: 'sessionWork', rowLayout: { preset: 'compact' } })).toMatchObject({ anchor });
+        expect(await action({ actionId: 'settings.set', input: { anchor, value: { kind: 'sessionWork', rowLayout: { preset: 'compact' } },
+            reversal: { kind: 'capture' } }, context })).toMatchObject({ anchor, settingsVersion: 3, reversalUnavailableReason: 'no_change' });
         const rowLayout = { preset: 'compact', custom: layout };
         expect(await read()).toMatchObject({ value: { artifact, sessionWork: { rowLayout } } });
         expect(content).toEqual({ t: 'plain', v: { collectionDisplayPreferencesV1: { artifact, sessionWork: { rowLayout } } } });

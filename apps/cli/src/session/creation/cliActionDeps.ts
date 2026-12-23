@@ -3,6 +3,7 @@ import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterW
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -1490,7 +1491,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(acquired ? { managedTargetPlacement: {
             managedId: acquired.managedCreation.managedId, workspaceRoot: normalizedDirectory,
             ...(projectFilesSource ? { projectFilesSource } : {}),
-            ...(openedSource?.ok && !('kind' in openedSource.sourceWorkspace)
+            ...(openedSource?.ok && !isManagedWorkspaceRefV2(openedSource.sourceWorkspace)
               ? { projectFilesSourceWorkspace: openedSource.sourceWorkspace } : {}),
             ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}) } } : {}),
           ...(nativeSandbox !== undefined ? { nativeSandbox } : {}),

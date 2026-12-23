@@ -1,4 +1,5 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
@@ -1283,7 +1284,8 @@ async function createSpawnedSessionInTransportScope(
             ...(restorePlacement && managedCreation ? { managedTargetPlacement: {
               managedId: managedCreation.managedId, workspaceRoot: params.directory,
               ...(projectFilesSource ? { projectFilesSource } : {}),
-              ...(projectFilesOrigin && (projectFilesSource || projectFilesOrigin.contentPolicyDigest)
+              ...(projectFilesOrigin && !isManagedWorkspaceRefV2(projectFilesOrigin.sourceWorkspace)
+                && (projectFilesSource || projectFilesOrigin.contentPolicyDigest)
                 ? { projectFilesSourceWorkspace: projectFilesOrigin.sourceWorkspace } : {}),
               ...(projectFiles ? { projectFiles } : {}) } } : {}),
             ...(restoreNativeSandbox && nativeSandbox !== undefined ? { nativeSandbox } : {}),

@@ -44,6 +44,7 @@ import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAcco
 import type { createCliConnectedAccountCatalogStore } from '@/settings/connectedAccounts/connectedAccountCatalogStore';
 import type { createCliConnectedMetadataStore } from '@/settings/connected/connectedMetadataStore';
 import type { refreshActiveConnectedMetadataCatalog } from '@/settings/connected/hydrateConnectedMetadataCatalog';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import type { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -1109,7 +1110,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
                 ?? group.displayName ?? group.ref.groupId,
               activeProfileId: group.activeConnectedAccountId,
               memberProfileIds: group.members
-                .flatMap((member) => member.enabled && 'connectedAccountId' in member ? [member.connectedAccountId] : []),
+                .flatMap((member) => member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : []),
               generation: group.generation,
               enabledMemberCount: group.members.filter((member) => member.enabled).length,
               autoSwitch: group.policy.autoSwitch,

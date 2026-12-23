@@ -3,6 +3,8 @@ import os from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { createTransferManifestHash } from '@happier-dev/transfers/node';
+import { createBufferTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 
 import type { SessionHandoffAgentBundle } from '../types';
 import { readSessionHandoffAgentBundleFile } from '../agentBundle/file';
@@ -13,6 +15,27 @@ import { buildStartPendingStatus, invalidRequest, readPersistedPrepareJob } from
 import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 describe('sessionHandoffSourceExportStore', () => {
+  it('writes a workspace seed whose file bytes are read from another process', async () => {
+    const activeServerDir = await mkdtemp(join(os.tmpdir(), 'happier-handoff-native-seed-'));
+    try {
+      const store = createSessionHandoffSourceExportStore({ activeServerDir });
+      const blob = Buffer.from('bytes held by the member process');
+      const digest = createTransferManifestHash(blob);
+      const { files } = await store.writeWorkspaceSeedFiles({ handoffId: 'native-seed', transferId: 'envelope', seed: {
+        blobTransferIds: ['blob'],
+        payloadSource: createBufferTransferPayloadSource(Buffer.from('{}')),
+        onDemandScope: {
+          allowTransferId: transferId => transferId === 'blob',
+          maxResolvedTransfers: 1,
+          resolvePayloadSourceOnOpen: async () => ({ kind: 'native', sizeBytes: blob.length, manifestHash: digest,
+            readChunk: async ({ offset, length }) => blob.subarray(offset, offset + length) }),
+        },
+      } });
+      expect(files.blob).toMatchObject({ sizeBytes: blob.length, manifestHash: digest });
+      expect(await readFile(files.blob!.filePath)).toEqual(blob);
+      expect(await readFile(files.envelope!.filePath, 'utf8')).toBe('{}');
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
   it('projects a receiver artifact directory from its retained canonical job without a source export', async () => {
     const activeServerDir = await mkdtemp(join(os.tmpdir(), 'happier-handoff-received-storage-'));
     try {

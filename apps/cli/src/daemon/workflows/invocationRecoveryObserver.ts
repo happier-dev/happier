@@ -250,7 +250,8 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
 export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly<{
   runId: string;
   credentials: StoredCredentials;
-  machineId: string;
+  /** Null for a Run that no Machine ran. */
+  machineId: string | null;
   progress: WorkflowProgressEnvelopeV1;
   getRun: (request: Readonly<{ runId: string; includeStructured: false }>) => Promise<unknown>;
   getOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;

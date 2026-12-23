@@ -57,13 +57,13 @@ export async function executeCliSettingMutationReversal(params: Readonly<{
       await assertCurrent();
       const mutation = await params.prepareMutation(snapshot.raw);
       const captured = mutation && captureSettingMutationV1(snapshot.raw, mutation);
-      if (!captured) return refuse('invalid_setting_value');
+      if (mutation && !captured) return refuse('invalid_setting_value');
       result = await updateAccountSettingsV2Once({ credentials: params.credentials,
         expectedVersion: requested.expectedSettingsVersion ?? snapshot.version,
         prepareMutation: async raw => {
           await assertCurrent();
           const latest = await params.prepareMutation(raw);
-          if (!latest || !sameStrictJsonValue(captureSettingMutationV1(raw, latest), captured)) throw new SettingReversalRefused('account_settings_conflict');
+          if (!sameStrictJsonValue(latest && captureSettingMutationV1(raw, latest), captured)) throw new SettingReversalRefused('account_settings_conflict');
           return mutation;
         }, signal: params.signal });
       receipt = { scope, beforeVersion: snapshot.version, appliedVersion: 'version' in result ? result.version : undefined, ...captured };

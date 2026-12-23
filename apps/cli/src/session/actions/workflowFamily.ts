@@ -845,6 +845,9 @@ export function createCliWorkflowFamily(
           });
           },
           reattachInvocation: async ({ run, index, signal }) => {
+            const { machineId } = run;
+            // Only the Machine that ran an invocation can observe it again.
+            if (machineId === null) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
             const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await workflowRunStorage.execute({
               operation: 'run-key.census', runId: run.id,
             }, signal ? { signal } : {}));
@@ -858,7 +861,7 @@ export function createCliWorkflowFamily(
                 expoPushSender: createWorkflowRunPushNotificationClient({ token: params.token, encryption: params.credentials?.encryption ?? null }),
               }),
               storage: { execute: async (operation, options) => await workflowRunStorage.execute(operation, {
-                ...options, publisherMachineId: run.machineId,
+                ...options, publisherMachineId: machineId,
               }) },
               ...(signal ? { signal } : {}),
             });
@@ -866,7 +869,7 @@ export function createCliWorkflowFamily(
             if (!invocation || invocation.index.attempt !== index.attempt || invocation.index.lifecycle !== index.lifecycle) {
               throw Object.assign(new Error('workflow_invocation_fact_conflict'), { code: 'workflow_invocation_fact_conflict' });
             }
-            const observe = createWorkflowInvocationRecoveryObserver({ credentials: params.credentials!, machineId: run.machineId,
+            const observe = createWorkflowInvocationRecoveryObserver({ credentials: params.credentials!, machineId,
               nativeActionOperations: {
                 get: async (operation, observationSignal) => await callMachineAction({ serverId: operation.serverId,
                   machineId: operation.machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,

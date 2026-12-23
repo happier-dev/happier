@@ -239,6 +239,18 @@ describe('credentialed Session Project mutation and Sync row ports', () => {
     });
   });
 
+  it('observes a link from a managed Workspace on the Machine that controls it', async () => {
+    const guest = { v: 2, kind: 'managed', id: 'guest-row', serverId: ref.serverId, rootPath: ref.rootPath, managedId: 'managed-a',
+      controller: { machineId: ref.machineId, installationId: 'install-a' }, createdAtMs: 1 } satisfies WorkspaceRefV1;
+    accountRows([refRow(guest), refRow(refB)]);
+    const observed = { outcome: 'succeeded', relationshipId: 'rel-guest', controllerMachineId: ref.machineId,
+      sourceWorkspaceRefId: guest.id, targetWorkspaceRefId: refB.id };
+    await expect(dependencies(vi.fn().mockResolvedValue(observed)).workspaceSyncRelationshipObserveCreation!({ serverId: ref.serverId,
+      operationId: 'guest-sync', input: { v: 1, sourceWorkspaceRefId: guest.id, targetMachineId: refB.machineId, targetPath: refB.rootPath,
+        mode: 'keep_both_in_sync', contentPolicy: relationship().contentPolicy, destinationIntent: 'use_existing' },
+    })).resolves.toMatchObject(observed);
+  });
+
   it('dispatches public Safe metadata updates and Danger Forget through the real row owner', async () => {
     const boundary = accountRows([refRow()]);
     const update = ActionIdSchema.parse('projects.workspace.update');

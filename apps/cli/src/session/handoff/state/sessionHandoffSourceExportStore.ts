@@ -16,6 +16,7 @@ import { configuration } from '@/configuration';
 import type { SessionHandoffAgentBundle } from '../types';
 import { writeSessionHandoffAgentBundleArtifact, type SessionHandoffArtifactWriter } from '../agentBundle/file';
 import { buildSessionHandoffAgentBundleTransferId } from '../agentBundle/transferPublication';
+import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
 import { disposeTransferPayloadSource, resolveTransferPayloadManifestHash, resolveTransferPayloadSizeBytes } from '@/machines/transfer/transferPayloadSource';
 import type { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { readSessionHandoffStorageStates } from '../prepare/sessionHandoffPrepareTargetJobStore';
@@ -345,6 +346,7 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
             try {
               const filePath = join(directory, createHash('sha256').update(transferId).digest('hex'));
               if (source.kind === 'buffer') await writeFile(filePath, source.payload, { mode: 0o600 });
+              else if (source.kind === 'native') await writeTransferPayloadSourceToFile({ source, destinationPath: filePath });
               else await copyFile(source.filePath, filePath);
               const [sizeBytes, manifestHash] = await Promise.all([
                 resolveTransferPayloadSizeBytes(source),
