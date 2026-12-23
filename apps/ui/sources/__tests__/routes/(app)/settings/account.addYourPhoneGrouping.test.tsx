@@ -65,7 +65,7 @@ installSessionSettingsEntryModuleMocks({
 
 // The React Native renderer has no viewport or positioned export portal. Menu
 // choices, selection and the route stay real while the host renders inline.
-vi.mock('@/components/ui/popover', async importOriginal =>
+vi.mock('@/components/ui/popover/Popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 vi.mock('expo-clipboard', () => ({
