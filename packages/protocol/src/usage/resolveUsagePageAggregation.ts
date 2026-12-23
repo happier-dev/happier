@@ -5,7 +5,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, type UsageQuery } from '../inputs/usageQuery.js';
 import { hasUsageAccountingCalendarDemand, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
-import { allocateUsageOutcomes, summarizeUsageMergedOutcomes, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
+import { allocateUsageOutcomes, resolveUsageMergedOutcomePeriod, summarizeUsageMergedOutcomes, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { hasUsagePullRequestRead, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
 import type { ScmBranchWorkEvidence } from '../scm/branches.js';
 import { resolveUsageHowYouWork, type UsageHowYouWorkDetailInput, type UsageSessionEvidenceCoverage } from './resolveUsageHowYouWork.js';
@@ -1132,11 +1132,13 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const { work: workProjection, summary: workSummary, profileLenses } = workFacts.value;
     const pullRequestsRead = workSummary?.pullRequestsRead === true;
     const workContributions = workProjection ? accountingValue?.contributions : undefined;
+    const mergedPeriod = workContributions ? resolveUsageMergedOutcomePeriod(period, workAsOfMs) : undefined;
     const mergedFacts = projectAdmittedUsageInputs(admitted?.mergedOutcomes, {
-      work: workProjection, contributions: workContributions, startMs, endMs, pullRequestsRead,
+      work: workProjection, contributions: workContributions,
+      startMs: mergedPeriod?.startMs, endMs: mergedPeriod?.endMs, pullRequestsRead,
     }, () => {
-      if (!workProjection || !workContributions || endMs === undefined || endMs < startMs) return undefined;
-      const evidence = summarizeUsageMergedOutcomes({ work: workProjection, contributions: workContributions, period: { startMs, endMs },
+      if (!workProjection || !workContributions || !mergedPeriod) return undefined;
+      const evidence = summarizeUsageMergedOutcomes({ work: workProjection, contributions: workContributions, period: mergedPeriod,
         timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, pullRequestsRead });
       return pullRequestsRead || evidence.linkedMergedCount > 0 ? evidence : undefined;
     });

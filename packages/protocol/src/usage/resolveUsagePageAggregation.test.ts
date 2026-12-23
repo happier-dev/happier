@@ -2020,6 +2020,51 @@ describe('resolveUsagePageAggregation', () => {
     expect(UsageQueryBatchResultSchema.safeParse(result).success).toBe(true);
   });
 
+  it.each([true, false])('projects a known Grok merge through an open widget period when PR coverage is %s', pullRequestsRead => {
+    const mergedAtMs = Date.parse('2026-12-22T19:50:00Z');
+    const asOfMs = mergedAtMs + 60_000;
+    const sessionId = 'release-report';
+    const turnId = 'merge-report';
+    const cost = { reportedUsd: 1.25, estimatedUsd: 0, currency: 'USD' };
+    const evidence: UsageWorkEvidence[] = [{ sessionId, turnId, repositoryKey: 'usage-fixture/merged-work',
+      checkpointRef: 'checkpoint', checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40),
+      attributionScope: 'no_happier_checkpoint_overlap_observed',
+      pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+        nameWithOwner: 'usage-fixture/merged-work', urlSafety: { allowedSchemes: ['https:'] } },
+        number: 1, title: 'Fix the reconnect report', url: 'https://github.com/usage-fixture/merged-work/pull/1',
+        baseBranch: 'main', headBranch: 'work', state: 'merged', mergedAtMs },
+    }];
+    const read = (inputPeriod: UsageQuery['period']) => {
+      const query = normalizeUsageQuery({ period: inputPeriod, includeSessionEvidence: false,
+        includeQuota: false, includeComparison: false, includeWorkEvidence: true });
+      const period = resolveUsageQueryPeriod(query, asOfMs);
+      const value = UsageAnalyticsQueryResponseSchema.parse({ ...accounting, totals: { eventCount: 1, tokens, cost },
+        contributions: [{ id: 'grok-usage', observedAtMs: mergedAtMs - 1_000, sessionId, turnId,
+          agentId: 'grok', modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime',
+          sourceContext: { path: 'runtime', execution: 'happier' }, tokens, cost }],
+        coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [], sources: [],
+          range: { ...period, complete: false } },
+      });
+      const result = resolveUsagePageAggregation({ queries: [query], nowMs: asOfMs + 86_400_000,
+        accounting: [{ query, period, value, status: 'available', asOfMs }],
+        work: [{ query, status: 'partial', evidence, pullRequestReadSessions: pullRequestsRead ? [sessionId] : [], asOfMs }],
+      }, bundledUsageModelPriceCatalog);
+      return UsageQueryBatchResultSchema.parse(result).results[0]!;
+    };
+    const usage = read({ relative: '30days' });
+    const home = read({});
+    expect(usage.accounting?.contributions?.[0]?.cost.reportedUsd).toBe(1.25);
+    expect(usage.work?.allocations[0]?.outcome?.pullRequest.state).toBe('merged');
+    expect(usage.mergedOutcomes?.mergeWeeks).toHaveLength(1);
+    expect(home.work).toEqual(usage.work);
+    expect(home.mergedOutcomes).toMatchObject({ period: { startMs: 0, endMs: asOfMs }, linkedMergedCount: 1,
+      mergeWeeks: [{ count: 1 }], outcomes: [{ mergedAtMs, attribution: 'single', leadingAgentIds: ['grok'] }] });
+    expect(home.mergedOutcomes?.mergedInPeriodCount).toBe(pullRequestsRead ? 1 : undefined);
+    const outside = read({ startMs: mergedAtMs + 1 }).mergedOutcomes;
+    expect(outside).toMatchObject({ linkedMergedCount: 1, outsidePeriodMergedCount: 1, mergeWeeks: [] });
+    expect(outside?.mergedInPeriodCount).toBe(pullRequestsRead ? 0 : undefined);
+  });
+
   it('does not promote an unread Work allocation into known-zero merged outcomes during rolling rereads', () => {
     const query = normalizeUsageQuery({ population: 'public_eligible_personal', period: { relative: '90days' },
       includeSessionEvidence: false, includeWorkEvidence: true });

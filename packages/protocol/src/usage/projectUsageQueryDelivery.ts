@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, UsageQuerySchema, type UsageQuery } from '../inputs/usageQuery.js';
 import { UsageQueryAccountingSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageCostFactTotals, UsageCostFactTotalSchema } from './usageCostFactTotals.js';
-import { summarizeUsageMergedOutcomes, UsageWorkSummarySchema,
+import { resolveUsageMergedOutcomePeriod, summarizeUsageMergedOutcomes, UsageWorkSummarySchema,
   UsageMergedOutcomeSummarySchema, UsageWorkProjectionSchema, type UsageMergedOutcomeSummary } from './usageOutcomeAllocation.js';
 import { UsageHowYouWorkSchema } from './resolveUsageHowYouWork.js';
 import { ConnectedServiceQuotaGetResultV1Schema } from '../connect/providerAccountUsageHistorySchemasV1.js';
@@ -291,15 +291,13 @@ export const UsageQueryResultSliceSchema = lazyZodSchema(() => z.strictObject({
     || slice.workSummary?.mergedInPeriodCount !== undefined)) {
     context.addIssue({ code: 'custom', path: ['workSummary'], message: 'Exact merged counts require admitted PR coverage' });
   }
-  // All-time accounting has a witnessed end and no lower bound. The Work
-  // projection represents that open start as zero, without bounding the query.
-  const readableWorkSource = slice.sources.some(source => source.source === 'work'
+  const readableWorkSource = slice.sources.find(source => source.source === 'work'
     && ['available', 'partial', 'stale', 'pending'].includes(source.status));
   if (slice.mergedOutcomes) {
-    const expected = work && witnessedPeriod?.endMs !== undefined && readableWorkSource
+    const mergedPeriod = resolveUsageMergedOutcomePeriod(witnessedPeriod, readableWorkSource?.asOfMs);
+    const expected = work && mergedPeriod && readableWorkSource
       && (compactWork ? compactWorkInputs : completeWorkInputs)
-      ? summarizeUsageMergedOutcomes({ work, contributions: contributions ?? [],
-        period: { startMs: witnessedPeriod.startMs ?? 0, endMs: witnessedPeriod.endMs },
+      ? summarizeUsageMergedOutcomes({ work, contributions: contributions ?? [], period: mergedPeriod,
         timeZoneOffsetMinutes: slice.shownQuery.timeZoneOffsetMinutes, pullRequestsRead })
       : undefined;
     // Session detail is needed to reconstruct Agent attribution. The other

@@ -101,6 +101,15 @@ function isUsageMergeInPeriod(mergedAtMs: number, period: Readonly<{ startMs: nu
   return mergedAtMs >= period.startMs && mergedAtMs < period.endMs;
 }
 
+/** An unbounded end in the request can only be drawn through the admitted Work observation. */
+export function resolveUsageMergedOutcomePeriod(period: Readonly<{ startMs?: number; endMs?: number }> | undefined,
+  workAsOfMs: number | undefined): Readonly<{ startMs: number; endMs: number }> | undefined {
+  if (!period) return undefined;
+  const startMs = period.startMs ?? 0;
+  const endMs = period.endMs ?? workAsOfMs;
+  return endMs !== undefined && endMs >= startMs ? { startMs, endMs } : undefined;
+}
+
 /** Project exact merged counts only when the admitted PR reads answered. */
 export function projectUsageWorkSummary(outcomes: readonly Pick<UsageWorkOutcome, 'pullRequest'>[],
   pullRequestsRead: boolean, detail?: Readonly<{ work: Pick<UsageWorkProjection, 'allocations'>; contributions: readonly UsageWorkContribution[] }>,

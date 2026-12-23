@@ -10636,6 +10636,11 @@ Personal Records requests the compact Work summary. Its optional
 selected period and requires complete PR-read coverage for the admitted Sessions.
 The field belongs to the development Action result and uses the existing
 accounting Session membership response.
+An open-ended Work query with an admitted Work observation can carry the
+existing `mergedOutcomes` summary through the Work source's `asOfMs`. The query
+identity stays open. Partial coverage can show its linked merges and their
+weeks, with the exact total omitted unless the applicable PR reads answered.
+Earlier strict development readers require a matching reload for this result.
 The matching strict 0.3 producer and readers must reload together for the narrowed
 allocation shape; the inspected 0.2 predecessor has no such seam. There is no new request operand, persistence format,
 SDK ABI, released-client floor or compatibility adapter. The scoped-clean 0.2
