@@ -35,7 +35,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { configureConnectedServerSocketBoundaryWithoutInitialCurrentness, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, configureConnectedServerSocketBoundaryWithoutInitialCurrentness, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { useReversePairingSession, type ReversePairingPresentation } from '@/hooks/auth/useReversePairingSession';
@@ -745,11 +745,14 @@ async function exerciseMountedWriters(
     beforeRotation?: BeforeRotation,
 ) {
     const resealStatus: number[] = [];
+    // A Home sends the Account's currentness on every Account socket connect; that push wakes the re-seal.
+    const connectCurrentness = await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) });
+    setSocketInitialCurrentnessBoundary((_url, token) => token === credentials.token ? connectCurrentness : undefined);
     const mounted = await restoreServerAccountForTest({
         serverUrl: homeUrl,
         serverIdentityId: homeId,
         credentials,
-        configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+        configureSocket: configureConnectedServerSocketBoundary,
         async request(input, init) {
             const response = await requestRealHome(input, init);
             if (new URL(String(input)).pathname === '/v1/account/encryption/reseal/complete' && init?.method === 'POST') {
