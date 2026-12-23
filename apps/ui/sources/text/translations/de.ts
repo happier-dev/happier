@@ -13526,6 +13526,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                   ? "Dieser Dienst ist noch nicht zum Öffnen bereit."
                   : 'Dieser Dienst ist noch nicht zum Öffnen bereit; sieh unter Dienste nach.',
                 browserViewUnavailable: "Hier ist kein Browser geöffnet, in dem es angezeigt werden kann. Öffne den Browser und versuche es dann erneut.",
+                previewUnavailableTitle: 'Vorschau nicht verfügbar',
                 startFailedTitle: "Dienst konnte nicht starten",
                 startFailed: "Der Dienst wurde beendet, bevor er bereit war.",
                 namedStartFailed: ({ service }: { service: string }): string => `${service} wurde beendet, bevor der Dienst bereit war.`,

@@ -13753,6 +13753,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
                   ? "Este serviço ainda não está pronto para abrir."
                   : 'Este serviço ainda não está pronto para abrir; confira Serviços.',
                 browserViewUnavailable: "Não há navegador aberto aqui para mostrar isto. Abra o navegador e tente de novo.",
+                previewUnavailableTitle: "Prévia indisponível",
                 startFailedTitle: "O serviço não conseguiu iniciar",
                 startFailed: "O serviço parou antes de estar pronto.",
                 namedStartFailed: ({ service }: { service: string }): string => `${service} parou antes de estar pronto.`,

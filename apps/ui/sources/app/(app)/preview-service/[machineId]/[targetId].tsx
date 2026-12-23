@@ -88,7 +88,8 @@ function PrivatePreviewLanding({ locator }: Readonly<{ locator: LocalServiceDecl
     const refused = outcome.kind === 'failed' || outcome.kind === 'outcome_unknown' ? outcome : null;
     const failure = describeLocalServiceActionFailure(refused ?? { reasonCode: 'preview_target_unresolved' });
     return <SurfaceStateCard replacesContent testID={`${testID}-unavailable`} kind={failure.refusal ? 'denied' : 'unavailable'}
-        title={failure.title} reason={failure.body}
+        title={refused?.reasonCode === 'plugin_managed_service_establishment_failed' ? failure.title : t('localServices.actions.failure.previewUnavailableTitle')}
+        reason={failure.body}
         diagnosticCode={refused?.reasonCode}
         diagnosticDetail={failure.details.filter(line => line !== refused?.reasonCode).join('\n')}
         action={{ label: t('common.retry'), testID: `${testID}-retry`, onPress: () => setAttempt(value => value + 1) }}

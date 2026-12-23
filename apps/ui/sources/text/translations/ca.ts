@@ -12834,6 +12834,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                   ? "Aquest servei encara no es pot obrir."
                   : 'Aquest servei encara no es pot obrir; consulta Serveis.',
                 browserViewUnavailable: "Aquí no hi ha cap navegador obert per mostrar-ho. Obre el navegador i torna-ho a provar.",
+                previewUnavailableTitle: 'Previsualització no disponible',
                 startFailedTitle: "El servei no s’ha pogut iniciar",
                 startFailed: "El servei s’ha aturat abans d’estar a punt.",
                 namedStartFailed: ({ service }: { service: string }): string => `${service} s’ha aturat abans d’estar a punt.`,

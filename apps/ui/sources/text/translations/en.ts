@@ -14796,6 +14796,7 @@ const enLocalServices = {
         ? "This service isn’t ready to open."
         : 'This service isn’t ready to open; check Services.',
       browserViewUnavailable: "There’s no Browser open here to show it in. Open the Browser, then try again.",
+      previewUnavailableTitle: 'Preview unavailable',
       startFailedTitle: "Service couldn’t start",
       startFailed: "The service stopped before it was ready.",
       namedStartFailed: ({ service }: { service: string }): string => `${service} stopped before it was ready.`,

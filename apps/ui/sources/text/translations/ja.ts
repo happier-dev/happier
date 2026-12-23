@@ -13936,6 +13936,7 @@ localTailscale: {
                   ? "このサービスはまだ開けません。"
                   : 'このサービスはまだ開けません。「サービス」を確認してください。',
                 browserViewUnavailable: "ここには表示先のブラウザーが開いていません。ブラウザーを開いてから、もう一度お試しください。",
+                previewUnavailableTitle: "プレビューできません",
                 startFailedTitle: "サービスを起動できませんでした",
                 startFailed: "サービスは準備が整う前に停止しました。",
                 namedStartFailed: ({ service }: { service: string }): string => `${service}は準備が整う前に停止しました。`,
