@@ -69,15 +69,11 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       }
     };
     let agentRosterObservation: ReturnType<typeof observeRoster> | undefined;
-    let actionRosterObservation: ReturnType<typeof observeRoster> | undefined;
     const pluginActionRosterByPluginId = new Map<string, ReturnType<typeof observeRoster>>();
     const readAgentRoster = () =>
-      actionRosterObservation
-      ?? pluginActionRosterByPluginId.values().next().value
+      pluginActionRosterByPluginId.values().next().value
       ?? (agentRosterObservation ??= observeRoster('agents'));
-    const readActionRoster = () => actionRosterObservation ??= observeRoster('workflowMaterialization');
     const readPluginActionRoster = (pluginId: string) => {
-      if (actionRosterObservation) return actionRosterObservation;
       let existing = pluginActionRosterByPluginId.get(pluginId);
       if (!existing) {
         existing = observeRoster('workflowMaterialization', [pluginId]);
@@ -229,7 +225,21 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
       // Workflow executable IDs and the roster/schema RPC's contribution keys
       // use their respective canonical identity owners.
       const identity = parseQualifiedPluginActionId(actionId);
-      const roster = identity ? await readPluginActionRoster(identity.pluginId) : await readActionRoster();
+      const slashIndex = identity ? -1 : actionId.indexOf('/');
+      if (!identity && slashIndex <= 0) {
+        // Built-in Actions are never in daemon plugin actionsById (always pluginId/localId).
+        try {
+          throwIfAborted(target.signal);
+          const contract = await deps.readHostActionContract?.(actionId, target) ?? null;
+          throwIfAborted(target.signal);
+          return contract;
+        } catch (error) {
+          throwIfAborted(target.signal);
+          throw error;
+        }
+      }
+      const pluginId = identity ? identity.pluginId : actionId.slice(0, slashIndex);
+      const roster = await readPluginActionRoster(pluginId);
       if (!roster) return null;
       const contributionKey = identity ? buildQualifiedPluginContributionKey(identity) : actionId;
       const contributed = roster.projection.actionsById[contributionKey];

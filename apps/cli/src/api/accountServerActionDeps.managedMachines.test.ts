@@ -1247,8 +1247,7 @@ describe('managed inventory CLI Home adapter', () => {
     expect(targetReviews.length).toBeGreaterThan(0);
     for (const review of targetReviews) expect(review.request).toEqual({ homeId: environment.homeId,
       machineId: environment.machineId, sources: environment.targets[0]!.sources, exclusions: [], mode: 'effects' });
-    expect(seen.filter(entry => entry.method !== RPC_METHODS.MACHINE_SETUP_PLAN)).toEqual([{ method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-      request: { machineId: 'controller-1', selection: 'workflowMaterialization' } },
+    expect(seen.filter(entry => entry.method !== RPC_METHODS.MACHINE_SETUP_PLAN)).toEqual([
       { method: RPC_METHODS.DAEMON_TERMINAL_LIST, request: {} },
       { method: RPC_METHODS.MACHINES_WORK_SUMMARY_GET, request: { serverId: 'route-home', machineId: 'controller-1' } }]);
   });

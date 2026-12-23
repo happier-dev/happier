@@ -192,4 +192,36 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
       { machineId: "machine-1", selection: "workflowMaterialization", actionPluginIds: ["acme.design"] },
     ]);
   });
+  it("skips daemon plugin roster describe for built-in Actions that cannot exist in plugin actionsById", async () => {
+    const describeRequests: Array<Record<string, unknown>> = [];
+    const host = createWorkflowMaterializationHostV1({
+      serverId: "srv-1",
+      readAuthorizedSession: async () => null,
+      isHomeEquivalent: () => true,
+      readRoleSelection: async () => ({}),
+      readLaunchProfile: async () => null,
+      readWorkflowDefinition: async () => null,
+      readHostActionContract: async (actionId) => ({
+        inputSchema: { type: "object", properties: { action: { const: actionId } } },
+        outputSchema: { type: "object" },
+      }),
+      callMachineAction: async ({ method, request }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          describeRequests.push(request as Record<string, unknown>);
+          return {
+            protocolVersion: 1,
+            projection: { v: 2, generation: 1, agentsById: {}, actionsById: {}, familiesById: {} },
+          };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    });
+    const materialization = await host({ machineId: "machine-1", directory: "/repo" });
+    const contract = await materialization.effects.readActionContract!("session.board.item.upsert");
+    expect(contract?.inputSchema).toEqual({
+      type: "object",
+      properties: { action: { const: "session.board.item.upsert" } },
+    });
+    expect(describeRequests).toEqual([]);
+  });
 });
