@@ -101,7 +101,10 @@ it('resumes private clipboard input in its original MCP process with unchanged M
       { artifactId: createdArtifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId }));
     expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'approved' } });
     const response = CallToolResultSchema.parse(await pending);
-    expect(response.isError, JSON.stringify(response)).not.toBe(true);
+    // Approval permits the native effect; its live result stays with the person.
+    expect(response, JSON.stringify(response)).toMatchObject({ isError: true, content: [
+      { type: 'text', text: expect.stringContaining('"errorCode":"approval_result_held"') }] });
+    expect(JSON.stringify(response)).not.toContain('COMPUTER-FIX-1107-canary');
     expect(effects).toEqual([{ actionId: 'computer.clipboard.write',
       input: { machineId, text: 'COMPUTER-FIX-1107-canary' }, sessionId, approvalAdmitted: true }]);
     expect(readRequest()).toMatchObject({ status: 'executed', execution: { ok: true } });
