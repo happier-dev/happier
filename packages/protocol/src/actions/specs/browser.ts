@@ -715,7 +715,8 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   returnsContent: {
     'browser.extensions.list': 'none',
     'browser.view.list': 'none',
-    'browser.diagnostics.snapshot': 'none',
+    'browser.diagnostics.snapshot': 'screen_capture',
+    'browser.diagnostics.getProperties': 'screen_capture',
     'browser.automation.status': 'none',
     'browser.automation.snapshot': 'screen_capture',
     'browser.automation.queryElements': 'screen_capture',
