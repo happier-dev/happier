@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createActionExecutor } from './actionExecutor.js';
+import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import type { ActionExecutorDeps } from './executor/types.js';
@@ -37,6 +38,17 @@ describe('plugin lifecycle administration admission', () => {
       expect(spec.outputSchema.safeParse(result.ok ? result.result : undefined).success).toBe(true);
     }
     expect(requests).toHaveLength(6);
+  });
+
+  it('says before an uninstall whether the plugin data stays, and calls only its deletion final', () => {
+    const spec = getActionSpec('plugins.uninstall');
+    const kept = buildApprovalPreviewSummary(spec, { pluginId: 'acme.plugin' });
+    expect(kept).toMatch(/acme\.plugin.*data.*kept/);
+    expect(kept).not.toMatch(/undone/);
+    expect(spec.irreversible).toBeUndefined();
+    const deleted = buildApprovalPreviewSummary(spec, { pluginId: 'acme.plugin', deleteData: true });
+    expect(deleted).toMatch(/delete its data.*undone/);
+    expect(deleted).not.toMatch(/kept/);
   });
 
   it('withholds effects for Off and native Ask-first without losing the exact machine', async () => {

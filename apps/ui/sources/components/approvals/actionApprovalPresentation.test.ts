@@ -472,8 +472,8 @@ describe('the shared Action approval presentation owner', () => {
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
                 serverId: 'home-a', sessionId: 'session-a', machineId: 'machine-a', actionId, requestId: 'request-a' },
         });
-        const irreversible = readActionApprovalReview(requestFor('plugins.uninstall'));
-        expect(irreversible.approveVerb).toBe('Uninstall');
+        const irreversible = readActionApprovalReview(requestFor('plugins.trust.forget'));
+        expect(irreversible.approveVerb).toBe('Forget trust');
         expect(irreversible.irreversible).toBe(true);
         // A reversible Action keeps its verb but never reads as one that cannot be undone.
         const reversible = readActionApprovalReview(requestFor('updates.batch.start'));
@@ -589,6 +589,12 @@ describe('the shared Action approval presentation owner', () => {
         for (const actionId of ['machines.terminal.open', 'session.draft.open'] as const) {
             expect(presentActionApproval({ actionId }).destructive, actionId).toBeFalsy();
         }
+    });
+
+    it('uninstalls a plugin with a destructive verb, though its data stays and it can be installed again', () => {
+        expect(getActionSpec('plugins.uninstall').irreversible).toBeUndefined();
+        expect(presentActionApproval({ actionId: 'plugins.uninstall', kind: 'confirmation',
+            actionArgs: { pluginId: 'acme.plugin' } }).destructive).toBe(true);
     });
 
     it('archives a Team with a destructive verb, though a manager can restore it', () => {

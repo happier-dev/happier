@@ -375,9 +375,11 @@ export const PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS: Readonly<Record<PluginDevLoopA
  * confirmation fell back to the Action title and asked "Submit plugin development snapshot." about
  * a folder it never named.
  */
-export const PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES: Readonly<Partial<Record<PluginDevLoopActionIdV1, (subject: string) => string>>> = Object.freeze({
+export const PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES: Readonly<Partial<Record<PluginDevLoopActionIdV1, (subject: string, input: unknown) => string>>> = Object.freeze({
   'plugins.scaffold': (subject) => `Create a new plugin in ${subject}`,
-  'plugins.uninstall': (subject) => `Remove ${subject} from this machine`,
+  'plugins.uninstall': (subject, input) => (input as Readonly<{ deleteData?: unknown }>).deleteData === true
+    ? `Remove ${subject} and delete its data on this machine. This can't be undone`
+    : `Remove ${subject} from this machine. Its data and connections are kept`,
   'plugins.trust.forget': (subject) => `Forget this machine’s trust for ${subject}`,
   'plugins.dev.submit': (subject) => `Build and run the plugin in ${subject}, and reload it whenever its files change`,
   'plugins.dev.unregister': (subject) => `Stop developing the plugin in ${subject}`,
@@ -464,7 +466,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       ? { result: 'required' }
       : { result: 'optional', flow: 'deferred' },
     ...PLUGIN_DEV_LOOP_ACTION_PRESENTATION[actionId],
-    ...(actionId === 'plugins.uninstall' ? { confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' }, irreversible: true as const }
+    ...(actionId === 'plugins.uninstall' ? { confirmVerb: { key: 'settingsPlugins.uninstall', fallback: 'Uninstall' } }
       : actionId === 'plugins.trust.forget' ? { confirmVerb: { key: 'settingsPlugins.forgetTrust', fallback: 'Forget trust' }, irreversible: true as const }
         : actionId === 'plugins.install' ? { confirmVerb: { key: 'common.install', fallback: 'Install' },
           // A finished request still names the source and Machine the person reviewed.
@@ -472,7 +474,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     description: PLUGIN_DEV_LOOP_ACTION_DESCRIPTIONS[actionId],
     ...(describeApproval ? { approvalPresentation: { summary: (input: unknown) => {
       const subject = readPluginDevLoopApprovalSubject(input);
-      return subject ? describeApproval(subject) : null;
+      return subject ? describeApproval(subject, input) : null;
     } } } : {}),
     safety: isRead || isPreparation || isDecline ? 'safe' : 'danger',
     placements: [],

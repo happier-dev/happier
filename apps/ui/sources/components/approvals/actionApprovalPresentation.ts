@@ -509,7 +509,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
                 ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
-        // irreversible and never says it can't be undone.
-        ...(spec.irreversible || spec.id === 'teams.archive' ? { destructive: true } : {}),
+        // irreversible and never says it can't be undone. Uninstalling a plugin keeps its data, so neither is that.
+        ...(spec.irreversible || spec.id === 'teams.archive' || spec.id === 'plugins.uninstall' ? { destructive: true } : {}),
     };
 }
