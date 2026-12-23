@@ -201,9 +201,9 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                 citations: [facts.costs.citation], limitations: ['Counted only when a wait was long enough that the next reply may have cost more. It does not prove extra cost.'],
                 advice: ['Let the commands you always approve run without asking, and keep the approvals that matter.'] };
             case 'mcp_overhead': return { method: 'witnessed_mcp_definition_loading_v1', kind: 'vendor_fact',
-                citations: [facts.mcp.citation], limitations: ['Unused bindings alone are informational. No assumed tokens-per-tool or dollar saving.',
+                citations: [facts.mcp.citation], limitations: ['An unused connection alone is informational. No assumed tokens-per-tool or dollar saving.',
                     'The context-share threshold is Claude Code tool-search policy, not a research harm threshold.'],
-                advice: ['Prefer deferred definitions where supported; review measured upfront schemas and unused bindings.'] };
+                advice: ['Prefer deferred definitions where supported; review measured upfront schemas and unused connections.'] };
             case 'repeated_file_reads': return { method: 'unchanged_selection_without_compaction_v1', kind: 'observation',
                 citations: [research.agentDiet, research.swePruner], limitations: ['No token-cost estimate without measured read content carried through later requests.'],
                 advice: ['Review exact unchanged redundant reads; changed files and reads following compaction are not counted.'] };
