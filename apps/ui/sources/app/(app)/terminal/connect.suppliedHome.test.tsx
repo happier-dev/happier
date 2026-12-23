@@ -420,7 +420,10 @@ it.each(['web-link', 'native-link', 'scanner-hook', 'same-address'])(
     await screen.unmount();
 });
 
-it('carries the certificate refusal for the exact terminal pairing port', async () => {
+it.each([
+    { cause: 'a readable HTTP 400', opaque: false },
+    { cause: 'an opaque browser network failure', opaque: true },
+])('preserves the exact terminal pairing port after $cause', async ({ opaque }) => {
     const { resolveTerminalConnectLinkState } = await import('@/auth/terminal/terminalConnectContinuation');
     const profiles = await import('@/sync/domains/server/serverProfiles');
     profiles.resetServerProfilesRuntimeForTests();
@@ -441,17 +444,23 @@ it('carries the certificate refusal for the exact terminal pairing port', async 
     runtimeFetchSpy.mockImplementation(async (input, init) => {
         requests.push(String(input));
         expect(new Headers(init?.headers).get('authorization')).toBeNull();
+        if (opaque) throw new TypeError('Failed to fetch');
         return new Response('Bad Request', { status: 400 });
     });
     const clock = vi.spyOn(Date, 'now').mockReturnValue(request.pairing.createdAtMs);
     try {
         const profilesBefore = profiles.listServerProfiles();
-        expect(await resolveTerminalConnectLinkState({ ...request, homeConnectionDescriptor: descriptor }, {
+        const result = await resolveTerminalConnectLinkState({ ...request, homeConnectionDescriptor: descriptor }, {
             refreshAuth, isAuthenticated: false,
-        })).toMatchObject({
+        });
+        expect(result).toMatchObject(opaque ? {
+            kind: 'unavailable',
+            serverUrl: applicationUrl,
+        } : {
             kind: 'unavailable',
             certificateRepair: { address: applicationUrl, failure: { code: 'http_bad_request' } },
         });
+        if (opaque) expect(result).not.toHaveProperty('certificateRepair');
         expect(requests).toEqual([expect.stringMatching(/^https:\/\/terminal-cert\.example\.test:8443\/v1\/auth\/request\/status\?/u)]);
         expect(profiles.listServerProfiles()).toEqual(profilesBefore);
         expect(refreshAuth).not.toHaveBeenCalled();

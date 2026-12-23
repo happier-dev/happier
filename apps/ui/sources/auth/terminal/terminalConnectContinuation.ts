@@ -80,8 +80,12 @@ export async function resolveTerminalConnectLinkState(
     let certificateAttempt = options.certificateAttempt;
     let probedCertificateAddress: string | null = null;
     let verifiedCertificateAddress: string | null = null;
+    let unavailable: TerminalConnectProblem = { kind: 'unavailable' };
     const readStatus = async (transport: HomeEnrollmentTransport) => {
         const destination = transport.authenticatedCredentialDestination;
+        if (destination?.kind === 'https') {
+            unavailable = { kind: 'unavailable', serverUrl: destination.applicationUrl };
+        }
         const address = destination?.kind === 'https' && resolveHomeClientCertificateOrigin(destination.applicationUrl)
             ? destination.applicationUrl : null;
         probedCertificateAddress = address;
@@ -110,7 +114,6 @@ export async function resolveTerminalConnectLinkState(
         }
         return status;
     };
-    let unavailable: TerminalConnectProblem = { kind: 'unavailable' };
     try {
         signal?.throwIfAborted();
         let status: TerminalAuthRequestStatus | undefined;
