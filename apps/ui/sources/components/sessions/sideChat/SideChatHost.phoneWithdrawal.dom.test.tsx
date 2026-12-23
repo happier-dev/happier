@@ -36,12 +36,13 @@ vi.mock('./SideChatSwitcher', () => ({
     SideChatSwitcher: ({ onClose }: { onClose: () => void }) =>
         React.createElement('button', { 'data-testid': 'mock-switcher-close', onClick: onClose }, 'Close'),
 }));
-vi.mock('@/sync/store/hooks', () => {
+vi.mock('@/sync/store/hooks', async importOriginal => {
     const lifetime = {
         scope: { serverId: 'home', accountId: 'acct-1' },
         isCurrent: () => true,
     };
     return {
+        ...await importOriginal<typeof import('@/sync/store/hooks')>(),
         useActiveServerAccountScopeLifetime: () => lifetime,
         useSessionDisplayNameSource: () => null,
         useSessionSelector: () => undefined,
@@ -53,7 +54,8 @@ vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets',
 vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
     useChromeSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', () => ({
+vi.mock('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry')>(),
     useSessionCockpitPageBottomClearance: () => 0,
 }));
 vi.mock('@/components/sessions/keyboardAvoidance', () => ({

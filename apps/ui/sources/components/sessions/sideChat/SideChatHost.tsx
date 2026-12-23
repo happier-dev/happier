@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { Keyboard, Platform, TextInput, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import { Keyboard, Platform, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_ICON_BUTTON_SIZE, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
@@ -28,7 +28,7 @@ import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane'
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
-import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useReportSessionCockpitComposerChromeHeight, useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -593,7 +593,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             </View>
             {presentation && lifetime ? <>
                 <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
-                    {desktop ? <View ref={attachBarHost} pointerEvents="box-none" style={styles.barStack} testID="side-chat-bar-stack" /> : null}
+                    {desktop ? <SideChatBarStack attach={attachBarHost} /> : null}
                     {layout.windows.length > 0 || activeDraft ? <SideChatActiveOverlay
                         presentation={presentation}
                         scope={lifetime.scope}
@@ -732,6 +732,38 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
 });
 
 /**
+ * What of a Side Chat keeps clear of what floats over the window (the companion pet, a notice): the foot of its frame,
+ * where its composer stands, or its minimized bar, as a docked New session card reports its own seat. `null` while the
+ * frame isn't on screen.
+ */
+function useReportSideChatSeat(frame: FrameRect | null, footHeight: number) {
+    const shown = frame !== null && footHeight > 0;
+    const report = useReportSessionCockpitComposerChromeHeight(shown);
+    const { x = 0, y = 0, width = 0, height = 0 } = frame ?? {};
+    React.useEffect(() => {
+        if (shown) report(0, 0, 0, { x, y: y + height - footHeight, width, height: footHeight, centred: false });
+    }, [footHeight, height, report, shown, width, x, y]);
+}
+
+/** Where minimized chats stand, each its own bar. */
+function SideChatBarStack({ attach }: Readonly<{ attach: (node: unknown) => void }>) {
+    const { theme } = useUnistyles();
+    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+    const [{ width, height }, setSize] = React.useState({ width: 0, height: 0 });
+    const onLayout = React.useCallback(({ nativeEvent: { layout } }: LayoutChangeEvent) => setSize(current =>
+        current.width === layout.width && current.height === layout.height ? current : { width: layout.width, height: layout.height }), []);
+    useReportSideChatSeat({ x: windowWidth - theme.space.s12 - width, y: windowHeight - theme.space.s12 - height, width, height }, height);
+    return <View ref={attach} pointerEvents="box-none" onLayout={onLayout} style={styles.barStack} testID="side-chat-bar-stack" />;
+}
+
+/** Its own reader of the window's height, so a height-only resize redraws no docked column. */
+function SideChatDockComposerSeat({ columnWidth, footHeight }: Readonly<{ columnWidth: number; footHeight: number }>) {
+    const viewport = useSideChatViewport();
+    useReportSideChatSeat({ x: viewport.x + viewport.width - columnWidth, y: viewport.y, width: columnWidth, height: viewport.height }, footHeight);
+    return null;
+}
+
+/**
  * The docked column beside the page, the one width owner for an expanded docked Side Chat and the New Side Chat draft:
  * the device's committed dock width, kept between the chat minimum and what leaves the page its own minimum. It reads
  * the window width here, so a resize never re-renders the chat inside it.
@@ -741,6 +773,8 @@ const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonl
     onCommitDockWidth: (widthPx: number) => void;
     onStartShouldSetResponderCapture?: () => boolean;
     testID: string;
+    /** The composer and what stands under it, up from the column's foot. */
+    composerFootHeight: number;
     withdrawn?: boolean;
     children: React.ReactNode;
 }>) {
@@ -751,6 +785,7 @@ const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonl
     const minWidth = Math.min(DEFAULT_SESSION_MIN_PX, limit);
     const width = Math.min(limit, Math.max(minWidth, props.dockWidth ?? DEFAULT_RIGHT_PREFERRED_PX));
     return <View style={[styles.dock, props.withdrawn ? styles.withdrawn : null]} onStartShouldSetResponderCapture={props.onStartShouldSetResponderCapture}>
+        {props.withdrawn ? null : <SideChatDockComposerSeat columnWidth={width} footHeight={props.composerFootHeight} />}
         <ResizableDockedPane widthPx={width} minWidthPx={minWidth} maxWidthPx={limit}
             testID={props.testID} onCommitWidthPx={props.onCommitDockWidth}>
             <View style={styles.dockedSheet}>{props.children}</View>
@@ -765,6 +800,8 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
     staggerSlot: number;
     headerHeight: number;
     minHeight: number;
+    /** The composer and what stands under it, up from the window's foot. */
+    composerFootHeight: number;
     order: number;
     focused: boolean;
     withdrawn?: boolean;
@@ -788,7 +825,10 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
             height: viewport.height - top - bottom,
         };
     }, [expandedHeaderHeight, staggerSlot, theme.space.s8, theme.space.s12, theme.space.s16, theme.space.s24, viewport.height, viewport.width, viewport.x, viewport.y]);
-    return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} withdrawn={props.withdrawn}
+    const rect = chatRect ?? defaultRect;
+    useReportSideChatSeat(props.withdrawn ? null : resolveFloatingWindowRect({ rect, availableRect: viewport,
+        minWidth: DEFAULT_SESSION_MIN_PX, minHeight: props.minHeight, headerHeight }), props.composerFootHeight);
+    return <SideChatFloatingFrame rect={rect} viewport={viewport} order={props.order} withdrawn={props.withdrawn}
         minWidth={DEFAULT_SESSION_MIN_PX} minHeight={props.minHeight} headerHeight={headerHeight}
         dragRegionRef={props.dragRegionRef} onFocus={props.onFocus} onCommit={props.onCommit}>
         <SideChatWindowSurface shape="window" focused={props.focused} testID="side-chat-window">
@@ -1138,16 +1178,19 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         </AppShellTailSlot> : null;
         const framed = !inBar || isDraft;
         const hidden = Boolean(props.withdrawn) || collapsed;
+        // A draft's composer stands on the foot padding of its body.
+        const footPadding = isDraft ? theme.space.s12 : 0;
+        const composerFootHeight = composerBandHeight > 0 ? composerBandHeight + footPadding : 0;
         let frameWindow: React.ReactNode = null;
         if (framed && floating) {
             // The smallest window holds its header, the chip row, the composer band the body measured (its notice
             // included) and, for a draft, the foot padding its composer stands on.
             const minHeight = resolveSideChatFloatingMinHeight({
                 headerHeight, chipHeight: SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, chipRowGap: theme.space.s8,
-                composerBandHeight, footPadding: isDraft ? theme.space.s12 : 0, sessionBody: !isDraft,
+                composerBandHeight, footPadding, sessionBody: !isDraft,
             });
             frameWindow = <SideChatFloatingWindowFrame chatRect={frame.rect} staggerSlot={frame.stagger}
-                headerHeight={headerHeight} minHeight={minHeight} order={frame.zOrder} focused={focused}
+                headerHeight={headerHeight} minHeight={minHeight} composerFootHeight={composerFootHeight} order={frame.zOrder} focused={focused}
                 dragRegionRef={anchor} onFocus={focus} onCommit={commit} withdrawn={hidden}>
                 {inBar ? null : header}{contextChip}{body}
             </SideChatFloatingWindowFrame>;
@@ -1155,14 +1198,14 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
             frameWindow = <AppShellTailSlot host={props.dockHost}>
                 <SideChatDockColumn dockWidth={isDraft ? draftDockWidth : slice?.dockWidth} onCommitDockWidth={presentation.commitDockWidth}
                     onStartShouldSetResponderCapture={focusOnDockCapture} testID={isDraft ? 'side-chat-draft-docked' : 'side-chat-docked'}
-                    withdrawn={hidden}>
+                    composerFootHeight={composerFootHeight} withdrawn={hidden}>
                     {inBar ? null : header}{contextChip}{body}
                 </SideChatDockColumn>
             </AppShellTailSlot>;
         }
         window = <>{bar}{frameWindow}</>;
     }
-    return <ReportComposerBandHeightContext.Provider value={floating ? setComposerBandHeight : null}>
+    return <ReportComposerBandHeightContext.Provider value={desktop ? setComposerBandHeight : null}>
     <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
         {window}
         {portalDraft ? <EntityDragDropLayerProvider layer={floating ? sideChatFloatingDragLayer(frame.zOrder) : 0}>

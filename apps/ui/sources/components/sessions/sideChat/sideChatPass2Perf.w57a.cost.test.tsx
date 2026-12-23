@@ -78,7 +78,8 @@ vi.mock("@/components/ui/layout/useChromeSafeAreaInsets", () => ({
         return { top: mockInsetTop, right: 0, bottom: 0, left: 0 };
     },
 }));
-vi.mock("@/components/workspaceCockpit/session/SessionCockpitChromeRegistry", () => ({
+vi.mock("@/components/workspaceCockpit/session/SessionCockpitChromeRegistry", async importOriginal => ({
+    ...await importOriginal<typeof import("@/components/workspaceCockpit/session/SessionCockpitChromeRegistry")>(),
     useSessionCockpitPageBottomClearance: () => 0,
 }));
 vi.mock("@/components/sessions/keyboardAvoidance", () => ({

@@ -24,10 +24,17 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 });
 vi.mock('./SideChatFloatingFrame', async () => import('./SideChatFloatingFrame.web'));
 // The New Session composer is its own owner; this file reads the params the Side Chat hands it.
-vi.mock('./SideChatDraft', () => ({
-  SideChatDraft: ({ params }: { params?: Record<string, unknown> }) =>
-    <div data-testid="mock-side-chat-draft" data-params={JSON.stringify(params ?? {})} />,
-}));
+// It reports its composer band as the real draft does, from a layout jsdom doesn't have.
+vi.mock('./SideChatDraft', async () => {
+  const { ReportComposerBandHeightContext } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardContext');
+  return {
+    SideChatDraft: ({ params }: { params?: Record<string, unknown> }) => {
+      const report = React.useContext(ReportComposerBandHeightContext);
+      React.useEffect(() => { report?.(200); }, [report]);
+      return <div data-testid="mock-side-chat-draft" data-params={JSON.stringify(params ?? {})} />;
+    },
+  };
+});
 vi.mock('@/components/sessions/panes/SessionInPane', () => ({ SessionInPane: () => null }));
 vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', async importOriginal => ({
   ...await importOriginal<typeof import('@/components/sessions/presentation/sessionComposerPresentationTargets')>(),
@@ -64,6 +71,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { prepareLocalSessionDraftScope } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { SessionCockpitChromeRegistryProvider, useSessionCockpitComposerRects } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { SideChatHost } from './SideChatHost';
 import { SideChatContext } from './SideChatProvider';
 import { invokeSideChatAction } from './sideChatActionOwner';
@@ -426,5 +434,61 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
       account.dispose();
       container.remove();
     }
+  }
+});
+
+it('tells what floats over the window what to keep clear of, floating, docked and minimized', async () => {
+  let context: React.ContextType<typeof SideChatContext> = null;
+  let rects: ReturnType<typeof useSessionCockpitComposerRects> = [];
+  function Capture() { context = React.useContext(SideChatContext); return null; }
+  function Companion() { rects = useSessionCockpitComposerRects(); return null; }
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const account = await activateStorageAccountScope(scope);
+  const press = (label: string) => act(async () => { container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click(); });
+  const box = (testID: string) => container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+  try {
+    await act(async () => root.render(
+      <SessionCockpitChromeRegistryProvider>
+        <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+          <MainAppTabStateProvider>
+            <AppPaneProvider>
+              <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                <CurrentUiContextProvider><SideChatHost enabled><Capture /></SideChatHost></CurrentUiContextProvider>
+              </PluginSurfaceFocusEligibilityProvider>
+            </AppPaneProvider>
+          </MainAppTabStateProvider>
+        </CurrentRouteLocationProvider>
+        <Companion />
+      </SessionCockpitChromeRegistryProvider>,
+    ));
+    expect(rects).toEqual([]);
+    await act(async () => { context!.openDraft(scope, { params: { draftId: 'seat' } }); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    // At the foot of the painted window.
+    const frame = box('side-chat-window')!.closest<HTMLElement>('[style*="translate3d"]')!;
+    const [x, y] = frame.style.transform.match(/-?[\d.]+(?=px)/g)!.map(Number);
+    expect(rects).toHaveLength(1);
+    expect(rects[0]).toMatchObject({ x, width: parseFloat(frame.style.width) });
+    expect(rects[0]!.y + rects[0]!.height).toBe(y! + parseFloat(frame.style.height));
+    expect(rects[0]!.height).toBeGreaterThanOrEqual(200);
+
+    await press(t('sideChat.dock'));
+    // The docked column ends at the window's right and bottom edges.
+    expect(rects).toHaveLength(1);
+    expect(rects[0]!.x + rects[0]!.width).toBe(1440);
+    expect(rects[0]!.y + rects[0]!.height).toBe(940);
+
+    // Minimized, its bar in the corner stack is what must stay reachable.
+    await press(t('sideChat.minimize'));
+    expect(rects).toEqual([]);
+    const stack = box('side-chat-bar-stack') as HTMLElement & { __reactLayoutHandler: (event: unknown) => void };
+    await act(async () => { stack.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 460, height: 44 } } }); });
+    expect(rects).toHaveLength(1);
+    expect(rects[0]).toMatchObject({ width: 460, height: 44 });
+    expect(1440 - rects[0]!.x - 460).toBe(940 - rects[0]!.y - 44);
+  } finally {
+    try { await act(async () => root.unmount()); } finally { account.dispose(); container.remove(); }
   }
 });
