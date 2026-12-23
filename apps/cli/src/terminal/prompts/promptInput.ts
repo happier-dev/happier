@@ -233,7 +233,7 @@ function askQuestion(params: Readonly<{
       settle();
     };
     const onAbort = (): void => {
-      const error = new Error('Terminal prompt aborted');
+      const error = new Error('Cancelled.');
       error.name = 'AbortError';
       finish(() => reject(error), true);
     };
