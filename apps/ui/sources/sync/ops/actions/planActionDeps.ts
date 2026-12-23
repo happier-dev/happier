@@ -246,6 +246,8 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             return result;
         }),
         [SUPPORTER_CODE_APPLY_ACTION_ID_V1]: async ({ input, context }) => {
+            // A phone never takes a code, whatever the plan says.
+            if (!supportsHostedCheckout()) return refusal('supporter_code_unsupported');
             if (!await readFocusedPlan()) return refusal('supporter_code_failed');
             if (!canApplySupporterCode()) return refusal('supporter_code_unsupported');
             if (context.surface === 'agent') {

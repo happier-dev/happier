@@ -25,7 +25,7 @@ import { readDeclaredSettingHref } from '@/components/settings/catalog/settingAn
 import { findSettingDeclaration, readBuiltInSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
 import { createSettingsCatalogSearch, readSettingRowLabel, readSettingRowSearchText } from '@/components/settings/catalog/runtime/settingsCatalogSearch';
 import type { SettingsPageGate } from '@/components/settings/catalog/types';
-import { resolveSettingsPageGateUnavailableReason } from '@/components/settings/catalog/settingsPageGateAvailability';
+import { readSettingsPageGateFeatureIds, resolveSettingsPageGateUnavailableReason } from '@/components/settings/catalog/settingsPageGateAvailability';
 import { settingsParse, type Settings, type SettingsWriteDelta } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAutoTargetMachineSettings';
@@ -174,7 +174,8 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const pageUnavailableReason = pageGate ? resolveSettingsPageGateUnavailableReason(pageGate, {
             devModeEnabled: pageGate.requiresDevMode ? owner.readLocalSettings().devModeEnabled : false,
             tauriDesktop: owner.tauriDesktop,
-            features: pageGate.featureId ? { [pageGate.featureId]: await owner.isFeatureEnabled(pageGate.featureId) } : {},
+            features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
+                .map(async featureId => [featureId, await owner.isFeatureEnabled(featureId)] as const))),
         }) : undefined;
         const unavailableReason = !settingRendersOnHost(ref, owner.host) ? 'unsupported_host'
             : pageUnavailableReason ? pageUnavailableReason
