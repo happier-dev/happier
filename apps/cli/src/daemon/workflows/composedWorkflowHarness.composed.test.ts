@@ -2590,7 +2590,10 @@ describe('composed Workflow front door and claimed execution', () => {
     { label: 'concrete default applied', freshThird: false, catalog: true, appliedMode: 'default', succeeds: true },
     { label: 'concrete default not applied', freshThird: false, catalog: true, appliedMode: null, succeeds: false },
     { label: 'different concrete mode applied', freshThird: false, catalog: true, appliedMode: 'plan', succeeds: false },
-  ])('continues three Agent steps only with a compatible default mode ($label)', async ({ freshThird, catalog, appliedMode, succeeds, nativeMetadata, effort, retainedEffort, miswireReader }) => {
+    { label: 'no mode chosen, Agent reports its own', freshThird: false, catalog: true, appliedMode: 'plan', succeeds: true, chosenMode: null },
+    { label: 'second step chooses another mode', freshThird: false, catalog: true, appliedMode: 'default', succeeds: false, chosenMode: null, secondMode: 'plan' },
+    { label: 'only the first step chose a mode', freshThird: false, catalog: true, appliedMode: 'plan', succeeds: false, chosenMode: null, firstMode: 'plan' },
+  ])('continues three Agent steps only with a compatible default mode ($label)', async ({ freshThird, catalog, appliedMode, succeeds, nativeMetadata, effort, retainedEffort, miswireReader, chosenMode = 'default', firstMode, secondMode }) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const runId = '15151515-1515-4515-8515-151515151515';
     const directory = await projectDirectory();
@@ -2602,10 +2605,10 @@ describe('composed Workflow front door and claimed execution', () => {
     const definition: WorkflowDefinitionV1 = {
       version: 1, inputs: [], defaults: nativeMetadata ? { acpSessionModeId: 'default', agentTarget, modelSelection: { v: 1, ref: {
           agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5',
-        }, updatedAt: 1791761380474 } } : { agentTarget, acpSessionModeId: 'default', connectedServices },
-      blocks: [step('one', { name: 'One', ...(nativeMetadata ? { execution: { connectedServices,
+        }, updatedAt: 1791761380474 } } : { agentTarget, acpSessionModeId: chosenMode, connectedServices },
+      blocks: [step('one', { name: 'One', ...(firstMode ? { execution: { acpSessionModeId: firstMode } } : nativeMetadata ? { execution: { connectedServices,
           ...(effort ? { agentTarget, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: effort, updatedAt: 0 } } } } : {}) } } : {}) }),
-        step('two', { name: 'Two', ...(nativeMetadata ? { execution: { connectedServices,
+        step('two', { name: 'Two', ...(secondMode ? { execution: { acpSessionModeId: secondMode } } : nativeMetadata ? { execution: { connectedServices,
           ...(effort ? { agentTarget, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: effort, updatedAt: 0 } } } } : {}) } } : {}) }),
         step('three', { name: 'Name', ...(freshThird ? { execution: { conversation: { kind: 'fresh' } } }
           : nativeMetadata ? { execution: { connectedServices,
@@ -2619,7 +2622,7 @@ describe('composed Workflow front door and claimed execution', () => {
     // authenticated Agent mode catalog must instead match applied mode evidence.
     const titles = new Map<string, string>();
     freshSessionBoundary = async raw => {
-      const request = raw as { initialTitle?: string; connectedServices?: unknown; sessionConfigOptionOverrides?: unknown };
+      const request = raw as { initialTitle?: string; agentModeId?: string; connectedServices?: unknown; sessionConfigOptionOverrides?: unknown };
       const id = `fresh-${freshSessionRecords.size + 1}`;
       titles.set(id, request.initialTitle ?? '');
       const launchConfig = request.sessionConfigOptionOverrides === undefined ? undefined
@@ -2648,7 +2651,8 @@ describe('composed Workflow front door and claimed execution', () => {
         permissionMode: 'default', runtimeDescriptorV1,
         launchControlMetadata: captured,
       }).metadata : null;
-      const published = { ...buildCommittedLaunchMetadata({ options: SpawnDaemonSessionRequestSchema.parse(raw), directory, accountSettings: {} }),
+      const published = { ...buildCommittedLaunchMetadata({ options: SpawnDaemonSessionRequestSchema.parse(raw), directory, accountSettings: {},
+        agentModeId: request.agentModeId }),
         ...(produced ?? { path: directory, machineId, permissionMode: 'default',
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, connectedServices: request.connectedServices,
         ...(retainedConfig ? { sessionConfigOptionOverridesV1: retainedConfig } : {}) }),
@@ -2692,7 +2696,8 @@ describe('composed Workflow front door and claimed execution', () => {
       }
       expect(openRowProgress(kit, rowFor(kit, 'two')!)).toMatchObject({
         reason: { code: 'workflow_conversation_unavailable', details: { reason: retainedEffort ? 'sessionConfigOptionOverrides' : 'acpSessionModeId',
-          expected: retainedEffort ? { kind: 'object', ids: ['reasoning_effort'] } : { kind: 'string', ids: ['default'] } } },
+          expected: retainedEffort ? { kind: 'object', ids: ['reasoning_effort'] } : firstMode ? { kind: 'null' } : { kind: 'string', ids: [secondMode ?? 'default'] },
+          ...(firstMode || secondMode ? { observed: { kind: 'string', ids: [appliedMode] } } : {}) } },
       });
       expect(rowFor(kit, 'three')).toBeUndefined();
       return;

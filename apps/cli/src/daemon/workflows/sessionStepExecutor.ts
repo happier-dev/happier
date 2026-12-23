@@ -1253,18 +1253,24 @@ function assertWorkflowSessionReuseCompatible(
     // change Workflow reuse policy: no settings Actions run on retained Sessions.
     if (EXISTING_SESSION_FIELD_APPLICATIONS[field].via === 'message' || requested[field] === undefined) continue;
     const retained = field === 'agentTarget' ? actual.agentTarget : actual.runtimeSelection?.[field];
-    const retainedSelection = field === 'agentTarget' ? { agentTarget: actual.agentTarget } : actual.runtimeSelection ?? {};
+    let retainedSelection = field === 'agentTarget' ? { agentTarget: actual.agentTarget } : actual.runtimeSelection ?? {};
     if (field === 'capabilitySelection' && requested.capabilitySelection && actual.runtimeSelection?.capabilitySelection
       && areSessionCapabilitySelectionsEquivalentV1(requested.capabilitySelection, actual.runtimeSelection.capabilitySelection)) continue;
     let requestedValue: unknown = requested[field];
     let retainedValue: unknown = retained;
-    if (field === 'approvalProfileId') retainedValue = retained ?? null;
-    // Native and pre-profile Session metadata omit the authored no-profile choice.
-    if (field === 'profileId') retainedValue = retained ?? null;
+    // A Session records only what was chosen, so an unset field matches an authored "nothing chosen".
+    if (requestedValue === null) retainedValue = retained ?? null;
+    // Every Agent reports the runtime it started with; without a chosen one there is nothing to compare.
+    if (field === 'runtimeDescriptorV1' && requestedValue === null) continue;
     if (field === 'unlistedTools') retainedValue = retained ?? 'ask';
     if (field === 'acpSessionModeId') {
       requestedValue = resolveSessionModeOverrideValue(requested.acpSessionModeId, actual.sessionModes);
-      retainedValue = resolveSessionModeOverrideValue(actual.runtimeSelection?.acpSessionModeId, actual.sessionModes);
+      // A chosen mode must be the one the Agent runs in. Without one, compare with what was chosen
+      // for the Session: an Agent also reports a mode of its own that nobody chose.
+      const retainedModeId = resolveSessionModeOverrideValue(requestedValue !== '' && actual.sessionModes
+        ? actual.sessionModes.currentModeId : actual.runtimeSelection?.acpSessionModeId, actual.sessionModes);
+      retainedValue = retainedModeId;
+      retainedSelection = retainedModeId ? { acpSessionModeId: retainedModeId } : {};
     }
     if (field === 'sessionConfigOptionOverrides') {
       const requestedConfig = requested.sessionConfigOptionOverrides;

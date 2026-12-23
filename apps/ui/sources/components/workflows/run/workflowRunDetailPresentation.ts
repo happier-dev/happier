@@ -355,6 +355,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? describeRecordedTransportFailure(params.progress.reason.code)
             // A classified cause keeps the transport failure under its outer disposition (for example a reset Start).
             ?? describeRecordedTransportFailure(params.progress.reason.failureCause?.errorCode ?? '')
+            // A refused conversation names the setting that does not match.
+            ?? (reason?.details ? formatWorkflowConversationProblem(reason.details) : null)
             ?? contributedRemedy
             ?? startupRecovery?.cause
             ?? issue.summary

@@ -757,7 +757,18 @@ describe('workflow Session step executor', () => {
     connectedServices: { v: 2, bindingsByServiceId: {} }, transcriptStorage: 'direct',
     terminal: { mode: 'tmux', tmux: { sessionName: 'PRIVATE_TITLE', isolated: true } },
     windowsRemoteSessionLaunchMode: 'windows_terminal', windowsRemoteSessionConsole: 'hidden',
-    windowsTerminalWindowName: 'PRIVATE_TITLE', runtimeDescriptorV1: null,
+    windowsTerminalWindowName: 'PRIVATE_TITLE',
+    runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: { backendMode: 'sdk' } },
+  });
+  it.each(Object.keys(reuseSelection).filter(field => !['agentTarget', 'capabilitySelection'].includes(field)))('reuses a Session when nothing was chosen for %s then or now', async (field) => {
+    const conversations = createProductionWorkflowConversationOwner({ machineId: 'machine-1',
+      createFreshConversation: async () => { throw new Error('must not create'); },
+      resolveSharedRunConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo' }),
+      resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo', runtimeSelection: {} }),
+    });
+    const execution = WorkflowSessionAuthoringSelectionSchema.parse({ [field]: null });
+    await expect(conversations.prepare({ ...conversationPreparation, execution })).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
   });
   it('preserves an explicit Session recipe when authored action and transition fields differ', async () => {
     const retained: WorkflowSessionConversation = {

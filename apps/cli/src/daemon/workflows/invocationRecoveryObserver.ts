@@ -32,6 +32,7 @@ import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } fr
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionCompletionOperation, ActionCompletionRun } from '@happier-dev/protocol/actions/actionCompletion';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
@@ -198,11 +199,10 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   }
   if (agentTarget) selection.agentTarget = agentTarget;
   const modes = readSessionModesMetadata(metadata);
-  if (modes?.currentModeId && modes.agentId === backend?.backendId) {
-    selection.acpSessionModeId = modes.currentModeId;
-  } else {
-    delete selection.acpSessionModeId;
-  }
+  // The mode somebody chose. What the Agent runs in travels beside it as `sessionModes`.
+  const chosenModeId = readAcpSessionModeIntentFromMetadata(metadata)?.modeId;
+  if (chosenModeId) selection.acpSessionModeId = chosenModeId;
+  else delete selection.acpSessionModeId;
   const config = createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.sessionConfigOptionsV1).safeParse(metadata.sessionConfigOptionsV1 ?? metadata.acpConfigOptionsV1);
   // Reuse compares the retained launch configuration that Session Pending will
   // carry into the next input. Native Agents may publish models without an ACP

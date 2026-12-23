@@ -634,6 +634,10 @@ describe('managed workflow Run presentation', () => {
         expect(describeWorkflowInvocationCause({ lifecycle: 'failed', reasonCode: progress.reason!.code,
             reasonDetails: progress.reason!.details, blockLabel: 'Review' }))
             .toBe(t('workflows.problem.conversationChecks.connectedServices'));
+        // The step's failure card says the same reason, not only that the conversation cannot go on.
+        expect(projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
+            invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }), progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ kind: 'reported_failure', headline: t('workflows.problem.conversationChecks.connectedServices') });
     });
     it('uses authored progress rather than repeated runtime attempts for completion counts', () => {
         const coverage = { observedLeafCounts: { completed: 7, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
