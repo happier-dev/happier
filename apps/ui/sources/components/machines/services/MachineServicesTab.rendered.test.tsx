@@ -1516,7 +1516,11 @@ describe('MachineServicesTab rendered production wiring', () => {
         await measureMountedCollections(screen, { width: 390 });
         await vi.waitFor(() => expect(cell('memory')).toBeNull());
         expect(screen.findHostByTestId('machine-services-table:sheet-header')).toBeNull();
-        expect(screen.getTextContent()).toContain('98 MiB');
+        // The byline wraps rather than cutting the figure, and never parts the figure from its unit.
+        const said = screen.tree.root.findAll(node => typeof node.type === 'string'
+            && node.children.length === 1 && String(node.children[0]).includes('98\u00A0MiB'));
+        expect(said.length, screen.getTextContent()).toBeGreaterThan(0);
+        for (const line of said) expect(line.props.numberOfLines ?? 0).toBe(0);
         expect(screen.getTextContent()).toContain(t('machineVitals.header.upHours', { hours: 4 }));
         expect(screen.findHostByTestId('machine-service-web:port')).not.toBeNull();
     });
@@ -1573,7 +1577,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).not.toBeNull());
         await measureMountedCollections(screen, { width: 390 });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineVitals.header.upHours', { hours: 4 })));
-        expect(screen.getTextContent()).toContain('98 MiB');
+        expect(screen.getTextContent()).toContain('98\u00A0MiB');
         await screen.pressByTestIdAsync('machine-service-web');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-since')).not.toBeNull());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('listening on :80'));

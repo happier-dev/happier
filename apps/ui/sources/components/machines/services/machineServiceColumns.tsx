@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Status, type CollectionField } from '@happier-dev/plugin-ui';
+import { CollectionCellText, Status, type CollectionField } from '@happier-dev/plugin-ui';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
@@ -87,16 +88,19 @@ const NO_RUN_FACTS = Object.freeze({ memoryBytes: null, upMs: null });
 /**
  * The list row's second line: what the service is. A running service its own health source hasn't verified says so
  * quietly (lab: "running, no health check"); a phone also says what its source reported about the run (lab Memory and
- * Up: only known values, never a zero for unknown), which a wide page's own columns say.
+ * Up: only known values, never a zero for unknown), which a wide page's own columns say. There the line wraps, so a
+ * long service name never cuts the figures after it.
  */
-export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns: boolean): string | null {
+export function machineServiceByline(row: MachineServiceRowV1, runFactsInColumns: boolean): React.ReactNode {
   const qualifier = machineServiceHealthQualifier(row);
   const health = qualifier ? t('machineServices.health.running', { health: t(`machineServices.health.${qualifier}`) }) : null;
   const run = runFactsInColumns ? NO_RUN_FACTS : machineServiceRunFacts(row, Date.now());
-  const memory = run.memoryBytes === null ? null : formatMachineBytes(run.memoryBytes, 'memory');
+  // A wrapping line keeps the figure beside its unit: this formatter joins them with a non-breaking space.
+  const memory = run.memoryBytes === null ? null : formatHappierDataBytes(run.memoryBytes, { kind: 'memory' });
   // Up reads like the Machine header's own Up ("Up 1 d 4 h"), from the service's last start.
   const up = run.upMs === null ? null : describeMachineUptime(Date.now() - run.upMs, Date.now());
-  return [machineServiceIdentityLine(row), health, memory, up].filter(Boolean).join(' · ') || null;
+  const line = [machineServiceIdentityLine(row), health, memory, up].filter(Boolean).join(' · ');
+  return !line || runFactsInColumns ? line || null : <CollectionCellText numberOfLines={0}>{line}</CollectionCellText>;
 }
 
 /**
