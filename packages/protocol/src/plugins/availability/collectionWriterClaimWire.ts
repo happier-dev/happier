@@ -29,31 +29,95 @@ export function packCollectionWriterManifestClaimV1(
     const seen = uses.get(value);
     uses.set(value, (seen ?? 0) + 1);
     if (seen) return;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) visit(value[i]);
+      return;
+    }
     if (Object.hasOwn(value, REFERENCE)) reservedKey = true;
-    for (const child of Object.values(value)) visit(child);
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) visit((value as JsonRecord)[key]);
+    }
   };
   for (const action of actions) {
     for (const field of SCHEMA_FIELDS) visit(action[field]);
   }
   if (reservedKey) return null;
 
-  const definitions: unknown[] = [];
-  const packedByObject = new Map<object, unknown>();
-  const pack = (value: unknown): unknown => {
-    if (value === null || typeof value !== 'object') return value;
-    if (packedByObject.has(value)) return packedByObject.get(value);
-    const packed = Array.isArray(value)
-      ? value.map(pack)
-      : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, pack(child)]));
-    const count = uses.get(value) ?? 1;
-    const reference = { [REFERENCE]: definitions.length };
-    const stored = count > 1
-      && (count - 1) * JSON.stringify(packed).length > count * JSON.stringify(reference).length + 1;
-    if (stored) definitions.push(packed);
-    const result = stored ? reference : packed;
-    packedByObject.set(value, result);
-    return result;
+  // Exact JSON.stringify length for primitives and bottom-up containers, avoiding O(N^2) subtree stringification.
+  const REF_PREFIX_LEN = REFERENCE.length + 5; // {"<REFERENCE>":}
+  const primitiveJsonLength = (value: unknown): number => {
+    if (value === null) return 4;
+    const kind = typeof value;
+    if (kind === 'string') return JSON.stringify(value).length;
+    if (kind === 'boolean') return value ? 4 : 5;
+    if (kind === 'number') return Number.isFinite(value as number) ? String(value).length : 4;
+    return 4;
   };
+  const isSerializablePropertyValue = (value: unknown): boolean => {
+    if (value === null) return true;
+    const kind = typeof value;
+    return kind === 'string' || kind === 'boolean' || kind === 'number' || kind === 'object';
+  };
+
+  const definitions: unknown[] = [];
+  const packedByObject = new Map<object, Readonly<{ value: unknown; jsonLength: number }>>();
+  const packEntry = (value: unknown): Readonly<{ value: unknown; jsonLength: number }> => {
+    if (value === null || typeof value !== 'object') {
+      return { value, jsonLength: primitiveJsonLength(value) };
+    }
+    const existing = packedByObject.get(value);
+    if (existing) return existing;
+    let packed: unknown;
+    let packedLen: number;
+    if (Array.isArray(value)) {
+      const len = value.length;
+      const arr = new Array<unknown>(len);
+      let bytes = 2; // []
+      for (let i = 0; i < len; i += 1) {
+        if (i > 0) bytes += 1;
+        const item = value[i];
+        const entry = packEntry(item);
+        arr[i] = entry.value;
+        bytes += isSerializablePropertyValue(item) ? entry.jsonLength : 4;
+      }
+      packed = arr;
+      packedLen = bytes;
+    } else {
+      const record = value as JsonRecord;
+      const out: JsonRecord = {};
+      let bytes = 2; // {}
+      let first = true;
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        const child = record[key];
+        const entry = packEntry(child);
+        out[key] = entry.value;
+        if (isSerializablePropertyValue(child)) {
+          if (!first) bytes += 1;
+          first = false;
+          bytes += JSON.stringify(key).length + 1 + entry.jsonLength;
+        }
+      }
+      packed = out;
+      packedLen = bytes;
+    }
+    const count = uses.get(value) ?? 1;
+    let result: unknown = packed;
+    let resultLen = packedLen;
+    if (count > 1) {
+      const refIdx = definitions.length;
+      const refLen = REF_PREFIX_LEN + String(refIdx).length;
+      if ((count - 1) * packedLen > count * refLen + 1) {
+        definitions.push(packed);
+        result = { [REFERENCE]: refIdx };
+        resultLen = refLen;
+      }
+    }
+    const settled = { value: result, jsonLength: resultLen };
+    packedByObject.set(value, settled);
+    return settled;
+  };
+  const pack = (value: unknown): unknown => packEntry(value).value;
   const packedActions = actions.map(action => {
     const result: JsonRecord = { ...action };
     for (const field of SCHEMA_FIELDS) {

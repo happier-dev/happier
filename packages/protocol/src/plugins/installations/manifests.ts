@@ -91,7 +91,11 @@ function isCanonicalJsonPresent(value: unknown): boolean {
   return kind === 'string' || kind === 'boolean' || kind === 'number' || kind === 'object';
 }
 
-function appendCanonicalJsonValue(value: unknown, out: string[]): boolean {
+function appendCanonicalJsonValue(
+  value: unknown,
+  out: string[],
+  memo: Map<object, string>,
+): boolean {
   if (value === null) {
     out.push('null');
     return true;
@@ -109,61 +113,107 @@ function appendCanonicalJsonValue(value: unknown, out: string[]): boolean {
     out.push(Number.isFinite(value as number) ? String(value) : 'null');
     return true;
   }
-  if (Array.isArray(value)) {
-    out.push('[');
-    for (let i = 0; i < value.length; i += 1) {
-      if (i > 0) out.push(',');
-      if (!appendCanonicalJsonValue(value[i], out)) {
-        out.push('null');
-      }
-    }
-    out.push(']');
-    return true;
-  }
   if (kind === 'object') {
-    const record = value as Record<string, unknown>;
-    const keys = decodedCanonicalRecordKeys(record);
-    out.push('{');
-    let first = true;
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i]!;
-      const child = record[key];
-      if (!isCanonicalJsonPresent(child)) continue;
-      if (!first) out.push(',');
-      first = false;
-      out.push(`${JSON.stringify(key)}:`);
-      appendCanonicalJsonValue(child, out);
+    const cached = memo.get(value as object);
+    if (cached !== undefined) {
+      out.push(cached);
+      return true;
     }
-    out.push('}');
+    const startIdx = out.length;
+    if (Array.isArray(value)) {
+      out.push('[');
+      for (let i = 0; i < value.length; i += 1) {
+        if (i > 0) out.push(',');
+        if (!appendCanonicalJsonValue(value[i], out, memo)) {
+          out.push('null');
+        }
+      }
+      out.push(']');
+    } else {
+      const record = value as Record<string, unknown>;
+      const keys = decodedCanonicalRecordKeys(record);
+      out.push('{');
+      let first = true;
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const child = record[key];
+        if (!isCanonicalJsonPresent(child)) continue;
+        if (!first) out.push(',');
+        first = false;
+        out.push(`${JSON.stringify(key)}:`);
+        appendCanonicalJsonValue(child, out, memo);
+      }
+      out.push('}');
+    }
+    const serialized = out.length === startIdx + 1 ? out[startIdx]! : out.slice(startIdx).join('');
+    out.length = startIdx;
+    out.push(serialized);
+    memo.set(value as object, serialized);
     return true;
   }
   return false;
 }
 
-function normalizeCanonicalJsonValue(value: unknown): unknown {
-  if (value === null) return null;
-  if (typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (Array.isArray(value)) {
-    return value.map((item) => {
-      const normalized = normalizeCanonicalJsonValue(item);
-      return typeof normalized === 'undefined' ? null : normalized;
-    });
+function normalizeAndSerializeCanonicalJsonValue(
+  value: unknown,
+  memo: Map<object, Readonly<{ normalized: unknown; json: string }>>,
+): Readonly<{ present: boolean; normalized: unknown; json: string }> {
+  if (value === null) return { present: true, normalized: null, json: 'null' };
+  const kind = typeof value;
+  if (kind === 'string') return { present: true, normalized: value, json: JSON.stringify(value) };
+  if (kind === 'boolean') return { present: true, normalized: value, json: value ? 'true' : 'false' };
+  if (kind === 'number') {
+    const normalized = Number.isFinite(value as number) ? value : null;
+    return { present: true, normalized, json: normalized === null ? 'null' : String(normalized) };
   }
-  if (isJsonRecord(value)) {
-    const output: Record<string, unknown> = {};
-    for (const key of decodedCanonicalRecordKeys(value)) {
-      const normalized = normalizeCanonicalJsonValue(value[key]);
-      if (typeof normalized !== 'undefined') output[key] = normalized;
+  if (kind === 'object') {
+    const cached = memo.get(value as object);
+    if (cached !== undefined) return { present: true, normalized: cached.normalized, json: cached.json };
+    if (Array.isArray(value)) {
+      const len = value.length;
+      const arr = new Array<unknown>(len);
+      const parts: string[] = ['['];
+      for (let i = 0; i < len; i += 1) {
+        if (i > 0) parts.push(',');
+        const child = normalizeAndSerializeCanonicalJsonValue(value[i], memo);
+        if (child.present) {
+          arr[i] = child.normalized;
+          parts.push(child.json);
+        } else {
+          arr[i] = null;
+          parts.push('null');
+        }
+      }
+      parts.push(']');
+      const settled = { normalized: arr, json: parts.join('') };
+      memo.set(value as object, settled);
+      return { present: true, ...settled };
     }
-    return output;
+    const record = value as Record<string, unknown>;
+    const keys = decodedCanonicalRecordKeys(record);
+    const output: Record<string, unknown> = {};
+    const parts: string[] = ['{'];
+    let first = true;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      const child = normalizeAndSerializeCanonicalJsonValue(record[key], memo);
+      if (!child.present) continue;
+      if (!first) parts.push(',');
+      first = false;
+      output[key] = child.normalized;
+      parts.push(`${JSON.stringify(key)}:`, child.json);
+    }
+    parts.push('}');
+    const settled = { normalized: output, json: parts.join('') };
+    memo.set(value as object, settled);
+    return { present: true, ...settled };
   }
-  return undefined;
+  return { present: false, normalized: undefined, json: 'null' };
 }
 
 export function stringifyPluginInstallationManifestCanonicalJsonV1(value: unknown): string {
   const out: string[] = [];
-  if (!appendCanonicalJsonValue(value, out)) return 'null';
+  if (!appendCanonicalJsonValue(value, out, new Map())) return 'null';
   return out.join('');
 }
 
@@ -210,10 +260,11 @@ export async function writePluginInstallationManifestCanonicalJsonV1(
         emit('}');
         return snapshot;
       }
+      const claimValueMemo = new Map<object, Readonly<{ normalized: unknown; json: string }>>();
       function writeValue(value: unknown) {
-        const normalized = normalizeCanonicalJsonValue(value) ?? null;
-        emit(JSON.stringify(normalized));
-        return normalized;
+        const settled = normalizeAndSerializeCanonicalJsonValue(value, claimValueMemo);
+        emit(settled.present ? settled.json : 'null');
+        return settled.present ? settled.normalized : null;
       }
       const snapshot = await writeRecord(manifest, async key => {
         const value = manifest[key];

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { writePluginInstallationManifestCanonicalJsonV1 } from './manifests.js';
+import { packCollectionWriterManifestClaimV1, unpackCollectionWriterClaimBodyV1 } from '../availability/collectionWriterClaimWire.js';
 
 import {
   PluginInstallationManifestPublisherProofV1Schema,
@@ -123,5 +124,105 @@ describe('plugin installation manifest contracts', () => {
       bodySha256Base64Url: 'null-body-digest',
       signatureBase64Url: 'signature',
     })).toMatchObject({ method: 'GET' });
+  });
+
+  it('memoizes shared object subtrees within one canonical JSON stringify/write pass', async () => {
+    let getterReads = 0;
+    const sharedSchema: Record<string, unknown> = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', minLength: 1 },
+        mode: { type: 'string', enum: ['a', 'b', 'c'] },
+      },
+    };
+    Object.defineProperty(sharedSchema, 'title', {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        return 'SharedSchema';
+      },
+    });
+    const actions = Array.from({ length: 20 }, (_, i) => ({
+      id: `action_${i}`,
+      inputSchema: sharedSchema,
+      resultSchema: sharedSchema,
+    }));
+    const claim = {
+      claims: [{
+        manifest: {
+          schemaVersion: 2,
+          id: 'demo.plugin',
+          version: '1.0.0',
+          contributes: { actions },
+        },
+      }],
+    };
+
+    const stringified = stringifyPluginInstallationManifestCanonicalJsonV1(claim);
+    expect(getterReads).toBe(1);
+
+    getterReads = 0;
+    const chunks: string[] = [];
+    const observedChunks: string[] = [];
+    let finishedManifest: unknown;
+    await writePluginInstallationManifestCanonicalJsonV1(
+      claim,
+      (chunk) => chunks.push(chunk),
+      async () => {},
+      () => ({
+        write: (chunk) => observedChunks.push(chunk),
+        finish: (normalized) => { finishedManifest = normalized; },
+      }),
+    );
+    expect(chunks.join('')).toBe(stringified);
+    expect(finishedManifest).toBeDefined();
+    expect(getterReads).toBe(1);
+    expect(observedChunks.join('')).toBe(stringifyPluginInstallationManifestCanonicalJsonV1(claim.claims[0]!.manifest));
+  });
+
+  it('packs shared Action schemas without calling JSON.stringify on container subtrees', () => {
+    const sharedLeaf = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        projectId: { type: 'string', minLength: 1 },
+        environment: { type: 'string', enum: ['production', 'preview'] },
+      },
+      required: ['projectId'],
+    };
+    const sharedParent = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { target: sharedLeaf, force: { type: 'boolean' } },
+      required: ['target'],
+    };
+    const manifest = {
+      schemaVersion: 2,
+      id: 'demo.pack',
+      version: '1.0.0',
+      contributes: {
+        actions: Array.from({ length: 12 }, (_, i) => ({
+          id: `op.${i}`,
+          inputSchema: sharedParent,
+          resultSchema: sharedLeaf,
+        })),
+      },
+    };
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const packed = packCollectionWriterManifestClaimV1({ manifest: manifest as never });
+      expect(packed).not.toBeNull();
+      const objectStringifyCalls = stringifySpy.mock.calls.filter(([arg]) => arg !== null && typeof arg === 'object');
+      expect(objectStringifyCalls).toHaveLength(0);
+      const unpacked = unpackCollectionWriterClaimBodyV1(JSON.parse(JSON.stringify(packed)), {
+        batch: false,
+        maxDecodedBytes: 1_000_000,
+        utf8Bytes: (text) => Buffer.byteLength(text, 'utf8'),
+      });
+      expect(unpacked).toEqual({ body: { manifest } });
+    } finally {
+      stringifySpy.mockRestore();
+    }
   });
 });
