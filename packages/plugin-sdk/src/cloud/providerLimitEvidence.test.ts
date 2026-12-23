@@ -241,6 +241,9 @@ describe('provider limit evidence classification', () => {
       ['openrouter_credits:weight_exceeds_budget', 'unknown', 'unknown'],
       ['openrouter_in_flight_budget:in_flight_budget_exhausted', 'unknown', 'unknown'],
       ['openrouter_free_tier_daily', 'unknown', 'unknown'],
+      // Every budget of this refusal belongs to the account that owns the key
+      // (https://vercel.com/docs/ai-gateway/observability-and-spend/budgets).
+      ['quota_for_entity_exceeded', 'usage_limit', 'account'],
     ] as const) {
       expect(classifyProviderLimitEvidence({ code })).toMatchObject({ category, quotaScope });
     }

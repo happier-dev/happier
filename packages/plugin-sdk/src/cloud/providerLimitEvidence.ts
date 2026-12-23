@@ -94,6 +94,12 @@ export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
       quotaScope: 'account' as const,
     }),
     Object.freeze({
+      // A spent team, project or key budget (vercel.com/docs/ai-gateway/observability-and-spend/budgets).
+      pattern: '^quota_for_entity_exceeded$',
+      category: 'usage_limit' as const,
+      quotaScope: 'account' as const,
+    }),
+    Object.freeze({
       pattern: '^(organization_usage_limit_exceeded|organization_spend_limit_exceeded|credit_balance_exhausted)$',
       category: 'usage_limit' as const,
       quotaScope: 'organization' as const,
