@@ -11,6 +11,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import type { ApprovalFieldsRequest } from './ActionApprovalFieldsCard';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
@@ -149,7 +150,7 @@ describe('Provider approval reference reading', () => {
         }
     });
 
-    it.each([
+    it.each<{ action: ApprovalFieldsRequest['actionId']; actionArgs: ApprovalFieldsRequest['actionArgs'] }>([
         { action: actionId, actionArgs: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse({ ...input, modelId: 'my-local-model' }) },
         { action: 'providers.defaults.set', actionArgs: { agentTargetKey: input.agentTargetKey, selection: { v: 1, updatedAt: 1,
             ref: { agentTargetKey: input.agentTargetKey, providerConnectionId: input.connectionId, modelId: 'my-local-model' } } } },

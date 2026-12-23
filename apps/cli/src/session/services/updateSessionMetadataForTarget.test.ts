@@ -54,11 +54,12 @@ describe('exact inactive Session metadata mutation', () => {
       effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share-1' }],
         capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } });
     const unused = () => { throw new Error('not part of this change'); };
-    const deps = createCliPermissionActionDeps({ credentials } as never, {
+    const { sessionPermissionModeSet } = createCliPermissionActionDeps({ credentials } as never, {
       callSessionActionRpc: unused, readSessionActionRpcOrigin: unused, resolveServerRequestHeaders: unused,
       resolveTransportForSession: unused, resumeInactiveSessionTransport: unused, withProjectHome: unused,
     });
-    await expect(deps.sessionPermissionModeSet({ sessionId: 'shared-session', permissionMode: 'plan' } as never))
+    if (!sessionPermissionModeSet) throw new Error('Expected the mode change of this computer');
+    await expect(sessionPermissionModeSet({ sessionId: 'shared-session', permissionMode: 'plan' } as never))
       .resolves.toMatchObject({ ok: false, errorCode: 'forbidden', error: expect.stringMatching(/owner/) });
     expect(http.patch).not.toHaveBeenCalled();
   });

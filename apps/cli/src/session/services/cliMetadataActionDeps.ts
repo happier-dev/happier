@@ -288,7 +288,7 @@ export function createCliMetadataActionDeps(
       const res = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, mutate) : mutate())
         .catch((error: unknown) => {
           if (error instanceof SessionAgentTitleUpdateDenied) {
-            return { ok: false as const, code: error.code, candidates: undefined };
+            return { ok: false as const, code: error.code, error: undefined, candidates: undefined };
           }
           throw error;
         });

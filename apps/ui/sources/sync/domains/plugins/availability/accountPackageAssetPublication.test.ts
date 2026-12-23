@@ -179,7 +179,7 @@ describe('exact daemon package-asset publication', () => {
     it('preserves a typed Resource refusal before publishing the archive', async () => {
         const current = fixture();
         current.resourceRead.mockResolvedValue({
-            supported: true, result: { ok: false, code: 'plugin_resource_not_found' },
+            supported: true, result: { ok: false, code: 'plugin_resource_not_found', reason: 'not_found' },
         });
         await expect(acquireAndPublishPluginAccountPackageAssets(current.input, current))
             .resolves.toEqual({ kind: 'failed', stage: 'resource', code: 'plugin_resource_not_found' });
