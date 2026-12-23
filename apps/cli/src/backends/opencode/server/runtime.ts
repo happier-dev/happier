@@ -415,10 +415,9 @@ export function createOpenCodeServerRuntime(params: {
   let turnTerminalAssistantEvidenceSeen = false;
   let turnRequiresPostToolAssistantCompletion = false;
   let idleWithoutTerminalAssistantTimer: ReturnType<typeof setTimeout> | null = null;
-  let idleSignalSeen = false;
-  let idleSignalSeenViaControlPlane = false;
+  let idleSignal: 'idle' | 'failed-execution' | null = null;
   let statusPollBusySeen = false;
-  let resolveOnIdleInFlight = false;
+  let resolvingIdleForTurn: Deferred<void> | null = null;
   let turnControlAbort: AbortController | null = null;
   const foregroundToolTracker = createOpenCodeForegroundToolTracker();
   // Generation-aware crash recovery (Lane E). Assigned after its dependency helpers are defined; all
@@ -661,24 +660,7 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const refreshCurrentTurnForegroundToolStateFromHistoryBestEffort = async (): Promise<void> => {
-    if (!turnDeferred) return;
-    if (!turnPromptActive) return;
-    if (!sessionId) return;
-
-    let rawMessages: unknown;
-    try {
-      const c = await ensureClient();
-      rawMessages = await c.sessionMessagesList({ sessionId });
-    } catch (error) {
-      logger.debug('[OpenCodeServer] failed to refresh current-turn foreground tool state from session history (non-fatal)', {
-        sessionId,
-        error,
-      });
-      return;
-    }
-    if (!Array.isArray(rawMessages)) return;
-
+  const refreshCurrentTurnForegroundToolStateFromHistory = (rawMessages: readonly unknown[]): void => {
     for (const rawMessage of rawMessages) {
       const message = asRecord(rawMessage);
       if (!message) continue;
@@ -1219,7 +1201,7 @@ export function createOpenCodeServerRuntime(params: {
 
         const finalizeEvent = (): void => {
           completedProviderEventSequence = Math.max(completedProviderEventSequence, eventSequence);
-          if (idleSignalSeen && turnPromptActive) {
+          if (idleSignal && turnPromptActive) {
             void maybeResolveTurnOnIdleSignal();
           }
         };
@@ -1333,7 +1315,7 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
     if (turnPromptActive) {
-      if (idleSignalSeen && turnTerminalAssistantEvidenceSeen && !turnRequiresPostToolAssistantCompletion) {
+      if (idleSignal && turnTerminalAssistantEvidenceSeen && !turnRequiresPostToolAssistantCompletion) {
         setThinking(false);
       }
       return;
@@ -1370,10 +1352,8 @@ export function createOpenCodeServerRuntime(params: {
     turnAssistantTranscriptActivitySeen = false;
     turnTerminalAssistantEvidenceSeen = false;
     turnRequiresPostToolAssistantCompletion = false;
-    idleSignalSeen = false;
-    idleSignalSeenViaControlPlane = false;
+    idleSignal = null;
     statusPollBusySeen = false;
-    resolveOnIdleInFlight = false;
     turnAwaitingUserResponseCount = 0;
     compactionInProgress = false;
     retryBackoffUntilMs = null;
@@ -1725,12 +1705,16 @@ export function createOpenCodeServerRuntime(params: {
     rejectTurn(error);
   };
 
-  const collectNativeTurnDiffBestEffort = async (): Promise<void> => {
-    if (!sessionId) return;
-    if (!turnUserMessageId) return;
+  const collectNativeTurnDiffBestEffort = async (input: {
+    client: OpenCodeServerRuntimeClient;
+    sessionId: string;
+    isStillOwnedTurn: () => boolean;
+  }): Promise<void> => {
+    const { client: c, sessionId, isStillOwnedTurn } = input;
     const messageId = turnUserMessageId;
-    const c = await ensureClient();
+    if (!messageId) return;
     const diffOutcome = await raceWithTimeout(c.sessionDiff({ sessionId, messageId }), nativeSessionDiffTimeoutMs);
+    if (!isStillOwnedTurn()) return;
     if (diffOutcome.type === 'timeout') {
       logger.debug('[OpenCodeServer] Native session diff timed out (non-fatal)', {
         sessionId,
@@ -1768,7 +1752,7 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const emitTurnDiffToolIfPresent = async (): Promise<void> => {
+  const emitTurnDiffToolIfPresent = (): void => {
     const endSeqInclusive = params.session.getLastObservedMessageSeq?.() ?? turnStartSeqInclusive;
     const turnChangeSet = turnChangeCollector.flushTurn({
       sessionId: params.session.sessionId,
@@ -1914,7 +1898,7 @@ export function createOpenCodeServerRuntime(params: {
     if (!statusPollEnabled) return;
     if (!sessionId) return;
     if (!turnPromptActive) return;
-    if (idleSignalSeen) return;
+    if (idleSignal) return;
     const c = await ensureClient();
     let statuses: unknown;
     try {
@@ -1947,29 +1931,22 @@ export function createOpenCodeServerRuntime(params: {
     }
     if (statusType !== 'idle' && !missingImpliesIdle) return;
     providerObservedBusy = false;
-    idleSignalSeen = true;
-    idleSignalSeenViaControlPlane = true;
+    idleSignal ??= 'idle';
     settleThinkingOnOpenCodeIdleSignal();
   };
 
   const maybeResolveTurnOnIdleSignal = async () => {
-    if (!turnDeferred) return;
-    if (!turnPromptActive) return;
-    if (!idleSignalSeen) return;
+    if (!turnDeferred || !turnPromptActive || !sessionId || !idleSignal) return;
     if (completedProviderEventSequence < nextProviderEventSequence) return;
-    if (resolveOnIdleInFlight) return;
+    if (resolvingIdleForTurn === turnDeferred) return;
+    if (turnAwaitingUserResponseCount > 0) return;
+    if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
     const ownedTurn = turnDeferred;
-    resolveOnIdleInFlight = true;
+    const ownedSessionId = sessionId;
+    const isStillOwnedTurn = () => isActiveSubmission(ownedTurn, ownedSessionId) && turnPromptActive;
+    let observedEventSequence = completedProviderEventSequence;
+    resolvingIdleForTurn = ownedTurn;
     try {
-      await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
-      if (foregroundToolTracker.hasActiveProviderWork()) {
-        clearIdleWithoutTerminalAssistantTimer();
-        return;
-      }
-      if (turnAwaitingUserResponseCount > 0) return;
-      if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
-      if (!turnDeferred) return;
-
       if (pendingTurnToolForwardingWork.size > 0) {
         const forwardingOutcome = await raceWithTimeout(
           Promise.allSettled(Array.from(pendingTurnToolForwardingWork)).then(() => undefined),
@@ -1985,20 +1962,55 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      if (!turnDeferred) return;
-      await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
-      if (foregroundToolTracker.hasActiveProviderWork()) return;
+      if (!isStillOwnedTurn() || !idleSignal) return;
       if (completedProviderEventSequence < nextProviderEventSequence) return;
+      observedEventSequence = completedProviderEventSequence;
+
+      let c: OpenCodeServerRuntimeClient | undefined;
+      let history: readonly unknown[] = [];
+      let isV2 = false;
+      try {
+        c = await ensureClient();
+        if (!isStillOwnedTurn()) return;
+        const rawMessages = c.sessionMessagesListRaw
+          ? await c.sessionMessagesListRaw({ sessionId: ownedSessionId })
+          : await c.sessionMessagesList({ sessionId: ownedSessionId });
+        isV2 = (await c.getApiGeneration()) === 'v2';
+        if (Array.isArray(rawMessages)) history = rawMessages;
+      } catch (error) {
+        logger.debug('[OpenCodeServer] failed to read current-turn settlement history (non-fatal)', {
+          sessionId: ownedSessionId,
+          error,
+        });
+      }
+      if (!isStillOwnedTurn() || !idleSignal) return;
+      if (completedProviderEventSequence < nextProviderEventSequence) return;
+      if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
+      refreshCurrentTurnForegroundToolStateFromHistory(history);
+      if (foregroundToolTracker.hasActiveProviderWork()) {
+        clearIdleWithoutTerminalAssistantTimer();
+        return;
+      }
       if (pendingTaskChildSessionDiscoveryCallKeys.size > 0) return;
 
-      if (
+      const settlementSignal = idleSignal;
+      const isStillSettling = () => isStillOwnedTurn() && idleSignal === settlementSignal;
+      const needsTerminalEvidence = (
         !turnTerminalAssistantEvidenceSeen
         || turnRequiresPostToolAssistantCompletion
         || turnStreamedAssistantMessageIds.size === 0
-      ) {
-        await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
-        if (turnDeferred !== ownedTurn || !turnPromptActive) return;
-      }
+      );
+      const hasConfirmedExecution = isV2 || settlementSignal === 'failed-execution' || needsTerminalEvidence
+        ? await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventory({
+            history,
+            providerSessionId: ownedSessionId,
+            isV2,
+            executionFailed: settlementSignal === 'failed-execution',
+            needsTerminalEvidence,
+            isStillSettling,
+          })
+        : false;
+      if (!isStillSettling()) return;
 
       // Ensure Task sidechain imports are committed before the turn completes, otherwise
       // downstream scenarios can miss the imported sidechain transcript (e.g. provider tests
@@ -2025,8 +2037,12 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      if (turnDeferred !== ownedTurn || !turnPromptActive) return;
-      if (!turnTerminalAssistantEvidenceSeen || turnRequiresPostToolAssistantCompletion) {
+      if (!isStillSettling()) return;
+      if (
+        !turnTerminalAssistantEvidenceSeen
+        || turnRequiresPostToolAssistantCompletion
+        || (settlementSignal === 'failed-execution' && !hasConfirmedExecution)
+      ) {
         scheduleIdleWithoutTerminalAssistantFallback();
         return;
       }
@@ -2048,21 +2064,33 @@ export function createOpenCodeServerRuntime(params: {
           error: flushOutcome.error,
         });
       }
+      if (!isStillSettling()) return;
       if (!turnUserMessageId && turnPromptLocalId) {
-        turnUserMessageId = await backfillVendorAssignedUserMessageIdBestEffort({
+        const messageId = await backfillVendorAssignedUserMessageIdBestEffort({
           localIdRaw: turnPromptLocalId,
           promptText: turnPromptTextForBackfill,
           promptTextAlternates: [turnPromptEffectiveTextForBackfill],
           prePromptMessageIds: turnPrePromptMessageIdsAll,
+          history,
         });
+        if (!isStillSettling()) return;
+        turnUserMessageId = messageId;
       }
-      await collectNativeTurnDiffBestEffort();
-      await emitTurnDiffToolIfPresent();
+      if (c) {
+        await collectNativeTurnDiffBestEffort({ client: c, sessionId: ownedSessionId, isStillOwnedTurn: isStillSettling });
+      }
+      if (!isStillSettling()) return;
+      emitTurnDiffToolIfPresent();
       setThinking(false);
       params.session.sendAgentMessage(provider, { type: 'task_complete', id: ensureActiveLifecycleMarkerId() });
       resolveTurn();
     } finally {
-      resolveOnIdleInFlight = false;
+      if (resolvingIdleForTurn === ownedTurn) {
+        resolvingIdleForTurn = null;
+        if (isStillOwnedTurn() && idleSignal && completedProviderEventSequence > observedEventSequence) {
+          void maybeResolveTurnOnIdleSignal();
+        }
+      }
     }
   };
 
@@ -2314,6 +2342,7 @@ export function createOpenCodeServerRuntime(params: {
     promptText: string;
     promptTextAlternates?: readonly string[];
     prePromptMessageIds: ReadonlySet<string> | null;
+    history?: readonly unknown[];
   }): Promise<string | null> => {
     const localId = readNonBlankOpaqueIdentifier(paramsForBackfill.localIdRaw) ?? '';
     if (!localId) return null;
@@ -2321,15 +2350,17 @@ export function createOpenCodeServerRuntime(params: {
     const existing = resolveOpenCodeUserMessageIdFromMetadata(params.session.getMetadataSnapshot(), localId);
     if (existing) return existing;
 
-    let raw: unknown;
-    try {
-      const c = await ensureClient();
-      raw = await c.sessionMessagesList({ sessionId });
-    } catch {
-      return null;
+    let raw = paramsForBackfill.history;
+    if (!raw) {
+      try {
+        const c = await ensureClient();
+        raw = await c.sessionMessagesList({ sessionId });
+      } catch {
+        return null;
+      }
     }
 
-    const items = extractOpenCodeTextHistoryItems(Array.isArray(raw) ? raw : []);
+    const items = extractOpenCodeTextHistoryItems(raw);
     if (items.length === 0) return null;
 
     const unseenUserItems = items.filter((item) => {
@@ -2452,31 +2483,17 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  const reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort = async (): Promise<boolean> => {
-    if (!turnDeferred || !turnPromptActive || !sessionId) return false;
-    const ownedTurn = turnDeferred;
-    const ownedSessionId = sessionId;
-    const isStillOwnedTurn = (): boolean => (
-      turnDeferred === ownedTurn && turnPromptActive && sessionId === ownedSessionId
-    );
+  const reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventory = async (input: {
+    history: readonly unknown[];
+    providerSessionId: string;
+    isV2: boolean;
+    executionFailed: boolean;
+    needsTerminalEvidence: boolean;
+    isStillSettling: () => boolean;
+  }): Promise<boolean> => {
+    const { history, providerSessionId, isV2, executionFailed, needsTerminalEvidence, isStillSettling } = input;
     const prePromptMessageIds = turnPrePromptMessageIdsAll;
-    if (!prePromptMessageIds) return false;
-
-    let rawMessages: unknown;
-    try {
-      const c = await ensureClient();
-      rawMessages = c.sessionMessagesListRaw
-        ? await c.sessionMessagesListRaw({ sessionId: ownedSessionId })
-        : await c.sessionMessagesList({ sessionId: ownedSessionId });
-    } catch (error) {
-      logger.debug('[OpenCodeServer] failed to reconcile current-turn terminal assistant from authoritative inventory (non-fatal)', {
-        sessionId: ownedSessionId,
-        error,
-      });
-      return false;
-    }
-    if (!isStillOwnedTurn()) return false;
-    if (!Array.isArray(rawMessages)) return false;
+    if (!prePromptMessageIds || history.length === 0) return false;
 
     let currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
     if (!currentUserMessageId) {
@@ -2486,7 +2503,7 @@ export function createOpenCodeServerRuntime(params: {
           .filter((text) => text.length > 0),
       );
       const matchingUserIds = new Set(
-        extractOpenCodeTextHistoryItems(rawMessages)
+        extractOpenCodeTextHistoryItems(history)
           .filter((item) => (
             item.role === 'user'
             && !prePromptMessageIds.has(item.messageId)
@@ -2503,7 +2520,7 @@ export function createOpenCodeServerRuntime(params: {
       const localId = readNonBlankOpaqueIdentifier(turnPromptLocalId);
       if (localId) {
         await rememberVendorAssignedUserMessageIdBestEffort(localId, currentUserMessageId);
-        if (!isStillOwnedTurn()) return false;
+        if (!isStillSettling()) return false;
       }
     }
 
@@ -2515,39 +2532,38 @@ export function createOpenCodeServerRuntime(params: {
       text: string;
       createdAtMs: number;
     }>>();
-    let inCurrentUserTurn = false;
-    let currentTurnIdleFailure: Readonly<{ error: unknown; createdAtMs: number }> | null = null;
-    for (const rawMessage of rawMessages) {
+    // V2 lists messages in chronological order. Steered user messages and synthetic continuations
+    // are part of the same execution until its persisted idle record. V1 keeps explicit parents.
+    const currentUserMessageIds = new Set([currentUserMessageId]);
+    let inCurrentExecution = false;
+    let idleOutcome: string | null = null;
+    let idleError: unknown = null;
+    let ambiguousCandidates = false;
+    for (const rawMessage of history) {
       const message = asRecord(rawMessage);
       if (!message) continue;
       const info = asRecord(message.info);
-      if (!info) continue;
-      if (normalizeString(info.sessionID) !== sessionId) continue;
-      const rawRole = normalizeString(info.role).trim().toLowerCase();
-      if (rawRole === 'user') {
-        inCurrentUserTurn = readNonBlankOpaqueIdentifier(info.id) === currentUserMessageId;
-        continue;
-      }
-      if (inCurrentUserTurn && rawRole === 'idle') {
-        const outcome = normalizeString(info.outcome).trim().toLowerCase();
-        if (outcome === 'failed' && info.error != null) {
-          currentTurnIdleFailure = {
-            error: info.error,
-            createdAtMs: readOpenCodeTimestampMs(
-              readOpenCodeNestedRecord(info, 'time')?.created,
-              { allowSecondsNumber: false },
-            ) ?? 0,
-          };
-        } else if (outcome === 'succeeded') {
-          currentTurnIdleFailure = null;
+      if (!info || normalizeString(info.sessionID) !== providerSessionId) continue;
+      if (isV2 || executionFailed) {
+        if (info.role === 'user') {
+          const userMessageId = readNonBlankOpaqueIdentifier(info.id);
+          if (userMessageId === currentUserMessageId) inCurrentExecution = true;
+          if (inCurrentExecution && userMessageId) currentUserMessageIds.add(userMessageId);
+          continue;
         }
-        continue;
+        if (inCurrentExecution && info.role === 'idle') {
+          idleOutcome = normalizeString(info.outcome);
+          idleError = info.error;
+          break;
+        }
       }
+      if (!needsTerminalEvidence && !executionFailed) continue;
       const projection = classifyOpenCodeMessageForProjection(info);
       const messageId = readNonBlankOpaqueIdentifier(projection.messageId);
       if (projection.kind !== 'assistant_transcript' || !messageId) continue;
       if (prePromptMessageIds.has(messageId)) continue;
-      if (readNonBlankOpaqueIdentifier(info.parentID) !== currentUserMessageId) continue;
+      const parentMessageId = readNonBlankOpaqueIdentifier(info.parentID);
+      if (!parentMessageId || !currentUserMessageIds.has(parentMessageId)) continue;
       const providerError = info.error ?? null;
       const providerErrorCompletedAtMs = providerError === null
         ? null
@@ -2581,7 +2597,7 @@ export function createOpenCodeServerRuntime(params: {
           || existing.providerErrorFingerprint !== providerErrorFingerprint
         )
       ) {
-        return false;
+        ambiguousCandidates = true;
       }
       candidatesByMessageId.set(messageId, {
         info,
@@ -2592,7 +2608,6 @@ export function createOpenCodeServerRuntime(params: {
         createdAtMs: projection.createdAtMs,
       });
     }
-    if (candidatesByMessageId.size === 0 && currentTurnIdleFailure === null) return false;
 
     const rejectTurnWithProviderError = async (providerError: unknown): Promise<false> => {
       const failureText = extractOpenCodeErrorText(providerError);
@@ -2607,7 +2622,7 @@ export function createOpenCodeServerRuntime(params: {
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
-      if (!isStillOwnedTurn()) return false;
+      if (!isStillSettling()) return false;
       if (isAbortLikeError(failureError)) {
         params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
       } else {
@@ -2617,6 +2632,14 @@ export function createOpenCodeServerRuntime(params: {
       return false;
     };
 
+    if (idleOutcome === 'failed') {
+      return await rejectTurnWithProviderError(idleError);
+    }
+    // A session-scoped failure event has no execution id. A success needs the idle record for
+    // this execution, even if assistant evidence was already seen before the failure event.
+    if (executionFailed && idleOutcome !== 'succeeded') return false;
+    if (ambiguousCandidates) return false;
+
     // A recovered provider attempt records a completed assistant message carrying `error` before the
     // retry produces the terminal completion. Order the candidates by provider creation time (the sort
     // is stable, so equal timestamps keep authoritative inventory order) and decide from the last
@@ -2625,16 +2648,6 @@ export function createOpenCodeServerRuntime(params: {
     const orderedCandidates = [...candidatesByMessageId.entries()]
       .sort((left, right) => left[1].createdAtMs - right[1].createdAtMs);
     const terminalCandidates = orderedCandidates.filter(([, candidate]) => candidate.providerError === null);
-    if (
-      currentTurnIdleFailure !== null
-      && (
-        orderedCandidates.length === 0
-        || currentTurnIdleFailure.createdAtMs >= orderedCandidates[orderedCandidates.length - 1]![1].createdAtMs
-        || terminalCandidates.every(([, candidate]) => candidate.finish === 'length')
-      )
-    ) {
-      return await rejectTurnWithProviderError(currentTurnIdleFailure.error);
-    }
     // OpenCode V2 automatically continues after `finish: "length"` (and may compact) until a final
     // non-`length` completion finishes the turn. Earlier `length` truncations are superseded by a
     // unique later non-`length` completion, while multiple non-`length` completions remain ambiguous.
@@ -2663,12 +2676,13 @@ export function createOpenCodeServerRuntime(params: {
     if (candidate.providerError !== null) {
       return await rejectTurnWithProviderError(candidate.providerError);
     }
+    if ((isV2 || executionFailed) && candidate.finish === 'length') return false;
     if (candidate.text) {
-      enableDurableCommitsForLiveMessageProjection(sessionId, messageId);
+      enableDurableCommitsForLiveMessageProjection(providerSessionId, messageId);
       applyInlinePartTextSnapshot({
         text: candidate.text,
         partType: 'text',
-        remoteSessionId: sessionId,
+        remoteSessionId: providerSessionId,
         messageID: messageId,
         sidechainId: null,
       });
@@ -3281,7 +3295,7 @@ export function createOpenCodeServerRuntime(params: {
         logger.debug('[OpenCodeServer] live tool forwarding failed', error);
       });
     void trackPendingTurnToolForwardingWork(work).finally(() => {
-      if (observedEpoch === turnChangeCollectorEpoch && idleSignalSeen && turnPromptActive) {
+      if (observedEpoch === turnChangeCollectorEpoch && idleSignal && turnPromptActive) {
         void maybeResolveTurnOnIdleSignal();
       }
     });
@@ -3306,8 +3320,7 @@ export function createOpenCodeServerRuntime(params: {
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
       setThinking(false);
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      idleSignal = null;
       if (turnPromptActive) markTurnActivity();
     }
 
@@ -3455,8 +3468,7 @@ export function createOpenCodeServerRuntime(params: {
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
       setThinking(false);
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      idleSignal = null;
       if (turnPromptActive) markTurnActivity();
     }
 
@@ -3930,12 +3942,12 @@ export function createOpenCodeServerRuntime(params: {
       )) {
         const terminalEvidenceSeen = observeAssistantCompletionInfoForActiveTurn(info);
         if (projection.kind === 'assistant_transcript') {
-          if (flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: infoMessageId }) && idleSignalSeen) {
+          if (flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: infoMessageId }) && idleSignal) {
             void maybeResolveTurnOnIdleSignal();
-          } else if (terminalEvidenceSeen && idleSignalSeen) {
+          } else if (terminalEvidenceSeen && idleSignal) {
             void maybeResolveTurnOnIdleSignal();
           }
-        } else if (idleSignalSeen) {
+        } else if (idleSignal) {
           void maybeResolveTurnOnIdleSignal();
         }
       }
@@ -3958,8 +3970,7 @@ export function createOpenCodeServerRuntime(params: {
       const maybeTool = parseOpenCodeToolPart(part);
       if (maybeTool) {
         if (!sidechainId && turnPromptActive) {
-          idleSignalSeen = false;
-          idleSignalSeenViaControlPlane = false;
+          idleSignal = null;
         }
         return forwardLiveToolPart(maybeTool, sidechainId);
       }
@@ -4008,8 +4019,7 @@ export function createOpenCodeServerRuntime(params: {
           return;
         }
         if (!sidechainId) {
-          idleSignalSeen = false;
-          idleSignalSeenViaControlPlane = false;
+          idleSignal = null;
         }
         applyInlinePartTextSnapshot({
           text: inlineText,
@@ -4062,8 +4072,7 @@ export function createOpenCodeServerRuntime(params: {
         if (!providerAssistant && !shouldTreatMessageIdAsTurnActivity(messageID)) return;
       }
       if (!sidechainId && turnPromptActive) {
-        idleSignalSeen = false;
-        idleSignalSeenViaControlPlane = false;
+        idleSignal = null;
       }
       const deltaOut = delta.startsWith(accumulated) ? delta.slice(accumulated.length) : delta;
       if (!deltaOut) return;
@@ -4138,8 +4147,7 @@ export function createOpenCodeServerRuntime(params: {
       if (statusType === 'idle') {
         providerObservedBusy = false;
         if (turnPromptActive) {
-          idleSignalSeen = true;
-          idleSignalSeenViaControlPlane = false;
+          idleSignal ??= 'idle';
           void maybeResolveTurnOnIdleSignal();
         } else {
           settleThinkingOnOpenCodeIdleSignal();
@@ -4157,8 +4165,7 @@ export function createOpenCodeServerRuntime(params: {
       if (!sessionID || sessionID !== sessionId) return;
       providerObservedBusy = false;
       if (turnPromptActive) {
-        idleSignalSeen = true;
-        idleSignalSeenViaControlPlane = false;
+        idleSignal ??= 'idle';
         void maybeResolveTurnOnIdleSignal();
       } else {
         settleThinkingOnOpenCodeIdleSignal();
@@ -4200,11 +4207,9 @@ export function createOpenCodeServerRuntime(params: {
         if (rec.executionOutcome === 'failed') {
           // OpenCode V2 emits `session.execution.failed` (normalized to `session.error` with
           // `executionOutcome: 'failed'`) as the terminal execution-settled frame without a
-          // subsequent `session.idle`. Route it into exact-parent authoritative reconciliation
-          // so the persisted failure is adjudicated even when status polling is disabled.
+          // subsequent `session.idle`. Let the active turn read its authoritative idle record.
           providerObservedBusy = false;
-          idleSignalSeen = true;
-          idleSignalSeenViaControlPlane = false;
+          idleSignal = 'failed-execution';
           void maybeResolveTurnOnIdleSignal();
           settleThinkingOnOpenCodeIdleSignal();
           return;
@@ -4433,8 +4438,7 @@ export function createOpenCodeServerRuntime(params: {
       pendingTurnToolForwardingWork = new Set<Promise<void>>();
       turnPromptActive = false;
       turnActivitySeen = false;
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      idleSignal = null;
       beginFreshTurnChangeCollection();
       activeLifecycleMarkerId = randomUUID();
       params.session.sendAgentMessage(provider, { type: 'task_started', id: activeLifecycleMarkerId });
@@ -4634,8 +4638,7 @@ export function createOpenCodeServerRuntime(params: {
       turnLastActivityAtMs = Date.now();
       managedServerTurnSupervisor?.captureTurnStartGeneration();
       watchdogFired = false;
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      idleSignal = null;
       turnUserMessageId = messageID ?? null;
       turnPromptLocalId = readNonBlankOpaqueIdentifier(paramsWithMeta.localId);
       turnPromptTextForBackfill = paramsWithMeta.text;
@@ -4871,7 +4874,7 @@ export function createOpenCodeServerRuntime(params: {
             const timer = setTimeout(() => {
               cleanup();
               resolve();
-            }, turnPromptActive && !idleSignalSeen ? turnActivePollSleepMs : pollSleepMs);
+            }, turnPromptActive && !idleSignal ? turnActivePollSleepMs : pollSleepMs);
             timer.unref?.();
 
             controlAbort.signal.addEventListener('abort', onAbort, { once: true });
@@ -4922,8 +4925,7 @@ export function createOpenCodeServerRuntime(params: {
       turnPromptActive = true;
       turnActivitySeen = false;
       managedServerTurnSupervisor?.captureTurnStartGeneration();
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      idleSignal = null;
       turnUserMessageId = null;
       turnPromptLocalId = null;
       turnPromptTextForBackfill = command;

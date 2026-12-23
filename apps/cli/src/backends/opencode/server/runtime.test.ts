@@ -7118,7 +7118,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('resolves exact-parent terminal completion after superseded output-limit (length) continuations', async () => {
+  it.each([2, 20])('settles output-limit continuations with one history read and %i prior messages', async (priorMessageCount) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
@@ -7131,8 +7131,13 @@ describe('createOpenCodeServerRuntime', () => {
         promptUserMessageId = input.messageId ?? '';
         promptSubmitted = true;
       });
+      const priorMessages = Array.from({ length: priorMessageCount }, (_, index) => ({
+        info: { id: `msg_prior_${index}`, role: 'user', sessionID: 'ses_1', time: { created: index } },
+        parts: [],
+      }));
       client.sessionMessagesList = vi.fn(async () => (promptSubmitted
         ? [
+            ...priorMessages,
             ...buildExactParentAssistantInventory({
               promptMessageId: promptUserMessageId,
               assistants: [
@@ -7146,7 +7151,7 @@ describe('createOpenCodeServerRuntime', () => {
               parts: [],
             },
           ]
-        : []));
+        : priorMessages));
 
       const started = await beginOpenCodePromptForTest({
         client,
@@ -7162,6 +7167,7 @@ describe('createOpenCodeServerRuntime', () => {
       runtime = started.runtime;
       promptPromise = started.promptPromise;
       const outcome = observePromiseSettlement(promptPromise);
+      const historyReadsBeforeIdle = client.sessionMessagesList.mock.calls.length;
 
       await started.client.__emit({
         directory: '/tmp',
@@ -7174,6 +7180,7 @@ describe('createOpenCodeServerRuntime', () => {
       expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(1);
       expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
       expect(started.session.sessionTurnLifecycle.failTurn).not.toHaveBeenCalled();
+      expect(client.sessionMessagesList.mock.calls.length - historyReadsBeforeIdle).toBe(1);
       expect(JSON.stringify(getCommittedTranscriptRows(started.session, { type: 'message', sidechainId: null })))
         .toContain('FINAL_AFTER_LENGTH');
     } finally {
@@ -7184,7 +7191,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('surfaces OpenCode V2 authoritative idle failure when output-limit continuations exhaust without assistant error', async () => {
+  it.each([false, true])('surfaces V2 output-limit failure across the provider execution (steered: %s)', async (steered) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
@@ -7192,10 +7199,15 @@ describe('createOpenCodeServerRuntime', () => {
     try {
       const client = createFakeClient();
       let promptUserMessageId = '';
+      let steeredUserMessageId = '';
       let promptSubmitted = false;
       client.sessionPromptAsync = vi.fn(async (input) => {
-        promptUserMessageId = input.messageId ?? '';
-        promptSubmitted = true;
+        if (input.delivery === 'steer') {
+          steeredUserMessageId = input.messageId ?? '';
+        } else {
+          promptUserMessageId = input.messageId ?? '';
+          promptSubmitted = true;
+        }
       });
       client.sessionMessagesList = vi.fn(async () => (promptSubmitted
         ? [
@@ -7203,10 +7215,15 @@ describe('createOpenCodeServerRuntime', () => {
               promptMessageId: promptUserMessageId,
               assistants: [
                 { id: 'msg_exhausted_1', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'length', text: 'TRUNC_1' },
+              ],
+            }),
+            ...buildExactParentAssistantInventory({
+              promptMessageId: steeredUserMessageId || promptUserMessageId,
+              assistants: [
                 { id: 'msg_exhausted_2', createdAtMs: 1_025, completedAtMs: 1_035, finish: 'length', text: 'TRUNC_2' },
                 { id: 'msg_exhausted_3', createdAtMs: 1_040, completedAtMs: 1_050, finish: 'length', text: 'TRUNC_3' },
               ],
-            }),
+            }).slice(steeredUserMessageId ? 0 : 1),
             {
               info: {
                 id: 'msg_idle_output_limit_failed',
@@ -7234,6 +7251,10 @@ describe('createOpenCodeServerRuntime', () => {
       });
       runtime = started.runtime;
       promptPromise = started.promptPromise;
+      if (steered) {
+        await runtime.steerPrompt('adjust course', { localId: 'steered-output-limit' });
+        expect(steeredUserMessageId).not.toBe('');
+      }
       const outcome = observePromiseSettlement(promptPromise);
 
       const normalizedFailed = normalizeOpenCodeV2Event('session.execution.failed', {
@@ -10557,6 +10578,50 @@ describe('createOpenCodeServerRuntime', () => {
         ],
       ]),
     );
+  });
+
+  it('does not publish a cancelled turn diff or complete a replacement prompt', async () => {
+    const client = createFakeClient();
+    const diff = createDeferred<unknown[]>();
+    client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      localId: 'native-diff-cancelled-prompt',
+      env: {
+        ...process.env,
+        HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      },
+    });
+    let replacement: Promise<void> | undefined;
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_cancelled_diff_reply' });
+      await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      await runtime.cancel();
+      await expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+
+      runtime.beginTurn();
+      replacement = runtime.sendPromptWithMeta({ text: 'replacement', localId: 'native-diff-replacement-prompt' });
+      const outcome = observePromiseSettlement(replacement);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+      diff.resolve([
+        { path: 'src/cancelled.ts', before: 'old', after: 'new' },
+      ]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ name: 'Diff' }));
+
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_replacement_diff_reply' });
+      await expect(replacement).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      diff.resolve([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await replacement?.catch(() => undefined);
+      await runtime.reset();
+    }
   });
 
   it('does not hang turn completion when native session diff never resolves', async () => {

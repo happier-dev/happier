@@ -16,7 +16,7 @@ export type OpenCodeTextHistoryItem = Readonly<{
   text: string;
 }>;
 
-export function extractOpenCodeTextHistoryItems(rawMessages: unknown[]): OpenCodeTextHistoryItem[] {
+export function extractOpenCodeTextHistoryItems(rawMessages: readonly unknown[]): OpenCodeTextHistoryItem[] {
   if (!Array.isArray(rawMessages)) return [];
   const items: OpenCodeTextHistoryItem[] = [];
   for (const msg of rawMessages) {
