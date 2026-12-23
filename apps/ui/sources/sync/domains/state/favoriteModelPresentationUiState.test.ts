@@ -61,9 +61,10 @@ describe('favoriteModelPresentationUiState', () => {
         if (!owner) return;
         const legacy = {
             favoriteModelSelectionsV1: [{
-                backendTargetKey: ref.agentTargetKey,
+                // The row 0.2 saved, with its short Agent key.
+                backendTargetKey: 'agent:codex',
                 modelId: ref.modelId,
-                catalogAgentId: 'codex', backendLabel: 'Codex', modelLabel: 'GPT-5.5', addedAtMs: 42,
+                providerAgentId: 'codex', backendLabel: 'Codex', modelLabel: 'GPT-5.5', addedAtMs: 42,
             }],
         };
 

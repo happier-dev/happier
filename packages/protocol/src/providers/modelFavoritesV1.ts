@@ -127,7 +127,7 @@ function normalizeFavoriteModelSelection(value: unknown, storedRead = false): un
             v: 1,
             updatedAt: addedAtMs,
             ref: {
-                agentTargetKey: storedRead ? readBackendTargetKeyV2(backendTargetKey) ?? backendTargetKey : backendTargetKey,
+                agentTargetKey: readBackendTargetKeyV2(backendTargetKey) ?? backendTargetKey,
                 providerConnectionId: null,
                 modelId,
             },
