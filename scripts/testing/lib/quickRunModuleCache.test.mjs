@@ -82,6 +82,12 @@ test('a warm cache never hides a change that alters what a test loads', linux, a
   expectSeen('value-2 generated-2 lib-2 plugin-2 flag-0', 'a moved file');
   await rm(join(source, 'apps/ui/src/value.ts'));
   assert.equal(run().seen, undefined, 'an import whose file was deleted fails');
+  await write('apps/ui/tsconfig.json', '{"compilerOptions":{"target":"es2022"},"files":["src/all.ts"]}');
+  const typed = run().cache;
+  await write('apps/ui/tsconfig.json', '{"compilerOptions":{"target":"es2022"},"files":["src/all.ts","src/first.ts"]}');
+  assert.equal(run().cache, typed, 'a longer file list for the type check keeps the cache');
+  await write('apps/ui/tsconfig.json', '{"compilerOptions":{"target":"es2020"},"files":["src/all.ts"]}');
+  assert.notEqual(run().cache, typed, 'a changed compiler option starts a new cache');
   install('install-2');
   assert.notEqual(run().cache, base.cache, 'changed dependencies start a new cache');
 });

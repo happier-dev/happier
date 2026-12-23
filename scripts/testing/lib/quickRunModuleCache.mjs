@@ -8,8 +8,6 @@ const testPath = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const resolutionConfigPath = /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u;
 // Two paths with one stem compete for the same import: `x.ts` and `x/index.ts`, `x.ts` and `x.web.ts`.
 const importStem = path => path.replace(/\/index\.[^/]+$/u, '').replace(/(?:\.(?:web|native|ios|android))?(?:\.d)?\.(?:[cm]?[jt]sx?|json)$/u, '');
-const workspaceDependencies = manifest => Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })
-  .filter(name => name.startsWith('@happier-dev/')).sort();
 
 /**
  * What decides where an import leads, beyond what Vitest already checks. Vitest's own entries depend on the module's
@@ -24,17 +22,24 @@ export function quickRunModuleCacheKey({ source, installIdentity, environment = 
     { cwd: source, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(path => modulePath.test(path)).sort();
   const hash = createHash('sha256').update(JSON.stringify([installIdentity, process.version, Object.entries(environment).sort()]));
   const byStem = new Map();
+  const workspaceDependencies = new Set();
   for (const path of new Set(paths)) {
     if (resolutionConfigPath.test(path)) {
       const text = readFileSync(join(source, path), 'utf8');
       let settings = text;
-      if (basename(path) === 'package.json') {
-        try {
-          const manifest = JSON.parse(text);
-          const { name, type, main, module, browser, exports, imports, 'react-native': native } = manifest;
-          settings = JSON.stringify([name, type, main, module, browser, native, exports, imports, workspaceDependencies(manifest)]);
-        } catch { /* A malformed fixture manifest counts with its full text. */ }
-      }
+      try {
+        const config = JSON.parse(text);
+        if (basename(path) === 'package.json') {
+          const { name, type, main, module, browser, exports, imports, 'react-native': native } = config;
+          settings = JSON.stringify([name, type, main, module, browser, native, exports, imports]);
+          for (const dependency of Object.keys({ ...config.dependencies, ...config.devDependencies })) {
+            if (dependency.startsWith('@happier-dev/')) workspaceDependencies.add(dependency);
+          }
+        } else {
+          // The file lists of type-check projects change often and decide nothing about a transform.
+          settings = JSON.stringify([config.extends, config.compilerOptions]);
+        }
+      } catch { /* A file that isn't plain JSON counts with its full text. */ }
       hash.update(`${path}\0${settings}\0`);
     }
     if (testPath.test(path)) continue;
@@ -45,6 +50,7 @@ export function quickRunModuleCacheKey({ source, installIdentity, environment = 
   for (const competing of byStem.values()) {
     if (competing.length > 1) hash.update(`${competing.join('\0')}\0\0`);
   }
+  hash.update([...workspaceDependencies].sort().join('\0'));
   return hash.digest('hex').slice(0, 24);
 }
 
