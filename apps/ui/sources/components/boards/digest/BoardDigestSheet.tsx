@@ -190,6 +190,8 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, e2ee), [boardId, chosen, e2ee]);
     const write = built.ready ? built.write : null;
     const blockedReason = built.ready ? undefined : t(MISSING_REASON[built.missing]);
+    // The footer's own line says what is missing, above the buttons it holds back; nothing floats over them.
+    const footerStatus = status ?? blockedReason ?? null;
     const testInput = React.useMemo(() => buildBoardDigestTestInput(boardId, chosen), [boardId, chosen]);
     const change = React.useCallback((next: Partial<BoardDigestValue>) => {
         setStatus(null);
@@ -239,17 +241,17 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', title: props.title, subtitle: t('boards.digest.subtitle'),
             footer: <ModalCardFooterActions
-                lead={status ? undefined : <Text variant="meta" style={styles.footerNote}>
+                lead={footerStatus ? undefined : <Text variant="meta" style={styles.footerNote}>
                     {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
-                </Text>} status={status}>
+                </Text>} status={footerStatus} statusTestID="board-digest.status">
                 <RoundButton testID="board-digest.test" display="secondary" title={t('boards.digest.sendTest')}
                     disabled={!write || !testInput || pending !== null}
-                    disabledReason={blockedReason} loading={pending === 'test'} onPress={sendTest} />
+                    accessibilityHint={blockedReason} loading={pending === 'test'} onPress={sendTest} />
                 <RoundButton testID="board-digest.submit" title={t(record ? 'common.save' : 'boards.digest.start')}
-                    disabled={!write || pending !== null} disabledReason={blockedReason}
+                    disabled={!write || pending !== null} accessibilityHint={blockedReason}
                     loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, props.title, status, testInput, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
+    }, [setChrome, props.title, footerStatus, testInput, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>

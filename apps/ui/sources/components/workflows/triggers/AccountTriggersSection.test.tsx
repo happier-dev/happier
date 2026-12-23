@@ -3314,6 +3314,18 @@ describe('Board digest sheet over the Account trigger owner', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says above the buttons what a digest still needs, and gives the line back to the note once nothing is missing', async () => {
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('boards.digest.needsMachine'));
+            expect(screen.getTextContent()).not.toContain(t('boards.digest.note'));
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.note')));
+            expect(screen.getTextContent()).not.toContain(t('boards.digest.needsMachine'));
+        } finally { await screen.unmount(); }
+    });
+
     it('saves one digest with every chosen widget listed, names left out until chosen, then edits that same Workflow', async () => {
         const screen = await openSheet(widgets);
         await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());
@@ -3396,7 +3408,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
             <InjectedAuthProvider credentials={credentials}><AccountModalHost>{children}</AccountModalHost></InjectedAuthProvider> });
         await act(async () => { showBoardDigestSheet({ boardId: 'board-1', boardName: 'Business', widgets }); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.disclose')).not.toBeNull());
-        const reason = () => screen.findAll(node => node.props.testID === 'board-digest.test' && node.props.disabledReason !== undefined)[0]?.props.disabledReason;
+        const reason = () => screen.findByTestId('board-digest.status')?.props.children;
         // The consent is worth asking for only once there is a digest that could be sent.
         expect(reason()).toBe(t('boards.digest.needsMachine'));
         await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
@@ -3440,8 +3452,10 @@ describe('Board digest sheet over the Account trigger owner', () => {
         })]);
         home.answer(serverId, '/v1/machines', { body: [optionsBoundary.machine] });
         const screen = await openSheet(widgets);
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.contentHidden')));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).not.toBeNull());
         await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        // Said before anything can be sent: the note's line first names what is missing.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.contentHidden')));
         await screen.pressByTestIdAsync('board-digest.test');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testFailed')));
         expect(execute).toHaveBeenCalledTimes(1);

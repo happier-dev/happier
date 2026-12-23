@@ -929,7 +929,7 @@ export function ScheduleRows(props: Readonly<{
         title={t('workflows.triggers.popover.repeat')} value={commands.repeatValue}
         onChange={commands.changeRepeat} options={commands.repeatOptions} />;
     const repeatRow = props.pairedField === undefined ? repeatField
-        : <HappierFieldRow>{repeatField}{props.pairedField}</HappierFieldRow>;
+        : <HappierFieldRow stack="narrow">{repeatField}{props.pairedField}</HappierFieldRow>;
     if (when.once !== undefined) {
         // A retained occurrence may already be done; only edited fields must choose a future instant.
         return <>
