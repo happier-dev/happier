@@ -1621,6 +1621,17 @@ export function createOpenCodeServerRuntime(params: {
     return parts.join(', ');
   };
 
+  const readSessionControlStatus = async (
+    c: OpenCodeServerRuntimeClient,
+    targetSessionId: string,
+    signal?: AbortSignal,
+  ) => {
+    const map = asRecord(await c.sessionStatusList(signal));
+    const status = map?.[targetSessionId];
+    const statusType = normalizeString(asRecord(status)?.type);
+    return { status, statusType, isIdle: statusType === 'idle' || (map !== null && status == null) };
+  };
+
   const readCurrentTurnControlStatus = async (signal?: AbortSignal) => {
     const turn = turnDeferred;
     const targetSessionId = sessionId;
@@ -1632,17 +1643,15 @@ export function createOpenCodeServerRuntime(params: {
       signal?.addEventListener('abort', cancelRead, { once: true });
     });
     try {
-      const statuses = await Promise.race([
+      const result = await Promise.race([
         cancelled,
         (async () => {
           const c = await ensureClient();
           if (!isCurrent()) return null;
-          return await c.sessionStatusList(signal);
+          return await readSessionControlStatus(c, targetSessionId, signal);
         })(),
       ]);
-      if (!isCurrent() || !statuses) return null;
-      const map = asRecord(statuses);
-      return { status: map?.[targetSessionId], hasStatusMap: map !== null };
+      return isCurrent() ? result : null;
     } finally {
       if (cancelRead) signal?.removeEventListener('abort', cancelRead);
     }
@@ -1679,10 +1688,9 @@ export function createOpenCodeServerRuntime(params: {
       try {
         const result = await readCurrentTurnControlStatus(signal);
         if (!result || signal?.aborted) return { active: false, diagnostics: 'turn status unavailable' };
-        const rec = result.status;
-        const statusType = normalizeString(asRecord(rec)?.type);
+        const { status: rec, statusType, isIdle } = result;
         status = statusType || (rec == null ? 'missing' : 'unknown');
-        if (statusType === 'idle' || (result.hasStatusMap && rec == null)) setProviderObservedBusy(false);
+        if (isIdle) setProviderObservedBusy(false);
         if (statusType === 'busy') {
           setProviderObservedBusy(true);
           statusPollBusySeen = true;
@@ -2039,8 +2047,7 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
     if (!result || signal.aborted) return;
-    const rec = result.status;
-    const statusType = normalizeString(asRecord(rec)?.type);
+    const { status: rec, statusType } = result;
 
     // OpenCode (>= 1.2.17) only returns *busy* sessions from /session/status. When the session becomes idle
     // it is omitted from the response map, so interpret "missing entry" as idle once we have evidence
@@ -3692,6 +3699,22 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
+  const isProviderRequestDiscoveryIdle = async (targetSessionId: string): Promise<boolean> => {
+    const hasLocalWork = () => turnInFlight || sidechainIdByRemoteSessionId.size > 0;
+    if (hasLocalWork() || resetInFlight || sessionId !== targetSessionId) return false;
+    try {
+      const c = await ensureClient();
+      const { isIdle } = await readSessionControlStatus(c, targetSessionId);
+      return isIdle && c === client && !resetInFlight && sessionId === targetSessionId && !hasLocalWork();
+    } catch (error) {
+      logger.warnFile('[OpenCodeServer] Failed to check provider activity after request inventory failure', {
+        sessionId: targetSessionId,
+        error,
+      });
+      return false;
+    }
+  };
+
   let authoritativeRequestInventoryRefreshInFlight = false;
   let authoritativeRequestInventoryRefreshRequested = false;
   scheduleAuthoritativeRequestInventoryRefresh = (discover = false) => {
@@ -3710,11 +3733,10 @@ export function createOpenCodeServerRuntime(params: {
             reconcileProviderRequestInventory(questionRequests, (c) => c.questionList(), parseQuestionRequest, handleQuestionAskedBestEffort, discovery),
           ]);
           const inventoriesRead = results.every(Boolean);
-          if (
-            providerRequestDiscovery === discovery
-            && (inventoriesRead || (!isTurnInFlight() && sidechainIdByRemoteSessionId.size === 0))
-          ) {
-            providerRequestDiscovery = null;
+          if (discovery && providerRequestDiscovery === discovery) {
+            // After reconnect, local turn state can miss work started by another OpenCode client.
+            const discoveryComplete = inventoriesRead || await isProviderRequestDiscoveryIdle(discovery.sessionId);
+            if (discoveryComplete && providerRequestDiscovery === discovery) providerRequestDiscovery = null;
           }
           if (!inventoriesRead) scheduleProviderRequestRetry();
         }

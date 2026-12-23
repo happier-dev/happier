@@ -182,7 +182,7 @@ function createFakeClient(opts: Readonly<{
     sessionAbort: vi.fn(async (_input?: unknown) => {}),
     sessionFork: vi.fn(async () => ({ id: 'ses_fork' })),
     sessionTodo: vi.fn(async () => ([] as unknown[])),
-    sessionStatusList: vi.fn(async () => ({ ses_1: { type: statusType } })),
+    sessionStatusList: vi.fn(async (): Promise<Record<string, { type: string }>> => ({ ses_1: { type: statusType } })),
     setDirectoryOverride: vi.fn((next: string) => {
       const changed = directoryOverride !== null && directoryOverride !== next;
       directoryOverride = next;
@@ -14247,6 +14247,7 @@ describe('OpenCode V2 steer delivery', () => {
       expect(runtime.isTurnInFlight()).toBe(false);
 
       vi.useFakeTimers();
+      client.sessionStatusList.mockResolvedValue({});
       client.permissionList.mockRejectedValue(new Error('inventory unavailable'));
       const priorPermissionReads = client.permissionList.mock.calls.length;
       await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
@@ -14256,6 +14257,32 @@ describe('OpenCode V2 steer delivery', () => {
       vi.useRealTimers();
       await runtime.reset();
       await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([false, true])('recovers external work missed during disconnect (transient status failure: %s)', async (failFirstStatus) => {
+    const permissions = createPermissionFixture();
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({
+      ...permissions,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
+    });
+    const permission = { id: 'perm-external', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-finished' });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(runtime.isTurnInFlight()).toBe(false);
+
+      if (failFirstStatus) client.sessionStatusList.mockRejectedValueOnce(new Error('status unavailable'));
+      client.sessionStatusList.mockResolvedValue({ ses_1: { type: 'busy' } });
+      client.permissionList.mockRejectedValueOnce(new Error('inventory unavailable')).mockResolvedValue([permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: permission.id, reply: 'once' }],
+      ]);
+    } finally {
+      await runtime.reset();
     }
   });
 
