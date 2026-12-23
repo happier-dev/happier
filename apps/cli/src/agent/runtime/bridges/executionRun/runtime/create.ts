@@ -68,7 +68,6 @@ import {
     resolveExecutionRunConnectedServicesSelection,
     type ResolvedExecutionRunConnectedServicesSelection,
 } from './connectedServicesEnv';
-import { cleanupExecutionRunIsolationBundle } from './isolation';
 import { buildExecutionRunConfiguration } from './openInputs';
 import {
     type ExecutionRunConnectedAccountProviderLaunch,
@@ -445,6 +444,31 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ReturnType<typeof resolveExecutionRunConnectedServicesEnv>
             > = null;
             let requesterHome: Awaited<ReturnType<typeof resolveExecutionRunRequesterHome>> | undefined;
+            let pluginIsolationBundle: ReturnType<typeof resolveExecutionRunPluginIsolationBundle> | null = null;
+            let secretReferenceRedaction: ReturnType<typeof createProviderRedactionLease> | null = null;
+            let releaseSecretReferenceTranscript: readonly (() => void)[] = [];
+            const closeSecretReference = () => {
+                for (const release of releaseSecretReferenceTranscript) release();
+                secretReferenceRedaction?.close();
+            };
+            const failStartup = async (error: unknown): Promise<never> => {
+                const launchFailure = providerLaunch || secretReferenceRedaction
+                    ? sanitizeExecutionRunError(error, value => {
+                        const providerSafe = providerLaunch?.sanitizeDiagnosticText(value) ?? value;
+                        return secretReferenceRedaction?.redact(providerSafe) ?? providerSafe;
+                    }, opts.runId ? { runId: opts.runId } : undefined)
+                    : error;
+                const startupCleanup = createProviderLaunchResourceScope({
+                    onCleanupError: () => logger.warnLocalFile('[Execution Run] Launch resource cleanup failed', { runId: opts.runId }),
+                });
+                startupCleanup.register(closeSecretReference);
+                startupCleanup.register(providerLaunch?.cleanupOnExit);
+                startupCleanup.register(requesterHome ? () => requesterHome?.cleanup() : null);
+                startupCleanup.register(connectedServicesEnv ? () => connectedServicesEnv?.cleanup() : null);
+                startupCleanup.register(pluginIsolationBundle?.shouldCleanupIsolation ? pluginIsolationBundle.cleanup : null);
+                await startupCleanup.release().catch(() => undefined);
+                throw launchFailure;
+            };
             try {
                 const providerSource = providerLaunch?.providerBinding?.source;
                 if (providerSource?.kind === 'connected_account' && providerLaunch?.connectedServices) {
@@ -504,20 +528,17 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
                         ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
                 }
+                pluginIsolationBundle = engineResolution.runtimeOwner?.selected?.kind === 'plugin_engine'
+                    ? resolveExecutionRunPluginIsolationBundle({ ...opts,
+                        // Attached Runs follow their Session's launch values.
+                        ...(opts.scope === 'session_owned' ? { providerEnvironmentKeys:
+                            [engineResolution.agent, credentialResolution.agent].flatMap(readAgentProviderEnvironmentKeys) } : {}) })
+                    : null;
             } catch (error) {
-                await connectedServicesEnv?.cleanup().catch(() => {});
-                await providerLaunch?.cleanupOnExit?.();
-                throw error;
+                return await failStartup(error);
             }
-            const pluginIsolationBundle = engineResolution.runtimeOwner?.selected?.kind === 'plugin_engine'
-                ? resolveExecutionRunPluginIsolationBundle({ ...opts,
-                    // Attached Runs follow their Session's launch values.
-                    ...(opts.scope === 'session_owned' ? { providerEnvironmentKeys:
-                        [engineResolution.agent, credentialResolution.agent].flatMap(readAgentProviderEnvironmentKeys) } : {}) })
-                : null;
             let secretReferenceEnvironment: Readonly<Record<string, string>> =
                 opts.secretReferenceEnvironment ?? {};
-            let secretReferenceRedaction: ReturnType<typeof createProviderRedactionLease> | null = null;
             if (opts.secretReferenceOverlay && !opts.secretReferenceEnvironment) {
                 try {
                     const snapshot = await trace('secret_reference_snapshot', () => opts.resolveAccountSettingsSnapshot?.({
@@ -537,22 +558,18 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         secretReferenceOverlay: opts.secretReferenceOverlay,
                     });
                 } catch (error) {
-                    await connectedServicesEnv?.cleanup();
-                    await requesterHome?.cleanup();
-                    await providerLaunch?.cleanupOnExit?.();
                     if (
                         error instanceof LaunchSecretReferenceOverlayError
                         || error instanceof SavedSecretOperationAdmissionError
                     ) {
-                        throw attachLaunchSecretReferenceOverlayProviderError(error);
+                        return await failStartup(attachLaunchSecretReferenceOverlayProviderError(error));
                     }
-                    throw error;
+                    return await failStartup(error);
                 }
             }
             const diagnosticValues = Object.values(secretReferenceEnvironment);
             // The admitted overlay values are this Run's secrets: kept out of its process output and,
             // in the Run's own transcript scope, out of what its Agent writes.
-            let releaseSecretReferenceTranscript: readonly (() => void)[] = [];
             if (diagnosticValues.length > 0) {
                 secretReferenceRedaction = createProviderRedactionLease({
                     values: diagnosticValues,
@@ -560,10 +577,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 releaseSecretReferenceTranscript = diagnosticValues.filter(value => value.length > 0)
                     .map(registerSessionTranscriptSecret);
             }
-            const closeSecretReference = () => {
-                for (const release of releaseSecretReferenceTranscript) release();
-                secretReferenceRedaction?.close();
-            };
             const composeIsolationEnvironment = (connected: typeof connectedServicesEnv) => {
                 const prepared = { ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
                 const unset = normalizeUnsetEnvKeys([
@@ -599,12 +612,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
             try { runnerAccount = prepareRunnerLaunch(); }
             catch (error) {
-                // A failed release must not replace the preparation error.
-                await cleanupExecutionRunIsolationBundle(connectedServicesEnv);
-                await cleanupExecutionRunIsolationBundle(requesterHome);
-                await cleanupExecutionRunIsolationBundle({ cleanup: providerLaunch?.cleanupOnExit ?? undefined });
-                closeSecretReference();
-                throw error;
+                return await failStartup(error);
             }
             const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async input => {
                 const incumbent = connectedServicesEnv;
@@ -772,20 +780,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(selectedModelSupportsStructuredOutput !== undefined ? { selectedModelSupportsStructuredOutput } : {}),
                 }));
             } catch (error) {
-                if (pluginIsolationBundle?.shouldCleanupIsolation) {
-                    await cleanupExecutionRunIsolationBundle(pluginIsolationBundle);
-                }
-                await connectedServicesEnv?.cleanup();
-                await requesterHome?.cleanup();
-                await providerLaunch?.cleanupOnExit?.();
-                if (providerLaunch || secretReferenceRedaction) {
-                    const sanitized = sanitizeExecutionRunError(error, value => secretReferenceRedaction?.redact(
-                        providerLaunch?.sanitizeDiagnosticText(value) ?? value,
-                    ) ?? providerLaunch?.sanitizeDiagnosticText(value) ?? value, opts.runId ? { runId: opts.runId } : undefined);
-                    closeSecretReference();
-                    throw sanitized;
-                }
-                throw error;
+                return await failStartup(error);
             }
 
             const runtimeWithIdentity = withExecutionRunRuntimeIdentityPublication({

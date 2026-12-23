@@ -7,6 +7,8 @@ import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineR
 import { CODEX_PROVIDER_OWNED_ENV_KEYS } from '../../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
+import { createExecutionRunCodedError, projectExecutionRunError } from '../errors';
 
 const providerRequirements = { acceptsProtocols: ['openai-responses'], required: { streaming: true },
   credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
@@ -20,9 +22,12 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 /** Stops at the Agent boundary and returns the launch environment the Agent would be opened with. */
-async function openRun(scope: 'session_owned' | 'detached') {
+async function openRun(
+  scope: 'session_owned' | 'detached',
+  prepareRunTeamCredentialProviderBinding?: Parameters<typeof createExecutionRunRuntime>[0]['prepareRunTeamCredentialProviderBinding'],
+) {
   let launch: ReturnType<typeof buildLaunchEnvironment> | undefined;
-  const stopped = new Error('Stop at the Agent boundary');
+  const stopped = createExecutionRunCodedError('provider_start_refused', 'Stop at the Agent boundary');
   const resolution = { backendId: 'codex', agentId: 'codex', provenance: 'first_party',
     runtimeOwner: { selected: { kind: 'plugin_engine' } }, backend: { id: 'codex', agentId: 'codex' },
     agent: { id: 'codex', provenance: 'first_party', definition: { providerRequirements } },
@@ -32,8 +37,20 @@ async function openRun(scope: 'session_owned' | 'detached') {
     } } }, executionSurfaces: {}, diagnostics: [] };
   const runtime = createExecutionRunRuntime({ cwd: '/repo', scope, runId: 'run-inherited-key', backendId: 'codex',
     permissionMode: 'default', connectedServices: null, start: { intent: 'delegate', retentionPolicy: 'resumable' },
+    ...(prepareRunTeamCredentialProviderBinding ? {
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: 'resource-1', teamId: 'team-1',
+        expectedResourceRevision: 3, agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }),
+        modelId: 'model-1', deliveryMode: 'brokered' },
+      prepareRunTeamCredentialProviderBinding,
+    } : {}),
     engineRegistry: { resolveForBackendId: async () => resolution, contributions: { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
-  await expect(runtime.provisionRuntime()).rejects.toBe(stopped);
+  if (prepareRunTeamCredentialProviderBinding) {
+    const failure = await runtime.provisionRuntime().catch((error: unknown) => error);
+    expect(projectExecutionRunError(failure)).toMatchObject({ code: 'provider_start_refused' });
+  } else {
+    await expect(runtime.provisionRuntime()).rejects.toBe(stopped);
+  }
   if (!launch) throw new Error('The Agent boundary was not reached');
   return launch;
 }
@@ -66,4 +83,20 @@ it('keeps a Provider key the person set for the Session', async () => {
 
 it('resolves a detached Run’s launch values separately', async () => {
   expect(Object.keys((await openRun('detached')).values)).toContain('OPENAI_API_KEY');
+});
+
+it('preserves a Run startup refusal when the provider resource fails to close', async () => {
+  const cleanup = vi.fn(async () => { throw new Error('Injected provider cleanup failure'); });
+  await openRun('detached', async () => ({
+    providerBinding: {
+      source: { kind: 'team_resource', resourceId: 'resource-1', resourceRevision: 3 },
+      model: { id: 'model-1', name: 'Model 1' },
+      upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:43123/v1', credential: 'apiKey' },
+      materialization: { v: 1, kind: 'spawnEnv' },
+    },
+    environmentOverlay: [],
+    additionalRedactionValues: [],
+    cleanup,
+  }));
+  expect(cleanup).toHaveBeenCalledOnce();
 });
