@@ -167,7 +167,8 @@ describe('AppShellPeek', () => {
         expect([style.position, style.left, style.right, style.top, style.bottom]).toEqual(['absolute', '0px', '0px', '0px', '0px']);
         expect(layer.querySelector('[data-happy-glass-backdrop]')).toBeNull();
         expect(getComputedStyle(layer).backgroundColor).toMatch(/^(|transparent|rgba\(0, 0, 0, 0\))$/);
-        expect(style.boxShadow).toBe('');
+        // jsdom computes a missing shadow as "currentcolor none".
+        expect(style.boxShadow).toMatch(/^(|none|currentcolor none)$/);
         // Once the peeked column has rendered (the place never stands empty), it fades in while the open
         // one fades out under it, over the same time.
         const content = byTestId('docked-content')!.parentElement!;

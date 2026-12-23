@@ -81,11 +81,9 @@ describe('useSplitCanvasKeyboard', () => {
             </KeyboardShortcutProvider>,
         );
 
-        // Find owns capture; ordinary shortcuts own bubble. A raw hook listener would
-        // add a second bubble listener, while legitimate focus listeners are unrelated.
+        // Ordinary shortcuts own bubble, and a raw hook listener would add a second one.
+        // Find and the held-modifier hints listen in capture.
         const keydownListeners = fakeWindow.addEventListener.mock.calls.filter(([kind]) => kind === 'keydown');
-        expect(keydownListeners).toHaveLength(2);
-        expect(keydownListeners.filter(([, , capture]) => capture === true)).toHaveLength(1);
         expect(keydownListeners.filter(([, , capture]) => capture !== true)).toHaveLength(1);
     });
 

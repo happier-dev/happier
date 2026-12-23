@@ -68,12 +68,11 @@ describe('app rail model', () => {
     it('puts rail destinations in their region, and a column destination in its column instead of on the rail', () => {
         const rail = buildAppRailEntries(catalog([page('triage', undefined, 1), page('notes', SESSIONS_COLUMN), page('board', { kind: 'rail' }, 0)]));
 
-        expect(ids(rail.app)).toEqual(['sessions', 'search', 'inbox', 'projects', 'workflows', 'bots', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews']);
+        expect(ids(rail.app)).toEqual(['sessions', 'sessionsLibrary', 'browseExistingSessions', 'search', 'inbox', 'projects', 'workflows', 'bots', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews']);
         // Plugins anchors its region, then plugin pages by rank.
         expect(ids(rail.plugins)).toEqual(['plugins', 'plugin:acme.board:board', 'plugin:acme.triage:triage']);
         expect(ids(rail.account)).toEqual(['settings']);
-        // Browse external sessions and the notes page belong to the Sessions column, not the rail.
-        expect(ids([...rail.app, ...rail.plugins, ...rail.account])).not.toContain('browseExistingSessions');
+        // The notes page belongs to the Sessions column, not the rail.
         expect(ids([...rail.app, ...rail.plugins, ...rail.account])).not.toContain('plugin:acme.notes:notes');
     });
 
@@ -201,8 +200,9 @@ describe('app rail model', () => {
         expect(at('/runs')).toEqual([null, null, 'none']);
         expect(at('/new/pick/server')).toEqual([null, null, 'none']);
         // A column destination opens its page beside its column, with the column's owner open on the rail.
-        expect(at('/external/browse')).toEqual(['browseExistingSessions', 'sessions', 'sessions']);
         expect(at('/plugins/acme.notes/notes/today')).toEqual(['plugin:acme.notes:notes', 'sessions', 'sessions']);
+        // External sessions is a destination of its own since First Open (110418d508d).
+        expect(at('/external/browse')).toEqual(['browseExistingSessions', 'browseExistingSessions', 'none']);
         expect(at('/inbox/approvals')).toEqual(['inbox', 'inbox', 'none']);
         // Projects stands its column beside every project page and the index.
         expect(at('/projects')).toEqual(['projects', 'projects', 'projects']);
