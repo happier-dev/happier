@@ -55,18 +55,16 @@ vi.doMock('react-native', async () => (await import('@/dev/testkit/mocks/reactNa
     { platformOS: 'ios' }, { useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
         Dimensions: { get: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }) } },
 ));
-vi.mock('@react-navigation/native', async () => ({
-    ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
-    useIsFocused: () => React.useContext(Focus),
-}));
+vi.mock('@react-navigation/native', async () => {
+    const tabLibrary = await import('@react-navigation/bottom-tabs');
+    return {
+        ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock(),
+        createNavigatorFactory: () => tabLibrary.createBottomTabNavigator,
+        useIsFocused: () => React.useContext(Focus),
+    };
+});
 // Only the external navigator is replaced. Session scenes, comparison renderer,
 // pane reducer, registration, route producer and URL consumer remain real.
-// The cockpit's navigator is the library's tab navigator plus its hosted Chat scene; this harness drives the
-// library fake below for both.
-vi.mock('./sessionCockpitTabs', async () => ({
-    createSessionCockpitTabNavigator: (await import('@react-navigation/bottom-tabs')).createBottomTabNavigator,
-}));
-
 vi.mock('@react-navigation/bottom-tabs', () => ({ createBottomTabNavigator: () => ({
     Screen: () => null,
     Navigator: ({ children, initialRouteName, tabBar }: React.PropsWithChildren<{

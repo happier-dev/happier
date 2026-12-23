@@ -122,6 +122,7 @@ async function primeBoardFeature(enabled: boolean) {
 }
 
 vi.mock('@react-navigation/native', async () => {
+    const tabLibrary = await import('@react-navigation/bottom-tabs');
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
         ...createReactNavigationNativeMock(),
@@ -142,6 +143,7 @@ vi.mock('@react-navigation/native', async () => {
             navigatorState.navigationContainerOnStateChange = onStateChange ?? null;
             return React.createElement('NavigationContainer', { linking, onStateChange }, children);
         },
+        createNavigatorFactory: () => tabLibrary.createBottomTabNavigator,
         NavigationIndependentTree: ({ children }: { children?: React.ReactNode }) =>
             React.createElement('NavigationIndependentTree', null, children),
         useIsFocused: () => React.useSyncExternalStore(
@@ -151,12 +153,6 @@ vi.mock('@react-navigation/native', async () => {
         ),
     };
 });
-
-// The cockpit's navigator is the library's tab navigator plus its hosted Chat scene; this harness drives the
-// library fake below for both.
-vi.mock('./sessionCockpitTabs', async () => ({
-    createSessionCockpitTabNavigator: (await import('@react-navigation/bottom-tabs')).createBottomTabNavigator,
-}));
 
 vi.mock('@react-navigation/bottom-tabs', () => ({
     createBottomTabNavigator: () => ({
