@@ -59,7 +59,7 @@ function projectGrokLimit(
     ...parseProviderResetAt({ body: payload, headers: asRecord(payload)?.headers, nowMs: Date.now() }),
   });
   return provenance.kind === 'stableProviderMessage'
-    ? { ...diagnostic, details: { ...diagnostic.details, usageLimitEvidence: 'terminal_text' } }
+    ? { ...diagnostic, details: { ...(asRecord(diagnostic.details) ?? {}), usageLimitEvidence: 'terminal_text' } }
     : diagnostic;
 }
 
