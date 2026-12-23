@@ -62,7 +62,7 @@ import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, reso
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MachinePoolWireInputSchemasV1, type MachinePoolWireInputV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePresetWireInputSchemasV1, MachinePresetWireOutputSchemasV1, machinePresetActionEndpointPathV1,
   type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -1757,7 +1757,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       const mismatch = await accountServerTargetMismatch(actionContext);
       if (mismatch) return mismatch;
       const path = machinePoolActionEndpointPathV1(actionId);
-      let body = MachinePoolWireInputSchemasV1[actionId].parse(actionInput);
+      let body: MachinePoolWireInputV1 = MachinePoolWireInputSchemasV1[actionId].parse(actionInput);
       const pool = actionId === 'machines.pools.resolve' ? MachinePoolWireInputSchemasV1[actionId].parse(actionInput) : undefined;
       if (pool && 'requestKey' in pool
         && (pool.purpose === undefined || pool.purpose === 'session')
