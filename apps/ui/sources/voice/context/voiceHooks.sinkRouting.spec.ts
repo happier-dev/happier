@@ -455,7 +455,7 @@ describe('voiceHooks sink routing', () => {
     expect(localProviderTurns).not.toHaveBeenCalled();
   });
 
-  it('interrupts the active target with assistant message content instead of only a contextual update', () => {
+  it('keeps a reply of the active target as context while it works, and speaks once when it has finished', () => {
     storage.setState((state: any) => ({
       ...state,
       settings: {
@@ -478,18 +478,18 @@ describe('voiceHooks sink routing', () => {
       canStop: true,
     });
 
-    voiceHooks.onMessages({ serverId: TEST_SERVER_ID, sessionId: 's1' }, [{
-      kind: 'agent-text',
-      text: 'The coding assistant finished the review.',
-      createdAt: 1,
-    } as any]);
+    const address = { serverId: TEST_SERVER_ID, sessionId: 's1' };
+    const reply = (text: string, createdAt: number) => [{ kind: 'agent-text', text, createdAt } as any];
+    voiceHooks.onMessages(address, reply('I will wait for the first check.', 1));
+    voiceHooks.onMessages(address, reply('The review is finished.', 2));
 
-    expect(sendTextMessage).toHaveBeenCalledWith(
-      expect.stringContaining('The coding assistant finished the review.'),
-    );
-    expect(sendContextualUpdate).not.toHaveBeenCalledWith(
-      expect.stringContaining('The coding assistant finished the review.'),
-    );
+    expect(sendTextMessage).not.toHaveBeenCalled();
+    expect(sendContextualUpdate).toHaveBeenCalledWith(expect.stringContaining('I will wait for the first check.'));
+    expect(sendContextualUpdate).toHaveBeenCalledWith(expect.stringContaining('The review is finished.'));
+
+    voiceHooks.onReady(address, reply('The review is finished.', 2));
+    expect(sendTextMessage).toHaveBeenCalledTimes(1);
+    expect(sendTextMessage).toHaveBeenCalledWith(expect.stringContaining('The review is finished.'));
   });
 
   it('routes active-target assistant replies to local voice as deterministic foreground announcements only', async () => {

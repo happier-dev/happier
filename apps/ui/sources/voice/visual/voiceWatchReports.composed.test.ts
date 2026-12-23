@@ -4,7 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 
-vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+const homeSockets = vi.hoisted(() => new Set<Readonly<{ listeners(event: string): readonly ((value: unknown) => void)[] }>>());
+vi.mock('socket.io-client', async importOriginal => {
+    const boundary = await (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal);
+    const dial = (...args: Parameters<typeof boundary.io>) => {
+        const socket = boundary.io(...args);
+        homeSockets.add(socket as never);
+        return socket;
+    };
+    return { ...boundary, io: dial, default: dial } as unknown as typeof boundary;
+});
 vi.mock('expo-audio', async () => (await import('@/dev/testkit/mocks/expoAudio')).expoAudioModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', params: {}, segments: [] }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
@@ -23,9 +32,14 @@ import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openA
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 import '@/sync/syncEngine';
+import type { Message } from '@happier-dev/session-core/messages';
+import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { ComputerScreenStreamRequest } from '@/components/computer/ComputerScreenStreamScope';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
+import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { VoiceAnnouncer } from '@/components/voice/surface/VoiceAnnouncer';
@@ -208,12 +222,12 @@ describe('a watch started by speaking', () => {
             // The marked picture itself also goes to Voice with the person's words.
             const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
             const region = { target: { kind: 'marked_region' } };
-            expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ code: 'voice_watch_share_required' });
+            expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ ok: false, errorCode: 'voice_watch_share_required' });
             call.beginReply('no_share');
             call.endReply('no_share');
             const viewer = await openSharedViewer(share);
             try {
-                expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ code: 'voice_watch_mark_required' });
+                expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ ok: false, errorCode: 'voice_watch_mark_required' });
                 call.beginReply('no_mark');
                 call.endReply('no_mark');
                 await settled();
@@ -268,7 +282,7 @@ describe('a watch started by speaking', () => {
         });
         await withCall(async call => {
             expect(await call.askFor('Tell me when that other Run is done', 'startVoiceWatch',
-                { target: { kind: 'run', runId: 'run_unknown', sessionId: SESSION_ID } })).toMatchObject({ code: 'execution_run_not_found' });
+                { target: { kind: 'run', runId: 'run_unknown', sessionId: SESSION_ID } })).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
             call.beginReply('refused');
             call.endReply('refused');
             const started = await call.askFor('Tell me when that Run is done', 'startVoiceWatch',
@@ -279,20 +293,137 @@ describe('a watch started by speaking', () => {
             call.beginReply('confirmed');
             call.playReply('confirmed');
             await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            // The Session answers something else while its Run goes on.
+            await sessionAnswers(SESSION_ID, 'The title is changed.');
             finish(outcome);
             await settled();
-            expect(call.spokenTexts()).toEqual([]);
+            // Then it hears the Run ended, answers that and finishes too: the same thing, told by the watch.
+            await sessionHears(SESSION_ID, { kind: 'agent-event', id: 'run-report', createdAt: Date.now(), event: { type: 'worker-update',
+                update: composeExecutionRunWorkerUpdateV1({ runId: run.runId, sessionId: SESSION_ID, status: outcome, canInspect: false }) } });
+            await sessionAnswers(SESSION_ID, 'The Run ended.');
             call.endReply('confirmed');
             for (const source of call.speaker.sources) source.onended?.();
-            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t(sentence))]));
+            call.beginReply('title');
+            call.endReply('title');
+            await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(t(sentence))));
+            expect(call.spokenTexts()).toEqual(expect.arrayContaining([expect.stringContaining('The title is changed.')]));
+            expect(call.spokenTexts().join()).not.toContain('The Run ended.');
+            const told = call.spokenTexts().length;
 
             call.beginReply('report');
             call.endReply('report');
             await settled();
-            expect(call.spokenTexts()).toHaveLength(1);
+            expect(call.spokenTexts()).toHaveLength(told);
             // Voice says it, so the screen reader is not told a second time.
             expect(announcer.getTextContent()).not.toContain(t(sentence));
             await announcer.unmount();
+        });
+    });
+});
+
+async function sessionHears(sessionId: string, message: Message) {
+    const { voiceHooks } = await import('@/voice/context/voiceHooks');
+    voiceHooks.onMessages({ serverId: environment.accountConnection.home.id, sessionId }, [message]);
+}
+
+/** The Session writes an answer and ends its turn, as Sync reports it. */
+async function sessionAnswers(sessionId: string, text: string) {
+    const { voiceHooks } = await import('@/voice/context/voiceHooks');
+    const address = { serverId: environment.accountConnection.home.id, sessionId };
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+    const answer = [{ kind: 'agent-text', id: text, localId: null, text, createdAt: Date.now() }] as never;
+    voiceHooks.onMessages(address, answer);
+    voiceHooks.onReady(address, answer);
+    await settled();
+}
+
+describe('a Session watched by speaking', () => {
+    const sessionId = 'blue-notes';
+    const metadata = { path: '/notes', host: 'notes.test', summary: { text: 'Blue notes', updatedAt: 1 } };
+    let status: string;
+    const setStatus = (next: string) => {
+        status = next;
+        environment.sessionHttp.replaceSession(sessionId, { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
+            activeAt: Date.now(), metadata }), latestTurnStatus: next as never, pendingCount: 0, pendingPermissionRequestCount: 0,
+            pendingUserActionRequestCount: 0 });
+    };
+    /** The Home pushes the end of the turn. */
+    const endTurn = (next: string) => {
+        setStatus(next);
+        for (const socket of homeSockets) for (const listener of socket.listeners('update')) listener({ id: `ended-${next}`, seq: 2, createdAt: 2, body: {
+            t: 'update-session', id: sessionId, latestTurnStatus: next, pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
+        } });
+    };
+    const watch = { target: { kind: 'session', sessionId } };
+
+    beforeEach(() => {
+        setStatus('in_progress');
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: environment.accountConnection.home.id, active: true,
+            encryptionMode: 'plain', metadata, latestTurnStatus: 'in_progress' as never })]);
+        const answer = voiceRequest.getMockImplementation()!;
+        voiceRequest.mockImplementation(path => path === `/v1/sessions/${sessionId}/messages`
+            ? Response.json({ messages: [], hasMore: false, activity: { latestTurnStatus: status, pendingCount: 0, pendingBlockedCount: 0,
+                pendingBlockedNoEffectCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 } })
+            : answer(path));
+    });
+
+    it.each([
+        ['completed', 'voicePresence.sessionWatch.finished'],
+        ['cancelled', 'voicePresence.sessionWatch.cancelled'],
+        ['failed', 'voicePresence.sessionWatch.failed'],
+    ] as const)('says once, at the end, how its work ended (%s)', async (outcome, sentence) => {
+        await withCall(async call => {
+            expect(await call.askFor('Tell me when Green notes is done', 'startVoiceWatch', { target: { kind: 'session', sessionId: 'unknown' } }))
+                .toMatchObject({ ok: false, errorCode: 'session_not_found' });
+            call.beginReply('refused');
+            call.endReply('refused');
+            expect(await call.askFor('Tell me when Blue notes is done', 'startVoiceWatch', watch)).toMatchObject({ ok: true, status: 'completed' });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            await sessionAnswers(sessionId, 'I will wait for the first check.');
+            expect(call.spokenTexts()).toEqual([]);
+
+            await vi.waitFor(() => {
+                endTurn(outcome);
+                expect(call.spokenTexts()).toEqual([expect.stringContaining(t(sentence, { name: 'Blue notes' }))]);
+            }, { timeout: 5_000 });
+            call.beginReply('report');
+            call.endReply('report');
+            await sessionAnswers(sessionId, 'All checks are written down.');
+            expect(call.spokenTexts()).toHaveLength(1);
+
+            // The next question starts new work, which the general notice reports again.
+            await sessionHears(sessionId, { kind: 'user-text', id: 'next', localId: null, text: 'And the second list?', createdAt: Date.now() });
+            await sessionAnswers(sessionId, 'The second list is ready.');
+            expect(call.spokenTexts()).toHaveLength(2);
+        });
+    });
+
+    it('stays silent about it after Stop watching', async () => {
+        await withCall(async call => {
+            expect(await call.askFor('Tell me when Blue notes is done', 'startVoiceWatch', watch)).toMatchObject({ ok: true });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the mounted visual attempt');
+            feature.stopWatching();
+            endTurn('completed');
+            await sessionAnswers(sessionId, 'All checks are written down.');
+            expect(call.spokenTexts()).toEqual([]);
+        });
+    });
+
+    it('leaves the name out when Session names are not shared with Voice', async () => {
+        await withCall(async call => {
+            const { settings } = storage.getState();
+            storage.setState({ settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, shareSessionSummary: false } } } });
+            expect(await call.askFor('Tell me when that Session is done', 'startVoiceWatch', watch)).toMatchObject({ ok: true });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            await vi.waitFor(() => { endTurn('completed'); expect(call.spokenTexts()).toHaveLength(1); }, { timeout: 5_000 });
+            expect(call.spokenTexts()[0]).toContain(t('voicePresence.sessionWatch.unnamed'));
+            expect(call.spokenTexts()[0]).not.toContain('Blue notes');
         });
     });
 });

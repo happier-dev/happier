@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { PixelRatio, StyleSheet } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -62,7 +63,11 @@ Object.defineProperty(globalThis, 'matchMedia', { configurable: true, value: (qu
 }) });
 afterEach(() => { pointer.coarse = false; });
 
-it('reports one region change after the Computer viewer closes and releases its relay on Stop', async () => {
+it.each([
+  ['on the page that is shown', true],
+  // The desktop workspace shows its own tabs and hides the page tree that holds the call's runtimes.
+  ['while the page tree around the call is hidden', false],
+])('reports one region change %s, after the Computer viewer closes, and releases its relay on Stop', async (_where, presented) => {
   const { ActiveComputerWatch } = await import('./ComputerWatchRuntime');
   const { startComputerRegionWatch } = await import('./computerPicture');
   const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
@@ -105,7 +110,7 @@ it('reports one region change after the Computer viewer closes and releases its 
     return <ComputerScreenViewer {...props({ streamInput: stream, watchStream: watch })} />;
   }
   function App({ viewer }: Readonly<{ viewer: boolean }>) {
-    return <><ActiveComputerWatch feature={feature} />{viewer ? <Viewer /> : null}</>;
+    return <><PluginSurfaceFocusEligibilityProvider active={presented}><ActiveComputerWatch feature={feature} /></PluginSurfaceFocusEligibilityProvider>{viewer ? <Viewer /> : null}</>;
   }
   const previous = getStorage().getState();
   getStorage().setState({ settingsScope: scope, settings: { ...previous.settings, voice: {

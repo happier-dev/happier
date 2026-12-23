@@ -24,6 +24,8 @@ export function startComputerRegionWatch(
     const stream = createComputerWatchStream({ ...relay,
         accountLifetime: readServerAccountScopeOwnerLifetime(request.accountLifetime),
         inputEnabled: true,
+        // The call owns this relay from outside the viewer's page, where the desktop workspace hides everything.
+        readsWhileHidden: true,
     });
     watch.start(binding, subscribeComputerWatchFrames(stream), stream);
 }

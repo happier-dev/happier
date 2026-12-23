@@ -21463,6 +21463,7 @@ const voicePresenceTranslations = { es: {
         readAloud: { preparing: "Preparando la lectura", speaking: "Leyendo en voz alta", stop: "Detener la lectura" },
         nativeGuidance: { point: "Señalar", viewerFallback: "La guía en pantalla no está disponible. Usa el visor compartido.", localMacOnly: "La guía en pantalla requiere Happier en el Mac compartido. Usa el visor compartido." },
         runWatch: { start: "Seguir la ejecución con Voice", stop: "Dejar de seguir la ejecución", finished: "La ejecución ha terminado.", failed: "La ejecución falló.", cancelled: "La ejecución se canceló.", unavailable: "No se pudo seguir esta ejecución." },
+        sessionWatch: { unnamed: "La sesión", finished: ({ name }) => `${name} ha terminado.`, failed: ({ name }) => `${name} ha fallado.`, cancelled: ({ name }) => `${name} se ha detenido.`, unavailable: ({ name }) => `No se pudo seguir: ${name}.` },
         heldPicture: { marked: "Imagen con tus marcas", modes: "Puntero", interact: "Interactuar", point: "Señalar", draw: "Dibujar", watchRegion: "Vigilar zona", watch: "Vigilar", stopWatch: "Dejar de vigilar zona", changed: "La zona ha cambiado.", unavailable: "No se pudo vigilar la zona." },
         browser: {
             chooseTab: "Compartir pestaña del navegador", noTabs: "Abre primero una pestaña en el navegador de una sesión o de un proyecto. Después aparecerá aquí.", shareUnavailable: "La pestaña ha cambiado. Vuelve a seleccionarla para compartirla.",

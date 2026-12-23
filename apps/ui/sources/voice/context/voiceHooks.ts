@@ -10,6 +10,7 @@ import {
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
+import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { storage } from '@/sync/domains/state/storage';
@@ -51,6 +52,12 @@ interface SessionMetadata {
 /** Full session context already disclosed during the current Voice attempt. */
 const voiceAttemptShownSessionAddresses = new Set<string>();
 const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
+/**
+ * What a watch of this attempt speaks for: the whole Session, or one of its Runs. The general notices about it only
+ * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
+ */
+type VoiceSessionWatch = 'watching' | 'told' | Readonly<{ runId: string }>;
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -266,6 +273,23 @@ function filterMessagesForVoiceUpdate(messages: Message[], policy: VoiceSessionU
     : filtered;
 }
 
+/** The two ways a Session hears that its Run ended: the result of its own call, or the Run's report. */
+function tellsRunEnded(message: Message, runId: string): boolean {
+  if (message.kind === 'tool-call') return message.tool.state !== 'running' && readExecutionRunIdFromToolPayload(message.tool) === runId;
+  return message.kind === 'agent-event' && message.event.type === 'worker-update'
+    && message.event.update.workerKind === 'execution_run' && message.event.update.workerId === runId;
+}
+
+/** Whether a watch speaks for the Session's current work, after these new messages. */
+function isToldByWatch(address: SessionAddress, messages: readonly Message[]): boolean {
+  const key = sessionAddressKey(address);
+  const watch = voiceAttemptSessionWatches.get(key);
+  if (watch === 'told' && messages.some(message => message.kind === 'user-text')) voiceAttemptSessionWatches.delete(key);
+  // The Session answers the end of its Run next, and the watch has that covered.
+  if (typeof watch === 'object' && messages.some(message => tellsRunEnded(message, watch.runId))) voiceAttemptSessionWatches.set(key, 'told');
+  return typeof voiceAttemptSessionWatches.get(key) === 'string';
+}
+
 function canInterruptForAssistantReply(
   address: SessionAddress,
   policy: VoiceSessionUpdatePolicy,
@@ -365,6 +389,17 @@ export const voiceHooks = {
     return true;
   },
 
+  /** `null` leaves the Session to the general notices again. */
+  onSessionWatch(address: SessionAddress, watch: VoiceSessionWatch | null): void {
+    if (watch) voiceAttemptSessionWatches.set(sessionAddressKey(address), watch);
+    else voiceAttemptSessionWatches.delete(sessionAddressKey(address));
+  },
+
+  /** The Session's name as far as the person shares names with Voice. */
+  readSessionName(address: SessionAddress): string {
+    return resolveVoiceSessionLabel(address, getVoiceContextPrefs(address), { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
+  },
+
   /** Says what a watch in this call found; false when Voice can't, so the screen announces it instead. */
   onWatchReport(message: string, isWanted: () => boolean): boolean {
     const snapshot = getVoiceSessionSnapshot();
@@ -387,6 +422,7 @@ export const voiceHooks = {
     messages = messages.filter(message => isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined));
     if (messages.length === 0) return;
     const sessionId = address.sessionId;
+    const toldByWatch = isToldByWatch(address, messages);
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
     const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
@@ -394,8 +430,8 @@ export const voiceHooks = {
     const level = policy.level;
     if (level === 'none') return;
 
-    // Local speech has one assistant-text delivery point: the native Ready
-    // observation. Tool-result announcements keep their immediate path.
+    // Assistant text is spoken at one point: the Ready observation. A reply in the
+    // middle of a turn is context. Tool-result announcements keep their immediate path.
     if (sink.announceAssistantText) {
       messages = messages.filter(message => message.kind !== 'agent-text');
       if (messages.length === 0) return;
@@ -414,8 +450,13 @@ export const voiceHooks = {
       const filtered = filterMessagesForVoiceUpdate(messages, policy);
       const summary = summarizeMessagesForVoiceHuman(filtered, getVoiceContextPrefs(address));
       if (summary) {
+        const update = formatNewMessages(address, filtered, getVoiceContextPrefs(address));
+        if (toldByWatch || filtered.some(message => message.kind === 'agent-text')) {
+          reportContextualUpdate(sink, sessionId, update, 'session_context');
+          return;
+        }
         announceAssistantText(sink, sessionId, summary);
-        reportAnnouncedSessionUpdate(sink, sessionId, formatNewMessages(address, filtered, getVoiceContextPrefs(address)));
+        reportAnnouncedSessionUpdate(sink, sessionId, update);
         return;
       }
     }
@@ -451,6 +492,7 @@ export const voiceHooks = {
     emitVoiceDebugDiagnostic('voice_session_started', { sessionId });
     voiceAttemptShownSessionAddresses.clear();
     voiceAttemptAnnouncedPermissionRequests.clear();
+    voiceAttemptSessionWatches.clear();
     const resolution = resolveVoiceInitialContext(sessionId, { scope });
     if (resolution.kind === 'session') {
       voiceAttemptShownSessionAddresses.add(sessionAddressKey(resolution.sessionAddress));
@@ -462,7 +504,7 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     const sessionId = address.sessionId;
-    if (VOICE_CONFIG.DISABLE_READY_EVENTS) return;
+    if (VOICE_CONFIG.DISABLE_READY_EVENTS || isToldByWatch(address, [])) return;
     const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 
@@ -495,6 +537,7 @@ export const voiceHooks = {
     emitVoiceDebugDiagnostic('voice_session_stopped', {});
     voiceAttemptShownSessionAddresses.clear();
     voiceAttemptAnnouncedPermissionRequests.clear();
+    voiceAttemptSessionWatches.clear();
     useVoiceTargetStore.getState().setVoiceLiveContextSessionAddresses([]);
   },
 };

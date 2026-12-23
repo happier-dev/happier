@@ -66,6 +66,8 @@ export type UseSimulatorRelayIngestionInput = Readonly<{
     /** Transport acquisition boundary; local demo carriers need no server relay credentials. */
     openRelay?: typeof openMachineLiveStreamRelayClient;
     timeoutMs?: number;
+    /** A reader that no page presents, such as a watch the call owns, keeps its picture while the page around it is hidden. */
+    readsWhileHidden?: boolean;
     /** Source-owned metadata shares this one scoped subscriber, but never enters the image decoder. */
     onMetadataFrame?: (frame: MachineLiveStreamFrameV1) => void;
     /** Source-owned receipt facts share this subscriber without becoming player lifecycle decisions. */
@@ -128,7 +130,7 @@ export function useSimulatorRelayIngestion(
     input: UseSimulatorRelayIngestionInput,
 ): UseSimulatorRelayIngestionResult {
     const presented = useLayoutPresentationActive();
-    const enabled = (input.enabled ?? true) && input.transport !== null && presented;
+    const enabled = (input.enabled ?? true) && input.transport !== null && (presented || input.readsWhileHidden === true);
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const [authorization, setAuthorization] = React.useState<Readonly<{ identityKey: string; caps: MachineLiveStreamCapsV1 }> | null>(null);
     const [state, dispatch] = React.useReducer(

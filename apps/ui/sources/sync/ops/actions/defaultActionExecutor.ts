@@ -3255,7 +3255,7 @@ function deferActionPort<T>(create: () => T): () => T {
       throwIfAborted(context.signal);
       if ('ok' in modules) return modules;
       const [{ executeVoiceConversationAction }, { router }, { resolveHref }, { openWorkspaceHrefOrElse }] = modules;
-      return await executeVoiceConversationAction(actionId, input, { signal: context.signal,
+      const outcome = await executeVoiceConversationAction(actionId, input, { signal: context.signal,
         run: { scope: accountContext.accountLifetime.scope, sessionId: context.defaultSessionId ?? null },
         isCurrent: () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, navigate: async (href) => {
         accountContext.assertCurrent();
@@ -3264,6 +3264,9 @@ function deferActionPort<T>(create: () => T): () => T {
         if (opts?.openRoute) { await opts.openRoute(resolveHref(destination)); return; }
         await openWorkspaceHrefOrElse(resolveHref(destination), () => router.push(destination));
       } });
+      // Nothing is watched after a refusal, so the caller gets it as one and promises nothing.
+      return actionId === 'ui.voice_global.watch.start' && outcome.status === 'unavailable'
+        ? { ok: false, errorCode: outcome.code, error: outcome.code } : outcome;
     },
     executeOrdinaryChildAction: ({ actionId, input, context }) => {
       // Mounted commands can return before their modal reads start. Re-enter

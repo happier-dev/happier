@@ -719,7 +719,7 @@ aloud when it does, once you and Voice have finished speaking. The watch
 continues after you close the viewer. Choose **Stop watching region** in Glance
 to end it. Stopping sharing, ending Voice, or losing the source also ends the watch.
 
-### Watch a Browser element or a Run
+### Watch a Browser element, a Run or a Session
 
 For a shared Browser tab, choose **Watch for element**, enter a CSS selector and
 a wait time, and Glance shows whether the element appeared. You can close and
@@ -731,11 +731,14 @@ Voice shows the result in Glance even if you leave Run details and reports a
 failed Run as a failure. To stop the watch, choose **Stop watching Run** in Run
 details.
 
-In 0.3 development builds you can also say "tell me when that Run is done". Voice
-tells you the result aloud at the next quiet moment, whether you asked for the
-watch or used the button. Say "stop watching" or end the call to end it.
-**Stop sharing** leaves a Run watch on, because it shares nothing. A call has one
-watch at a time, so a new one replaces the last.
+In 0.3 development builds you can also say "tell me when that Run is done", or name a
+Session: "tell me when Blue notes is done". Voice tells you once, at the next quiet
+moment after the work ends, whether it finished, failed or was stopped. While a
+watch speaks for a Session or a Run, Voice does not also read out its other updates.
+Say "stop watching" or end the call to end it. **Stop sharing** leaves these watches
+on, because they share nothing. A call has one watch at a time, so a new one replaces
+the last. A Session watch ends after an hour, and Voice says so. If Voice can't watch
+something, it tells you.
 
 ### Review your Voice sharing settings
 

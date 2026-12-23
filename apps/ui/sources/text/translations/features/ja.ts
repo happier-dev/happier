@@ -21464,6 +21464,7 @@ const voicePresenceTranslations = { ja: {
         readAloud: { preparing: "読み上げを準備中", speaking: "読み上げ中", stop: "読み上げを停止" },
         nativeGuidance: { point: "指し示す", viewerFallback: "画面上のガイドは利用できません。共有ビューアーを使ってください。", localMacOnly: "画面上のガイドには共有中の Mac 上の Happier が必要です。共有ビューアーを使ってください。" },
         runWatch: { start: "Voiceで実行を見守る", stop: "実行の見守りを停止", finished: "実行が終了しました。", failed: "実行に失敗しました。", cancelled: "実行はキャンセルされました。", unavailable: "この実行を見守れませんでした。" },
+        sessionWatch: { unnamed: "セッション", finished: ({ name }) => `${name}が完了しました。`, failed: ({ name }) => `${name}は失敗しました。`, cancelled: ({ name }) => `${name}は停止しました。`, unavailable: ({ name }) => `${name}を見守れませんでした。` },
         heldPicture: { marked: "書き込みを入れた画像", modes: "ポインター", interact: "操作", point: "指し示す", draw: "描画", watchRegion: "範囲を見守る", watch: "見守る", stopWatch: "範囲の見守りを停止", changed: "範囲が変わりました。", unavailable: "範囲を見守れませんでした。" },
         browser: {
             chooseTab: "ブラウザーのタブを共有", noTabs: "まずセッションかプロジェクトのブラウザーでタブを開いてください。ここに表示されます。", shareUnavailable: "タブが変更されました。共有するには選び直してください。",

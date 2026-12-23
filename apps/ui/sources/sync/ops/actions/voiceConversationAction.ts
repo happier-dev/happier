@@ -190,7 +190,8 @@ export async function executeVoiceConversationAction(
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
     const requested = parsed.success && 'target' in parsed.data ? parsed.data.target : undefined;
     // What to watch is not where a call starts.
-    const current = await readConversation(requested?.kind === 'run' || requested?.kind === 'marked_region' ? undefined : requested);
+    const current = await readConversation(!requested || requested.kind === 'run' || requested.kind === 'marked_region' || 'sessionId' in requested
+        ? undefined : requested);
     const unavailable = (code: string) => ({ status: 'unavailable' as const, code, voice: current.voice,
         ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) });
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
@@ -243,11 +244,12 @@ export async function executeVoiceConversationAction(
         if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available) return unavailable('voice_watch_unavailable');
         let refused: string | null = 'invalid_voice_action_input';
         if (target.kind === 'marked_region') refused = feature.regionWatch.startMarked();
-        else if (target.kind === 'run') {
+        else if (target.kind === 'run' || (target.kind === 'session' && 'sessionId' in target)) {
             const sessionId = target.sessionId ?? deps.run?.sessionId;
             if (!deps.run || !sessionId) return unavailable('session_unavailable');
-            const { startNamedRunWatch } = await import('@/voice/visual/voiceRunWatch');
-            refused = await startNamedRunWatch(feature.runWatch, { scope: deps.run.scope, sessionId, runId: target.runId }, deps.signal);
+            const { startNamedRunWatch, startNamedSessionWatch } = await import('@/voice/visual/voiceRunWatch');
+            refused = target.kind === 'session' ? await startNamedSessionWatch(feature.runWatch, deps.run.scope, sessionId, deps.signal)
+                : await startNamedRunWatch(feature.runWatch, { scope: deps.run.scope, sessionId, runId: target.runId }, deps.signal);
         }
         return refused ? unavailable(refused) : { status: 'completed', voice: current.voice };
     }

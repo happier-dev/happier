@@ -83,8 +83,7 @@ it.each(['happier.voice.xai/realtime-xai', 'happier.voice.openai/realtime-openai
     const codingUpdate: Message = { kind: 'agent-text', id: 'coding-update', localId: null, createdAt: 1,
         text: 'The coding task has started.' };
     voiceHooks.onMessages(address, [codingUpdate]);
-    expect(spoken).toHaveLength(1);
-    spoken.length = 0;
+    expect(context.at(-1)).toContain('The coding task has started.');
     context.length = 0;
     for (let tick = 0; tick < 82; tick++) {
         voiceHooks.onMessages(address, [{ kind: 'agent-text', id: `voice-status-${tick}`, localId: null,
@@ -92,7 +91,7 @@ it.each(['happier.voice.xai/realtime-xai', 'happier.voice.openai/realtime-openai
             meta: buildRealtimeConversationTurnMeta() }]);
     }
     expect({ spoken: spoken.length, context: context.length }).toEqual({ spoken: 0, context: 0 });
-    voiceHooks.onMessages(address, [{ ...codingUpdate, id: 'coding-result', createdAt: 100,
+    voiceHooks.onReady(address, [{ ...codingUpdate, id: 'coding-result', createdAt: 100,
         text: 'The coding task is complete.' }]);
     expect(spoken).toHaveLength(1);
     expect(spoken[0]).toContain('The coding task is complete.');

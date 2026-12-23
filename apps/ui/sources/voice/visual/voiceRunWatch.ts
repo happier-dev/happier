@@ -1,5 +1,6 @@
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { SessionSummary } from '@happier-dev/protocol/sessions/control/contract';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { VoiceVisualRunWatchResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -8,11 +9,15 @@ import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { storage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 
 import type { VoiceVisualFeatureRegistration } from './registerVoiceVisualFeature';
+
+type RunWatch = Extract<VoiceVisualFeatureRegistration, { available: true }>['runWatch'];
 
 /** The Run a person or Voice watches. A Run without a Session belongs to the workspace on its Machine. */
 export type WatchedRun = Readonly<{
@@ -30,17 +35,50 @@ export function voiceRunWatchKey({ scope, sessionId, workspace, runId }: Watched
 
 const execute = createFrontDoorActionExecute();
 
-/** Voice names a Run by its id, so it is looked up first; a code says why there is nothing to watch. */
-export async function startNamedRunWatch(
-    watch: Extract<VoiceVisualFeatureRegistration, { available: true }>['runWatch'], run: WatchedRun, signal?: AbortSignal,
-): Promise<string | null> {
-    const found = await execute('execution.run.get', { sessionId: run.sessionId, runId: run.runId }, {
-        surface: 'ui', authority: 'present_user', serverId: run.scope.serverId, expectedAccountId: run.scope.accountId,
-        ...(signal ? { signal } : {}),
-    });
+function presentUser(scope: ServerAccountScope, signal?: AbortSignal) {
+    return { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
+        ...(signal ? { signal } : {}) } as const;
+}
+
+/** The address Sync reports this Session's notices under. */
+function watchedSessionAddress(scope: ServerAccountScope, sessionId: string): SessionAddress {
+    return { serverId: storage.getState().sessions[sessionId]?.serverId ?? scope.serverId, sessionId };
+}
+
+export function startRunWatch(watch: RunWatch, run: WatchedRun): void {
+    watch.start(voiceRunWatchKey(run), operation => waitForWatchedRun(run, operation),
+        run.sessionId === null ? undefined : { address: watchedSessionAddress(run.scope, run.sessionId), runId: run.runId });
+}
+
+/** Voice names a Session by its id, so it is looked up first; a code says why there is nothing to watch. */
+export async function startNamedSessionWatch(watch: RunWatch, scope: ServerAccountScope, sessionId: string, signal?: AbortSignal): Promise<string | null> {
+    const found = await execute('session.status.get', { sessionId }, presentUser(scope, signal));
     if (!found.ok) return found.errorCode;
     if (signal?.aborted) return 'cancelled';
-    watch.start(voiceRunWatchKey(run), operation => waitForWatchedRun(run, operation));
+    watch.start(JSON.stringify([scope.serverId, scope.accountId, sessionId]), operation => waitForWatchedSession(scope, sessionId, operation),
+        { address: watchedSessionAddress(scope, sessionId) });
+    return null;
+}
+
+/** The idle wait decides when the Session has finished; its last turn says how. After an hour the wait ends as unavailable. */
+async function waitForWatchedSession(scope: ServerAccountScope, sessionId: string, signal: AbortSignal): Promise<VoiceVisualRunWatchResult> {
+    const waited = await execute('session.wait.idle', { sessionId, timeoutSeconds: 3600 }, presentUser(scope, signal));
+    if (!waited.ok) return { status: 'unavailable', code: waited.errorCode, cause: waited };
+    const ended = await execute('session.status.get', { sessionId }, presentUser(scope, signal));
+    if (!ended.ok) return { status: 'unavailable', code: ended.errorCode, cause: ended };
+    const { session } = ended.result as Readonly<{ session: SessionSummary }>;
+    const turn = session.latestTurnStatus;
+    return { status: 'finished', runStatus: turn === 'failed' || turn === 'cancelled' ? turn : 'succeeded' };
+}
+
+/** Voice names a Run by its id, so it is looked up first; a code says why there is nothing to watch. */
+export async function startNamedRunWatch(
+    watch: RunWatch, run: WatchedRun, signal?: AbortSignal,
+): Promise<string | null> {
+    const found = await execute('execution.run.get', { sessionId: run.sessionId, runId: run.runId }, presentUser(run.scope, signal));
+    if (!found.ok) return found.errorCode;
+    if (signal?.aborted) return 'cancelled';
+    startRunWatch(watch, run);
     return null;
 }
 

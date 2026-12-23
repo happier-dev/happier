@@ -8,7 +8,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
-import { voiceRunWatchKey, waitForWatchedRun, type WatchedRun } from '@/voice/visual/voiceRunWatch';
+import { startRunWatch, voiceRunWatchKey, type WatchedRun } from '@/voice/visual/voiceRunWatch';
 
 type Watch = Extract<VoiceVisualFeatureRegistration, { available: true }>['runWatch'];
 const noSubscription = () => () => {};
@@ -45,7 +45,7 @@ export function VoiceRunWatchControl({ run, running }: Readonly<{
     return <View style={{ alignItems: 'flex-start' }}>
         {status === 'watching'
             ? <RoundButton testID="session-run-voice-watch-stop" size="small" display="secondary" title={t('voicePresence.runWatch.stop')} onPress={() => watch.stop(runKey)} />
-            : running && <RoundButton testID="session-run-voice-watch-start" size="small" display="secondary" title={t('voicePresence.runWatch.start')} onPress={() => watch.start(runKey, signal => waitForWatchedRun(run, signal))} />}
+            : running && <RoundButton testID="session-run-voice-watch-start" size="small" display="secondary" title={t('voicePresence.runWatch.start')} onPress={() => startRunWatch(watch, run)} />}
         {result && <Text testID="session-run-voice-watch-result">{result}</Text>}
     </View>;
 }

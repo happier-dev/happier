@@ -21528,6 +21528,7 @@ const voicePresenceTranslations = { it: {
         readAloud: { preparing: "Preparazione della lettura", speaking: "Lettura ad alta voce", stop: "Interrompi la lettura" },
         nativeGuidance: { point: "Indica", viewerFallback: "La guida sullo schermo non è disponibile. Usa il visualizzatore condiviso.", localMacOnly: "La guida sullo schermo richiede Happier sul Mac condiviso. Usa il visualizzatore condiviso." },
         runWatch: { start: "Segui l’esecuzione con Voice", stop: "Smetti di seguire l’esecuzione", finished: "L’esecuzione è terminata.", failed: "L’esecuzione non è riuscita.", cancelled: "L’esecuzione è stata annullata.", unavailable: "Impossibile seguire questa esecuzione." },
+        sessionWatch: { unnamed: "La sessione", finished: ({ name }) => `${name} ha finito.`, failed: ({ name }) => `${name} non è riuscita.`, cancelled: ({ name }) => `${name} si è fermata.`, unavailable: ({ name }) => `Impossibile seguire: ${name}.` },
         heldPicture: { marked: "Immagine con i tuoi segni", modes: "Puntatore", interact: "Interagisci", point: "Indica", draw: "Disegna", watchRegion: "Osserva area", watch: "Osserva", stopWatch: "Smetti di osservare l’area", changed: "L’area è cambiata.", unavailable: "Impossibile osservare l’area." },
         browser: {
             chooseTab: "Condividi scheda del browser", noTabs: "Apri prima una scheda nel browser di una sessione o di un progetto. Poi comparirà qui.", shareUnavailable: "La scheda è cambiata. Selezionala di nuovo per condividerla.",

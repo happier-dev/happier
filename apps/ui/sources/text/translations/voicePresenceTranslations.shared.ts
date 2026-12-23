@@ -52,6 +52,7 @@ export type VoicePresenceTranslation = Readonly<{
     readAloud: Readonly<{ preparing: string; speaking: string; stop: string }>;
     nativeGuidance: Readonly<{ point: string; viewerFallback: string; localMacOnly: string }>;
     runWatch: Readonly<{ start: string; stop: string; finished: string; failed: string; cancelled: string; unavailable: string }>;
+    sessionWatch: Readonly<{ unnamed: string } & Record<'finished' | 'failed' | 'cancelled' | 'unavailable', (params: Readonly<{ name: string }>) => string>>;
     /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
     heldPicture: Readonly<{ marked: string; modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; changed: string; unavailable: string }>;
     browser: Readonly<{
@@ -115,6 +116,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", cancelled: "The Run was cancelled.", unavailable: 'Could not watch this Run.' },
+        sessionWatch: { unnamed: "The Session", finished: ({ name }) => `${name} is done.`, failed: ({ name }) => `${name} failed.`, cancelled: ({ name }) => `${name} was stopped.`, unavailable: ({ name }) => `Could not watch ${name}.` },
         heldPicture: { marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", changed: "The region changed.", unavailable: "Could not watch this region." },
         browser: {
             chooseTab: 'Share Browser tab', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',

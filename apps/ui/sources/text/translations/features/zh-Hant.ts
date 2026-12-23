@@ -21424,6 +21424,7 @@ const voicePresenceTranslations = { 'zh-Hant': {
         readAloud: { preparing: "正在準備朗讀", speaking: "正在朗讀", stop: "停止朗讀" },
         nativeGuidance: { point: "指示", viewerFallback: "螢幕引導無法使用。請使用共享檢視器。", localMacOnly: "螢幕引導需要在共享螢幕的 Mac 上執行 Happier。請使用共享檢視器。" },
         runWatch: { start: "用語音關注執行", stop: "停止關注執行", finished: "執行已結束。", failed: "執行失敗了。", cancelled: "執行已取消。", unavailable: "無法關注此執行。" },
+        sessionWatch: { unnamed: "工作階段", finished: ({ name }) => `${name}已完成。`, failed: ({ name }) => `${name}失敗了。`, cancelled: ({ name }) => `${name}已停止。`, unavailable: ({ name }) => `無法關注${name}。` },
         heldPicture: { marked: "帶有你的標記的圖片", modes: "指標", interact: "操作", point: "指向", draw: "繪製", watchRegion: "監看區域", watch: "監看", stopWatch: "停止監看區域", changed: "區域已變更。", unavailable: "無法監看此區域。" },
         browser: {
             chooseTab: "分享瀏覽器分頁", noTabs: "先在工作階段或專案的瀏覽器中開啟分頁，它就會顯示在這裡。", shareUnavailable: "分頁已變更。請重新選取要分享的分頁。",

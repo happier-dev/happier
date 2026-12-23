@@ -21556,6 +21556,7 @@ const voicePresenceTranslations = { pl: {
         readAloud: { preparing: "Przygotowywanie czytania", speaking: "Czytanie na głos", stop: "Zatrzymaj czytanie" },
         nativeGuidance: { point: "Wskaż", viewerFallback: "Wskazówki na ekranie są niedostępne. Użyj udostępnionego podglądu.", localMacOnly: "Wskazówki na ekranie wymagają Happier na udostępnionym Macu. Użyj udostępnionego podglądu." },
         runWatch: { start: "Obserwuj uruchomienie z Voice", stop: "Zakończ obserwację", finished: "Uruchomienie zakończyło się.", failed: "Uruchomienie nie powiodło się.", cancelled: "Uruchomienie zostało anulowane.", unavailable: "Nie udało się obserwować tego uruchomienia." },
+        sessionWatch: { unnamed: "Sesja", finished: ({ name }) => `${name}: praca zakończona.`, failed: ({ name }) => `${name}: praca nie powiodła się.`, cancelled: ({ name }) => `${name}: praca zatrzymana.`, unavailable: ({ name }) => `Nie udało się obserwować: ${name}.` },
         heldPicture: { marked: "Obraz z twoimi oznaczeniami", modes: "Wskaźnik", interact: "Obsługuj", point: "Wskaż", draw: "Rysuj", watchRegion: "Obserwuj obszar", watch: "Obserwuj", stopWatch: "Przestań obserwować obszar", changed: "Obszar się zmienił.", unavailable: "Nie można obserwować obszaru." },
         browser: {
             chooseTab: "Udostępnij kartę przeglądarki", noTabs: "Najpierw otwórz kartę w przeglądarce sesji lub projektu. Potem pojawi się tutaj.", shareUnavailable: "Karta się zmieniła. Wybierz ją ponownie, aby ją udostępnić.",

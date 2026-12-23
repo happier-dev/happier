@@ -63,6 +63,7 @@ export const VoiceDictationActionResultSchema = lazyZodSchema(() => z.discrimina
 ]));
 export type VoiceDictationActionResult = z.infer<typeof VoiceDictationActionResultSchema>;
 const WatchInputSchema = lazyZodSchema(() => z.strictObject({ target: z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('session'), sessionId: IdSchema }),
   /** Without a Session, the Run belongs to the Session this call acts in. */
   z.strictObject({ kind: z.literal('run'), runId: IdSchema, sessionId: z.optional(IdSchema) }),
   z.strictObject({ kind: z.literal('marked_region') }),
@@ -198,6 +199,9 @@ export const VoiceConversationActionOutputSchemas = {
   'ui.voice_global.history.clear': z.strictObject({ cleared: z.boolean() }),
 } as const;
 
+/** How Voice picks what to watch; every id is one a list gave it. */
+const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud, once, when something ends or changes during this call. Choose target.kind by what they asked about: "session" when a Session finishes its work (its sessionId from listSessions); "run" when one Run ends (its runId and sessionId from listExecutionRuns); "marked_region" when "this", the part they marked in the shared Computer picture, changes (no id). Never invent an id. If the answer is ok:false nothing is watched: say so and promise nothing. Once started, Voice speaks by itself, so do not wait or ask again.';
+
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const VOICE_CONVERSATION_ACTION_SUMMARIES = {
   'ui.voice_global.say.start': 'Say chosen text now on the answering client through its configured speech output. Waits for playback or cancellation; does not start microphone capture or submit an Agent turn. Use ui.voice_global.say.stop to stop it.',
@@ -216,7 +220,7 @@ const VOICE_CONVERSATION_ACTION_SUMMARIES = {
   'ui.voice_global.hold_begin': 'Start speaking in hold-to-talk. At rest this starts Voice for one held turn.',
   'ui.voice_global.hold_release': 'Finish speaking in hold-to-talk and send what you said.',
   'ui.voice_global.hold_cancel': 'Stop speaking in hold-to-talk without sending anything.',
-  'ui.voice_global.watch.start': 'Watch a Run, or the part the person marked in the shared Computer picture, during this call. Voice says it aloud by itself when the Run ends or the marked part changes, so do not wait or ask again.',
+  'ui.voice_global.watch.start': 'Hear aloud when a Session or Run finishes, or when the part you marked in the shared Computer picture changes.',
   'ui.voice_global.brief.request': 'Hear a spoken summary of what needs you in your Inbox.',
   'ui.voice_global.brief.retry': 'Ask for the spoken summary again when it failed.',
   'ui.voice_global.brief.stop': 'Stop the spoken summary.',
@@ -284,8 +288,8 @@ function createVoiceConversationActionSpecs() {
     'ui.voice_global.history.search': { title: 'Search Voice History' }, 'ui.voice_global.history.load_older': { title: 'Load older Voice History' },
     'ui.voice_global.history.export': { title: 'Export Voice History' }, 'ui.voice_global.history.clear': { title: 'Clear Voice History' },
   }[id],
-  description: id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
-    || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
+  description: id === 'ui.voice_global.watch.start' ? VOICE_WATCH_DESCRIPTION : id === 'ui.voice_global.say.start' || id === 'ui.voice_global.say.stop' || isVoiceHistoryActionId(id) || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
+    || id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id.startsWith('ui.voice_global.conversations.') ? VOICE_CONVERSATION_ACTION_SUMMARIES[id]
     : 'Use the answering client’s existing Voice lifecycle, input, recovery and Inbox Brief owners. Mutations require the captured attempt identity; navigation cannot retarget them. Local Voice and host-tool realtime may decide pending requests when Voice agent can approve requests is enabled (the default); when off, a tap is required. Native Codex Realtime cannot decide: tap the request or switch to Local Voice. Confirm outcomes only from canonical request state.',
   safety: id === 'ui.voice_global.start' || id === 'ui.voice_global.recover' || id === 'ui.voice_global.hold_begin'
     || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'
@@ -322,7 +326,7 @@ function createVoiceConversationActionSpecs() {
     ] : id === 'ui.voice_global.continue_conversation' || id === 'ui.voice_global.conversations.open'
       ? [{ path: 'conversationSessionAddress', title: 'Exact Voice conversation', widget: 'json', required: true }]
     : id === 'ui.voice_global.conversations.list' ? []
-    : id === 'ui.voice_global.watch.start' ? [{ path: 'target', title: 'What to watch', description: 'A Run, or the marked part of the shared picture.', widget: 'json', required: true }]
+    : id === 'ui.voice_global.watch.start' ? [{ path: 'target', title: 'What to watch', description: 'A Session, a Run, or the marked part of the shared picture.', widget: 'json', required: true }]
     : id.startsWith('ui.voice_global.brief.') ? [{ path: 'expectedAttemptId', title: 'Voice conversation', widget: 'text' }]
     : id === 'ui.voice_global.position.set' ? [
       { path: 'x', title: 'Horizontal position', widget: 'number', required: true },

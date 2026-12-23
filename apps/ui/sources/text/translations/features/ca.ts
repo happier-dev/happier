@@ -21541,6 +21541,7 @@ const voicePresenceTranslations = { ca: {
         readAloud: { preparing: "Preparant la lectura", speaking: "Llegint en veu alta", stop: "Atura la lectura" },
         nativeGuidance: { point: "Assenyala", viewerFallback: "La guia en pantalla no està disponible. Fes servir el visor compartit.", localMacOnly: "La guia en pantalla necessita Happier al Mac compartit. Fes servir el visor compartit." },
         runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", failed: "L’execució ha fallat.", cancelled: "L’execució s’ha cancel·lat.", unavailable: "No s’ha pogut seguir l’execució." },
+        sessionWatch: { unnamed: "La sessió", finished: ({ name }) => `${name} ha acabat.`, failed: ({ name }) => `${name} no ha pogut acabar.`, cancelled: ({ name }) => `${name} s’ha aturat.`, unavailable: ({ name }) => `No s’ha pogut seguir ${name}.` },
         heldPicture: { marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", watchRegion: "Vigila la zona", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
         browser: {
             chooseTab: "Comparteix una pestanya", noTabs: "Obre primer una pestanya al navegador d’una sessió o d’un projecte. Després apareixerà aquí.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",

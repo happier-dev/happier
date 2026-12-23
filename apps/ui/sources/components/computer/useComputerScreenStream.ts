@@ -40,6 +40,8 @@ export type ComputerScreenStreamInput = Readonly<{
     inputEnabled?: boolean;
     clipboardShortcut?: RemoteViewerClipboardShortcut;
     transport?: ComputerScreenTransport;
+    /** See `UseSimulatorRelayIngestionInput.readsWhileHidden`. */
+    readsWhileHidden?: boolean;
 }>;
 
 export function useComputerScreenStream(input: ComputerScreenStreamInput): BrowserStreamedSurfaceRuntime | null {
@@ -78,6 +80,7 @@ export function useComputerScreenStream(input: ComputerScreenStreamInput): Brows
         caps: NO_VIEWER_CAPS,
         sourceCodecs: SCREEN_CODECS,
         openRelay: input.transport?.openRelay,
+        readsWhileHidden: input.readsWhileHidden,
         onMetadataFrame: frame => {
             if (sourceId && machineId) publishComputerStatusFrame(input.scope, sourceId, frame);
         },

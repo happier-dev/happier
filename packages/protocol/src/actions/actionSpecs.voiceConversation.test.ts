@@ -65,15 +65,15 @@ describe('local Voice Action contract', () => {
     }
   });
 
-  it('watches a Run or the marked region, and asks the person unless their own words started it', () => {
+  it('watches a Session, a Run or the marked region, and asks the person unless their own words started it', () => {
     const actionId = ActionIdSchema.parse('ui.voice_global.watch.start');
     const spec = getActionSpec(actionId);
     expect(spec).toMatchObject({ executionPlacement: 'client', sideEffectClass: 'write',
       surfaces: { voice: true, agent: true, mcp: true, plugin: true, cli: false } });
-    for (const target of [{ kind: 'run', runId: 'run_1' }, { kind: 'run', runId: 'run_1', sessionId: 'session_1' }, { kind: 'marked_region' }]) {
+    for (const target of [{ kind: 'session', sessionId: 'session_1' }, { kind: 'run', runId: 'run_1' }, { kind: 'run', runId: 'run_1', sessionId: 'session_1' }, { kind: 'marked_region' }]) {
       expect(spec.inputSchema.safeParse({ target }).success).toBe(true);
     }
-    for (const target of [{ kind: 'run' }, { kind: 'marked_region', runId: 'run_1' }, undefined]) {
+    for (const target of [{ kind: 'session' }, { kind: 'run' }, { kind: 'marked_region', runId: 'run_1' }, undefined]) {
       expect(spec.inputSchema.safeParse({ target }).success).toBe(false);
     }
     for (const surface of ['voice', 'agent', 'mcp', 'plugin'] as const) {

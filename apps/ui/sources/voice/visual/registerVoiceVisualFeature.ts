@@ -53,6 +53,8 @@ import { setVoiceGlanceOpen } from '@/components/voice/presence/voiceCompanionSe
 import type { ComputerWatchStream } from '@/components/computer/ComputerScreenStreamScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
 import { settleAfterVoiceApprovalTap } from './voiceApprovalTap';
 import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
 
@@ -69,6 +71,9 @@ const executeSharedComputerAction = createFrontDoorActionExecute();
 
 /** What the Voice schema of one Browser Action admitted. A page Action has a payload and a deadline; a view Action has its own fields. */
 type VoiceBrowserOperands = Readonly<Record<string, unknown>> & Partial<VoiceBrowserAutomationOperandsV1>;
+
+/** The Session a watch speaks for, or the one Run of it. */
+type VoiceWatchedSession = Readonly<{ address: SessionAddress; runId?: string }>;
 
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     'showDesktopGuidance'
@@ -100,11 +105,12 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
             execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>): void;
     }>;
     runWatch: Readonly<{
-        read(runKey?: string): VoiceVisualWatchState | null;
+        read(runKey?: string): VoiceRunWatchState | null;
         subscribe(listener: () => void): () => void;
         /** Voice says the current result aloud, so a screen reader doesn't repeat it. */
         readSpoken(): boolean;
-        start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): void;
+        /** `about` names the Session whose general notices this watch replaces: the one that holds the Run, or the watched Session itself. */
+        start(runKey: string, wait: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>, about?: VoiceWatchedSession): void;
         stop(runKey: string): void;
     }>;
     /**
@@ -397,14 +403,28 @@ export async function registerVoiceVisualFeature(
         };
     const runWatchListeners = new Set<() => void>();
     let watchedRun: string | null = null;
-    let runWatchState: VoiceVisualWatchState | null = null;
+    let runWatchState: VoiceRunWatchState | null = null;
+    let watchedSession: VoiceWatchedSession | null = null;
     let runWatchSpoken = false;
     const runWatch = registered.createVoiceWatch(state => {
-        runWatchState = state;
+        const name = watchedSession && !watchedSession.runId ? voiceHooks.readSessionName(watchedSession.address) : undefined;
+        runWatchState = name === undefined ? state : { ...state, sessionName: name };
+        if (watchedSession) {
+            const { address, runId } = watchedSession;
+            if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId ? { runId } : 'watching');
+            else if (state.status !== 'finished') voiceHooks.onSessionWatch(address, null);
+            else if (!runId) voiceHooks.onSessionWatch(address, 'told');
+        }
         const reports = runReports;
-        runWatchSpoken = report(resolveVoiceRunWatchMessage(state), () => runReports === reports);
+        runWatchSpoken = report(resolveVoiceRunWatchMessage(runWatchState), () => runReports === reports);
         for (const listener of runWatchListeners) listener();
     }, error => fireAndForget(Promise.reject(error), { tag: 'VoiceRunWatch.cleanup' }));
+    /** The person no longer wants to hear about it, so the general notices don't say it either. */
+    const stopRunWatch = () => {
+        if (runWatchState?.status !== 'watching') return;
+        runWatch.stop();
+        if (watchedSession && !watchedSession.runId) voiceHooks.onSessionWatch(watchedSession.address, 'told');
+    };
     const browserWatchListeners = new Set<() => void>();
     let watchedBrowser: VoiceVisualSelection | null = null;
     let browserWatchState: VoiceVisualWatchState | null = null;
@@ -518,7 +538,7 @@ export async function registerVoiceVisualFeature(
             }
             if (!selection) {
                 runReports = {};
-                runWatch.stop();
+                stopRunWatch();
             }
         },
         stopSharing(selection) {
@@ -677,12 +697,15 @@ export async function registerVoiceVisualFeature(
                 return () => { runWatchListeners.delete(listener); };
             },
             readSpoken: () => runWatchSpoken,
-            start(key, wait) {
+            start(key, wait, about) {
                 if (attempt.signal.aborted) return;
+                // A new watch replaces a running one, whose Session the general notices report again.
+                if (watchedSession && runWatchState?.status === 'watching') voiceHooks.onSessionWatch(watchedSession.address, null);
+                watchedSession = about ?? null;
                 watchedRun = key;
                 runWatch.start(registered.createRunWatchSource(attempt.signal, wait));
             },
-            stop(key) { if (key === watchedRun) runWatch.stop(); },
+            stop(key) { if (key === watchedRun) stopRunWatch(); },
         },
         browserWatch: {
             read: selection => selection === watchedBrowser ? browserWatchState : null,
