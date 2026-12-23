@@ -118,24 +118,31 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return;
     }
 
+    const claimedProviderAction = deliveryInfo?.pendingProviderAction;
+    const conditionalSteer = isConditionalPendingSteerClaim({
+      requestedAction: deliveryInfo?.pendingRequestedAction,
+      providerAction: claimedProviderAction,
+    });
+    const updatePermissionModeMetadata = (updater: (current: Metadata) => Metadata) => {
+      if (!isCurrentBinding(session, messageBindingGeneration)) return;
+      updateMetadataBestEffort(
+        session,
+        (current) => (isCurrentBinding(session, messageBindingGeneration) ? updater(current) : current),
+        '[permissionMode]',
+        'permission_mode_from_user_message',
+      );
+    };
+    let deferredModeUpdate: ((current: Metadata) => Metadata) | undefined;
     const previousPermissionMode = opts.getCurrentPermissionMode();
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: previousPermissionMode,
       messagePermissionModeRaw: message.meta?.permissionMode,
       acceptPermissionMode: opts.acceptPermissionMode,
-      updateMetadata: (updater) => {
-        if (!isCurrentBinding(session, messageBindingGeneration)) return;
-        updateMetadataBestEffort(
-          session,
-          (current) => (isCurrentBinding(session, messageBindingGeneration) ? updater(current) : current),
-          '[permissionMode]',
-          'permission_mode_from_user_message',
-        );
-      },
+      updateMetadata: conditionalSteer ? (updater) => { deferredModeUpdate = updater; } : updatePermissionModeMetadata,
       nowMs: () => resolvePermissionModeUpdatedAtFromMessage(message),
     });
 
-    opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
+    if (!conditionalSteer) opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
 
     const text = message.content.text;
     const didChangePermissionMode = previousPermissionMode !== resolvedMode.currentPermissionMode;
@@ -184,8 +191,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         ...(providerEffect ? { providerEffect } : {}),
       });
     };
-    const claimedProviderAction = deliveryInfo?.pendingProviderAction;
-
     if (claimedProviderAction === 'send') {
       pushToQueueBestEffort('send');
       return;
@@ -211,10 +216,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
 
     const isClaimedSteer = claimedProviderAction === 'steer';
     const queueUnavailableSteer = async () => {
-      if (isConditionalPendingSteerClaim({
-        requestedAction: deliveryInfo?.pendingRequestedAction,
-        providerAction: claimedProviderAction,
-      })) {
+      if (conditionalSteer) {
         await blockPendingDelivery('steering_unavailable', 'none');
       } else {
         pushToQueueBestEffort(isClaimedSteer ? 'send' : undefined);
@@ -257,6 +259,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             // unsafe_window publish (the UI already routes known-refused payloads honestly).
             await queueUnavailableSteer();
             return;
+          }
+          if (conditionalSteer) {
+            if (deferredModeUpdate) updatePermissionModeMetadata(deferredModeUpdate);
+            opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
           }
         }
         let dispatchStarted = false;

@@ -339,7 +339,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
   sessionMessagesListRaw?: (opts: { sessionId: string }) => Promise<unknown>;
   sessionTodo: (opts: { sessionId: string }) => Promise<unknown[]>;
   sessionDiff: (opts: { sessionId: string; messageId?: string }) => Promise<unknown[]>;
-  sessionStatusList: () => Promise<Record<string, { type?: string }>>;
+  sessionStatusList: (signal?: AbortSignal) => Promise<Record<string, { type?: string }>>;
   globalConfigGet: () => Promise<{ model?: string }>;
   agentsList: () => Promise<ReadonlyArray<{ id?: string; name: string; description?: string }>>;
   appCommands: () => Promise<unknown[]>;
@@ -907,12 +907,15 @@ async function createOpenCodeServerRuntimeClientUnderLock(
     diagnostic: Readonly<{
       operation: ManagedServerRetryOperation;
       method: 'GET' | 'PATCH';
+      signal?: AbortSignal;
     }>,
     request: (currentBaseUrl: string) => Promise<T>,
   ): Promise<T> => {
     try {
+      diagnostic.signal?.throwIfAborted();
       return await request(baseUrl);
     } catch (error) {
+      diagnostic.signal?.throwIfAborted();
       const failureKind = classifyRetryableManagedServerTransportError(error);
       if (!usingManagedServer || !failureKind) {
         throw error;
@@ -925,7 +928,9 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         failureKind,
       });
       await refreshBaseUrlIfManagedBestEffort({ allowEnsure: true, reason: 'http_retry_ensure' });
+      diagnostic.signal?.throwIfAborted();
       await waitForManagedServerHealthAfterRefreshBestEffort();
+      diagnostic.signal?.throwIfAborted();
       return await request(baseUrl);
     }
   };
@@ -1234,12 +1239,13 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       const data = api.kind === 'v2' ? readWrappedOpenCodeV2Data(raw) : raw;
       return Array.isArray(data) ? data : [];
     },
-    sessionStatusList: async () => {
-      const { api, raw } = await fetchJsonWithManagedServerRetry({ operation: 'session_status_list', method: 'GET' }, async (currentBaseUrl) => {
+    sessionStatusList: async (signal) => {
+      const { api, raw } = await fetchJsonWithManagedServerRetry({ operation: 'session_status_list', method: 'GET', signal }, async (currentBaseUrl) => {
         const api = await ensureApiGeneration();
+        signal?.throwIfAborted();
         const raw = await fetchJson<unknown>({
           url: buildUrl(currentBaseUrl, api.kind === 'v2' ? '/api/session/active' : '/session/status', api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
-          method: 'GET', headers, timeoutMs: httpTimeoutMs,
+          method: 'GET', headers, timeoutMs: httpTimeoutMs, signal,
         });
         return { api, raw };
       });

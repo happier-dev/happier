@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -114,6 +115,8 @@ describe('OpenCode runner lifecycle affinity', () => {
     const sessionMessages: Array<Record<string, unknown>> = [];
     const registeredMcpNames = new Set<string>();
     let currentAgentState: AgentState = {};
+    let steerAvailabilityWriteFailed = false;
+    let connectionListener: ((state: ManagedConnectionState) => void) | undefined;
     let userMessageHandler: ((msg: UserMessage, info?: { pendingProviderAction?: 'send' | 'steer' | 'interrupt_and_send'; pendingRequestedAction?: unknown }) => void | Promise<void>) | undefined;
     let notifyPendingWake: (() => void) | undefined;
     const queuedPendingRows: Array<{ localId: string; text: string; action: 'steer' | 'send' | 'interrupt_and_send' }> = [];
@@ -181,8 +184,17 @@ describe('OpenCode runner lifecycle affinity', () => {
         onUserMessage: (cb) => {
           userMessageHandler = cb as typeof userMessageHandler;
         },
+        subscribeToSessionConnectionState: (listener) => {
+          connectionListener = listener;
+          return () => { connectionListener = undefined; };
+        },
         updateAgentState: async (updater) => {
-          currentAgentState = updater(currentAgentState);
+          const next = updater(currentAgentState);
+          if (!steerAvailabilityWriteFailed && next.capabilities?.inFlightSteerAvailable) {
+            steerAvailabilityWriteFailed = true;
+            throw new Error('session connection lost before availability was published');
+          }
+          currentAgentState = next;
         },
         getAgentStateSnapshot: () => currentAgentState,
         blockPendingMessageDelivery: async (params) => {
@@ -320,6 +332,12 @@ describe('OpenCode runner lifecycle affinity', () => {
       }).sendPromptWithMeta({ text: 'initial long task', localId: 'local-v2-u1' });
       void promptPromise.catch(() => undefined);
 
+      await expect.poll(() => steerAvailabilityWriteFailed).toBe(true);
+      expect(currentAgentState.capabilities?.inFlightSteerAvailable).toBe(false);
+      connectionListener?.({
+        phase: 'online', reason: 'initial_connect', attempt: 1, nextRetryAt: null,
+        lastConnectedAt: Date.now(), lastDisconnectedAt: Date.now(), lastErrorMessage: null,
+      });
       await vi.waitFor(() => {
         expect(promptPayloads).toHaveLength(1);
         expect(currentAgentState.capabilities).toMatchObject({

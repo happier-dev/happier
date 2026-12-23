@@ -60,6 +60,20 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       extraCapabilities: { askUserQuestionAnswersInPermission: true },
     });
   };
+  let unsubscribeSteerAvailabilityRecovery: (() => void) | undefined;
+  const bindSteerAvailabilitySession = (session: NonNullable<typeof currentSession>): void => {
+    if (currentSession !== session) {
+      unsubscribeSteerAvailabilityRecovery?.();
+      unsubscribeSteerAvailabilityRecovery = undefined;
+    }
+    currentSession = session;
+    if (serverRuntime && !unsubscribeSteerAvailabilityRecovery) {
+      unsubscribeSteerAvailabilityRecovery = session.subscribeToSessionConnectionState?.((state) => {
+        if (state.phase === 'online' && currentSession === session) publishSteerAvailability();
+      });
+    }
+    publishSteerAvailability();
+  };
   let mountRemoteUi = (): void => undefined;
   let unmountRemoteUi = async (): Promise<void> => undefined;
   const localControl = createOpenCodeSharedLocalControl({
@@ -151,8 +165,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       return serverRuntime;
     },
     onSessionSwap: async ({ session }) => {
-      currentSession = session;
-      publishSteerAvailability();
+      bindSteerAvailabilitySession(session);
       registerAttachPreparation(session);
       await localControl.onSessionSwap(session);
     },
@@ -163,9 +176,8 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       logger.debug('[opencode] Failed to fetch session metadata snapshot before attach startup update; continuing without metadata write (non-fatal)');
     },
     onAfterStart: ({ session, runtime, initialControlsApplied, prepareLocalAttachment: prepare }) => {
-      currentSession = session;
       currentRuntime = runtime;
-      publishSteerAvailability();
+      bindSteerAvailabilitySession(session);
       prepareLocalAttachment = prepare;
       registerAttachPreparation(session);
       if (!initialControlsApplied) logger.infoFile('[opencode] native_attachment_controls_not_applied');
@@ -218,6 +230,9 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       lastPublishedOpenCodeSessionMetadata.managedServerLaunchFingerprint = null;
     },
     onDispose: async () => {
+      unsubscribeSteerAvailabilityRecovery?.();
+      unsubscribeSteerAvailabilityRecovery = undefined;
+      currentSession = null;
       unregisterAttachPreparation?.();
       unregisterAttachPreparation = null;
       await localControl.dispose();
