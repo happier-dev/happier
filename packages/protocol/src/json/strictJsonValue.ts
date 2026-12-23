@@ -136,6 +136,10 @@ export function createDecodedJsonValidationParseContext(): z.core.ParseContext<z
   return { [decodedJsonValidationOnly]: true } as z.core.ParseContext<z.core.$ZodIssue>;
 }
 
+export function isDecodedJsonValidationParseContext(context: unknown): boolean {
+  return Boolean(context && typeof context === 'object' && (context as Record<symbol, unknown>)[decodedJsonValidationOnly] === true);
+}
+
 const StrictJsonValueNormalizationSchema = z.transform((value, context): JsonValue => {
   try {
     return normalizeStrictJsonValue(value);
@@ -148,7 +152,7 @@ const StrictJsonValueNormalizationSchema = z.transform((value, context): JsonVal
 });
 const strictJsonValueNormalizationRun = StrictJsonValueNormalizationSchema._zod.run;
 StrictJsonValueNormalizationSchema._zod.run = (payload, context) => {
-  if ((context as Record<symbol, unknown>)[decodedJsonValidationOnly] === true) {
+  if (isDecodedJsonValidationParseContext(context)) {
     return payload;
   }
   return strictJsonValueNormalizationRun(payload, context);

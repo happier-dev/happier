@@ -6,6 +6,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
  * initialization cycle through contribution identity.
  */
 import { z } from '../../zodRuntimePolicy.js';
+import { isDecodedJsonValidationParseContext } from '../../json/strictJsonValue.js';
 import { ProtocolValueConstraintsSchema, type ProtocolValueConstraint } from '../actions/protocolValueConstraints.js';
 
 function allRecordSchemasClosed(record: Record<string, PluginJsonSchemaV2> | undefined): boolean {
@@ -264,6 +265,13 @@ export const PluginJsonValueV2Schema: z.ZodMiniType<PluginJsonValueV2> = z.codec
   z.unknown(), z.custom<PluginJsonValueV2>(),
   { decode: parsePluginJsonValue, encode: parsePluginJsonValue },
 );
+const pluginJsonValueV2Run = PluginJsonValueV2Schema._zod.run;
+PluginJsonValueV2Schema._zod.run = (payload, context) => {
+  if (isDecodedJsonValidationParseContext(context) && context.direction !== 'backward') {
+    return payload;
+  }
+  return pluginJsonValueV2Run(payload, context);
+};
 
 const PluginJsonValueProjectionSchema = z.lazy(() => z.union([
   z.null(), z.boolean(), z.number(), z.string(),

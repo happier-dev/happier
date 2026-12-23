@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDecodedPluginJsonSchemaAdmissionContext, PluginJsonSchemaV2Schema, PluginJsonValueV2Schema } from './jsonSchema.js';
+import { createDecodedJsonValidationParseContext } from '../../json/strictJsonValue.js';
 
 import { forEachJsonSchemaChild, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { SessionRunStreamReadEnvelopeSchema } from '../../sessions/control/contract.js';
@@ -197,5 +198,15 @@ describe('PluginJsonSchemaV2Schema direct structural parser', () => {
       stringifySpy.mockRestore();
       cloneSpy.mockRestore();
     }
+  });
+
+  it('skips deep copying PluginJsonValueV2Schema under decoded-JSON validation-only context', () => {
+    const decoded = JSON.parse('{"nested":{"arr":[1,2,3],"flag":true}}') as Record<string, unknown>;
+    const parsed = PluginJsonValueV2Schema.parse(decoded, createDecodedJsonValidationParseContext());
+    expect(parsed).toBe(decoded);
+    // Default parse without validation-only context still returns a fresh copy
+    const copied = PluginJsonValueV2Schema.parse(decoded);
+    expect(copied).toEqual(decoded);
+    expect(copied).not.toBe(decoded);
   });
 });
