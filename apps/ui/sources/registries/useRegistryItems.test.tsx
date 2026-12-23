@@ -683,6 +683,8 @@ describe('registry item last-known reads through the Account and HTTP owners', (
 
     it('opens the scoped Store through the Project menu Action and changes, clears and withdraws scope through the real route', async () => {
         const { fixture } = await setupHome('project-store-scope');
+        // The App always runs its Sync; the opened Project picker asks it for the Account's Projects.
+        await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
         const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { WorkspaceRefV1WriteSchema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
         const { projectWorkspaceRefV1 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
@@ -773,7 +775,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(selected!.project).toBeNull();
         expect(fixture.requests).toHaveLength(requests);
     });
-    it('cancels a hidden finite read and reopens it through a fresh demand lifetime', async () => {
+    it('shares one finite read between views and cancels it once no view shows it', async () => {
         const { createDeferred } = await import('@/dev/testkit');
         const sourceUrl = 'https://registry-demand-cancel.test/catalog.json';
         const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -792,14 +794,18 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         onTestFinished(async () => { held.resolve(Response.json(catalog)); await standardCleanup(); await fixture.dispose(); });
         const hook = await renderHook(({ presented }: { presented: boolean }) =>
             useRegistryItems({ kind: 'plugin', sourceIds: [sourceId] }, presented), { initialProps: { presented: true } });
-        await waitForHomeGovernance(() => expect(signals.length).toBeGreaterThan(0));
-        expect(signals.at(-1)?.aborted).toBe(false);
-        const firstSignals = [...signals];
+        await waitForHomeGovernance(() => expect(signals).toHaveLength(1));
+        await hook.rerender({ presented: false });
+        // The only view left: its unfinished read stops, and showing the list again starts a new one.
+        await waitForHomeGovernance(() => expect(signals[0]?.aborted).toBe(true));
+        await hook.rerender({ presented: true });
+        await waitForHomeGovernance(() => expect(signals).toHaveLength(2));
         const remaining = await renderHook(() => useRegistryItems({ kind: 'plugin', sourceIds: [sourceId] }));
-        await waitForHomeGovernance(() => expect(signals.length).toBeGreaterThan(firstSignals.length));
+        await flushHookEffects();
+        expect(signals).toHaveLength(2);
         const remainingSignal = signals.at(-1);
         await hook.rerender({ presented: false });
-        expect(firstSignals.every(signal => signal?.aborted)).toBe(true);
+        await flushHookEffects();
         expect(remainingSignal?.aborted).toBe(false);
         released = true;
         held.resolve(Response.json(catalog));
@@ -1705,26 +1711,34 @@ describe('registry item last-known reads through the Account and HTTP owners', (
 });
 
 
-it('retains a refused next-page Action as typed presenter input after its view retires', async () => {
+it('keeps a refused next-page Action as typed presenter input, and loads nothing once its view retires', async () => {
+    const pageReads: string[] = [];
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-next-page-refusal.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
-    }, 'updated', { handleExternalRequest: async url => new URL(url).pathname === '/v0.1/servers'
-        ? Response.json({ servers: [{ server: { name: 'page/first', description: 'Remote server', version: '1.0.0' } }],
-            metadata: { count: 1, nextCursor: 'second' } }) : null });
+    }, 'updated', { handleExternalRequest: async url => {
+        if (new URL(url).pathname !== '/v0.1/servers') return null;
+        pageReads.push(url);
+        return Response.json({ servers: [{ server: { name: 'page/first', description: 'Remote server', version: '1.0.0' } }],
+            metadata: { count: 1, nextCursor: 'second' } });
+    } });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
     const hook = await renderHook(() => useRegistryItems({ kind: 'mcpServer', sourceIds: ['builtin:mcp-registry'] }));
     await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
     expect(hook.getCurrent().hasNextPage).toBe(true);
-    const nextPage = hook.getCurrent().nextPage;
-    await hook.unmount();
+    const firstReads = pageReads.length;
+    storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, actions: { 'registries.items.list': { enabled: false } } } });
     const { RegistryActionFailure } = await import('./registryActionFailure');
     const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
-    const failure = await nextPage().catch((error: unknown) => error);
+    const failure = await hook.getCurrent().nextPage().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RegistryActionFailure);
     if (!(failure instanceof RegistryActionFailure)) throw new Error('Expected typed registry refusal');
-    expect(failure.result).toMatchObject({ ok: false, errorCode: 'action_account_scope_changed', requestId: expect.any(String),
-        details: { reason: 'client_account_scope_changed' } });
+    expect(failure.result).toMatchObject({ ok: false, errorCode: 'action_disabled', requestId: expect.any(String) });
     expect(presentActionExecutionFailure(failure.result).technicalDetails).toEqual(expect.arrayContaining([
         expect.objectContaining({ key: 'requestId', value: failure.result.requestId }),
     ]));
+    storage.getState().applySettingsLocal({ actionsSettingsV1: { v: 1, actions: {} } });
+    const { nextPage } = hook.getCurrent();
+    await hook.unmount();
+    await expect(nextPage()).resolves.toBeUndefined();
+    expect(pageReads).toHaveLength(firstReads);
 });
