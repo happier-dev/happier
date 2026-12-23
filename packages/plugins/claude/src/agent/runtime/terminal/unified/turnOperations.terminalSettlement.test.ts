@@ -235,7 +235,7 @@ describe('Claude terminal native settlement', () => {
           expect.objectContaining({ kind: 'turn-failed', turnId: 'host-turn', diagnostic: {
             code: 'claude.usage_limit', severity: 'error', message: expect.any(String),
             details: expect.objectContaining({ source: 'usage_limit', usageLimit: expect.objectContaining({
-              limitCategory: kind === 'RUN89 weekly limit' ? 'usage_limit' : 'rate_limit',
+              limitCategory: 'usage_limit', quotaScope: kind === 'RUN89 weekly limit' ? 'account' : 'unknown',
             }) }),
           } }),
         ]);

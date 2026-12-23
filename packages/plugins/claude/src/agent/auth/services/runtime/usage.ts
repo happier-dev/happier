@@ -292,6 +292,11 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
 // No retry-after is sent; the cap lifts only when the organization's spend allows it again.
 const ANTHROPIC_ORGANIZATION_SPEND_LIMIT_CODES = new Set(['enforced_spend_limit_reached', 'contract_spend_limit_reached']);
 
+/** `credits_required` on a rate-limit event, `long_context_credits_required` on a refused message. */
+function namesMissingCredits(code: unknown): boolean {
+  return /(?:^|_)credits_required$/u.test(readString(code) ?? '');
+}
+
 function hasOrganizationSpendLimitCode(records: readonly Record<string, unknown>[]): boolean {
   return records.some((record) => [record, isRecord(record.error) ? record.error : null].some((source) => {
     const details = isRecord(source?.details) ? source.details : null;
@@ -361,7 +366,8 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   const nativeCode = readFirstField(records, ['apiError', 'api_error']);
   const nativeType = readFirstField(records, ['apiErrorType', 'api_error_type']);
   const declaredLimit = classifyProviderLimitEvidence({ code: nativeCode, error: { type: nativeType }, status });
-  const hasDeclaredUsageLimit = organizationSpendLimit || declaredLimit.category === 'usage_limit';
+  const creditsRequired = namesMissingCredits(nativeCode);
+  const hasDeclaredUsageLimit = organizationSpendLimit || creditsRequired || declaredLimit.category === 'usage_limit';
   const hasTransientThrottleEvidence = records.some(containsTransientThrottleEvidence);
   const hasProviderCapacityEvidence = status === 529 || records.some(containsProviderCapacityEvidence);
   const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded' : readSyntheticProviderLimitId(records);
@@ -403,7 +409,7 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
           ? { limitCategory: 'usage_limit' as const }
           : {}),
     quotaScope: hasProviderCapacityEvidence || hasTransientThrottleEvidence
-      ? 'provider' : organizationSpendLimit ? 'organization' : hasUsageLimitEvidence ? 'account' : 'unknown',
+      ? 'provider' : organizationSpendLimit ? 'organization' : hasUsageLimitEvidence && !creditsRequired ? 'account' : 'unknown',
     recoverability: 'wait',
     ...(providerLimitId ? { providerLimitId } : {}),
     planType: null,
@@ -493,7 +499,7 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
   // SDKRateLimitInfo (agent SDK 0.3.332): the window id is optional and `errorCode: 'credits_required'`
   // names a credit depletion on its own; `limitScope` names a shared budget (e.g. a team's `group_pool`),
   // which is not this member account's own allowance.
-  const creditsRequired = readString(info.errorCode ?? info.error_code) === 'credits_required';
+  const creditsRequired = namesMissingCredits(info.errorCode ?? info.error_code);
   const sharedBudget = readString(info.limitScope ?? info.limit_scope) !== null;
 
   return {

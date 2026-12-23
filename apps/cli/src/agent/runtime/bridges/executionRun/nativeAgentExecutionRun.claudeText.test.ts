@@ -459,7 +459,7 @@ it.each([
             await execution;
             expect(runs.get(runId)).toMatchObject({
                 status: 'failed', error: { code: 'claude.usage_limit', runtimeIssueV1: {
-                    source: 'usage_limit', usageLimit: { limitCategory: 'rate_limit' },
+                    source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' },
                 } },
                 inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed' } },
             });
