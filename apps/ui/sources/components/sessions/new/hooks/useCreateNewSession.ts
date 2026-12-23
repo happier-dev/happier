@@ -608,6 +608,7 @@ export function useCreateNewSession(params: Readonly<{
     newSessionAfterSendMode: NewSessionAfterSendMode | undefined;
     /** Lets the in-flight launch outlive this screen (Send and start another). */
     handOffLaunchToBackground: () => void;
+    launchPreparationFailure: 'target_changed' | null;
     providerLaunchError: ProviderErrorV1 | null;
     agentLaunchRefusal: AgentLaunchRefusal | null;
     profileLaunchFailure: Readonly<{ profileId: string; message: string }> | null;
