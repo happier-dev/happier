@@ -96,6 +96,7 @@ export async function openDirectTransferPayloadEndpoint(input: Readonly<{
 }>): Promise<Readonly<{
   endpointCandidates: readonly TransferEndpointCandidate[];
   envelope: DirectTransferPayloadEnvelope;
+  tunnel: FiniteTransferMachineTunnel | null;
   dispose(): Promise<void>;
 }>> {
   const tunnel = input.issuedTunnel ?? (input.sourceMachineId === input.localMachineId
@@ -117,6 +118,7 @@ export async function openDirectTransferPayloadEndpoint(input: Readonly<{
   return {
     endpointCandidates: [candidate],
     envelope,
+    tunnel,
     dispose,
   };
 }
@@ -157,6 +159,15 @@ export async function fetchDirectTransferPayloadViaCarrier<T>(input: Readonly<{
       ...(manifestHash === undefined ? {} : { expectedManifestHash: manifestHash }),
       ...(input.signal ? { signal: input.signal } : {}),
     });
+  } catch (error) {
+    // The caller only sees "fetch failed": say here which side closed the carrier, and when.
+    const carrier = await opened.tunnel?.readFailureDiagnostic?.().catch(() => undefined);
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined;
+    logger.warnLocalFile('[Workspace Sync] Payload transfer failed', {
+      payload: isRootPayload ? 'root' : 'blob', sizeBytes, observedPath: opened.tunnel?.observedPath, carrier,
+      cause: cause && { name: cause.name, code: 'code' in cause ? cause.code : undefined },
+    });
+    throw error;
   } finally {
     await opened.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Transfer endpoint cleanup failed'));
   }
