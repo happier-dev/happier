@@ -12,12 +12,16 @@ import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/mana
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { dispatchLocalManagedMachineAgentIsolation } from './externalActionExecutionAuthorization';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, updateSettings } from '@/persistence';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -73,25 +77,28 @@ it.each([
     const askSurfaces: unknown[] = [];
     let effects = 0;
     let childResult: ActionExecuteResult | undefined;
-    let storedApproval: ReturnType<typeof StoredApprovalRequestSchema.parse> | null = null;
+    let artifact: Readonly<Record<string, unknown>> | undefined;
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, 'srv_home');
+    const askStore = createCliApprovalsArtifactStore({ credentials, serverId: profile, serverIdentityId: 'srv_home',
+        serverHttpBaseUrl: 'https://home.example', getAccountEncryptionMode: async () => mode });
     const guestHarness = createCliActionExecutorHarness({ token, credentials,
         ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: { encryptionVariant: 'legacy' as const, encryptionKey: secret } }),
         sessionId: '', serverId: profile, serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
         actionsSettingsProvider: { getActionsSettings: () => settings, getAccountSettings: () => null },
     }, {
-        // Artifact storage and native effects are boundaries; policy and the
+        // Native effects are a boundary; policy, the requester's Ask and the
         // private requester/child admission run through their real owners.
-        approvalsCreate: async ({ request }) => {
-            asks.push(request.actionId); askSurfaces.push(request.requestedSurface);
-            // The remote person declines at the Artifact boundary; observation and
-            // propagation use the real host owner rather than a synthetic observer.
-            storedApproval = StoredApprovalRequestSchema.parse({ ...request, status: 'rejected',
+        approvalsGet: async input => {
+            const request = StoredApprovalRequestSchema.parse(await askStore.approvalsGet(input));
+            if (asks.length === 0) { asks.push(request.actionId); askSurfaces.push(request.requestedSurface); }
+            // The remote person declines; observation and propagation use the
+            // real host owner rather than a synthetic observer.
+            const rejected = StoredApprovalRequestSchema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'rejected',
                 updatedAtMs: request.updatedAtMs + 1, decision: { kind: 'reject', decidedAtMs: request.updatedAtMs + 1 } });
-            expect(decideApprovalRequestTransition(request, storedApproval)).toMatchObject({ ok: true });
-            return { artifactId: 'isolation-ask' };
+            expect(decideApprovalRequestTransition(request, rejected)).toMatchObject({ ok: true });
+            return rejected;
         },
-        approvalsGet: async () => storedApproval,
         machineAgentIsolationAction: async () => { effects++; return { kind: 'accepted', operationId: 'isolation', metadataVersion: 1,
             status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }; },
     });
@@ -106,8 +113,8 @@ it.each([
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'account' } };
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
-        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode, version: 1,
-            settingsVersion: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        if (new URL(url).pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: sealCurrentness };
+        if (artifact && url.endsWith(`/v1/artifacts/${artifact.id}`)) return { status: 200, data: { publicAudience: 'none', ...artifact } };
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
         const machineId = url.endsWith('/v1/machines/controller') ? 'controller' : target.machineId;
         const machine = { id: machineId, kind: 'persistent', active: true, installationId: machineId === 'controller' ? 'controller-installation' : 'guest-installation',
@@ -119,6 +126,13 @@ it.each([
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
         if (url.endsWith('/verify')) return { status: 200, data: { ok: true } };
+        // The requester's own Artifact storage: their Ask is created and read here.
+        if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(raw, id => artifact?.id === id ? { ...artifact, id } : null);
+        if (url.endsWith('/v1/artifacts')) {
+            artifact = { ...readCarrierMutation(raw), ownerAccountId: 'account', access: 'owner', encryptionMode: mode,
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+            return { status: 200, data: { ...artifact, created: true } };
+        }
         const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
         if (url.endsWith('/execution-authorization')) {
             // Home is the network trust boundary. It binds the enrolled guest,
@@ -174,7 +188,7 @@ it.each([
         expect(childResult).toMatchObject({ ok: true, result: { kind: 'accepted', operationId: 'isolation' } });
         expect(asks).toEqual([]); expect(effects).toBe(1);
     } else if (scenario === 'undeclared') {
-        expect(result).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
+        expect(result, JSON.stringify({ result, childResult, asks })).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         expect(childResult).toMatchObject({ ok: false, errorCode: 'approval_rejected' });
         expect(asks).toEqual([childAction]); expect(effects).toBe(0);
         // An undeclared child has no reviewed invocation box, so its authenticated
