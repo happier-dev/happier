@@ -221,7 +221,7 @@ export type PluginMediaSourceAcquireInputV1 = ProtocolSchemaOutput<typeof Plugin
 
 type KlipyMediaManifest = Readonly<{
   id: string;
-  contributes: Readonly<{ mediaSource: readonly Pick<PluginMediaSourceContributionV1, 'search' | 'acquire'>[] }>;
+  contributes: Readonly<{ mediaSource?: readonly Pick<PluginMediaSourceContributionV1, 'search' | 'acquire'>[] }>;
 }>;
 
 function defineKlipyHomeMediaRequest<Schema>(role: keyof typeof KLIPY_MEDIA_SOURCE_PATHS_V1, inputSchema: Schema) {
@@ -229,10 +229,11 @@ function defineKlipyHomeMediaRequest<Schema>(role: keyof typeof KLIPY_MEDIA_SOUR
     path: KLIPY_MEDIA_SOURCE_PATHS_V1[role],
     method: 'POST',
     reviewedChildRole: 'actions.execute',
-    actionId: (manifest: KlipyMediaManifest) => formatQualifiedPluginActionId({
-      pluginId: manifest.id,
-      localId: manifest.contributes.mediaSource[0]![role],
-    }),
+    actionId: (manifest: KlipyMediaManifest) => {
+      const source = manifest.contributes.mediaSource?.[0];
+      if (!source) throw new Error(`Plugin ${manifest.id} declares no media source`);
+      return formatQualifiedPluginActionId({ pluginId: manifest.id, localId: source[role] });
+    },
     inputSchema,
   } as const;
 }

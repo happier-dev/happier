@@ -78,7 +78,7 @@ export type ACPProvider = string;
 
 export type SessionEventMessage =
   | Extract<TranscriptRawAgentEventV1, { type: 'prompt-composition' }>
-  | Extract<TranscriptRawAgentEventV1, { type: 'worker-update' | 'worker-report' | 'goal-changed' }>
+  | Extract<TranscriptRawAgentEventV1, { type: 'worker-update' | 'worker-report' | 'goal-changed' | 'mcp-binding-usage' }>
   | (TranscriptEventLifecycle & { type: 'switch'; mode: 'local' | 'remote' })
   | (TranscriptEventLifecycle & Extract<TranscriptRawAgentEventV1, { type: 'message' }>)
   | (TranscriptEventLifecycle & { type: 'context-compaction' } & ContextCompactionEventFields)

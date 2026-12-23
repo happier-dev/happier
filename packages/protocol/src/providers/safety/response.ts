@@ -1,5 +1,3 @@
-import type { ProviderErrorCodeV1 } from '../errors.js';
-
 export function readProviderProbeRetryAfterMs(value: string | undefined, now: number): number | undefined {
   if (!value) return undefined;
   const seconds = Number(value.trim());
@@ -12,7 +10,7 @@ export function readProviderProbeRetryAfterMs(value: string | undefined, now: nu
 export function classifyProviderProbeHttpStatus(status: number, input: Readonly<{
   credentialSent: boolean;
   authenticationFailureIsInvalid?: boolean;
-}>): ProviderErrorCodeV1 | null {
+}>) {
   if (status >= 200 && status < 300) return null;
   if (status === 401 || status === 403) {
     if (input.authenticationFailureIsInvalid) return 'provider_probe_response_invalid';

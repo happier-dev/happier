@@ -284,7 +284,7 @@ export const UiActionDispatchResultV1Schema = lazyZodSchema(() => z.strictObject
   v: z.literal(1),
   execution: ActionExecuteResultSchema,
 }));
-export type UiActionDispatchResultV1 = z.infer<typeof UiActionDispatchResultV1Schema>;
+export type UiActionDispatchResultV1 = Readonly<{ v: 1; execution: ActionExecuteResult }>;
 
 /** Absence is a declared domain result where the Action has one, otherwise a typed failure. */
 export function clientActionUnavailable(actionId: ThemeActionId): ActionExecuteFailure;

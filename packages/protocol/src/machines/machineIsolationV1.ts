@@ -14,7 +14,7 @@ const ProjectFilesCopyOnceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('copy_once'), contentPolicy: z.optional(WorkspaceContentPolicyV1Schema),
 }));
 const ProjectFilesSyncV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('sync'), mode: z.enum(WorkspaceSyncPersistentModeV1Schema.options.filter(mode => mode !== 'mirror_exactly')),
+  kind: z.literal('sync'), mode: z.enum(WorkspaceSyncPersistentModeV1Schema.options.filter((mode): mode is Exclude<typeof mode, 'mirror_exactly'> => mode !== 'mirror_exactly')),
   contentPolicy: z.optional(WorkspaceContentPolicyV1Schema),
 }));
 const ProjectFilesConcreteCloneV1Schema = lazyZodSchema(() => z.strictObject({

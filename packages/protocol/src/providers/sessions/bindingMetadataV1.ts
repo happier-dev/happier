@@ -98,9 +98,11 @@ const ProviderRuntimeManagedBindingBasisV1Schema =
       implementationIdentity: asProtocolZod(PluginContributionIdentityV1Schema),
       managedRuntime: ProviderManagedRuntimeSnapshotV1Schema,
       purposeBindings: QualifiedConnectedAccountPurposeBindingsV1Schema,
-    }), z.transform((deployment) => ({
+    }), z.transform(({ kind, gatewayPlacement, ...deployment }) => ({
+      kind,
+      // Readers compare serialized bases, so the default keeps the declared key order.
+      gatewayPlacement: gatewayPlacement ?? { kind: 'sessionMachine' as const },
       ...deployment,
-      gatewayPlacement: deployment.gatewayPlacement ?? { kind: 'sessionMachine' as const },
       managedRuntime: resolveProviderManagedRuntimeDeclarationV1({
         implementationIdentity: deployment.implementationIdentity,
         managedRuntime: deployment.managedRuntime,

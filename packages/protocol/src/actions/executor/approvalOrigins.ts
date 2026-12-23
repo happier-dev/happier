@@ -453,7 +453,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
 }
 
 /** Older approval Artifacts retain their original delivery route. */
-export function resolveApprovalResultPublicationMachineIdV1(origin: ApprovalExecutionOriginV1): string | undefined {
+export function resolveApprovalResultPublicationMachineIdV1(
+  origin: Pick<ApprovalExecutionOriginV1, 'requesterSessionMachineId' | 'machineId'>,
+): string | undefined {
   return origin.requesterSessionMachineId ?? origin.machineId;
 }
 

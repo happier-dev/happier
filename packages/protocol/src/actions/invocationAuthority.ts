@@ -29,7 +29,8 @@ export function readInitiatingActionCallerV1(caller: ActionExecutorContext['acti
 
 /** A trusted present-person host invocation, never external or Session-supplied authority. */
 export function isPresentUserHostInvocation(
-  ctx: ActionExecutorContext,
+  ctx: Pick<ActionExecutorContext, 'surface' | 'authority' | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization'>
+    & Readonly<{ actionCaller?: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller'] }>,
 ): boolean {
   return (
     (ctx.surface === 'ui' ||
