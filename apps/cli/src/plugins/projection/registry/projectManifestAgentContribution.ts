@@ -1,5 +1,6 @@
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
+    ParsedPluginAgentContributionV2,
     PluginAgentContributionV2,
     PluginSourceSpecV1,
     PluginSystemToolContributionV1,
@@ -106,7 +107,7 @@ function projectManifestAgentCatalogEntry(params: Readonly<{
  * only performs the shared declaration-to-host shape adaptation.
  */
 export function projectManifestAgentContribution(params: Readonly<{
-    definition: PluginAgentContributionV2;
+    definition: ParsedPluginAgentContributionV2;
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId: string;

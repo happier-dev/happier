@@ -137,9 +137,6 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     return {
       entities: [...profile.connectedAccountsV4.map(({ ref }) => ({ kind: 'account' as const, account: ref })),
         ...profile.connectedAccountGroupsV4.map(({ ref }) => ({ kind: 'group' as const, ...ref }))], agents,
-      disclosureSubjects: [...profile.connectedAccountsV4.map(({ ref }) => ({ kind: 'account' as const, account: ref })),
-        ...profile.connectedAccountGroupsV4.flatMap(group => group.members.map(member => ({ kind: 'group-member' as const,
-          group: group.ref, accountId: member.connectedAccountId })))],
     };
   };
   const writePresentation = async (value: WriteInput<ConnectedPresentationRecordV1>) => {

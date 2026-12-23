@@ -308,7 +308,7 @@ import type {
   AutomationConversationTargetVerifyInputV1,
   AutomationConversationTargetsListInputV1,
   AutomationEventActionIdV1,
-  AutomationEventAdmitInputV1,
+  AutomationEventAdmitInputV1Schema,
   AutomationEventSourceStatusReportV1,
   AutomationEventSourcesListInputV1,
 } from '../../automations/automationEventV1.js';
@@ -608,7 +608,7 @@ export type AutomationEventActionArgs = Readonly<{
   actionId: AutomationEventActionIdV1;
   input:
     | AutomationEventSourcesListInputV1
-    | AutomationEventAdmitInputV1
+    | z.input<typeof AutomationEventAdmitInputV1Schema>
     | AutomationEventSourceStatusReportV1;
   caller: ActionPluginCaller;
   /** Original admitted requester when entered through the Action executor. */

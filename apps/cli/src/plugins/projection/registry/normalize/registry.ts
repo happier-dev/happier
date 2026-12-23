@@ -15,7 +15,7 @@ import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/pro
 import type { PluginLanguageServerContributionV1 } from '@happier-dev/protocol/plugins/contributions/languageServers';
 import type {
   ActionDefinitionV1,
-  PluginAgentContributionV2,
+  ParsedPluginAgentContributionV2,
   PluginBrowserActionContributionV1,
   PluginBrowserTargetContributionV1,
   PluginActionContributionV2,
@@ -172,7 +172,7 @@ export type PluginContributionRegistry = Readonly<{
   composerAttachments: readonly PluginOwnedComposerAttachmentContribution[];
   composerControls: readonly PluginOwnedComposerControlContribution[];
   composerRegions: readonly PluginOwnedComposerRegionContribution[];
-  agents: readonly PluginOwnedContribution<PluginAgentContributionV2>[];
+  agents: readonly PluginOwnedContribution<ParsedPluginAgentContributionV2>[];
   providers: readonly PluginOwnedContribution<ProviderContributionV1>[];
   actions: readonly PluginOwnedActionContribution[];
   hooks: readonly PluginOwnedContribution<PluginHookContributionV2>[];
@@ -421,7 +421,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
   const uiSettingsPagesV2: PluginOwnedContribution<PluginUiSettingsPageV1>[] = [];
   const uiListExtensionsV1: PluginOwnedContribution<PluginCollectionListExtensionV1>[] = [];
   const uiTranslationsV2: PluginOwnedLocaleContribution<PluginUiTranslationBundleV2>[] = [];
-  const agents: PluginOwnedContribution<PluginAgentContributionV2>[] = [];
+  const agents: PluginOwnedContribution<ParsedPluginAgentContributionV2>[] = [];
   const providers: PluginOwnedContribution<ProviderContributionV1>[] = [];
   const actions: PluginOwnedActionContribution[] = [];
   const hooks: PluginOwnedContribution<PluginHookContributionV2>[] = [];
@@ -699,7 +699,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
         definition,
       });
     }
-    for (const definition of readSemanticDefinitions<PluginAgentContributionV2>('agents')) {
+    for (const definition of readSemanticDefinitions<ParsedPluginAgentContributionV2>('agents')) {
       agents.push({
         pluginId: plugin.pluginId,
         identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),

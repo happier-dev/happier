@@ -275,11 +275,12 @@ async function reportCurrentSourceCatalog(
     });
 }
 
-export function projectPluginEventAdmissionSourceStatusV1(input: Readonly<{
+/** Retains the exact selector identities supplied by the admitted definition. */
+export function projectPluginEventAdmissionSourceStatusV1<TriggerId extends string, SourceSelectorId extends string>(input: Readonly<{
     definition: Extract<
         PluginActionResultById['automation.event.sources.list'],
         Readonly<{ kind: 'page' }>
-    >['definitions'][number];
+    >['definitions'][number] & Readonly<{ triggerId: TriggerId; sourceSelectorId: SourceSelectorId }>;
     result: PluginActionResultById['automation.event.admit']['results'][number] | undefined;
     observationReceivedAt: number;
     observedDelta: 0 | 1;
@@ -287,7 +288,7 @@ export function projectPluginEventAdmissionSourceStatusV1(input: Readonly<{
 }>): Extract<
     PluginActionInputById['automation.event.source.status.report'],
     Readonly<{ kind: 'source' }>
-> {
+> & Readonly<{ triggerId: TriggerId; sourceSelectorId: SourceSelectorId }> {
     const checkpointSafe = input.result?.checkpointSafe === true;
     const status = checkpointSafe
         ? { state: 'observing' as const, code: 'none' as const }

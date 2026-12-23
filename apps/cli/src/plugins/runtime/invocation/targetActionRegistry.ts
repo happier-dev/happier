@@ -213,7 +213,7 @@ export type InvokeTargetActionParams = Readonly<{
     pluginId: string;
     localId: string;
     input: unknown;
-    surface: PluginInvocationSurface;
+    surface: NonNullable<ActionExecutorContext['surface']> & PluginInvocationSurface;
     /** Actual host invocation origin, distinct from the target capability surface. */
     invocationSurface?: PluginInvocationSurface;
     /** Captured at the host ingress independently of its presentation surface. */

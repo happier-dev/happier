@@ -1037,7 +1037,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const snapshot = tokenRoot
                         ? readRequesterAccountEncryptionMaterialSnapshot(tokenRoot)
                         : createCliAccountScopedCryptoMaterialSnapshot(current);
-                    if (!snapshot) throw new Error('Account encryption material is unavailable');
+                    if (!snapshot || snapshot.contentPublicKeyFingerprint === null) throw new Error('Account encryption material is unavailable');
                     material = snapshot.material;
                     contentPublicKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
                         snapshot.contentPublicKeyFingerprint,

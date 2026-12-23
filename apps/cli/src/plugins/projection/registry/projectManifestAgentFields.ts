@@ -1,11 +1,11 @@
-import type { PluginAgentContributionV2 } from '@happier-dev/protocol';
+import type { ParsedPluginAgentContributionV2 } from '@happier-dev/protocol';
 import { projectNativeAgentCliRuntimeDescriptor } from './agentCliRuntimeDescriptor';
 import { resolveContributedAgentRoutingId } from './agentRoutingIdentity';
 import type { ResolvedAgentContribution, ResolvedContributionProvenance, ResolvedContributionSource } from './types';
 
 /** Shared field projection after declaration ingress; no runtime or schema admission. */
 export function projectManifestAgentFields(params: Readonly<{
-    definition: PluginAgentContributionV2;
+    definition: ParsedPluginAgentContributionV2;
     provenance: ResolvedContributionProvenance;
     source: ResolvedContributionSource;
     pluginId: string;

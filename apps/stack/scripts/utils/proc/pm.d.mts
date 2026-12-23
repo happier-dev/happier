@@ -50,3 +50,8 @@ export function isCliDistBuildLockActive(
     nowMs?: number;
   },
 ): boolean;
+
+export function isCliDistFreshForInputs(
+  distEntrypoint: string,
+  inputFreshness: import('./cli_runtime_inputs.mjs').HappyCliRuntimeInputFreshness | null,
+): Promise<boolean>;

@@ -695,6 +695,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     || requestOrigin === normalizeServerHttpBaseUrl(configuration.apiServerUrl);
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
   const readIncumbent = captureAccountSettingsBootstrapIncumbent(params.publication === 'invocation' ? undefined : scopeKey);
+  const readCurrentPublication = captureAccountSettingsBootstrapIncumbent();
   const initialIncumbent = readIncumbent();
   const incumbentUsesDifferentKeys = initialIncumbent.snapshot?.scopeKey === scopeKey
     && initialIncumbent.snapshot !== getActiveAccountSettingsSnapshot()
@@ -704,16 +705,18 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     didCommit: boolean;
     snapshot: NonNullable<ReturnType<typeof getActiveAccountSettingsSnapshot>>;
     lifetimeToken: number;
+    lifetimeEpoch: number;
   }>;
   const currentPublicationForScope = (): PublishedAccountSettingsContext | null => {
-    const active = getActiveAccountSettingsSnapshot();
+    const { snapshot: active, lifetimeToken, lifetimeEpoch } = readCurrentPublication();
     if (!active || active.scopeKey !== scopeKey
       || !sameAccountSettingsReadCustody(active, custody)) return null;
     return {
       context: contextFromActiveSnapshot(active),
       didCommit: false,
       snapshot: active,
-      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+      lifetimeToken,
+      lifetimeEpoch,
     };
   };
   const applyPublicationSideEffects = (
@@ -758,7 +761,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       }
       const context = { ...candidate, scopeKey };
       return { context, didCommit: false, snapshot: context,
-        lifetimeToken: start.lifetimeToken };
+        lifetimeToken: start.lifetimeToken, lifetimeEpoch: start.lifetimeEpoch };
     }
     if (params.shouldCommit?.() === false) {
       throw createAccountSettingsLiveApplyError(
@@ -819,11 +822,13 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
     if (!shouldTreatVersionAsFresh(context.settingsVersion, minSettingsVersion)) {
       throw new AccountSettingsStaleError();
     }
+    const { lifetimeToken, lifetimeEpoch } = readCurrentPublication();
     return applyPublicationSideEffects({
       context,
       didCommit: committed.didCommit,
       snapshot: committed.snapshot,
-      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+      lifetimeToken,
+      lifetimeEpoch,
     });
   };
 

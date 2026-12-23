@@ -19,7 +19,7 @@ const pending = new Map<string, Promise<ConnectedMetadataCatalogV1>>();
 const refreshAfterInFlight = new Set<string>();
 
 function unavailable(reason: string): ConnectedMetadataCatalogV1 {
-  return { presentation: { status: 'unavailable', reason }, acknowledgements: { status: 'unavailable', reason }, disclosure: [] };
+  return { presentation: { status: 'unavailable', reason }, acknowledgements: { status: 'unavailable', reason } };
 }
 
 /** One captured demand using the incumbent Account lifetime and publication owner. */

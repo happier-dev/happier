@@ -845,14 +845,15 @@ export function bindDeclaredEventSubscriptions(params: DeclaredEventSubscription
                 }
             };
             if (declaration.target.kind === 'host') {
-                const accountAudience = declaration.target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1
+                const target = HostEventTargetV1Schema.parse({
+                    eventId: declaration.target.eventId,
+                    scope: declaration.target.scope,
+                });
+                const accountAudience = target.eventId === HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1
                     ? params.host.installedHostEventAccount
                     : undefined;
                 const disposable: BrokerSubscriptionHandle = params.host.broker.subscribeHost({
-                    target: HostEventTargetV1Schema.parse({
-                        eventId: declaration.target.eventId,
-                        scope: declaration.target.scope,
-                    }),
+                    target,
                     bindCurrentSessionToEvent: true,
                     ...(accountAudience ? { accountAudience } : {}),
                     isCurrent,

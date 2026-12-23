@@ -7,7 +7,7 @@ import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@h
 export function admitDeploymentTargetCredentialPrincipalForHost(
     input: Pick<DeploymentTargetRoleCommonInputV1, 'credentialPrincipal' | 'credentialRef'>,
     credentialOwnerAccountId: string,
-): DeploymentTargetRoleCommonInputV1['credentialPrincipal'] {
+) {
     const principal = input.credentialPrincipal;
     if (principal.kind === 'team') {
         if (principal.selection.deliveryMode === 'direct') {
@@ -34,5 +34,5 @@ export function admitDeploymentTargetCredentialPrincipalForHost(
         throw new PluginError({ code: 'deployment_access_denied', failureCause: projectActionFailureCauseV1(
             new Error('deployment_access_denied'), 'deployment.target.admission.credential_principal') });
     }
-    return principal;
+    return { ...principal, target: principal.target };
 }

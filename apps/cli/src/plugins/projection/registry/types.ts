@@ -18,7 +18,7 @@ import type {
   HookExecutionKindV1,
   HookScopeV1,
   AgentDefinitionV1,
-  PluginAgentContributionV2,
+  ParsedPluginAgentContributionV2,
   PluginActionContributionV2,
   PluginActionConnectedAccountPurposeBindingV2,
   PluginBackendDefinitionV1,
@@ -219,11 +219,11 @@ export type ResolvedCatalogEntry = Readonly<
 export type ResolvedAgentRichDefinition = Readonly<
     | {
         provenance: 'first_party';
-        definition: PluginAgentContributionV2;
+        definition: ParsedPluginAgentContributionV2;
     }
     | {
         provenance: 'external';
-        definition: PluginAgentContributionV2;
+        definition: ParsedPluginAgentContributionV2;
     }
 >;
 
