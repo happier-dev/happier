@@ -529,6 +529,12 @@ export function createStorageModuleStub<TOverrides extends object>(
         ? { useSessionSelector: (<T,>(id: string, serverId: string | null | undefined, select: (session: ReturnType<StorageModule['useSession']>) => T): T =>
             select(storageOverrides.useSession!(id, serverId))) as StorageModule['useSessionSelector'] }
         : {};
+    // Same for a list row injected through its whole-row reader.
+    const listRowSelectorReader = Object.prototype.hasOwnProperty.call(overrides, 'useSessionListRenderableWithServerScope')
+        && !Object.prototype.hasOwnProperty.call(overrides, 'useSessionListRowSelector')
+        ? { useSessionListRowSelector: (<T,>(serverId: string | null | undefined, sessionId: string, select: (row: ReturnType<StorageModule['useSessionListRenderableWithServerScope']>) => T): T =>
+            select(storageOverrides.useSessionListRenderableWithServerScope!(serverId, sessionId))) as StorageModule['useSessionListRowSelector'] }
+        : {};
     const sessionMachineReader = Object.prototype.hasOwnProperty.call(overrides, 'useSessionMachineId')
         ? {}
         : { useSessionMachineId: (sessionId: string) => finalStorage((state) => {
@@ -544,6 +550,7 @@ export function createStorageModuleStub<TOverrides extends object>(
             useStorage,
             ...sessionMachineReader,
             ...sessionSelectorReader,
+            ...listRowSelectorReader,
             ...projectRowReaders,
             ...(!Object.prototype.hasOwnProperty.call(overrides, 'useAuthoringMemoryField') ? {
                 useAuthoringMemoryField: ((name: keyof typeof authoringMemoryDefaults) =>
@@ -557,6 +564,7 @@ export function createStorageModuleStub<TOverrides extends object>(
         useStorage,
         ...sessionMachineReader,
         ...sessionSelectorReader,
+        ...listRowSelectorReader,
         ...projectRowReaders,
     };
 }
