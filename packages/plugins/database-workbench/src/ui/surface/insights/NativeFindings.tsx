@@ -328,7 +328,7 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
               {table.dead ? <Text tone="secondary"
                 value={t('plugins.database.insights.findingDeadRows', 'Dead rows are space a vacuum hasn’t reclaimed yet')} /> : null}
               {table.size ? <Text tone="secondary"
-                value={t('plugins.database.insights.findingTablesOrder', 'Every table is listed here, biggest first')} /> : null}
+                value={t('plugins.database.insights.findingTablesOrder', 'Happier lists a schema’s tables by size, biggest first')} /> : null}
             </Stack>
           </Stack>}
         {calls !== undefined || total ? <Row gap="large" wrap>

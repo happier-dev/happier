@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "阻塞項目：{count}",
   "plugins.database.insights.findingCalls": "呼叫：{count} 次",
   "plugins.database.insights.findingGroup": "佐證",
-  "plugins.database.insights.findingTablesOrder": "此處列出所有資料表，由大到小排列",
+  "plugins.database.insights.findingTablesOrder": "Happier 依大小列出結構描述中的資料表，由大到小",
   "plugins.database.insights.findingDeadRows": "死列佔用的空間尚未被 vacuum 回收",
   "plugins.database.insights.findingNoFigures": "此資料庫未提供該資料表的數據",
   "plugins.database.insights.findingsUnavailable": "無法讀取發現",

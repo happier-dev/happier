@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "阻塞项：{count}",
   "plugins.database.insights.findingCalls": "调用：{count} 次",
   "plugins.database.insights.findingGroup": "证据",
-  "plugins.database.insights.findingTablesOrder": "此处列出所有表，从大到小排列",
+  "plugins.database.insights.findingTablesOrder": "Happier 按大小列出架构中的表，从大到小",
   "plugins.database.insights.findingDeadRows": "死行占用的空间尚未被 vacuum 回收",
   "plugins.database.insights.findingNoFigures": "此数据库未提供该表的数据",
   "plugins.database.insights.findingsUnavailable": "无法读取发现",

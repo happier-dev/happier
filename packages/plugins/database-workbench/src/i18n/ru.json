@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "Блокировки: {count}",
   "plugins.database.insights.findingCalls": "Вызовы: {count}",
   "plugins.database.insights.findingGroup": "Свидетельства",
-  "plugins.database.insights.findingTablesOrder": "Здесь показаны все таблицы, начиная с самой большой",
+  "plugins.database.insights.findingTablesOrder": "Happier показывает таблицы схемы по размеру, начиная с самой большой",
   "plugins.database.insights.findingDeadRows": "Мёртвые строки занимают место, которое vacuum ещё не освободил",
   "plugins.database.insights.findingNoFigures": "Эта база данных не сообщает показателей для этой таблицы",
   "plugins.database.insights.findingsUnavailable": "Не удалось прочитать результаты анализа",

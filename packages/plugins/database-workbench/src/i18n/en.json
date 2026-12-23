@@ -120,7 +120,7 @@
   "plugins.database.insights.findingBlockers": "{count} blockers",
   "plugins.database.insights.findingCalls": "{count} calls",
   "plugins.database.insights.findingGroup": "Evidence",
-  "plugins.database.insights.findingTablesOrder": "Every table is listed here, biggest first",
+  "plugins.database.insights.findingTablesOrder": "Happier lists a schema’s tables by size, biggest first",
   "plugins.database.insights.findingDeadRows": "Dead rows are space a vacuum hasn’t reclaimed yet",
   "plugins.database.insights.findingNoFigures": "This database reports no figures for it",
   "plugins.database.insights.findingsUnavailable": "Findings could not be read",

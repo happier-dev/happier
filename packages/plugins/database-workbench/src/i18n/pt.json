@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "Bloqueios: {count}",
   "plugins.database.insights.findingCalls": "Chamadas: {count}",
   "plugins.database.insights.findingGroup": "Evidências",
-  "plugins.database.insights.findingTablesOrder": "Todas as tabelas estão listadas aqui, da maior para a menor",
+  "plugins.database.insights.findingTablesOrder": "O Happier lista as tabelas de um esquema por tamanho, da maior para a menor",
   "plugins.database.insights.findingDeadRows": "Linhas mortas ocupam espaço que um vacuum ainda não recuperou",
   "plugins.database.insights.findingNoFigures": "Este banco de dados não informa números desta tabela",
   "plugins.database.insights.findingsUnavailable": "Não foi possível ler as constatações",

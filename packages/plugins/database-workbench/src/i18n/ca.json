@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "Bloquejos: {count}",
   "plugins.database.insights.findingCalls": "Crides: {count}",
   "plugins.database.insights.findingGroup": "Evidències",
-  "plugins.database.insights.findingTablesOrder": "Aquí hi ha totes les taules, de més gran a més petita",
+  "plugins.database.insights.findingTablesOrder": "Happier llista les taules d’un esquema per mida, de més gran a més petita",
   "plugins.database.insights.findingDeadRows": "Les files mortes ocupen espai que un vacuum encara no ha recuperat",
   "plugins.database.insights.findingNoFigures": "Aquesta base de dades no dona xifres d’aquesta taula",
   "plugins.database.insights.findingsUnavailable": "No s’han pogut llegir les troballes",

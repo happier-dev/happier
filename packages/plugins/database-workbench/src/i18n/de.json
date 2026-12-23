@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "Blockierungen: {count}",
   "plugins.database.insights.findingCalls": "Aufrufe: {count}",
   "plugins.database.insights.findingGroup": "Belege",
-  "plugins.database.insights.findingTablesOrder": "Hier stehen alle Tabellen, die größte zuerst",
+  "plugins.database.insights.findingTablesOrder": "Happier listet die Tabellen eines Schemas nach Größe auf, die größte zuerst",
   "plugins.database.insights.findingDeadRows": "Tote Zeilen belegen Platz, den ein Vacuum noch nicht freigegeben hat",
   "plugins.database.insights.findingNoFigures": "Diese Datenbank liefert keine Zahlen dazu",
   "plugins.database.insights.findingsUnavailable": "Befunde konnten nicht gelesen werden",

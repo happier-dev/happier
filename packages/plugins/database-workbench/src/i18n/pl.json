@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "Blokady: {count}",
   "plugins.database.insights.findingCalls": "Wywołania: {count}",
   "plugins.database.insights.findingGroup": "Dowody",
-  "plugins.database.insights.findingTablesOrder": "Są tu wszystkie tabele, od największej",
+  "plugins.database.insights.findingTablesOrder": "Happier wyświetla tabele schematu według rozmiaru, od największej",
   "plugins.database.insights.findingDeadRows": "Martwe wiersze zajmują miejsce, którego vacuum jeszcze nie odzyskał",
   "plugins.database.insights.findingNoFigures": "Ta baza danych nie podaje danych liczbowych dla tej tabeli",
   "plugins.database.insights.findingsUnavailable": "Nie udało się odczytać ustaleń",

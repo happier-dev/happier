@@ -119,7 +119,7 @@
   "plugins.database.insights.findingBlockers": "Blocchi: {count}",
   "plugins.database.insights.findingCalls": "Chiamate: {count}",
   "plugins.database.insights.findingGroup": "Evidenze",
-  "plugins.database.insights.findingTablesOrder": "Qui sono elencate tutte le tabelle, dalla più grande",
+  "plugins.database.insights.findingTablesOrder": "Happier elenca le tabelle di uno schema per dimensione, dalla più grande",
   "plugins.database.insights.findingDeadRows": "Le righe morte occupano spazio che un vacuum non ha ancora recuperato",
   "plugins.database.insights.findingNoFigures": "Questo database non fornisce dati per questa tabella",
   "plugins.database.insights.findingsUnavailable": "Impossibile leggere i risultati",
