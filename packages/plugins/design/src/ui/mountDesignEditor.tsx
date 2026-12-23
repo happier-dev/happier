@@ -205,6 +205,12 @@ export type DesignEditorMountInput = Readonly<{
     onInvalidated: (messageSeqs?: readonly number[]) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
+  /** Follow the Work's Discussions, so a proposal or comment made elsewhere arrives while the Work is open. */
+  watchDiscussions?(
+    artifactId: string,
+    onInvalidated: () => void,
+    options: { signal: AbortSignal },
+  ): Promise<{ dispose(): void | Promise<void> }>;
   /** Follow the revision of a System referenced by this Work. */
   watchLibrary?(
     systemId: string,
@@ -366,6 +372,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     first: DiscussionOpenedMessageV1;
     messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage>>;
     throughSeq?: number;
+    /** The newest message the Discussion list has reported. */
+    listedSeq?: number;
     resolved: boolean;
     canRestore: boolean;
     projection: ReturnType<typeof projectDesignDiscussionRead>;
@@ -465,7 +473,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       const page = await (initial ?? readDesignCanvasDiscussions(input.executeAction, ref, { state, cursor: cursors[state] }, observationSignal));
       if (!root || input.signal.aborted || !page) return;
-      for (const thread of page.threads) addDiscussion(thread.first, thread.archived, thread.canRestore);
+      for (const thread of page.threads) adoptListedDiscussion(thread);
       cursors[state] = page.next;
     } catch (error) {
       if (root && !input.signal.aborted) {
@@ -478,6 +486,38 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (state !== discussionState) void loadDiscussions();
         render();
       }
+    }
+  }
+
+  function adoptListedDiscussion(thread: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['threads'][number]) {
+    addDiscussion(thread.first, thread.archived, thread.canRestore);
+    const discussion = discussions.get(thread.first.discussionId);
+    if (!discussion) return;
+    const known = discussion.listedSeq;
+    discussion.listedSeq = Math.max(known ?? 0, thread.messageSeq);
+    // An open thread follows its own messages.
+    if (known === undefined || selectedThread?.discussion.discussionId === thread.first.discussionId) return;
+    const added = Array.from({ length: Math.max(0, thread.messageSeq - known) }, (_, index) => known + 1 + index);
+    if (added.length) void refreshEditedMessages(discussion, added, observationSignal);
+  }
+
+  let readingChanges = false;
+  let changedAgain = false;
+  /** Read the newest page again. Threads that are already here keep what they show. */
+  async function readChangedDiscussions() {
+    if (!artifact || !root || observationSignal.aborted) return;
+    if (readingChanges) { changedAgain = true; return; }
+    readingChanges = true;
+    try {
+      const page = await readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'active', cursor: null }, observationSignal);
+      if (!root || observationSignal.aborted || !page) return;
+      for (const thread of page.threads) adoptListedDiscussion(thread);
+      render();
+    } catch {
+      // The next change, or opening Comments, reads them again.
+    } finally {
+      readingChanges = false;
+      if (changedAgain) { changedAgain = false; void readChangedDiscussions(); }
     }
   }
 
@@ -3345,6 +3385,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       actionResults = subscription;
       render();
     }).catch(() => undefined);
+  }
+  if (artifact && !input.frozenPreview && !input.readOnly && input.watchDiscussions) {
+    void input.watchDiscussions(artifact.ref.artifactId, () => { void readChangedDiscussions(); }, { signal: observationSignal })
+      .catch(() => undefined);
   }
   if (artifact && !input.frozenPreview) void loadDiscussions(input.initialDiscussions).then(async () => {
     if (observationSignal.aborted) return;

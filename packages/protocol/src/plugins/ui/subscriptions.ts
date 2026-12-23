@@ -31,7 +31,7 @@ export const PluginUiReadAuthorityReferenceV1Schema = lazyZodSchema(() => z.stri
 export type PluginUiReadAuthorityReferenceV1 = z.infer<typeof PluginUiReadAuthorityReferenceV1Schema>;
 
 export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  hostRead: z.enum(['usage.query', 'connectedServices.quota.get', 'connectedServices.pools.selection.get', 'discussion.get', 'action.operations.get']),
+  hostRead: z.enum(['usage.query', 'connectedServices.quota.get', 'connectedServices.pools.selection.get', 'discussion.get', 'discussion.list', 'action.operations.get']),
   input: PluginUiJsonValueV1Schema,
 }), z.strictObject({
   hostRead: z.literal('artifact.get'),

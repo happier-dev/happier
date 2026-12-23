@@ -173,6 +173,10 @@ export async function mountDesignPage(context: RenderContext) {
         hostApi.watchResource({ hostRead: 'discussion.get', input: { discussionId } }, event => {
             if (event.kind === 'invalidated') onInvalidated(event.messageSeqs);
         }, watchOptions);
+    const watchDiscussions: DesignEditorMountInput['watchDiscussions'] = (artifactId, onInvalidated, watchOptions) =>
+        hostApi.watchResource({ hostRead: 'discussion.list', input: { anchorCanvasArtifactId: artifactId } }, event => {
+            if (event.kind === 'invalidated') onInvalidated();
+        }, watchOptions);
     const watchLibrary: DesignEditorMountInput['watchLibrary'] = (artifactId, onRevision, watchOptions) =>
         hostApi.watchResource({ hostRead: 'artifact.get', input: { artifactId } }, event => {
             if (event.kind === 'invalidated') onRevision('invalidated');
@@ -223,7 +227,7 @@ export async function mountDesignPage(context: RenderContext) {
     };
     const baseEditor = {
         readSessionEngine,
-        executeAction, watchDiscussion, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        executeAction, watchDiscussion, watchDiscussions, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         libraryPresentation: { hostApi, surface: context.surface },
         presentFailure: failureWords,
         expressionHost, fetchPublicReviewDiscussions,

@@ -230,6 +230,11 @@ The current plugin caller, captured Account and Discussion access still apply;
 an unavailable target or retired mount cannot establish a watch. Older hosts
 refuse the unsupported reference through their existing typed result.
 
+`{ hostRead: 'discussion.list', input }`, with the input of the `discussion.list`
+Action, says that one of the Account's Discussions changed. It also covers a
+Discussion that did not exist when the watch began. Read the list again through
+that Action.
+
 Daemon plugins can subscribe to `@happier/session/discussion-invalidated` with
 `scope: { kind: 'account' }` through `context.services.events.host`. Its closed
 payload contains a Discussion ID and an optional revision, never authored

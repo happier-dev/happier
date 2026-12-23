@@ -150,6 +150,72 @@ describe('hosted Design editor mounted observation', () => {
         expect(fixture.revisions.get(ref.artifactId)).toEqual(revision);
     });
 
+    it('offers a proposal made elsewhere while the Work is open, and the next one in the same thread', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const fixture = await createDesignMixFixture({ team: true });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        const { ref, revision, frameId, frameRevision } = selection.destination;
+        const receipt = DesignProposalDiscussionReceiptSchema.parse(await fixture.invoke(DESIGN_ACTION_IDS.proposalsCreate, {
+            target: { v: 1, ref, baseRevision: revision, frameId, frameRevision, nodeId: 'copy' },
+            operations: [{ op: 'set_text', nodeId: 'copy', text: 'Made in a Side Chat' }], localId: 'elsewhere',
+        }));
+        if (!('firstMessage' in receipt)) throw new Error('Expected a new proposal thread');
+        const { firstMessage } = receipt;
+        const decided = { ...firstMessage, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'teammate', atMs: 2 } } } as const;
+        const next = { ...firstMessage, id: 'next-proposal', seq: 2, localId: 'next',
+            messageRef: { ...firstMessage.messageRef, messageId: 'next-proposal' } };
+        let listed: unknown[] = [];
+        let changed!: () => void;
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            onStatus: vi.fn(),
+            watchDiscussions: async (artifactId, listener) => {
+                expect(artifactId).toBe(ref.artifactId);
+                changed = listener;
+                return { dispose() {} };
+            },
+            async executeAction(id) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                throw new Error(id);
+            },
+        }); });
+        const review = () => element.querySelector('.dce-propchip');
+        expect(review()).toBeNull();
+
+        listed = [{ ...receipt.discussion, firstMessage }];
+        await act(async () => changed());
+        await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
+
+        await act(async () => { detach?.(); });
+        listed = [{ ...receipt.discussion, firstMessage: decided }];
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: true,
+            onStatus: vi.fn(),
+            watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
+            async executeAction(id) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed };
+                if (id === 'discussion.read') return { v: 1, serverId: ref.serverId, discussionId: firstMessage.discussionId,
+                    messages: [next], hasMoreOlder: false, messageSeq: 2, incomplete: false };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                throw new Error(id);
+            },
+        }); });
+        expect(review()).toBeNull();
+        listed = [{ ...receipt.discussion, messageSeq: 2, firstMessage: decided }];
+        await act(async () => changed());
+        await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
+    });
+
     it('keeps a decided proposal-only thread readable after opening the Work', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');

@@ -1288,6 +1288,28 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
+    it('tells a mounted plugin that this Account’s Discussions changed, without content and not for a read mark', async () => {
+        const resource = { hostRead: 'discussion.list', input: { anchorCanvasArtifactId: 'design-work' } } as const;
+        const { native, lifetime } = await mount(() => undefined, true, resource);
+        const events: unknown[] = [];
+        const publish = (cursor: number, accountId = 'account-a', hint?: unknown) =>
+            publishMountedDiscussionChanges({ serverId: lifetime.scope.serverId, accountId,
+                changes: [{ cursor, kind: 'discussion', entityId: 'new-discussion', changedAt: cursor, ...(hint ? { hint } : {}) }] });
+        const watch = await native.api.watchResource(resource, event => { events.push(event); });
+        try {
+            publish(1, 'other-account');
+            publish(2, 'account-a', { v: 1, discussions: true, changes: { readState: true } });
+            await flushHookEffects();
+            expect(events).toHaveLength(0);
+            publish(3);
+            await expect.poll(() => events).toMatchObject([{ kind: 'invalidated' }]);
+            await watch.dispose();
+            publish(4);
+            await flushHookEffects();
+            expect(events).toHaveLength(1);
+        } finally { native.dispose(); }
+    });
+
     it('publishes one content-free Discussion invalidation to both SDK transports, with no unrelated work and no out-of-scope read', async () => {
         const resource = { hostRead: 'discussion.get', input: { discussionId: 'discussion-a' } } as const;
         let readable = true;

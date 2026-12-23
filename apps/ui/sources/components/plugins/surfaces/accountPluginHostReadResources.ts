@@ -4,7 +4,7 @@ import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createPluginArtifactRevisionHostReadStore } from './pluginArtifactRevisionHostRead';
 import { createPluginWorkflowInvocationHostReadStore } from './pluginWorkflowInvocationHostRead';
-import { createPluginDiscussionHostReadStore } from './pluginDiscussionHostRead';
+import { createPluginDiscussionHostReadStore, createPluginDiscussionListHostReadStore } from './pluginDiscussionHostRead';
 import { createPluginReviewDetailHostReadStore } from './pluginReviewDetailHostRead';
 import { createPluginReviewFindingsHostReadStore } from './pluginReviewFindingsHostRead';
 import { createPluginManagedMachineInventoryHostReadStore } from './pluginManagedMachineInventoryHostRead';
@@ -112,6 +112,7 @@ type HostReadFactory = (input: Readonly<{ lifetime: ServerAccountScopeLifetime }
 const factories: Readonly<Partial<Record<HostReadKind, HostReadFactory>>> = {
     'artifact.get': createPluginArtifactRevisionHostReadStore,
     'discussion.get': createPluginDiscussionHostReadStore,
+    'discussion.list': createPluginDiscussionListHostReadStore,
     'workflow.run.invocations.list': createPluginWorkflowInvocationHostReadStore,
     'review.get': createPluginReviewDetailHostReadStore,
     'reviews.comments.list': createPluginReviewFindingsHostReadStore,

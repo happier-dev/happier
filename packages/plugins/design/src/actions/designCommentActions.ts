@@ -134,7 +134,8 @@ export async function readDesignCanvasDiscussions(
         threads: result.discussions.flatMap(thread => {
             const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
             return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage
-                ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, canRestore: thread.capabilities.restore }] : [];
+                ? [{ canvas, first: thread.firstMessage, archived: thread.archivedAt !== null, canRestore: thread.capabilities.restore,
+                    messageSeq: thread.messageSeq }] : [];
         }),
     };
 }
