@@ -42,6 +42,10 @@ class FakeSession {
   agentState: any = { requests: {}, completedRequests: {} };
   metadata: any = null;
 
+  getServerBinding() {
+    return { serverId: 'test-home' };
+  }
+
   getAgentStateSnapshot() {
     return this.agentState;
   }
@@ -418,7 +422,7 @@ describe('native Agent tool approval policy', () => {
       await expect(handler.handleToolCall('listed-write-readonly', 'Write', { file_path: '/tmp/example', content: 'not authorized' }, context))
         .resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
       await expect(handler.handleToolCall('listed-mcp-readonly', 'mcp__wilson-intake__intake_lead', {}, context))
-        .resolves.toMatchObject({ decision: 'approved_for_session' });
+        .resolves.toEqual({ decision: 'approved' });
       expect(session.agentState.requests).toEqual({});
     } finally { await handler.reset(); }
   });
