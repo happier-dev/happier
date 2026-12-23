@@ -106,11 +106,11 @@ function parseProviderModelOverridesMap(raw: string | undefined, providerId: str
   return null;
 }
 
-export function resolveProviderModelCliArgs(params: {
+/** The model the environment names: for this provider, then in the list, then for all. */
+export function resolveProviderModelOverride(params: Readonly<{
   providerId: string;
   env?: NodeJS.ProcessEnv;
-  nowMs?: () => number;
-}): string[] {
+}>): string | null {
   const env = params.env ?? process.env;
   const providerSuffix = normalizeProviderModelEnvSuffix(params.providerId);
   const providerModel =
@@ -123,9 +123,17 @@ export function resolveProviderModelCliArgs(params: {
       params.providerId,
     ) ?? null;
   const globalModel = env.HAPPIER_E2E_PROVIDER_MODEL ?? env.HAPPY_E2E_PROVIDER_MODEL ?? null;
-  const model = [providerModel, mappedModel, globalModel]
+  return [providerModel, mappedModel, globalModel]
     .find((candidate) => typeof candidate === 'string' && candidate.trim().length > 0)
-    ?.trim();
+    ?.trim() ?? null;
+}
+
+export function resolveProviderModelCliArgs(params: {
+  providerId: string;
+  env?: NodeJS.ProcessEnv;
+  nowMs?: () => number;
+}): string[] {
+  const model = resolveProviderModelOverride(params);
   if (!model) return [];
 
   const now = Math.floor((params.nowMs ?? Date.now)());

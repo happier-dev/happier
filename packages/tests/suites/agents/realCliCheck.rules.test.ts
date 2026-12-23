@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
+import {
+  listRealCliAgentIds,
+  REAL_CLI_CHECK_MODELS,
+  resolveCheckModelId,
+  selectRealCliAgentIds,
+} from '../../src/testkit/providers/realCli/agents';
+import { isMissingAccount, readUnavailableStatus, summarizeRealCliOutcomes, type RealCliOutcome } from '../../src/testkit/providers/realCli/outcome';
+
+const authIssue: SessionRuntimeIssueV1 = {
+  v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source: 'auth_error', occurredAt: 1,
+};
+const outcome = (agentId: string, status: RealCliOutcome['status']): RealCliOutcome => ({ agentId, status, detail: `${agentId} detail` });
+
+describe('real CLI check selection', () => {
+  it('has one entry for every catalog Agent that holds a conversation, and no other', () => {
+    expect(Object.keys(REAL_CLI_CHECK_MODELS).sort()).toEqual(listRealCliAgentIds().sort());
+    expect(listRealCliAgentIds()).toEqual(expect.arrayContaining(['claude', 'codex', 'cursor', 'muse', 'copilot', 'kiro', 'ohMyPi']));
+    expect(listRealCliAgentIds()).not.toContain('custom-acp');
+    expect(listRealCliAgentIds()).not.toContain('coderabbit');
+  });
+
+  it('selects all, one or several, and refuses an unknown Agent', () => {
+    expect(selectRealCliAgentIds('all')).toEqual(listRealCliAgentIds());
+    expect(selectRealCliAgentIds('cursor, codex')).toEqual(['codex', 'cursor']);
+    expect(() => selectRealCliAgentIds('codex,nobody')).toThrow(/nobody/);
+    expect(() => selectRealCliAgentIds(',')).toThrow(/none named/);
+  });
+
+  it('uses the low-cost model unless the environment names one', async () => {
+    const readModels = async () => [{ id: 'large', costTier: 'standard' }, { id: 'small', costTier: 'low' }];
+    const resolve = (agentId: 'codex' | 'cursor' | 'gemini', env: NodeJS.ProcessEnv = {}) => resolveCheckModelId({ agentId, env, readModels });
+    await expect(resolve('codex')).resolves.toBe('small');
+    await expect(resolve('gemini')).resolves.toBe('gemini-2.5-flash-lite');
+    await expect(resolve('cursor')).resolves.toBeNull();
+    await expect(resolve('codex', { HAPPIER_E2E_PROVIDER_MODELS: 'cursor=a,codex=b' })).resolves.toBe('b');
+    await expect(resolve('codex', { HAPPIER_E2E_PROVIDER_MODEL_CODEX: 'c', HAPPIER_E2E_PROVIDER_MODELS: 'codex=b' })).resolves.toBe('c');
+    await expect(resolveCheckModelId({ agentId: 'codex', env: {}, readModels: async () => [{ id: 'large' }] })).rejects.toThrow(/no low-cost model/);
+  });
+});
+
+describe('real CLI check result', () => {
+  it('separates a missing CLI and a missing account from an Agent that can run', () => {
+    expect((['needsSignIn', 'notInstalled', 'unsupported', 'ready', 'unknown'] as const).map(readUnavailableStatus))
+      .toEqual(['no account', 'not installed', 'not installed', null, null]);
+  });
+
+  it('reads a sign-in refusal as no account only when the Agent could not report its sign-in', () => {
+    expect(isMissingAccount('unknown', authIssue)).toBe(true);
+    expect(isMissingAccount('ready', authIssue)).toBe(false);
+    expect(isMissingAccount('unknown', { ...authIssue, source: 'stream_error' })).toBe(false);
+    expect(isMissingAccount('unknown', null)).toBe(false);
+  });
+
+  it('succeeds only when nothing failed and at least one Agent ran', () => {
+    const ok = (...outcomes: RealCliOutcome[]) => summarizeRealCliOutcomes(outcomes).ok;
+    expect(ok(outcome('codex', 'passed'), outcome('muse', 'no account'), outcome('kiro', 'not installed'))).toBe(true);
+    expect(ok(outcome('codex', 'passed'), outcome('muse', 'failed'))).toBe(false);
+    expect(ok(outcome('muse', 'no account'), outcome('kiro', 'not installed'))).toBe(false);
+    expect(ok()).toBe(false);
+  });
+
+  it('names every Agent with its result in the closing table', () => {
+    const { table } = summarizeRealCliOutcomes([outcome('codex', 'passed'), outcome('muse', 'no account')]);
+    expect(table).toMatch(/codex\s+passed\s+codex detail/);
+    expect(table).toMatch(/muse\s+no account\s+muse detail/);
+    expect(table).toContain('1 passed, 0 failed, 1 no account, 0 not installed');
+  });
+});

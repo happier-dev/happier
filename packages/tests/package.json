@@ -87,6 +87,7 @@
     "typecheck:local": "pnpm --silent run typecheck:source:finite",
     "typecheck:source:finite": "node ../../scripts/workspaces/runTypeScriptCli.mjs --singleThreaded --noEmit -p tsconfig.json",
     "providers:run": "node scripts/run-providers.mjs",
+    "providers:all:check": "pnpm --silent run providers:run all check",
     "providers:run:parallel": "node scripts/run-providers-parallel.mjs",
     "providers:opencode:smoke": "pnpm --silent run providers:run opencode smoke",
     "providers:opencode:extended": "pnpm --silent run providers:run opencode extended",

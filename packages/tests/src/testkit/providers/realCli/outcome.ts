@@ -1,0 +1,33 @@
+import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+
+export type RealCliOutcome = Readonly<{
+  agentId: string;
+  status: 'passed' | 'failed' | 'no account' | 'not installed';
+  detail: string;
+}>;
+
+/** What the Agent's reported state already settles; `null` means the check can start. */
+export function readUnavailableStatus(state: MachineAgentExecutionStateV1): 'no account' | 'not installed' | null {
+  if (state === 'needsSignIn') return 'no account';
+  return state === 'notInstalled' || state === 'unsupported' ? 'not installed' : null;
+}
+
+/**
+ * Some Agents cannot report a missing sign-in up front. Only for those does a typed
+ * sign-in refusal of the first turn mean "no account"; after a reported sign-in it is a failure.
+ */
+export function isMissingAccount(state: MachineAgentExecutionStateV1, issue: SessionRuntimeIssueV1 | null | undefined): boolean {
+  return state === 'unknown' && (issue?.source === 'auth_error'
+    || issue?.failureCause?.phase === 'authentication'
+    || issue?.failureCause?.failureReason === 'authentication_required');
+}
+
+export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[]): Readonly<{ ok: boolean; table: string }> {
+  const count = (status: RealCliOutcome['status']) => outcomes.filter((outcome) => outcome.status === status).length;
+  const width = Math.max(5, ...outcomes.map(({ agentId }) => agentId.length));
+  const rows = [['Agent', 'Result', 'Detail'], ...outcomes.map(({ agentId, status, detail }) => [agentId, status, detail])]
+    .map(([agent = '', status = '', detail = '']) => `${agent.padEnd(width)}  ${status.padEnd(13)}  ${detail.replaceAll(/\s+/gu, ' ').slice(0, 300)}`.trimEnd());
+  const totals = (['passed', 'failed', 'no account', 'not installed'] as const).map((status) => `${count(status)} ${status}`).join(', ');
+  return { ok: count('failed') === 0 && count('passed') > 0, table: [...rows, totals].join('\n') };
+}

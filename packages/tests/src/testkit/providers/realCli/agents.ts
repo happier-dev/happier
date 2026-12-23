@@ -1,0 +1,67 @@
+import { AGENT_IDS, getAgentCliBinaryNames, getAgentCore, type AgentId } from '@happier-dev/agents';
+
+import { resolveProviderModelOverride } from '../harness/commandArgs';
+
+/**
+ * The model the check uses for each Agent when the environment names none.
+ * `lowCostTier`: the first model the Agent's own list marks as low cost.
+ * `agentDefault`: the Agent declares no cheap model, so its own default runs.
+ */
+type CheckModel = 'lowCostTier' | 'agentDefault' | Readonly<{ id: string }>;
+
+export const REAL_CLI_CHECK_MODELS: Readonly<Partial<Record<AgentId, CheckModel>>> = {
+  claude: 'lowCostTier',
+  codex: 'lowCostTier',
+  gemini: { id: 'gemini-2.5-flash-lite' },
+  opencode: 'agentDefault',
+  antigravity: 'agentDefault',
+  grok: 'agentDefault',
+  auggie: 'agentDefault',
+  qwen: 'agentDefault',
+  kimi: 'agentDefault',
+  kilo: 'agentDefault',
+  kiro: 'agentDefault',
+  devin: 'agentDefault',
+  fx: 'agentDefault',
+  droid: 'agentDefault',
+  codebuddy: 'agentDefault',
+  cursor: 'agentDefault',
+  ohMyPi: 'agentDefault',
+  pi: 'agentDefault',
+  copilot: 'agentDefault',
+  muse: 'agentDefault',
+};
+
+/** Every catalog Agent with its own CLI and a conversation that can be reopened. Review tools and custom ACP have neither. */
+export function listRealCliAgentIds(): AgentId[] {
+  return AGENT_IDS.filter((id) => getAgentCliBinaryNames(id).length > 0
+    && getAgentCore(id).resume.vendorResume !== 'unsupported');
+}
+
+/** `all`, or a comma-separated list of catalog Agent ids. */
+export function selectRealCliAgentIds(selection: string): AgentId[] {
+  const known = listRealCliAgentIds();
+  const wanted = selection.split(',').map((id) => id.trim()).filter(Boolean);
+  if (wanted.length === 1 && wanted[0] === 'all') return known;
+  const unknown = wanted.filter((id) => !known.some((agentId) => agentId === id));
+  if (wanted.length === 0 || unknown.length > 0) {
+    throw new Error(`No such Agent for the real CLI check: ${unknown.join(', ') || '(none named)'}. Known: ${known.join(', ')}`);
+  }
+  return known.filter((id) => wanted.includes(id));
+}
+
+export async function resolveCheckModelId(params: Readonly<{
+  agentId: AgentId;
+  env: NodeJS.ProcessEnv;
+  readModels: () => Promise<readonly Readonly<{ id: string; costTier?: unknown }>[]>;
+}>): Promise<string | null> {
+  const override = resolveProviderModelOverride({ providerId: params.agentId, env: params.env });
+  if (override) return override;
+  const model = REAL_CLI_CHECK_MODELS[params.agentId];
+  if (!model) throw new Error(`${params.agentId} has no entry in REAL_CLI_CHECK_MODELS`);
+  if (model === 'agentDefault') return null;
+  if (model !== 'lowCostTier') return model.id;
+  const cheap = (await params.readModels()).find((candidate) => candidate.costTier === 'low');
+  if (!cheap) throw new Error(`${params.agentId} listed no low-cost model; name one with HAPPIER_E2E_PROVIDER_MODELS=${params.agentId}=<model>`);
+  return cheap.id;
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import * as runProvidersScript from '../../scripts/run-providers.mjs';
-import { parseArgs, resolveProvidersRunTimeoutFallbackMs, resolveProvidersRunTimeoutMs } from '../../scripts/run-providers.mjs';
+import { parseArgs, resolveProvidersRun, resolveProvidersRunTimeoutFallbackMs, resolveProvidersRunTimeoutMs } from '../../scripts/run-providers.mjs';
 
 type PnpmInvocationResolver = (
   args: readonly string[],
@@ -77,6 +77,19 @@ describe('providers run script args', () => {
     expect(invocation.windowsVerbatimArguments).toBe(true);
     expect(invocation.args.join(' ')).toContain('pnpm.cmd');
     expect(invocation.args.join(' ')).not.toContain('npm-cli.js');
+  });
+});
+
+describe('providers run script tiers', () => {
+  it('runs only the real CLI check for the check tier, and every agent suite otherwise', () => {
+    expect(resolveProvidersRun({ presetId: 'cursor', tier: 'check' })).toEqual({
+      env: { HAPPIER_E2E_REAL_CLI_CHECK: 'cursor' }, testArgs: ['suites/agents/realCliCheck.test.ts'],
+    });
+    expect(resolveProvidersRun({ presetId: 'codex', tier: 'smoke' })).toMatchObject({
+      env: { HAPPIER_E2E_PROVIDERS: '1', HAPPIER_E2E_PROVIDER_CODEX: '1' }, testArgs: [],
+    });
+    expect(resolveProvidersRun({ presetId: 'nobody', tier: 'smoke' })).toBeNull();
+    expect(resolveProvidersRun({ presetId: 'codex', tier: 'nothing' })).toBeNull();
   });
 });
 

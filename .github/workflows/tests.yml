@@ -3911,7 +3911,9 @@ jobs:
             opencode --version
           fi
 
+      # The real CLI check reports a missing account per Agent instead of stopping the run.
       - name: Validate provider auth env
+        if: inputs.providers_tier != 'check'
         env:
           PRESET: ${{ inputs.providers_preset }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

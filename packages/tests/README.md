@@ -367,6 +367,29 @@ Recommended knobs:
 Legacy compatibility:
 - `HAPPIER_E2E_REPEAT`, `HAPPIER_E2E_SEED`, and `HAPPIER_E2E_FLAKE_RETRY` are still accepted through the canonical stress config reader.
 
+## Real CLI check (opt-in)
+
+One short check per Agent against its real CLI: a turn with an exact reply, Stop during a running
+answer, then reopen and a second message in the same vendor conversation. It starts a local Home and
+daemon and uses the Agent's default route (Codex through its app server). The scenarios themselves
+are covered with simulated vendors in `apps/cli/src/testkit/engines`.
+
+```bash
+pnpm --filter @happier-dev/tests run providers:run codex check
+pnpm --filter @happier-dev/tests run providers:run codex,cursor check
+pnpm --filter @happier-dev/tests run providers:all:check
+```
+
+- It uses the CLIs and sign-ins of the computer it runs on, or the vendor's own key variable
+  (`ANTHROPIC_API_KEY`, `CURSOR_API_KEY`, ...). Never put a key in a file.
+- `HAPPIER_<AGENT>_PATH` selects another executable, for example `HAPPIER_CURSOR_PATH`.
+- Each Agent ends as `passed`, `failed`, `no account` or `not installed`. The command succeeds only
+  when nothing failed and at least one Agent ran.
+- The default model per Agent is in `src/testkit/providers/realCli/agents.ts`. Override it with
+  `HAPPIER_E2E_PROVIDER_MODELS=codex=<model>,cursor=<model>`.
+- The Agents come from the catalog. A new one without an entry in that file fails
+  `suites/agents/realCliCheck.rules.test.ts`.
+
 ## Providers suite (opt-in)
 
 ### What the provider suite is testing
@@ -402,7 +425,7 @@ The entrypoint is `suites/agents/provider.matrix.test.ts`, backed by:
 
 Current Codex scope note:
 - `HAPPIER_E2E_PROVIDER_CODEX=1` exercises the Codex ACP provider lane only.
-- Codex app-server behavior is covered outside the provider lane in targeted CLI/plugin-runtime tests (for example `apps/cli/src/capabilities/probes/agentModesProbe.codexAppServer.test.ts`, `apps/cli/src/capabilities/probes/agentModelsProbe.codexAppServer.test.ts`, and `packages/plugins/codex/src/agent/runtime/appServer/**` tests).
+- Codex app-server behavior is covered by the real CLI check above and in targeted CLI/plugin-runtime tests (for example `apps/cli/src/capabilities/probes/agentModesProbe.codexAppServer.test.ts`, `apps/cli/src/capabilities/probes/agentModelsProbe.codexAppServer.test.ts`, and `packages/plugins/codex/src/agent/runtime/appServer/**` tests).
 
 ### Environment flags
 

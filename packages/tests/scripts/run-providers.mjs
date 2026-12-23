@@ -18,6 +18,9 @@ export function resolveProvidersRunTimeoutFallbackMs({ presetId, tier }) {
   const normalizedTier = tier === 'extended' ? 'extended' : 'smoke';
   const isAll = presetId === 'all';
 
+  // The real CLI check spends at most 15 minutes per Agent.
+  if (tier === 'check') return isAll ? 2 * 60 * 60 * 1000 : 30 * 60 * 1000;
+
   if (normalizedTier === 'extended') {
     // Extended runs can legitimately be multi-hour.
     return isAll ? 6 * 60 * 60 * 1000 : 3 * 60 * 60 * 1000;
@@ -59,6 +62,19 @@ export function parseArgs(argv) {
   };
 }
 
+/**
+ * What one run starts. `check` is the short turn, Stop and reopen against the real CLI; its test
+ * selects Agents from the catalog, which this plain Node script cannot load. The other tiers run
+ * the tool-format scenarios.
+ */
+export function resolveProvidersRun({ presetId, tier }) {
+  if (tier === 'check') {
+    return { env: { HAPPIER_E2E_REAL_CLI_CHECK: presetId }, testArgs: ['suites/agents/realCliCheck.test.ts'] };
+  }
+  const preset = resolveProviderRunPreset(presetId, tier);
+  return preset ? { env: preset.env, testArgs: [] } : null;
+}
+
 export function resolveProvidersRunTimeoutMs(raw, fallbackMs = 1_800_000) {
   const parsed = Number.parseInt(String(raw ?? ''), 10);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallbackMs;
@@ -74,9 +90,12 @@ function usage(exitCode, message) {
       '  pnpm providers:run <preset> <tier> [--update-baselines] [--strict-keys] [--flake-retry|--no-flake-retry]',
       '',
       `Presets: ${[...PROVIDER_PRESET_IDS, 'all'].join(' | ')}`,
-      'Tiers:   smoke | extended',
+      'Tiers:   smoke | extended | check',
+      'check:   any catalog Agent id, a comma-separated list, or all; the flags do not apply',
       '',
       'Examples:',
+      '  pnpm providers:run codex check',
+      '  pnpm providers:run all check',
       '  pnpm providers:opencode:smoke',
       '  pnpm providers:codex:smoke',
       '  pnpm providers:qwen:extended',
@@ -102,8 +121,8 @@ export async function main(argv = process.argv) {
   }
   if (!parsed.presetId || !parsed.tier) return usage(2);
 
-  const preset = resolveProviderRunPreset(parsed.presetId, parsed.tier);
-  if (!preset) return usage(2);
+  const run = resolveProvidersRun(parsed);
+  if (!run) return usage(2);
 
   // Provider suites validate provider contracts (tooltrace + normalization), not DB engine behavior.
   // Prefer sqlite for stability; allow overrides via HAPPIER_E2E_DB_PROVIDER / HAPPY_E2E_DB_PROVIDER.
@@ -111,7 +130,7 @@ export async function main(argv = process.argv) {
 
   const env = {
     ...process.env,
-    ...preset.env,
+    ...run.env,
     ...(dbProviderRaw ? null : { HAPPIER_E2E_DB_PROVIDER: 'sqlite', HAPPY_E2E_DB_PROVIDER: 'sqlite' }),
     ...(parsed.updateBaselines ? { HAPPIER_E2E_PROVIDER_UPDATE_BASELINES: '1' } : null),
     ...(parsed.strictKeys ? { HAPPIER_E2E_PROVIDER_STRICT_KEYS: '1' } : null),
@@ -155,7 +174,7 @@ export async function main(argv = process.argv) {
     });
   }
 
-  const invocation = resolveProviderRunPnpmInvocation(['run', '--silent', 'test:agents']);
+  const invocation = resolveProviderRunPnpmInvocation(['run', '--silent', 'test:agents', ...run.testArgs]);
   const child = spawn(invocation.command, invocation.args, {
     stdio: 'inherit',
     env,
