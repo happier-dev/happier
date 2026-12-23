@@ -78,8 +78,9 @@ it('authors a historical Review Updated range through the shared filter menu', a
         expect(current).toEqual({ updated: { op: 'between', fromMs: new Date(2020, 0, 2, 9).getTime(), toMs: new Date(2020, 0, 3, 10).getTime() } });
         // Applying closes the value submenu; the token line now says the range.
         expect(button('collection-filter-values:updated')).toBeNull();
-        expect(button('review-time-filter-token:updated:value')?.textContent).toContain('2020-01-02');
-        expect(button('review-time-filter-token:updated')?.textContent).toContain('2020-01-03');
+        const range = button('review-time-filter-token:updated:value')?.textContent;
+        expect(range).toContain('2020-01-02 09:00');
+        expect(range).toContain('2020-01-03 10:00');
     } finally {
         await act(async () => root.unmount());
         container.remove();

@@ -2,6 +2,7 @@ import type {
     EntityFilterEvaluatorV1, EntityFilterFieldKindV1, EntityFilterRegistryV1, EntityFilterConditionOperatorV1,
 } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { toHappierLocalDateTimeDraft } from '../form/localDateTimeValue.js';
 import type { HappierIconName } from '../content/Icon.js';
 import type { HappierMarkColor } from '../semantics.js';
 
@@ -195,8 +196,16 @@ export function collectionConditionValueLabels(
     values: readonly JsonValue[],
     formatValue?: (field: CollectionConditionField, value: JsonValue) => string,
 ): string[] {
-    const single = (value: JsonValue) => field.valueOptions.find(option => !option.values && sameJsonValue(option.value, value))?.label
-        ?? formatValue?.(field, value) ?? (typeof value === 'string' ? value : JSON.stringify(value));
+    const single = (value: JsonValue) => {
+        const label = field.valueOptions.find(option => !option.values && sameJsonValue(option.value, value))?.label;
+        if (label !== undefined) return label;
+        if (formatValue) return formatValue(field, value);
+        if (field.kind === 'time' && typeof value === 'number') {
+            const moment = toHappierLocalDateTimeDraft(new Date(value));
+            return `${moment.date} ${moment.time}`;
+        }
+        return typeof value === 'string' ? value : JSON.stringify(value);
+    };
     const covered: JsonValue[] = [];
     const words: string[] = [];
     for (const option of field.valueOptions) {
