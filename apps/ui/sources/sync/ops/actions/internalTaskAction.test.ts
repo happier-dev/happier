@@ -25,7 +25,8 @@ async function restoreHome(serverId: string, serverUrl: string) {
     await restoreConnectionToActiveServer(credentials);
     homes.answer(serverId, 'GET /v1/tasks', { status: 404, body: { statusCode: 404, error: 'Not Found', message: 'Route GET:/v1/tasks not found' } });
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId, accountId: 'owner' });
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' });
 }
 
 describe('internal Task Action captured Account authority', () => {
@@ -90,15 +91,17 @@ describe('internal Task Action captured Account authority', () => {
         const { encodeBase64 } = await import('@/encryption/base64');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
         const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
-        const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
         const { summarizeResourceRecipientReadinessV1 } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
         const { TaskAccessGrantsListResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
             TaskRecipientKeyEnvelopeCommitInputV1Schema, TaskRecipientKeyEnvelopeCommitResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
         const secret = new Uint8Array(32).fill(17);
         const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
-        const url = `https://task-send-keys-${succeeds}.test`;
-        const serverId = await homes.addHome({ name: 'Task keys', serverUrl: url, accountId: 'owner', currentAccount: true,
+        const url = `https://task-send-keys-${succeeds}.test`, homeId = `srv_task_send_keys_${succeeds}`;
+        // The Home names each person with the signed recipient their key is sealed to.
+        const peerRecipient = await makeSignedAccountResourceRecipient({ homeId, accountId: 'peer', recoverySecret: new Uint8Array(32).fill(18) });
+        const serverId = await homes.addHome({ name: 'Task keys', serverUrl: url, serverIdentityId: homeId, accountId: 'owner', currentAccount: true,
             accountEncryptionMode: 'e2ee', credentials });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
         await restoreHome(serverId, url);
@@ -109,7 +112,6 @@ describe('internal Task Action captured Account authority', () => {
         const ownerEnvelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'task' }), 'base64');
         const signing = nacl.sign.keyPair();
         const peerKey = nacl.box.keyPair();
-        const fingerprint = computeContentPublicKeyFingerprint(peerKey.publicKey);
         let peerEnvelope: string | null = null;
         const address = { ownerAccountId: 'owner', taskId: 'shared' };
         const recipients = () => TaskAccessRecipientCensusResponseV1Schema.parse({ ...address, access: 'owner', encryptionMode: 'e2ee',
@@ -117,7 +119,8 @@ describe('internal Task Action captured Account authority', () => {
                 { recipientAccountId: 'peer', contentKey: { status: 'available', accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'),
                     contentPublicKey: encodeBase64(peerKey.publicKey, 'base64'), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
                         accountSigningSecretKey: signing.secretKey, contentPublicKey: peerKey.publicKey }), 'base64') },
-                    contentPublicKeyFingerprint: fingerprint, encryptedDataKey: peerEnvelope, recipientContentPublicKeyFingerprint: peerEnvelope ? fingerprint : null },
+                    ...peerRecipient.projection,
+                    contentPublicKeyFingerprint: peerRecipient.verified.bindingFingerprint, encryptedDataKey: peerEnvelope, recipientContentPublicKeyFingerprint: peerEnvelope ? peerRecipient.verified.bindingFingerprint : null },
                 { recipientAccountId: 'plain-peer', contentKey: { status: 'unavailable', reason: 'plain_account' }, contentPublicKeyFingerprint: null,
                     encryptedDataKey: null, recipientContentPublicKeyFingerprint: null },
             ] });
@@ -142,7 +145,9 @@ describe('internal Task Action captured Account authority', () => {
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
         const { createTaskShareAdapter } = await import('@/components/sharing/tasks/taskShareAdapter');
-        const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId, accountId: 'owner' } }), {
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope }), {
             wrapper: props => React.createElement(InjectedAuthProvider, { credentials, children: props.children }),
         });
         try {
@@ -188,6 +193,7 @@ describe('internal Task Action captured Account authority', () => {
         const held = new Promise<void>(resolve => { release = resolve; });
         let admit!: () => void;
         const entered = new Promise<void>(resolve => { admit = resolve; });
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
         homes.answer(serverId, 'GET /v1/kv', { select: () => { admit(); return { body: { items: [] }, bodyAfter: held }; } });
         const controller = new AbortController();
         const { executeInternalTaskHostAction } = await import('./internalTaskAction');

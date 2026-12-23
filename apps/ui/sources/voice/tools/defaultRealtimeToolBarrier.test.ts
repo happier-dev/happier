@@ -105,7 +105,8 @@ describe('default realtime tool barrier integration', () => {
         arguments: { actionId: 'UNPUBLISHED_ACTION_CANARY', input: { value: 'PRIVATE_INPUT_CANARY' } },
       })] });
       expect(result.results[0]).toMatchObject({ status: 'error', errorCode: 'invalid_tool_call' });
-      expect(result.results[0]?.errorDetails).toBeUndefined();
+      // The model learns which operand was wrong, never the value it sent.
+      expect(result.results[0]?.errorDetails).toEqual({ issues: [{ code: 'unknown_action', path: ['actionId'] }] });
       expect(handler).not.toHaveBeenCalled();
       expect(JSON.stringify(result)).not.toContain('UNPUBLISHED_ACTION_CANARY');
       expect(JSON.stringify(result)).not.toContain('PRIVATE_INPUT_CANARY');

@@ -9,9 +9,11 @@ import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { answerExternalActionAccountForHome, createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
@@ -45,8 +47,13 @@ installDisconnectedServerSocketBoundary(socket => {
             }
             return { ok: false, errorCode: attachedReadBoundary.code, error: 'Session Run read refused' };
         }
-        expect(payload.method).toBe('machine:capabilities.describe');
         const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+        // A start also reads which plugins this Machine has.
+        if (payload.method === `machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+            return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { protocolVersion: 1,
+                projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, actionsById: {} }) }, request.callId) };
+        }
+        expect(payload.method).toBe('machine:capabilities.describe');
         expect(request.params).toEqual({});
         return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, {
             protocolVersion: 1, capabilities: [{ id: 'tool.executionRuns', kind: 'tool', protocol: {
@@ -75,7 +82,7 @@ it.each([true, false])('admits attached Voice once through the signed Account fr
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: { t: 'plain',
         v: { voice: { ...settingsDefaults.voice, canApproveRequests } } } } });
-    const session = createPlainV2SessionRecordFixture({ id: 'voice-session', active: true,
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: 'voice-session', active: true,
         metadata: { machineId: 'machine', path: '/repo', host: 'voice.test', homeDir: '/home/test' } });
     homes.answer(serverId, '/v2/sessions/voice-session', { body: { session } });
     const invocation = { caller: { kind: 'host' as const }, surface: 'voice' as const,
@@ -131,9 +138,11 @@ it('settles a retained roster HTTP 409 without retrying until a real refresh tri
     const { readRunningExecutionRunRosterSnapshot, refreshRunningExecutionRunRoster } = await import('@/sync/runtime/executionRuns/executionRunActivityBus');
     const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
     const address = { serverId, sessionId };
+    // A Machine that is away has no Run to show; that is an answer, not a failed read (bb231654859).
+    const settled = { loading: false, failed: false, hasRuns: false };
     const hook = await renderHook(() => useSessionRunningExecutionRuns({ ...address, enabled: true }));
     try {
-        await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ loading: false, failed: true }));
+        await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject(settled));
         expect(homes.requestsFor(actionPath)).toHaveLength(1);
         expect(homes.requestsFor(`${actionPath}/execution-authorization`)).toHaveLength(1);
         expect(hook.getCurrent()).toEqual([]);
@@ -154,7 +163,7 @@ it('settles a retained roster HTTP 409 without retrying until a real refresh tri
         vi.useRealTimers();
         refreshRunningExecutionRunRoster(address);
         await vi.waitFor(() => expect(homes.requestsFor(actionPath)).toHaveLength(2));
-        await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject({ loading: false, failed: true }));
+        await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address)).toMatchObject(settled));
         expect(homes.requestsFor(`${actionPath}/execution-authorization`)).toHaveLength(2);
         console.info('RUNLIST-409 request counts', { baseline: baselineEncryptionReads, afterExplicitRefresh: encryptionReads() });
     } finally {
@@ -279,7 +288,9 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
         details: { executionRunStart: { runCreation: 'outcomeUnknown' } } });
     else expect(result).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable',
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
-    expect(machineMethods).toEqual(['machine:capabilities.describe']);
+    // The start itself goes only through the Home, never to the Machine directly.
+    expect(machineMethods).toContain('machine:capabilities.describe');
+    expect(machineMethods.filter(method => method.includes('execution.run'))).toEqual([]);
     expect(onTransportIssued).toHaveBeenCalledTimes(scenario === 'foreign-root' ? 0 : 1);
 });
 

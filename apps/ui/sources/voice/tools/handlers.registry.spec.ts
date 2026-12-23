@@ -10,7 +10,7 @@ describe('voice tool handlers registry alignment', () => {
 
     for (const toolName of listVoiceClientToolNames()) {
       expect(typeof handlers[toolName]).toBe(
-        ['invokeAction', 'readCurrentUiContext', 'invokeCurrentUiCommand'].includes(toolName)
+        ['invokeAction', 'readCurrentUiContext', 'invokeCurrentUiCommand', 'revealCurrentUiTarget'].includes(toolName)
           ? 'undefined'
           : 'function',
       );
