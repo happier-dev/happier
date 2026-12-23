@@ -132,7 +132,7 @@ describe('projectRuntimeTranscriptEvent', () => {
     expect(state.latestUsage?.contextSnapshot).toEqual(context);
   });
 
-  it('validates a tool payload once at ingress across transcript, turn and terminal consumers', async () => {
+  it('never parses a tool payload again after ingress across transcript, turn and terminal consumers', async () => {
     const { AgentSessionRuntimeEventSchema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
     const { createAgentSessionTurnInvariant } = await import('@happier-dev/agent-session-host/agentSessionTurnInvariant');
     const { createSessionTurnLifecycle } = await import('../turn/lifecycle');
@@ -153,8 +153,8 @@ describe('projectRuntimeTranscriptEvent', () => {
       await project({ session, provider: 'codex', event: observation.event });
       lifecycle.observeRuntimeEvent(observation.event);
     }
-    // Instrument the real parser without replacing it: this measures repeated
-    // payload traversal, not collaborator wiring or a mocked schema verdict.
+    // Instrument the real parser without replacing it: ingress admits a tool result through its
+    // direct check, so any schema parse here is a repeated payload traversal by a consumer.
     const parses = vi.spyOn(AgentSessionRuntimeEventSchema, 'safeParse');
     try {
       const output = { text: 'large valid tool content '.repeat(10_000) };
@@ -165,7 +165,7 @@ describe('projectRuntimeTranscriptEvent', () => {
       lifecycle.observeRuntimeEvent(observation.event);
       expect(mapRuntimeMessageToTerminalLifecycleObservation({ agentId: 'codex', message: observation.event })).toBeNull();
       expect(capture.bodies).toContainEqual(expect.objectContaining({ type: 'tool-result', output }));
-      expect(parses).toHaveBeenCalledTimes(1);
+      expect(parses).not.toHaveBeenCalled();
     } finally {
       parses.mockRestore();
     }

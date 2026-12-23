@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import { resolveTranscriptMessageDisplayText } from './messageDisplayText';
+import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
@@ -164,7 +165,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         expect(resolveTranscriptMessageDisplayText(message).text).toBe(formatSessionFailureLine([presentation?.title, presentation?.body]));
     });
 
-    it('shows a native Agent sign-in requirement as its guidance, and keeps a Provider credential issue\'s own text', () => {
+    it('shows a native Agent sign-in requirement as its guidance, and a Provider credential issue as the Provider\'s', () => {
         const issueMeta = (source: 'auth_error' | 'agent_session_error') => ({ source: 'runtime', runtimeIssueV1: {
             v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source,
             occurredAt: 1000, agentId: 'codex' } }) as AgentTextMessage['meta'];
@@ -172,7 +173,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('auth_error'), text: providerText })).text)
             .toMatch(/^Codex .+ · Sign in to Codex or choose a Codex account\.$/u);
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('agent_session_error'), text: providerText })).text)
-            .toBe(providerText);
+            .toBe(t('session.providerEndpointFailure.authRequired'));
     });
 
     it('shows readable markers to human readers, but retains tokens for the Markdown chip renderer', () => {
