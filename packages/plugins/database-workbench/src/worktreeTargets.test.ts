@@ -42,8 +42,12 @@ it('carries the existing dotenv scan evidence across the empty target-list Actio
         },
     } });
     try {
-        const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope }, identity);
-        expect(result).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'],
+        const list = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        // The plain list keeps the shape readers before 0a61e21d9db accept: their schema is closed, and one more field
+        // loses them every database.
+        const plain = await kit.invokeAction(list, { scope }, identity);
+        expect(plain).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'] });
+        expect(await kit.invokeAction(list, { scope, include: 'dotenvDiscovery' }, identity)).toEqual({ ...plain as object,
             dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } });
     } finally { await kit.dispose(); }
 });

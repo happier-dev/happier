@@ -237,7 +237,7 @@ function RailTab(
           )}
           action={telemetrySetup ?? connect ?? undefined}
         />
-        {connectHere ? <TargetDiscoveryDisclosure discovery={picker} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
+        {connectHere ? <TargetDiscoveryDisclosure discovery={{ looked: picker.looked, scope }} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       </Stack>
     );
   }

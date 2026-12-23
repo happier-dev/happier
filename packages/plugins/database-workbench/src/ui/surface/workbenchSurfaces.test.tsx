@@ -2,7 +2,7 @@
 
 import { createServer } from 'node:net';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { DatabaseOperationResultV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, DatabaseTargetsListInputV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
 import {
     DATABASE_ACCESS_READ_ACTION_ID_V1,
@@ -5537,17 +5537,21 @@ describe('Database workbench surfaces', () => {
         pluginId: 'happier.database', localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
       }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-      handlers: { executeAction: async (): Promise<JsonValue> => {
+      handlers: { executeAction: async (call): Promise<JsonValue> => {
         if (!reachable) throw refusal;
+        const input = DatabaseTargetsListInputV1Schema.parse(call.input);
+        // A daemon before 0a61e21d9db has a closed input: it refuses the question, never the list.
+        if (discovery === 'legacy' && input.include) throw new PluginError({ code: 'invalid_input', message: 'Unrecognized key: "include"' });
+        const asked = input.include === 'dotenvDiscovery';
         if (discovery === 'partial') return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
           completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
             code: 'project_environment_binding_unavailable',
             details: { file: '.env.local', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' },
           }] };
         if (discovery === 'skipped') return { targets: [], completeness: { complete: true },
-          dotenvDiscovery: { kind: 'skipped', reason: 'no_declared_config' } };
+          ...(asked ? { dotenvDiscovery: { kind: 'skipped', reason: 'no_declared_config' } } : {}) };
         return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true },
-          ...(discovery === 'checked' ? { dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } } : {}) };
+          ...(asked ? { dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } } : {}) };
       } },
     });
     try {
@@ -5564,11 +5568,8 @@ describe('Database workbench surfaces', () => {
         expect(await fixture.getByText('unresolved_dotenv_reference')).toBeTruthy();
         return;
       }
-      // The fold counts checked places (lab dbFind/notFound), with the count named apart from its title.
-      const name = discovery === 'skipped' ? 'Where Happier looked' : `Where Happier looked, ${discovery === 'checked' ? 2 : 1}`;
-      const disclosure = (await fixture.getAllByRole('button')).find(button => button.name === name);
-      expect(disclosure).toBeDefined();
-      await fixture.press(disclosure!);
+      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked' }));
+      await settle();
       if (discovery === 'skipped') {
         expect(await fixture.getByText('.env files weren’t checked: this project’s setup declares no variables')).toBeTruthy();
         return;
@@ -5578,6 +5579,8 @@ describe('Database workbench surfaces', () => {
       if (discovery === 'checked') {
         expect(await fixture.getByText('.env')).toBeTruthy();
         expect(await fixture.getByText('No file')).toBeTruthy();
+      } else {
+        expect(await fixture.queryByText('No file')).toBeUndefined();
       }
     } finally { await fixture.dispose(); }
   });

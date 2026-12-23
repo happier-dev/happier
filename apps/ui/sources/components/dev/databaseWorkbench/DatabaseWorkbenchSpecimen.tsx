@@ -245,9 +245,10 @@ async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: Databas
   const operation =
     typeof input.operation === 'string' ? input.operation : actionId;
   if (state.find && (actionId.endsWith('targets.list') || actionId.endsWith('targets/list')))
-    return { targets: [], completeness: { complete: true }, ...(state.find === 'files'
-      ? { dotenvFilesRead: ['.env'], dotenvDiscovery: { kind: 'checked', missingFiles: ['.env.development', '.env.local', '.env.development.local'] } }
-      : { dotenvDiscovery: { kind: 'skipped', reason: 'no_declared_config' } }) };
+    return { targets: [], completeness: { complete: true }, ...(state.find === 'files' ? { dotenvFilesRead: ['.env'] } : {}),
+      ...(input.include === 'dotenvDiscovery' ? { dotenvDiscovery: state.find === 'files'
+        ? { kind: 'checked', missingFiles: ['.env.development', '.env.local', '.env.development.local'] }
+        : { kind: 'skipped', reason: 'no_declared_config' } } : {}) };
   if (actionId === FINDINGS_LIST || actionId === FINDINGS_READ) return findingsAnswer(actionId, input);
   if (actionId.endsWith('targets.list') || actionId.endsWith('targets/list'))
     return { targets: [descriptor], completeness: { complete: true } };

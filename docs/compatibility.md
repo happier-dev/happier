@@ -13607,6 +13607,16 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed database target list result has an optional
+`dotenvDiscovery`, and its closed input has an optional `include` that asks for
+it. The daemon adds the result field only when the request names it. Readers before
+`0a61e21d9db` therefore keep accepting an ordinary list, including the checkout
+database picker of a Workflow trigger. Daemons before this change refuse `include`,
+so the App sends it in a separate read when a person opens **Where Happier
+looked**, never in the list a page needs. After a refusal, the row shows the files
+the list itself named. Builds between `0a61e21d9db` and this change sent the field
+unasked. No stored data or released 0.2 contract changes.
+
 In unreleased 0.3, the Task list Action can report
 `resource_encryption_material_unavailable` for one stored Task whose retained
 key could not be opened. Other Tasks remain readable, and invalid content

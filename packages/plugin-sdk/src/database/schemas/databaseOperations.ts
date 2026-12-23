@@ -162,11 +162,17 @@ export const DatabaseTargetsListInputV1Schema = z.strictObject({
         z.strictObject({ kind: z.literal('project'), accountId: name, installationId: name, projectKey: name }),
         z.strictObject({ kind: z.literal('catalog'), content: z.optional(z.literal('savedQueries')), teamId: z.optional(name), projectKey: z.optional(name), cursor: z.optional(name) }),
     ]),
+    /**
+     * Asks a worktree list to add `dotenvDiscovery`. Earlier 0.3 readers refuse a list that carries it, and earlier
+     * daemons refuse this field, so only a separate read of those details sends it, never the list a page needs.
+     */
+    include: z.optional(z.literal('dotenvDiscovery')),
 });
 export type DatabaseTargetsListInputV1 = z.infer<typeof DatabaseTargetsListInputV1Schema>;
 export const DatabaseTargetsListResultV1Schema = z.strictObject({
     targets: z.array(DatabaseDescriptorV1Schema), completeness: DatabaseCompletenessV1Schema,
     dotenvFilesRead: z.optional(z.array(name)),
+    /** Present only when the request's `include` names it. */
     dotenvDiscovery: z.optional(z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('checked'), missingFiles: z.array(name) }),
         z.strictObject({ kind: z.literal('skipped'), reason: z.enum(['no_declared_config', 'workspace_missing']) }),

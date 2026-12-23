@@ -119,7 +119,7 @@ const runtime = createDatabaseRuntime({
             return { ...connections, targets: [...connections.targets, ...linked.targets],
                 completeness: linked.completeness.complete ? connections.completeness : linked.completeness };
         }
-        return worktreeTargets.list({ input: { scope: input.scope }, ...worktreeRequest(context) });
+        return worktreeTargets.list({ input: { ...input, scope: input.scope }, ...worktreeRequest(context) });
     },
     resolve({ input, context, access }) {
         if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).resolve(input, access);

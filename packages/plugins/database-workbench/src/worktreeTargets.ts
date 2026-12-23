@@ -25,7 +25,7 @@ type LevelStore = Pick<StorageService['daemon'], 'get' | 'set'>;
 type Request = Readonly<{ identity: Partial<DatabaseManualIdentity>; requester: DatabaseRequesterKindV1 | undefined;
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
-type ListRequest = Request & Readonly<{ input: { scope: WorktreeListScope };
+type ListRequest = Request & Readonly<{ input: Pick<DatabaseTargetsListInputV1, 'include'> & { scope: WorktreeListScope };
     storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined }>;
 type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
@@ -259,7 +259,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                     dotenvUnavailable: [...dotenvScan.unavailable],
                 } : { completeness: { complete: true as const } }),
                 ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}),
-                ...(dotenvScan?.discovery ? { dotenvDiscovery: dotenvScan.discovery } : {}) };
+                ...(request.input.include === 'dotenvDiscovery' && dotenvScan?.discovery ? { dotenvDiscovery: dotenvScan.discovery } : {}) };
         },
         async admit(request) {
             const { access } = await admitOperation(request, false);

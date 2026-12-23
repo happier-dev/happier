@@ -98,11 +98,6 @@ describe('targetCatalogue', () => {
 
         expect(equivalentTargetCatalogue(base, makeCatalogue({ looked: ['.env'] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({ looked: ['.env.local', '.env'] }))).toBe(false);
-        const beforeDiscovery = makeCatalogue({ targets: [], looked: [] });
-        const afterDiscovery = makeCatalogue({ targets: [], looked: [], dotenvDiscovery: {
-            kind: 'checked', missingFiles: ['.env.development'],
-        } });
-        expect(equivalentTargetCatalogue(beforeDiscovery, afterDiscovery)).toBe(false);
 
         const incompleteA = makeCatalogue({
             completeness: { complete: false, reason: 'page', continuation: { kind: 'stats', offset: 10 } },

@@ -115,9 +115,11 @@ The daemon resolves the requesting Account's accepted checkout, reads its
 effective Project definition and prepares one dotenv snapshot for the declared
 config variables. The target list uses that snapshot even when a missing required
 binding would stop a launch. When discovery finds no matching database, the
-Project services and Session rail show **Where Happier looked**. The optional
-`dotenvFilesRead` and `dotenvDiscovery` list fields distinguish reads, missing
-relative files observed by the same snapshot, and skipped file checks. When the
+Project services and Session rail show **Where Happier looked**. The list's optional
+`dotenvFilesRead` names the files it read. A request with
+`include: 'dotenvDiscovery'` also gets the missing relative files observed by the
+same snapshot, or why file checks were skipped. The App sends that request only when
+a person opens the row, because earlier daemons refuse it. When the
 Project declares no config variables, Happier skips dotenv file checks. Binding refusals carry their
 existing typed diagnostics. Private dotenv values stay on the Machine. A launched
 service database takes precedence for the same variable. Opening a listed dotenv
