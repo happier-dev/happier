@@ -152,6 +152,7 @@ const PROTOCOL_FAMILY_PLACEMENTS = {
     doc_collaboration: { category: 'artifacts', subgroup: 'documents' },
     media_annotation: { category: 'artifacts', subgroup: 'documents' },
     copied_stock_media: { category: 'artifacts', subgroup: 'documents' },
+    unsplash_media: { category: 'artifacts', subgroup: 'documents' },
     capture_viewing: { category: 'artifacts', subgroup: 'documents' },
 
     boards: { category: 'boards', subgroup: 'boards' },
