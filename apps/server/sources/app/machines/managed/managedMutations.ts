@@ -495,6 +495,28 @@ export async function admitManagedControl(params: Readonly<{
     });
 }
 
+/** The Home is about to stop this computer: work accepted from here on waits for the start that follows. */
+export async function submitHomeManagedStopInTx(tx: Tx, managedId: string): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
+    if (!row || row.archivedAt !== null || row.desired === 'delete'
+        || (row.observation as { power?: unknown } | null)?.power !== 'running') return;
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    if (admitted.submittedEffect) return;
+    const current = await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+        ...admitted, submittedEffect: { homeId: row.homeId, managedId: row.id,
+            expectedIntentRevision: row.intentRevision, requestId: row.admittedActionRequestId, intent: 'stop' } } } });
+    await invalidateManagedMachineInTx(tx, current);
+}
+
+/** The stop did not happen, or no longer counts: the computer isn't stopping. */
+export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
+    if (!row) return;
+    const { submittedEffect, ...retained } = readManagedAdmissionState(row.admittedInput);
+    if (submittedEffect?.intent !== 'stop' || submittedEffect.requestId !== row.admittedActionRequestId) return;
+    await invalidateManagedMachineInTx(tx, await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: retained } }));
+}
+
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
@@ -509,14 +531,17 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     const admitted = previous?.power === 'running' || options.hostedLifecycle !== undefined
         ? readManagedAdmissionState(row.admittedInput) : null;
     const { submittedEffect, ...retained } = admitted ?? {};
-    const clearWakeSubmission = submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume';
+    const clearWakeSubmission = submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume'
+        || submittedEffect?.intent === 'stop' && options.hostedRetentionStop === true;
     const nextAdmittedInput = options.hostedLifecycle !== undefined
         ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle }
         : clearWakeSubmission ? retained : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
     // A read of an already stopped workspace above leaves a newly submitted wake to its own operation.
     const current = await tx.managedMachine.update({ where: { id: row.id }, data: {
-        observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped' },
+        observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped',
+            // The provider confirmed its own parked state, which keeps the disk for the next start.
+            ...(options.hostedRetentionStop ? { storage: 'retained' as const } : {}) },
         ...(options.hostedRetentionStop ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
         ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });

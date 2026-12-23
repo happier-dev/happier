@@ -145,7 +145,6 @@ const INBOUND_EMAIL_BODY = z.object({
     data: z.object({
         message_id: z.string().min(1),
         from: z.string().trim().min(1).optional(),
-        authentication: z.object({ spf: z.string().optional(), dkim: z.string().optional() }).nullish(),
     }),
 });
 
@@ -248,6 +247,9 @@ export function readInboundEmailWebhookSigningKeyV1(secret: string): Buffer | nu
     return decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true });
 }
 
+/** The mail service attests that it received an email, not who sent it. Such a delivery waits for a computer that is on. */
+export const PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 = 'inbound_email_webhook_v1' satisfies PluginWebhookSignedVerifierKindV1;
+
 export function usesProviderWebhookSigningSecretV1(verifierKind: string): boolean {
     return verifierKind === 'inbound_email_webhook_v1';
 }
@@ -335,8 +337,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         readVerifiedBody(rawBody) {
             const parsed = INBOUND_EMAIL_BODY.safeParse(parseVerifiedJson(rawBody));
             if (!parsed.success) return null;
-            const { message_id, from, authentication } = parsed.data.data;
-            if (authentication?.spf === 'fail' || authentication?.dkim === 'fail') return null;
+            const { message_id, from } = parsed.data.data;
             // Resend attests receipt. The daemon still checks mailbox and sender authentication before starting an Automation.
             // Hash Message-ID so address syntax does not escape into delivery metadata.
             return {

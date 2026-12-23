@@ -148,6 +148,12 @@ export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'control
         || (row.bootstrapCredentialRef as { kind?: unknown } | null)?.kind === 'shared_resource';
 }
 
+/** The Home can start a computer it runs only when it can read which one it is; sealed content stays with the person's devices. */
+export function canHomeStartManagedMachine(row: Parameters<typeof isHomeRunManagedMachine>[0] & Pick<StoredManagedMachine, 'launch'>): boolean {
+    return isHomeRunManagedMachine(row) && (hasManagedHomeLifecycle(row, readManagedAdmissionState(row.admittedInput))
+        || (row.launch as { contentEncryptionMode?: unknown } | null)?.contentEncryptionMode === 'plain');
+}
+
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;

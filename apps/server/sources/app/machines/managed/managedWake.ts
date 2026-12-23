@@ -42,6 +42,9 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
+import { canHomeStartManagedMachine } from './managedMachineProjection';
+import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedCreationSetup, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
 import type { RpcAckResponseEmitter } from '@/app/api/socket/rpc/_types';
@@ -318,6 +321,8 @@ export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: 
 export async function publishManagedWakeChangeInTx(tx: Tx, target: ManagedWakeTargetV1, accountId: string): Promise<AccountChangePublication> {
     // Machine-row changes only retire controller currentness. Accepted work
     // must reach the existing policy classifier, including after a lost live hint.
+    // A controllerless computer may be the Home's own to start; its worker reads the same accepted work.
+    if (!target.controller) afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId: target.enrolledMachineId, acceptedWork: true }));
     return markAccountChanged(tx, { accountId, kind: 'account', entityId: target.managedId,
         hint: { managedMachinePolicy: true, ...(target.controller ? { machineId: target.controller.machineId } : {}) } });
 }
@@ -734,7 +739,7 @@ async function bindAdmittedPresetWebhookDeliveryInTx(tx: Tx, input: Readonly<{
 
 /** Admitted webhook deliveries wake parked managed targets when wake-on-accepted-message is enabled. */
 export async function readManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
-    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+    accountId: string; machineId: string; deliveryId: string; endpointId: string; verifierKind: string;
 }>) {
     const { binding, recipientAccountId } = await resolveManagedWebhookDeliveryWakeInTx(tx, input);
     return {
@@ -745,23 +750,25 @@ export async function readManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly
 }
 
 async function resolveManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
-    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+    accountId: string; machineId: string; deliveryId: string; endpointId: string; verifierKind: string;
 }>) {
     const request: ManagedWakeTargetInput = {
         actorAccountId: input.accountId,
         machineId: input.machineId,
         requireAcceptedInputWake: true,
+        acceptWhilePoweringOff: true,
         origin: { kind: 'webhook-delivery', deliveryId: input.deliveryId, endpointId: input.endpointId },
     };
     const binding = await readManagedWakeTargetBindingInTx(tx, request);
-    const target = projectManagedWakeTarget(request, binding);
+    const target = input.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 ? undefined
+        : projectManagedWakeTarget(request, binding);
     const recipientAccountId = target === undefined ? undefined
         : target.controller ? binding?.controllerAccountId : input.accountId;
     return { binding, target, recipientAccountId };
 }
 
 export async function publishManagedWebhookDeliveryWakeInTx(tx: Tx, input: Readonly<{
-    accountId: string; machineId: string; deliveryId: string; endpointId: string;
+    accountId: string; machineId: string; deliveryId: string; endpointId: string; verifierKind: string;
 }>) {
     const { binding, target, recipientAccountId } = await resolveManagedWebhookDeliveryWakeInTx(tx, input);
     if (!target || !recipientAccountId) return null;
@@ -1049,69 +1056,30 @@ export async function readManagedWakeTargets(input: Readonly<{
     });
 }
 
-/** Consumes the installed controller's admission in this transaction. */
-export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
-}>) {
-    const { request } = input;
-    const readRows = (ids?: readonly string[]) => tx.managedMachine.findMany({ where: { homeId: request.homeId,
-        ...(ids ? { id: { in: [...ids] } } : {}),
-        OR: [{ controllerMachineId: request.controller.machineId, controllerInstallationId: request.controller.installationId },
-            { controllerMachineId: null }],
-        custodianAccountId: input.actorAccountId, enrolledMachineId: { not: null }, archivedAt: null,
-        creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true },
-        include: { enrolledMachine: { select: { active: true, lastActiveAt: true } } } });
-    // Reserve the Home, controller, custody, policy predicates and pagination binds.
-    let managedRows: Awaited<ReturnType<typeof readRows>>;
-    if (input.managedIds) {
-        managedRows = [];
-        for (const chunk of portableQueryChunks({ values: input.managedIds, bindingsPerValue: 1, fixedBindings: 10 })) {
-            managedRows.push(...await readRows(chunk));
-        }
-    } else {
-        managedRows = await readRows();
-    }
-    const settledWakeRevisions = new Map<string, number>();
-    const candidateIds = new Set(managedRows.flatMap(row => {
-        const projected = projectManagedMachine(row);
-        if (!row.enrolledMachineId || !projected.submittedNativeEffect
-            && !resolveManagedMachineRuntimeV1(projected, row.enrolledMachineId,
-                row.enrolledMachine !== null && isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })).inspectionRequired) {
-            return [];
-        }
-        const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
-        // The settled native wake covers the inputs already queued for its
-        // prior intent revision while the enrolled daemon reconnects.
-        if (admission?.kind === 'policy' && admission.wakeSettled
-            && admission.request.purpose.kind === 'accepted-input-start'
-            && row.intentRevision === admission.request.expectedIntentRevision + 1
-            && !projected.submittedNativeEffect && resolveManagedMachineRuntimeV1(projected, null).ready
-            && admission.request.purpose.target.enrolledMachineId === row.enrolledMachineId
-            && sameManagedInput(admission.request.controller, request.controller)
-            && sameManagedInput(admission.request.purpose.target.controller, projected.controller)) {
-            settledWakeRevisions.set(row.id, admission.request.purpose.target.expectedIntentRevision);
-        }
-        return [row.id];
-    }));
-    if (input.managedIds && candidateIds.size === 0) {
-        return { targets: [] };
-    }
-    const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
-        ? [[row.enrolledMachineId, row.id] as const] : []));
-    const candidateMachineIds = new Set(managedIdByGuest.keys());
+/** Every kind of accepted work waiting for these guests, in one read for the installed controller or the Home itself. */
+async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    controller?: Readonly<{ machineId: string; installationId: string }>;
+    managedIdByGuest: ReadonlyMap<string, string>;
+    originAccountIds: readonly string[];
+    settledWakeRevisions: ReadonlyMap<string, number>;
+}>): Promise<ManagedWakeTargetV1[]> {
+    const isServedController = (controller: ManagedWakeTargetV1['controller']) => !controller
+        || controller.machineId === input.controller?.machineId && controller.installationId === input.controller.installationId;
+    const candidateMachineIds = new Set(input.managedIdByGuest.keys());
+    const managedIds = new Set(input.managedIdByGuest.values());
     const targets: ManagedWakeTargetV1[] = [];
-    const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
     // Accepted origins retain their original controller. Select by immutable
     // managed identity; the current row remains the controller-custody authority.
     const waitingSessionIds: string[] = [];
-    for (const ids of portableQueryChunks({ values: [...candidateIds],
-        bindingsPerValue: settledWakeRevisions.size === 0 ? 2 : 4, fixedBindings: 4 })) {
+    for (const ids of portableQueryChunks({ values: [...input.managedIdByGuest.values()],
+        bindingsPerValue: input.settledWakeRevisions.size === 0 ? 2 : 4, fixedBindings: 4 })) {
         const sessions = await tx.session.findMany({ where: { pendingActivationStatus: 'waiting',
             pendingActivationRequestId: { not: null },
-            AND: [{ pendingActivationManagedTarget: jsonPathEquals(['homeId'], request.homeId) }],
+            AND: [{ pendingActivationManagedTarget: jsonPathEquals(['homeId'], input.homeId) }],
             OR: ids.map(id => {
                 const pendingActivationManagedTarget = jsonPathEquals(['managedId'], id);
-                const settledRevision = settledWakeRevisions.get(id);
+                const settledRevision = input.settledWakeRevisions.get(id);
                 return settledRevision === undefined ? { pendingActivationManagedTarget } : { pendingActivationManagedTarget,
                     NOT: { pendingActivationManagedTarget: jsonPathEquals(['expectedIntentRevision'], settledRevision) } };
             }),
@@ -1123,15 +1091,14 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions);
         for (const sessionId of waitingSessionIds) {
             const current = currentTargets.get(sessionId);
-            if (current && current.homeId === request.homeId
-                && (!current.controller || current.controller.machineId === request.controller.machineId
-                    && current.controller.installationId === request.controller.installationId)) {
+            if (current && current.homeId === input.homeId
+                && isServedController(current.controller)) {
                 targets.push(current);
             }
         }
     }
-    const contextInputs = managedIdByGuest.size > 0
-        ? await readManagedContextWakeInputsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds)
+    const contextInputs = input.managedIdByGuest.size > 0
+        ? await readManagedContextWakeInputsInTx(tx, { homeId: input.homeId, managedIdByGuest: input.managedIdByGuest }, input.originAccountIds)
         : [];
     const readAssignedRuns = (accountIds: readonly string[], guestIds: readonly string[]) => tx.automationRun.findMany({
         where: { accountId: { in: [...accountIds] }, state: 'queued', claimedByMachineId: null,
@@ -1140,7 +1107,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const runs = new Map<string, Awaited<ReturnType<typeof readAssignedRuns>>[number]>();
     // Reserve room for both IN sets, plus queued state and Prisma's offset.
     for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 2 })) {
-        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
+        for (const accountIds of portableQueryChunks({ values: input.originAccountIds, bindingsPerValue: 1,
             fixedBindings: guestIds.length + 2 })) {
             for (const run of await readAssignedRuns(accountIds, guestIds)) runs.set(run.id, run);
         }
@@ -1154,10 +1121,11 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const webhookInputs: ManagedWakeTargetInput[] = [];
     const replyHandoffInputs: ManagedWakeTargetInput[] = [];
     for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
-        for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
+        for (const accountIds of portableQueryChunks({ values: input.originAccountIds, bindingsPerValue: 1,
             fixedBindings: guestIds.length + 3 })) {
             const queuedDeliveries = await tx.pluginWebhookDelivery.findMany({
-                where: { accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: { in: [...guestIds] } },
+                where: { accountId: { in: [...accountIds] }, state: 'queued', targetMachineId: { in: [...guestIds] },
+                    endpoint: { route: { verifierKind: { not: PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } } } },
                 select: { id: true, accountId: true, endpointId: true, targetMachineId: true },
             });
             for (const delivery of queuedDeliveries) {
@@ -1205,15 +1173,92 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         const target = projectManagedWakeTarget(allOriginInputs[index]!, allOriginBindings[index]);
         if (!target) continue;
         if (index < contextCount) {
-            if (target.homeId === request.homeId
-                && (!target.controller || target.controller.machineId === request.controller.machineId
-                    && target.controller.installationId === request.controller.installationId)) {
+            if (target.homeId === input.homeId
+                && isServedController(target.controller)) {
                 targets.push(target);
             }
         } else {
             assignedTargets.push(target);
         }
     }
+    return [...targets, ...assignedTargets].filter(target => managedIds.has(target.managedId));
+}
+
+/** Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input. */
+export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
+    const rows: StoredManagedMachine[] = [];
+    const readRows = (enrolledMachineId: Prisma.ManagedMachineWhereInput['enrolledMachineId']) => tx.managedMachine.findMany({ where: {
+        homeId: input.homeId, controllerMachineId: null, presetId: { not: null }, archivedAt: null, creationState: 'active', allocation: 'bound',
+        desired: { not: 'delete' }, wakeOnAcceptedMessage: true, enrolledMachineId } });
+    if (input.machineIds) for (const ids of portableQueryChunks({ values: input.machineIds, bindingsPerValue: 1, fixedBindings: 8 })) {
+        rows.push(...await readRows({ in: [...ids] }));
+    } else rows.push(...await readRows({ not: null }));
+    const asleep = rows.filter(row => (row.observation as { power?: unknown } | null)?.power === 'stopped' && canHomeStartManagedMachine(row));
+    if (asleep.length === 0) return [];
+    const managedIdByGuest = new Map(asleep.map(row => [row.enrolledMachineId!, row.id]));
+    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...managedIdByGuest.keys()]);
+    const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: input.homeId, managedIdByGuest,
+        originAccountIds: [...new Set([...audiences.values()].flat())], settledWakeRevisions: new Map() });
+    return asleep.flatMap(row => {
+        const waiting = targets.filter(target => target.managedId === row.id);
+        return waiting.length > 0 ? [{ row, targets: waiting }] : [];
+    });
+}
+
+/** Consumes the installed controller's admission in this transaction. */
+export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; request: ManagedWakeTargetsReadRequestV1; managedIds?: readonly string[];
+}>) {
+    const { request } = input;
+    const readRows = (ids?: readonly string[]) => tx.managedMachine.findMany({ where: { homeId: request.homeId,
+        ...(ids ? { id: { in: [...ids] } } : {}),
+        OR: [{ controllerMachineId: request.controller.machineId, controllerInstallationId: request.controller.installationId },
+            { controllerMachineId: null }],
+        custodianAccountId: input.actorAccountId, enrolledMachineId: { not: null }, archivedAt: null,
+        creationState: 'active', allocation: 'bound', wakeOnAcceptedMessage: true },
+        include: { enrolledMachine: { select: { active: true, lastActiveAt: true } } } });
+    // Reserve the Home, controller, custody, policy predicates and pagination binds.
+    let managedRows: Awaited<ReturnType<typeof readRows>>;
+    if (input.managedIds) {
+        managedRows = [];
+        for (const chunk of portableQueryChunks({ values: input.managedIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+            managedRows.push(...await readRows(chunk));
+        }
+    } else {
+        managedRows = await readRows();
+    }
+    // The Home starts its own computers itself.
+    managedRows = managedRows.filter(row => !canHomeStartManagedMachine(row));
+    const settledWakeRevisions = new Map<string, number>();
+    const candidateIds = new Set(managedRows.flatMap(row => {
+        const projected = projectManagedMachine(row);
+        if (!row.enrolledMachineId || !projected.submittedNativeEffect
+            && !resolveManagedMachineRuntimeV1(projected, row.enrolledMachineId,
+                row.enrolledMachine !== null && isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })).inspectionRequired) {
+            return [];
+        }
+        const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
+        // The settled native wake covers the inputs already queued for its
+        // prior intent revision while the enrolled daemon reconnects.
+        if (admission?.kind === 'policy' && admission.wakeSettled
+            && admission.request.purpose.kind === 'accepted-input-start'
+            && row.intentRevision === admission.request.expectedIntentRevision + 1
+            && !projected.submittedNativeEffect && resolveManagedMachineRuntimeV1(projected, null).ready
+            && admission.request.purpose.target.enrolledMachineId === row.enrolledMachineId
+            && sameManagedInput(admission.request.controller, request.controller)
+            && sameManagedInput(admission.request.purpose.target.controller, projected.controller)) {
+            settledWakeRevisions.set(row.id, admission.request.purpose.target.expectedIntentRevision);
+        }
+        return [row.id];
+    }));
+    if (input.managedIds && candidateIds.size === 0) {
+        return { targets: [] };
+    }
+    const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
+        ? [[row.enrolledMachineId, row.id] as const] : []));
+    const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
+    const targets = await readAcceptedWorkWakeTargetsInTx(tx, { homeId: request.homeId, controller: request.controller,
+        managedIdByGuest, originAccountIds, settledWakeRevisions });
     const presetAcquisitionCandidates: ManagedPresetAcquisitionWakeV1[] = [];
     if (!input.managedIds) {
         const now = new Date();
@@ -1288,10 +1333,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidateAccountId(candidate)))
         .map(candidate => ManagedPresetAcquisitionWakeV1Schema.parse(candidate));
     return {
-        targets: [
-            ...targets,
-            ...assignedTargets,
-        ].filter(target => candidateIds.has(target.managedId)),
+        targets,
         ...(presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
     };
 }

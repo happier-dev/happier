@@ -313,7 +313,7 @@ describe("plugin webhook durable delivery admission", () => {
         return { controller, managed };
     }
 
-    async function expectHostedDeliveryEffects(accountId: string, managedMachineId: string, admitted: number) {
+    async function expectHostedDeliveryEffects(accountId: string, managedMachineId: string, admitted: number, wakes = admitted > 0) {
         expect(await db.pluginWebhookDelivery.count({ where: { accountId } })).toBe(admitted);
         const usage = await db.hostedUsageBucket.findMany({
             where: { ownerId: accountId, metric: "hosted_ingress_events" },
@@ -323,7 +323,7 @@ describe("plugin webhook durable delivery admission", () => {
         const wake = await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId, kind: "account", entityId: managedMachineId,
         } } });
-        if (admitted) expect(wake).not.toBeNull();
+        if (wakes) expect(wake).not.toBeNull();
         else expect(wake).toBeNull();
     }
 
@@ -914,15 +914,10 @@ describe("plugin webhook durable delivery admission", () => {
             expect((await post(refused)).statusCode).toBe(401);
             await expectHostedDeliveryEffects(account.id, managed.id, 0);
 
-            if (!isSlack && "data" in allowed) {
-                for (const authentication of [{ spf: "fail" }, { dkim: "fail" }]) {
-                    expect((await post({ ...allowed, data: { ...allowed.data, authentication } })).statusCode).toBe(401);
-                }
-                await expectHostedDeliveryEffects(account.id, managed.id, 0);
-            }
             expect((await post(allowed)).statusCode).toBe(202);
             expect((await post(allowed, { id: "msg_duplicate" })).statusCode).toBe(202);
-            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            // Nobody vouched for an email's sender yet, so it waits for the computer instead of waking it.
+            await expectHostedDeliveryEffects(account.id, managed.id, 1, isSlack);
             const removed = await updatePolicy(account.id, added.json().revision, { kind: policy.kind, allowedSenderIds: [] });
             expect(removed.statusCode).toBe(200);
             expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.id } })).routingPolicy).toEqual({ kind: policy.kind, allowedSenderIds: [] });

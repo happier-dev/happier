@@ -13492,6 +13492,17 @@ wake, the existing revision check still refuses stale input before native work.
 Cancelling a follower stops its observation; explicit cancellation of the shared
 operation still stops that operation. Different Machines remain independent.
 
+**A Machine the Home runs.** A Machine without a controller that a Run created from a
+plain preset, or that the plan's included hours pay for, needs none of the person's
+devices to wake. Committed work for it (a Session message, a Run, a channel
+message, a waiting reply) hints the Home's hosted worker, which reads the same
+accepted work a controller reads and starts the stopped Machine once. The worker
+reads it again when the Home starts, so work accepted while the Home was down is
+not lost. If the provider refuses, a waiting Session message shows the failed
+start; other work waits for the next hint. An email channel delivery wakes no
+Machine: the mail service proves only that it received the message, not who sent
+it, so the delivery waits until the Machine runs for another reason.
+
 **Run a finite command on a retained Machine.** `machines.managed.exec` accepts literal argv and optional guest cwd and environment
 values. Home admits the retained Machine's custodian or a requester with guest
 Manage. The signed controller starts an auto-stopped guest through the shared

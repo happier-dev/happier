@@ -25,10 +25,13 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import * as transactions from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
-import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { readManagedAdmissionState, ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -105,10 +108,11 @@ it('does no idle database reads with an acknowledged Redis subscription and drai
         connection.emit('ready');
         await Promise.resolve();
         await worker.settled();
-        expect(reads).toHaveBeenCalledTimes(4);
+        // Back in touch, it also reads once which sleeping computers got work it could not hear about.
+        expect(reads).toHaveBeenCalledTimes(5);
         await vi.advanceTimersByTimeAsync(60_000);
         await worker.settled();
-        expect(reads).toHaveBeenCalledTimes(4);
+        expect(reads).toHaveBeenCalledTimes(5);
     } finally {
         await worker.stop();
         vi.useRealTimers();
@@ -621,6 +625,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
         let deleted = false;
         let sandboxState: 'running' | 'paused' = 'running';
         let refuseResume = false;
+        let loseResumeAnswer = false;
+        let duringPause: (() => Promise<void>) | undefined;
         let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap' || scenario === 'retention-delete';
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
@@ -662,12 +668,14 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                     })).id } });
             }
             if (location.pathname === '/sandboxes/sandbox-1/pause') {
+                await duringPause?.();
                 sandboxState = 'paused';
                 return new Response(null, { status: 204 });
             }
             if (location.pathname === '/v2/sandboxes/sandbox-1/connect') {
                 if (refuseResume) return new Response(null, { status: 500 });
                 sandboxState = 'running';
+                if (loseResumeAnswer) return new Response(null, { status: 502 });
                 return Response.json({ sandboxID: 'sandbox-1', envdAccessToken: 'guest-token' });
             }
             if (location.pathname === '/process.Process/Start') {
@@ -1003,6 +1011,79 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 expect(await db.automationRunAssignment.findFirstOrThrow({ where: { runId: next.run.id } }))
                     .toMatchObject({ machineId: enrolled.id });
                 expect(sandboxState).toBe('running');
+
+                // A message to a Session there wakes the stopped computer, with no other device of the person on.
+                process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
+                const goQuiet = async () => {
+                    await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle',
+                        managedActivityIdleSince: new Date(Date.now() - 6 * 60_000) } });
+                    const current = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+                    await db.managedMachine.update({ where: { id: row.id }, data: { observation: { ...current.observation as object,
+                        observedAt: Date.now() - 10 * 60_000 } } });
+                    worker.wake();
+                    await worker.settled();
+                };
+                await db.automationRun.update({ where: { id: next.run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+                await goQuiet();
+                expect(sandboxState).toBe('paused');
+                await db.machine.update({ where: { id: enrolled.id }, data: { operationProtocolCapabilitiesRevision: 1,
+                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+                const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}',
+                    encryptionMode: 'plain', active: false } });
+                expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: account.id, sessionId: session.id,
+                    machineId: enrolled.id, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+                const accept = async () => {
+                    const sent = await enqueuePendingMessage({ actorUserId: account.id, authentication: createPresentUserSessionAccessAuthentication(),
+                        sessionId: session.id, localId: randomUUID(), targetMachineId: enrolled.id, requestedAction: { v: 1, kind: 'send_now' },
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Good morning' } } } });
+                    expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+                };
+                const send = async () => {
+                    await accept();
+                    await worker.settled();
+                };
+                await send();
+                expect(sandboxState).toBe('running');
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'start',
+                    observation: { power: 'running', storage: 'retained' } });
+                expect(acquireRequests).toBe(1);
+
+                // A start the provider refuses shows on the message; the next message tries again.
+                await goQuiet();
+                refuseResume = true;
+                await send();
+                expect(sandboxState).toBe('paused');
+                expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingActivationStatus: 'failed' });
+                refuseResume = false;
+                await send();
+                expect(sandboxState).toBe('running');
+
+                // A start whose answer got lost leaves no computer running that nobody knows of.
+                await goQuiet();
+                loseResumeAnswer = true;
+                await send();
+                expect(sandboxState).toBe('paused');
+                loseResumeAnswer = false;
+                await send();
+                expect(sandboxState).toBe('running');
+
+                // Accepted while the computer is being stopped: it comes back for the message.
+                let pauses = 0;
+                duringPause = async () => { pauses++; duringPause = undefined; await accept(); };
+                await goQuiet();
+                expect(pauses).toBe(1);
+                expect(sandboxState).toBe('running');
+                expect(readManagedAdmissionState((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedInput).submittedEffect)
+                    .toBeUndefined();
+
+                // Accepted while the Home itself was down: its next start still wakes the computer.
+                await goQuiet();
+                await worker.stop();
+                await send();
+                expect(sandboxState).toBe('paused');
+                const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try { await restarted.settled(); } finally { await restarted.stop(); }
+                expect(sandboxState).toBe('running');
             }
         } finally {
             releaseRecovery.resolve();
@@ -1156,6 +1237,8 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
             // The Home only just started listening: the silence before that is its own.
             expect(calls.some(url => new URL(url).pathname === '/v2/sandboxes/sessions/session-1/stop')).toBe(false);
             await worker.stop();
+            // No Run waits for this computer any more, so nothing starts it again after the stop.
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
             const listening = startWorkerAnHourAgo({ redisEnabled: false, fetch: fakeVercelFetch, onError });
             try { await listening.settled(); } finally { await listening.stop(); }
         }

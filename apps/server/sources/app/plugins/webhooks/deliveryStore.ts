@@ -699,6 +699,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             const targetMachineId = executionTarget.machineId;
             const wake = await publishManagedWebhookDeliveryWakeInTx(tx, {
                 accountId, machineId: targetMachineId, deliveryId: created.id, endpointId: endpoint.id,
+                verifierKind: params.verifierKind,
             });
             shouldSendStatusNotice = wake?.power === "stopped";
             if (params.onCommittedWake) {

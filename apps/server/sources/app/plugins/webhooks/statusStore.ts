@@ -29,7 +29,8 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
         const row = await tx.pluginWebhookDelivery.findFirst({
             where: { id: input.deliveryId, accountId: input.accountId },
             select: {
-                endpointId: true, targetMachineId: true, executionTarget: true, state: true, payload: true,
+                endpointId: true, endpoint: { select: { route: { select: { verifierKind: true } } } },
+                targetMachineId: true, executionTarget: true, state: true, payload: true,
                 statusNoticeSentAt: true, statusNoticeOutcome: true, automationRunId: true, repliedAt: true,
                 account: { select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true } },
             },
@@ -37,6 +38,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
         if (!row) return null;
         const wake = row.targetMachineId ? await readManagedWebhookDeliveryWakeInTx(tx, {
             ...input, machineId: row.targetMachineId, endpointId: row.endpointId,
+            verifierKind: row.endpoint.route.verifierKind,
         }) : null;
         const presetAcquiring = !row.targetMachineId
             && ExecutionTargetV1Schema.safeParse(row.executionTarget).data?.kind === "managedPreset";

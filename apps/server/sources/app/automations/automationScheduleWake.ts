@@ -30,7 +30,7 @@ export function subscribeAutomationReplyHandoffWake(listener: AutomationSchedule
     return () => replyHandoffListeners.delete(listener);
 }
 
-export type HostedPresetWakeHint = Readonly<{ kind: 'machine'; machineId: string }>
+export type HostedPresetWakeHint = Readonly<{ kind: 'machine'; machineId: string; /** Committed work waits for it. */ acceptedWork?: true }>
     | Readonly<{ kind: 'run'; runId: string }>
     | Readonly<{ kind: 'run-stopped'; runId: string }>
     | Readonly<{ kind: 'lifecycle' }>;
@@ -298,7 +298,8 @@ function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullabl
                 && parsed.hint && typeof parsed.hint === 'object' && !Array.isArray(parsed.hint)
                 && 'kind' in parsed.hint && parsed.hint.kind === 'machine'
                 && 'machineId' in parsed.hint && typeof parsed.hint.machineId === 'string') {
-                wakeHostedPresetRedisListeners({ kind: 'machine', machineId: parsed.hint.machineId });
+                wakeHostedPresetRedisListeners({ kind: 'machine', machineId: parsed.hint.machineId,
+                    ...('acceptedWork' in parsed.hint && parsed.hint.acceptedWork === true ? { acceptedWork: true } : {}) });
                 return;
             }
             if (parsed && typeof parsed === 'object' && 'hint' in parsed

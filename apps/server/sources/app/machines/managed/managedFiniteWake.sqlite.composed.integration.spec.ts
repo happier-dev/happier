@@ -1919,6 +1919,12 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` };
             const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                 headers, payload: { v: 1, machineId: test.guest.id, envelope } });
+            if (controllerAccessUnresolved) {
+                expect(minted.statusCode, minted.body).toBe(409);
+                expect(minted.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect(methods).toEqual([]);
+                return;
+            }
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
             if (!root.managedFiniteWake) throw new Error('Actual Home must supply the controller custody recipient');
@@ -1998,12 +2004,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` };
             const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
                 headers, payload: { v: 1, machineId: test.guest.id, envelope } });
-            if (controllerAccessUnresolved) {
-                expect(minted.statusCode, minted.body).toBe(409);
-                expect(minted.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
-                expect(methods).toEqual([]);
-                return;
-            }
             expect(minted.statusCode, minted.body).toBe(200);
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
             if (!root.managedFiniteWake) throw new Error('Actual Home must supply the controller custody recipient');
