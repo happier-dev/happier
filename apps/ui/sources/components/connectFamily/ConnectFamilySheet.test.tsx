@@ -46,9 +46,9 @@ it('gives a phone question the bottom edge until it leaves', async () => {
 
 // A body the frame only clips cuts its last choices off a short screen with no way to reach them.
 it.each([
-    { name: 'a short phone', width: 390, height: 667, headScrolls: true },
-    { name: 'a wide window', width: 1440, height: 900, headScrolls: false },
-])('scrolls long names and many choices above a pinned answer on $name', async ({ width, height, headScrolls }) => {
+    { name: 'a short phone', width: 390, height: 667 },
+    { name: 'a wide window', width: 1440, height: 900 },
+])('scrolls long names and many choices above a pinned answer on $name', async ({ width, height }) => {
     Object.assign(windowSize, { width, height });
     const app = 'Research assistant for the Kovač Studio client projects';
     const screen = await renderScreen(
@@ -74,7 +74,7 @@ it.each([
     expect(CHOICES.filter((id) => !holds(id))).toEqual([]);
     expect(screen.findByTestId('answer')).not.toBeNull();
     expect(holds('answer')).toBe(false);
-    // A phone gives the whole short screen to the scroll; a wide sheet keeps its question in place.
+    // The app chooses its own name, so its question scrolls with the choices rather than pushing them out of sight.
     expect(screen.findByTestId('question-title')).not.toBeNull();
-    expect(holds('question-title')).toBe(headScrolls);
+    expect(holds('question-title')).toBe(true);
 });

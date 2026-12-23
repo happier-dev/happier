@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { PixelRatio, View } from 'react-native';
+import { PixelRatio, Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   createDotIconDots,
@@ -188,6 +188,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
     textAlign: 'center',
+    // A name wider than its column ends in an ellipsis; it never breaks inside a word.
+    ...(Platform.OS === 'web' ? ({ overflowWrap: 'normal', wordBreak: 'normal' } as object) : null),
   },
   // The link centres under its line like the caption's text, not on the column's start edge.
   captionAction: {

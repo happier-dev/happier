@@ -117,6 +117,9 @@ export function ConnectFamilySheet(
         topPlacementDepth={0}
         presentation={phone ? 'sheet' : 'card'}
         compact={compact}
+        // The app being connected chooses its name, so a long one leaves with the scroll instead of holding the choices out
+        // of sight. A question that fits its card scrolls nothing.
+        scrollsHead
         style={phone ? undefined : CARD_IN_COLUMN}
       >
         {props.children ? <ConnectFamilySheetBody ownsAnswer={!props.footer} fills={props.body === 'fill'}>{props.children}</ConnectFamilySheetBody> : null}

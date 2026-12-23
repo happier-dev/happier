@@ -141,8 +141,10 @@ type ModalCardFrameProps = Readonly<{
     topPlacementDepth?: number;
     /** `sheet`: a phone bottom sheet — full width, top corners only, the safe area inside its body. */
     presentation?: 'card' | 'sheet' | 'fullscreen';
-    /** A card standing in a column narrower than its own width: its question head reads and scrolls as a phone sheet's. */
+    /** A card standing in a column narrower than its own width: its question head reads as a phone sheet's. */
     compact?: boolean;
+    /** A card whose question head scrolls with its body, as a phone sheet's does (the words come from outside Happier). */
+    scrollsHead?: boolean;
     /** Full-page chrome paints to the edge and keeps its controls inside the safe area. */
     safeAreaInsets?: Readonly<{ top: number; right: number; bottom: number; left: number }>;
     /** The bottom safe area a sheet pads inside itself (its host reached the edge). */
@@ -289,10 +291,10 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // picture over long names) leaves with the content instead of holding the short screen, and the footer stays pinned.
     // Its back and close stay pinned beside the grabber (mcp-connect r5 a-phone-summary), so the frame tracks the top
     // edge on every platform to set them on the sheet's paint once rows pass beneath. A wide card keeps its head in place
-    // (one squeezed by its column, `compact`, scrolls it too);
+    // unless it asks to scroll it (`scrollsHead`);
     // content that owns its own scrolling (`bodyScroll: 'none'`) needs the exact viewport under a fixed head, and a
     // form's completion keeps the title's row. The grabber stays the drag handle.
-    const headScrolls = (sheet || props.compact === true) && props.header === 'question' && bodyScroll === 'auto' && props.completion == null;
+    const headScrolls = (sheet || props.scrollsHead === true) && props.header === 'question' && bodyScroll === 'auto' && props.completion == null;
     const tracksBodyEdges = bodyFaded || headScrolls;
     const bodyFades = useScrollEdgeFades({ enabledEdges: { top: tracksBodyEdges, bottom: bodyFaded } });
     const bodyMaskStyle = React.useMemo(() => bodyFaded

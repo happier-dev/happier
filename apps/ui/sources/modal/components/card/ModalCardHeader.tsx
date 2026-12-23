@@ -115,7 +115,8 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
         ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} {...(question ? { size: QUESTION_CLOSE_GLYPH_PX, tone: 'tertiary' as const } : {})} />
         : null;
     if (props.part === 'controls') {
-        return <ModalCardHeaderControls leading={leading} close={close} compact={compact} scrolled={props.scrolled === true} />;
+        // Only a head that scrolls pins them, and a scrolling head keeps the phone sheet's corners at any width.
+        return <ModalCardHeaderControls leading={leading} close={close} compact scrolled={props.scrolled === true} />;
     }
     const words = props.part === 'words';
     return (
