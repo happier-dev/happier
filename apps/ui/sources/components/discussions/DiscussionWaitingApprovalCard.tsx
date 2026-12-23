@@ -144,7 +144,7 @@ function Card(props: Readonly<{
       }
     >
       {draftAnswer !== null ? <DiscussionDraftAnswer testID="session-discussion-waiting-approval-draft" answer={draftAnswer} /> : null}
-      <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} />
+      <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone || draftAnswer !== null} summary={draftAnswer} />
     </ApprovalPromptChrome>
   );
 }

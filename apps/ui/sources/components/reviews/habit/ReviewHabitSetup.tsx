@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -85,7 +86,7 @@ export function ReviewHabitReviewerSetup(
   // No Machine can run a reviewer (the participant owner decides that once): say so and lead to adding one.
   const router = useRouter();
   return (
-    <View testID="review-habit-reviewer-setup">
+    <View testID="review-habit-reviewer-setup" style={styles.setup}>
       {source.participants.who.offersAgents ? <>
         <ContextualStartComposerBody model={model} choice="single" whoLabel={t('reviewWalkthrough.start.whoReviews')} />
         <TextLinkButton testID="review-habit-reviewer-cancel" label={t('common.cancel')} onPress={onCancel} />
@@ -180,7 +181,7 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
         accessoryLayout="stacked"
         disabled={props.pending || props.status !== 'ready'}
       />
-      {props.setup}
+      {props.setup ? <View style={styles.setupInset}>{props.setup}</View> : null}
       {row && !row.off ? (
         <ReviewHabitReviewersRow
           reviewers={props.reviewers ?? NO_REVIEWERS}
@@ -224,3 +225,9 @@ export function alertReviewHabitWriteFailed(error: unknown) {
     formatWorkflowProblemMessage(error),
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  setup: { gap: theme.space.s12, alignItems: 'stretch' },
+  // The picker lines up with the rows it opens between.
+  setupInset: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },
+}));

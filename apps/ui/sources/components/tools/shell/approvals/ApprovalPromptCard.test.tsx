@@ -1364,8 +1364,11 @@ describe('ApprovalPromptCard', () => {
         expect(text).toContain('session.collaboration.discussion.draftReview.onlyYou');
         expect(text).toContain('session.collaboration.discussion.draftReview.post');
         expect(text).toContain('session.collaboration.discussion.draftReview.decline');
-        // The Action's operands wait behind Details instead of leading the card.
+        // The Action's operands wait behind Details instead of leading the card, and never repeat the answer.
         expect(text).not.toContain('Durable message identity');
+        const answer = String(screen.findByTestId('approval-prompt-discussion-draft')?.props.children);
+        expect(answer.length).toBeGreaterThan(0);
+        expect(text.split(answer)).toHaveLength(2);
     });
 
     it('reads a summary that only repeats the Action title once', async () => {

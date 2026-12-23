@@ -64,10 +64,12 @@ export function useInlineApprovalDecision(
 
 export type InlineApprovalDecision = ReturnType<typeof useInlineApprovalDecision>;
 
-export function ApprovalInlineFields(props: Readonly<{ decision: InlineApprovalDecision; serverId: string; collapsed: boolean }>) {
+export function ApprovalInlineFields(props: Readonly<{ decision: InlineApprovalDecision; serverId: string; collapsed: boolean;
+  /** What the card already reads out (a draft's own text): the folded facts don't say it again. */
+  summary?: string | null }>) {
   const { fields } = props.decision;
   return fields && fields.rows.length > 0
-    ? <ActionApprovalFieldsCard presentation={fields} request={props.decision.request ?? undefined} serverId={props.serverId} collapsed={props.collapsed} />
+    ? <ActionApprovalFieldsCard presentation={fields} request={props.decision.request ?? undefined} serverId={props.serverId} collapsed={props.collapsed} summary={props.summary} />
     : null;
 }
 

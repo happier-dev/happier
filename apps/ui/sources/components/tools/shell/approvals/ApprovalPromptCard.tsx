@@ -737,7 +737,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
                 <ItemGroupRowPositionBoundary>
                     <ActionApprovalFieldsCard presentation={actionFields} request={props.approval} serverId={approvalHome.serverId}
-                        summary={cardSummary}
+                        summary={draftAnswer ?? cardSummary}
                         failureTechnicalDetails={failureOutcome?.technicalDetails}
                         outputText={toolOutput}
                         // A prompt waiting on a decision shows its first fact and keeps the rest behind Details, at every width.
