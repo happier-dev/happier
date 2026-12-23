@@ -228,6 +228,18 @@ describe('Action arguments read by meaning', () => {
     expect(rows).toContainEqual(expect.objectContaining({ path: 'input.engines', technical: true, value: JSON.stringify([engine('flash'), engine('pro')]) }));
   });
 
+  it('names every match of a declared path, and falls back to the exact values when one has no name', () => {
+    const read = (refs: readonly unknown[]) => describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [],
+      input: { variants: refs.map(ref => ({ ref })) }, inputFields: [{ path: 'variants.[].ref', title: 'With parts from' }] }).rows[0];
+    const design = (artifactId: string) => ({ serverId: 'home', artifactId });
+    expect(read([design('calm'), design('bold')])).toMatchObject({ title: 'With parts from', entries: ['calm', 'bold'].map((id, index) =>
+      ({ label: String(index + 1), value: id, reference: { kind: 'artifact', id } })) });
+    expect(read([design('calm')])).toMatchObject({ reference: { kind: 'artifact', id: 'calm' } });
+    const unnamed = read([design('calm'), { ...design('bold'), draft: true }]);
+    expect(unnamed).not.toHaveProperty('entries');
+    expect(unnamed).toMatchObject({ value: expect.stringContaining('draft') });
+  });
+
   it('keeps an operand in view that the installed declaration does not label', () => {
     const request = { kind: 'plugin_target_action' as const, qualifiedActionId: 'acme.tasks/actions/run',
       input: { v: 1, title: 'Release', force: true, env: 'production', expectedRevision: 3 }, secretInputPaths: [] };

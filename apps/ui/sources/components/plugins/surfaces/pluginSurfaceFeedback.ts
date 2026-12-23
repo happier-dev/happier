@@ -23,7 +23,9 @@ import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
 import { storage } from '@/sync/domains/state/storageStore';
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { getPreferredLanguage, t } from '@/text';
+import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
     publishPresentationNotice,
@@ -124,10 +126,14 @@ export type PluginSurfaceFeedbackHandlers = Readonly<{
 
 type ConfirmationOperandRow = ReturnType<typeof projectTargetActionApprovalOperandRows>[number];
 
-/** Saved content reads by its title; every other member by its own value. */
+/** Saved content reads by its title and a Session by its name; every other member by its own value. */
 function readConfirmationMember({ value, reference }: Pick<ConfirmationOperandRow, 'value' | 'reference'>): string {
-    if (reference?.kind !== 'artifact') return value;
     const state = storage.getState();
+    if (reference?.kind === 'session') {
+        const address = { sessionId: reference.id, serverId: reference.serverId ?? state.profileScope?.serverId ?? null };
+        return (readSessionRecordingVisibility()(address) && readSessionDisplayTitle(address)?.trim()) || t('approvals.referenceNameUnavailable');
+    }
+    if (reference?.kind !== 'artifact') return value;
     return readArtifactTitleProjection(state, state.profileScope, reference.id)?.trim() || t('approvals.referenceNameUnavailable');
 }
 

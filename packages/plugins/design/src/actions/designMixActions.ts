@@ -244,8 +244,13 @@ function proposalAnchor(frame: DesignFrameV1, input: MixInput): string {
     return nodeId;
 }
 
-/** The design and revision that are sent, read from what is sent. */
-const implementFields = [{ path: 'destination.ref', title: 'Design' }, { path: 'destination.revision.bodyVersion', title: 'Revision' }];
+/** Everything the session gets, read from what is sent. A field the request leaves out has no row. */
+const implementFields = [
+    { path: 'destination.ref', title: 'Design' }, { path: 'destination.revision.bodyVersion', title: 'Revision' },
+    { path: 'sessionId', title: 'Session' }, { path: 'instruction', title: 'Instruction' },
+    { path: 'variants.[].ref', title: 'With parts from' }, { path: 'variants.[].instruction', title: 'About those parts' },
+    { path: 'intentNotes', title: 'Design notes' },
+];
 
 export const designMixActions = {
     [ids.mixApply]: {
@@ -316,7 +321,8 @@ export const designMixActions = {
             // An already-saved frame can be opened by its exact revision.
             const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
             const { bodyVersion } = input.destination.revision;
-            const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.` : `This is revision ${bodyVersion}.`;
+            const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.`
+                : input.variants.length ? `This is revision ${bodyVersion} with parts from other designs mixed in.` : `This is revision ${bodyVersion}.`;
             const text = ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', version, authoredInstructions(input)].filter(Boolean).join('\n\n');
             const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
                 v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },

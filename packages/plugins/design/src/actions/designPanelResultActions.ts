@@ -174,7 +174,8 @@ export const designPanelResultActions = {
                 inputFields: [{ path: 'title', title: 'Design' }, { path: 'hypothesis', title: 'Idea' }],
                 variant: { when: { op: 'truthy', path: 'bestRef' }, title: 'Save this round?',
                     body: 'If the review found it better, it becomes the design’s next revision.', confirmLabel: 'Save',
-                    inputFields: [{ path: 'bestRef', title: 'Design' }, { path: 'title', title: 'Name after saving' }] } } }),
+                    // The round is written to `source`; `bestRef` only says what it was compared with.
+                    inputFields: [{ path: 'source.ref', title: 'Design' }, { path: 'title', title: 'Name after saving' }] } } }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelCandidateSchema, DesignPanelImproveEvaluationSchema])),
     },
     [DESIGN_ACTION_IDS.panelJudgeCandidates]: {

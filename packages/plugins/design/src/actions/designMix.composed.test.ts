@@ -1,9 +1,13 @@
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { expect, it } from 'vitest';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { designMixActions } from './designMixActions.js';
+import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
 import { DesignProposalCreateResultSchema, DesignProposalDiscussionReceiptSchema } from './designProposalContracts.js';
@@ -12,6 +16,63 @@ import { createDesignMixFixture, frameId, parentMessageRef, pinned, revision, se
 function sentInput(sends: readonly unknown[]) {
     return (sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] }).input;
 }
+
+/** The question and the rows a person reads before pressing, without opening Technical details. */
+function asks(action: { confirmation?: unknown }, input: Record<string, unknown>) {
+    const asked = resolveTargetActionConfirmationPresentation(action.confirmation as PluginActionConfirmationV2, projectTargetActionApprovalInput(input, [])!)!;
+    const { rows } = describeApprovalRequestFields({ kind: 'plugin_target_action', input, secretInputPaths: [], inputFields: asked.inputFields });
+    return { title: asked.title, rows: rows.filter(row => row.kind === 'value' && !row.technical) };
+}
+
+it('shows everything Implement sends to the Session: the instruction, the parts of other designs and the notes', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        const plain = { destination: selection.destination, variants: [], sessionId: session.sessionId, idempotencyKey: 'implement-plain' };
+        const mixed = { ...plain, ...selection, intentNotes: { states: 'Keep focus on the card.' }, idempotencyKey: 'implement-mix' };
+        const design = [
+            expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'destination' } }),
+            expect.objectContaining({ title: 'Revision', value: '1' }),
+            expect.objectContaining({ title: 'Session', reference: { kind: 'session', id: session.sessionId } }),
+        ];
+        expect(asks(designMixActions[ids.mixHandoff], plain).rows).toEqual(design);
+        const { rows } = asks(designMixActions[ids.mixHandoff], mixed);
+        expect(rows).toEqual([...design,
+            expect.objectContaining({ title: 'Instruction', value: 'Use the destination palette' }),
+            // Each source design by its own name, never as an address.
+            expect.objectContaining({ title: 'With parts from', entries: ['first', 'second'].map((id, index) =>
+                ({ label: String(index + 1), value: id, depth: 0, reference: { kind: 'artifact', id } })) }),
+            expect.objectContaining({ title: 'About those parts', value: 'Keep its typography' }),
+            expect.objectContaining({ title: 'Design notes', entries: [expect.objectContaining({ label: 'States', value: 'Keep focus on the card.' })] }),
+        ]);
+        await expect(f.invoke(ids.mixHandoff, mixed)).resolves.toMatchObject({ kind: 'sendResult' });
+        const { text } = sentInput(f.sends);
+        expect(text).toContain('Use the destination palette');
+        expect(text).toContain('Keep its typography');
+        // A mix isn't the saved revision, and what is sent says so.
+        expect(text).toContain('parts from other designs');
+    } finally { await f.dispose(); }
+});
+
+it('shows the design a round is saved to when the round was compared with another one', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        const { ref, revision: saved } = selection.destination;
+        const input = {
+            source: { ref, revision: saved, frameId, rounds: 1 }, bestRef: { serverId: session.serverId, artifactId: 'second' }, bestRevision: saved,
+            draft: work('A calmer round'), title: 'Calmer', decision: { consumedImageCount: 0,
+                value: { decision: 'done', better: true, reason: 'It reads calmer.', notes: [] } },
+        };
+        const { title, rows } = asks(designPanelResultActions[ids.panelSaveVariant], input);
+        expect(title).toBe('Save this round?');
+        expect(rows).toEqual([
+            expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'destination' } }),
+            expect.objectContaining({ title: 'Name after saving', value: 'Calmer' }),
+        ]);
+        await f.invoke(ids.panelSaveVariant, input);
+        expect(f.revisions.get('destination')).toMatchObject({ bodyVersion: saved.bodyVersion + 1 });
+        expect(f.revisions.get('second')).toEqual(saved);
+    } finally { await f.dispose(); }
+});
 
 it('opens one pinned body when the destination and two selections share that body', async () => {
     const f = await createDesignMixFixture();

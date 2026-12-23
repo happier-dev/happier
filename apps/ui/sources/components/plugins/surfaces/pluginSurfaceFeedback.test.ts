@@ -705,7 +705,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
     it('names every declared operand: saved content by its title or a plain reason, and never leaves one out', async () => {
         const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'draw', undefined, {
             confirmation: { title: 'Draw again?', inputFields: [
-                { path: 'target', title: 'Design' }, { path: 'engines', title: 'Engines' }, { path: 'cursor', title: 'Position' },
+                { path: 'target.ref', title: 'Design' }, { path: 'engines', title: 'Engines' }, { path: 'cursor', title: 'Position' },
             ] },
         });
         const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -729,6 +729,38 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             }
         } finally {
             storage.setState({ profileScope: original.profileScope, artifacts: original.artifacts });
+            adapter.dispose();
+            host.dispose?.();
+        }
+    });
+
+    it('names a declared Session and each of several designs, never by an id', async () => {
+        const { host, adapter } = createMountedSurface(undefined, 'writesLocal', 'implement', undefined, {
+            confirmation: { title: 'Implement?', inputFields: [
+                { path: 'sessionId', title: 'Session' }, { path: 'variants.[].ref', title: 'With parts from' },
+            ] },
+        });
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const storage = getStorage();
+        const original = storage.getState();
+        const design = (id: string, title: string) => ({ [id]: { id, title, isDecrypted: true } as never });
+        try {
+            const session = createSessionFixture({ id: 'checkout-session', serverId: 'home',
+                metadata: { path: '/repo', host: 'dev', summary: { text: 'Checkout page', updatedAt: 1 } } });
+            storage.setState({ profileScope: { serverId: 'home', accountId: 'viewer' }, sessions: { [session.id]: session },
+                artifacts: { ...original.artifacts, ...design('calm', 'Calm home'), ...design('bold', 'Bold home') } });
+            const variants = ['calm', 'bold'].map(artifactId => ({ ref: { serverId: 'home', artifactId } }));
+            let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
+            for (const [sessionId, name] of [[session.id, 'Checkout page'], ['unread-session', t('approvals.referenceNameUnavailable')]] as const) {
+                const pending = adapter.api.admitAction('implement', { sessionId, variants });
+                await openedDialog(previous);
+                previous = modalHarness.readConfig();
+                expect(previous.props.description).toBe(`Session: ${name}\nWith parts from: Calm home, Bold home`);
+                previous.props.onConfirm();
+                await expect(pending).resolves.toBe(true);
+            }
+        } finally {
+            storage.setState({ profileScope: original.profileScope, artifacts: original.artifacts, sessions: original.sessions });
             adapter.dispose();
             host.dispose?.();
         }

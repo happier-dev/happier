@@ -6,7 +6,6 @@ import { expect, it } from 'vitest';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designMixActions } from './designMixActions.js';
 import { designPanelStartAction } from './designPanelActions.js';
-import { designPanelResultActions } from './designPanelResultActions.js';
 import { designProposalActions } from './designProposalActions.js';
 
 const engine = (modelId: string) => ({ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -65,5 +64,4 @@ it('names the saved design an approval acts on, never a name the caller sends', 
         expect(rows).toContainEqual(expect.objectContaining({ title: 'Revision', value: '7' }));
         expect(JSON.stringify(rows)).not.toContain('Round 3');
     }
-    expect(shown(designPanelResultActions[DESIGN_ACTION_IDS.panelSaveVariant], { bestRef: ref, title: 'Calmer home' })).toContainEqual(design);
 });
