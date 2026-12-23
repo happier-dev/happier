@@ -133,6 +133,7 @@ export type SessionMetadataTupleMutationV1<M, A> =
   /** Seal a retired owner envelope and its display again with the current key, without a value edit. */
   | Readonly<{
       kind: 'ownerReseal';
+      sessionId: string;
     }>;
 
 export type SessionMetadataTupleMutationCryptoV1 = Readonly<{
@@ -627,6 +628,8 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     }
     if (!current.ownerMetadataEnvelopeRetired) return null;
     const { sharedMetadata, ownerMetadata } = current.value;
+    // Details that name another Session are never sealed again for this one.
+    if (ownerMetadata.sessionId !== undefined && ownerMetadata.sessionId !== mutation.sessionId) return null;
     return { mode: 'owner', value: current.value,
       displayProjectionV1: await prepareDisplayProjection({ current: { ...current, displayProjectionV1: null },
         sharedMetadata, ownerMetadata, sourceMetadataVersion: current.metadataVersion + 1, crypto }),

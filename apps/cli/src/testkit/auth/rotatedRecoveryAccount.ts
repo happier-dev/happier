@@ -126,6 +126,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     settings: { content: null as unknown, version: 0 },
     sessions: new Map<string, Record<string, unknown>>(),
     messages: new Map<string, readonly Readonly<{ seq: number; createdAt: number; messageRole: 'user' | 'agent'; content: unknown }>[]>(),
+    /** Waiting message rows by Session id. */
+    pending: new Map<string, readonly Record<string, unknown>[]>(),
     createdSessions: [] as Record<string, unknown>[],
     /** Session Item records by Session id, then local id; Board writes store theirs here. */
     sessionRecords: new Map<string, Map<string, Record<string, unknown>>>(),
@@ -310,6 +312,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
         externalIdentityTag: session.externalIdentityTag ?? null, tagMatched: has(session.tag) })),
     } : {}) });
   });
+  app.get('/v2/sessions/:sessionId/pending', async request => ({
+    pending: state.pending.get((request.params as { sessionId: string }).sessionId) ?? [] }));
   app.get('/v1/sessions/:sessionId/messages', async (request, reply) => {
     const rows = state.messages.get((request.params as { sessionId: string }).sessionId);
     if (!rows) return reply.code(404).send({});
@@ -360,8 +364,12 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   app.get('/v2/session-organization', async () => SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
     schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] } }));
   app.patch('/v2/sessions/:sessionId/data-key/envelopes', async request => {
-    state.sessionKeyRefreshes.push({ sessionId: (request.params as { sessionId: string }).sessionId,
-      ...PatchSessionDataKeyEnvelopesV1Schema.parse(request.body) });
+    const { sessionId } = request.params as { sessionId: string };
+    const patch = PatchSessionDataKeyEnvelopesV1Schema.parse(request.body);
+    state.sessionKeyRefreshes.push({ sessionId, ...patch });
+    const stored = state.sessions.get(sessionId);
+    const own = patch.entries.find(entry => entry.recipientAccountId === accountId);
+    if (stored && own) state.sessions.set(sessionId, { ...stored, dataEncryptionKey: own.encryptedDataKey });
     return { appliedCount: 1 };
   });
   app.patch('/v2/sessions/:sessionId', async (request, reply) => {

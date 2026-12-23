@@ -740,7 +740,7 @@ export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
   ctx: SessionEncryptionContext;
   history: ResourceDataKeyHistory;
   signal?: AbortSignal;
-}>): Promise<Pick<V2SessionRecord, 'ownerMetadata' | 'metadataVersion' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
+}>): Promise<Pick<V2SessionRecord, 'metadata' | 'ownerMetadata' | 'metadataVersion' | 'agentState' | 'agentStateVersion' | 'displayProjectionV1'> | null> {
   const { credentials, rawSession, accountEncryptionCurrentness, history } = params;
   if (!hasRetiredSessionOwnerMetadata({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode })) return null;
   const predecessorHistory = await history.read();
@@ -751,11 +751,12 @@ export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
     authority: { kind: 'owner', credentials, accountEncryptionCurrentness },
     initialSnapshot: readOpenedSessionMetadataTupleWriterSnapshot({ credentials, accountEncryptionCurrentness, predecessorHistory,
       rawSession }, cryptoContext),
-    mutation: { kind: 'ownerReseal' }, ...cryptoContext,
+    mutation: { kind: 'ownerReseal', sessionId: params.sessionId }, ...cryptoContext,
     ...(params.signal ? { currentness: { signal: params.signal } } : {}),
   });
-  return updated.mode === 'owner' ? { ownerMetadata: updated.ownerMetadataEnvelope, metadataVersion: updated.metadataVersion,
-    agentStateVersion: updated.agentStateVersion, displayProjectionV1: updated.displayProjectionV1 ?? undefined } : null;
+  // The whole stored tuple: after a conflict its content is another writer's, and it belongs to these versions.
+  return updated.mode === 'owner' ? { metadata: updated.sharedMetadataCiphertext, metadataVersion: updated.metadataVersion,
+    ownerMetadata: updated.ownerMetadataEnvelope, agentState: updated.agentStateCiphertext, agentStateVersion: updated.agentStateVersion, displayProjectionV1: updated.displayProjectionV1 ?? undefined } : null;
 }
 
 export async function prepareSessionMetadataTuplePatchForTransaction(

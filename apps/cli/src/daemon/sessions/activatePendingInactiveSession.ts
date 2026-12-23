@@ -10,6 +10,7 @@ import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtim
 import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -274,14 +275,22 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     };
   };
 
-  let finalSnapshot = await readAuthorizedActivationSnapshot(accountEncryptionMode);
+  let activationMode = accountEncryptionMode;
+  let finalSnapshot = await readAuthorizedActivationSnapshot(activationMode);
   if (finalSnapshot.ok && !finalSnapshot.metadata && observedMode) {
     logger.infoFile('[pendingQueue] refreshing Account encryption mode to open activation metadata', { sessionId: params.sessionId });
-    const refreshedMode = (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;
+    activationMode = (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;
     if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
     // The fallback crossed Home after the preceding fence. Revalidate exact Pending
     // and Session authority before allowing the refreshed metadata to authorize spawn.
-    finalSnapshot = await readAuthorizedActivationSnapshot(refreshedMode);
+    finalSnapshot = await readAuthorizedActivationSnapshot(activationMode);
+  }
+  if (finalSnapshot.ok && !finalSnapshot.metadata && !params.requester && params.credentials.encryption) {
+    // An own Session from before a recovery-key replacement: its write owner seals the metadata with the current key.
+    await resolveSessionTransportContext({ reason: 'manual-recovery', credentials: params.credentials,
+      idOrPrefix: params.sessionId, exact: true, session: finalSnapshot.finalRawSession });
+    if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+    finalSnapshot = await readAuthorizedActivationSnapshot(activationMode);
   }
   if (!finalSnapshot.ok) return { status: 'not-needed', reason: finalSnapshot.reason };
   const { finalRawSession, finalAuthorization, metadata } = finalSnapshot;

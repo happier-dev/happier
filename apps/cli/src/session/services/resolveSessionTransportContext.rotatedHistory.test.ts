@@ -9,7 +9,7 @@ import { getRandomBytes } from '@/api/encryption';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
 afterEach(() => { env.restore(); vi.restoreAllMocks(); vi.resetModules(); });
@@ -150,10 +150,11 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         accountEncryptionMode: 'e2ee', rawSession });
       const created = createSessionOwnerMetadataV1({ metadata: { path: '/work', host: 'computer', machineId: 'machine-1' } });
       if (!created.ok) throw new Error('Expected owner metadata');
+      const sealRetired = (ownerMetadata: typeof created.ownerMetadata) => sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata,
+        randomBytes: getRandomBytes, material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
       const row = (id: string) => ({ ...f.sharedRow(id, f.current), metadataVersion: 3, agentState: null, agentStateVersion: 2,
-        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: created.ownerMetadata, randomBytes: getRandomBytes,
-          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
-          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }) });
+        ownerMetadata: sealRetired(created.ownerMetadata) });
       const send = (served: ReturnType<typeof row>) => {
         f.home.state.sessions.set(served.id, createSessionRecordFixture({ ...served, encryptionMode: 'e2ee' }));
         return f.counted(() => f.resolve(served.id, served.dataEncryptionKey, undefined, {}, served));
@@ -174,6 +175,35 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         result: { ok: true }, historyReads: 0 });
       const guest = { ...row('guest'), effectiveAccess: { level: 'admin' } };
       expect(await send(guest)).toMatchObject({ result: { ok: true, rawSession: { ownerMetadata: guest.ownerMetadata } }, historyReads: 0 });
+
+      // Another client changed the Session first: its content comes back with its versions, so the next write keeps it.
+      const raced = row('raced');
+      f.home.state.onHistoryRead = () => {
+        f.home.state.onHistoryRead = undefined;
+        f.home.state.sessions.set('raced', createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('raced'), ...raced, encryptionMode: 'e2ee', metadataVersion: 5,
+          metadata: f.sharedRow('raced', f.current, { v: 1, agentPresentation: { agentId: 'codex' } }).metadata, agentState: null, agentStateVersion: 3 }));
+      };
+      const { result: afterRace } = await send(raced);
+      const theirs = f.home.state.sessions.get('raced')!;
+      expect(theirs.metadata).not.toBe(raced.metadata);
+      expect(afterRace).toMatchObject({ rawSession: { metadata: theirs.metadata, metadataVersion: 6, agentStateVersion: 3 } });
+
+      // Details that name another Session stay as they are.
+      const moved = { ...row('moved'), ownerMetadata: sealRetired({ ...created.ownerMetadata, sessionId: 'somewhere-else' }) };
+      expect(await send(moved)).toMatchObject({ result: { ok: true, rawSession: { ownerMetadata: moved.ownerMetadata, metadataVersion: 3 } } });
+
+      // A message waiting for a stopped Session starts it on the computer its details name.
+      const { activatePendingInactiveSession } = await import('@/daemon/sessions/activatePendingInactiveSession');
+      f.home.state.pending.set('waiting', [{ localId: 'message-1', messageRole: 'user', status: 'queued' }]);
+      f.home.state.sessions.set('waiting', { ...createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('waiting'), ...row('waiting'), ...f.sharedRow('waiting', f.machineStarted, { v: 1, agentPresentation: { agentId: 'codex' } }),
+        ownerMetadata: sealRetired({ v: 1, workspace: { machineId: 'machine-1', path: '/work', flavor: 'codex' }, nativeSession: { codexSessionId: 'vendor-1',
+          runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'vendor-1' } } } }),
+        encryptionMode: 'e2ee', pendingCount: 1, pendingVersion: 1 }),
+        pendingActivationAuthorization: { requestId: 'message-1', requestedAt: 1, status: 'waiting' } });
+      const spawnSessionForInternalResume = vi.fn(async () => ({ type: 'success' as const, sessionId: 'waiting' }));
+      await expect(activatePendingInactiveSession({ credentials: f.credentials, machineId: 'machine-1', sessionId: 'waiting',
+        requestId: 'message-1', pendingVersion: 1, spawnSessionForInternalResume })).resolves.toEqual({ status: 'activated' });
+      expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-1', directory: '/work' }), expect.anything());
 
       // A Home that can't answer the history doesn't stop a write that only needs the Session key.
       f.home.state.historyStatus = 503;
