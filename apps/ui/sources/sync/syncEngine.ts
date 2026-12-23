@@ -580,6 +580,8 @@ import {
     runWithServerRequestAuthorityForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import tweetnacl from 'tweetnacl';
+import type { TransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { readSessionSnapshotForAuthority, readSessionSnapshotsForAuthority, SessionSnapshotReadError, readSessionEncryptionContextsForAuthority, ensureSessionDisplayProjectionsForRead } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { sessionRpcWithPreferredSessionScope } from '@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSessionScope';
 import { sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
@@ -6317,6 +6319,8 @@ class Sync {
             expectedMetadataRevision?: number;
             botPausedAt?: number | null;
             onMetadataCommitted?: (revision: number) => void;
+            /** Reuse the key this share opened, bound to its exact served envelope. */
+            openedSessionKey?: Pick<TransferableSessionKey, 'envelope' | 'dataKey'>;
             accountLifetime?: Pick<ServerAccountScopeLifetime, 'scope' | 'isCurrent'>;
             authority?: ServerAccountRequestAuthority;
             shouldContinue?: () => boolean;
@@ -6369,8 +6373,11 @@ class Sync {
         // A metadata mutation owns its hydrated read even when UI detail
         // residency releases the projected row while the request is in flight.
         let mutationSession: Session | null = null;
-        const exactSessionDataKeys = new Map<string, Uint8Array>();
-        const exactSessionDataKeyEnvelopes = new Map<string, string>();
+        const openedSessionKey = options?.openedSessionKey;
+        const exactSessionDataKeys = new Map<string, Uint8Array>(openedSessionKey
+            ? [[sessionId, openedSessionKey.dataKey]] : []);
+        const exactSessionDataKeyEnvelopes = new Map<string, string>(openedSessionKey
+            ? [[sessionId, openedSessionKey.envelope]] : []);
         const projectionServerId = exactAuthority?.scope.serverId ?? resolvedServerIdOverride
             ?? this.getAppliedTransportTarget()?.serverId;
         const incumbent = storage.getState().sessions[sessionId];
@@ -6420,6 +6427,15 @@ class Sync {
                 });
                 assertCurrent();
                 throwForFailedSessionHydration(result);
+                if (openedSessionKey) {
+                    const hydratedKey = exactSessionDataKeys.get(sessionId);
+                    if (!hydratedKey || (hydratedKey !== openedSessionKey.dataKey
+                        && !tweetnacl.verify(hydratedKey, openedSessionKey.dataKey))) {
+                        throw Object.assign(new Error('Session data key changed during metadata update'), {
+                            code: 'metadata_tuple_conflict' as const,
+                        });
+                    }
+                }
                 return result;
             }
             if (!this.credentials) {
@@ -10072,6 +10088,8 @@ class Sync {
             expectedMetadataRevision?: number;
             botPausedAt?: number | null;
             onMetadataCommitted?: (revision: number) => void;
+            /** Reuse the key this share opened, bound to its exact served envelope. */
+            openedSessionKey?: Pick<TransferableSessionKey, 'envelope' | 'dataKey'>;
             accountLifetime?: Pick<ServerAccountScopeLifetime, 'scope' | 'isCurrent'>;
             /** The admitted caller's request preparation applies to both captured reads and writes. */
             prepareRequest?: Parameters<typeof runWithServerRequestAuthorityForServerAccountScope>[0]['prepareRequest'];

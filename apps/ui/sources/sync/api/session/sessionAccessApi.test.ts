@@ -317,7 +317,9 @@ describe('Session access exact Account transport', () => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const result = { changed: true, primaryTeamId: 'team-1' };
-        env.request.mockImplementation(async () => new Response(JSON.stringify(result), { status: 200 }));
+        env.request.mockImplementation(async (url) => new URL(url).pathname === '/v2/sessions/same%2Fid'
+            ? Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'same/id' }) })
+            : Response.json(result));
         await expect(executeSessionAccessHttpAction({
             scope: { serverId: env.target.id, accountId: 'target-account' },
             availability: 'available', actionId: 'session.access.context.set',
@@ -401,10 +403,10 @@ describe('Session access exact Account transport', () => {
     });
 
     it('materializes the mounted logical Action into a physical envelope the recipient can open', async () => {
+        await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
         const [{ openEncryptedDataKeyEnvelopeV1}, { signAccountContentKeyBindingV1}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/crypto/accountContentKeyBindingV1')]);
         const sessionDataKey = new Uint8Array(32).fill(11);
@@ -415,11 +417,16 @@ describe('Session access exact Account transport', () => {
         const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
         const contentPublicKey = encodeBase64(recipient.content.publicKey, 'base64');
         let physicalBody: Record<string, unknown> | null = null;
+        let sealedStatement: string | undefined;
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption') return new Response(JSON.stringify({
                 mode: 'e2ee', updatedAt: 1,
             }));
+            if (path === '/v2/sessions/same' && init?.method === 'PATCH') {
+                sealedStatement = (JSON.parse(String(init.body)) as { sharedMetadata: { ciphertext: string } }).sharedMetadata.ciphertext;
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
+            }
             if (path === '/v2/sessions/same') return new Response(JSON.stringify({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                 encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
@@ -437,6 +444,7 @@ describe('Session access exact Account transport', () => {
                 }), 'base64'),
             }));
             if (path === '/v2/sessions/access-grants/set') {
+                expect(sealedStatement).toEqual(expect.any(String));
                 physicalBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
                 return new Response(JSON.stringify({
                     changed: true,
@@ -461,9 +469,6 @@ describe('Session access exact Account transport', () => {
             availability: 'available',
         }).set(logicalGrant)).resolves.toMatchObject({ changed: true });
 
-        expect(env.request.mock.calls.map(([url]) => new URL(url).pathname)
-            .filter(path => path === '/v2/sessions/same' || path.includes('access-grants') || path.startsWith('/v1/user/')))
-            .toEqual(['/v2/sessions/same', '/v2/sessions/access-grants/list', '/v2/sessions/access-grants/set']);
         expect(logicalGrant).not.toHaveProperty('accountEnvelopeInput');
         const encryptedDataKey = (
             physicalBody as {
@@ -471,15 +476,21 @@ describe('Session access exact Account transport', () => {
             } | null
         )?.accountEnvelopeInput.encryptedDataKey;
         expect(encryptedDataKey).toEqual(expect.any(String));
-        expect(openEncryptedDataKeyEnvelopeV1({
+        const opened = openEncryptedDataKeyEnvelopeV1({
             envelope: decodeBase64(encryptedDataKey!),
             recipientSecretKeyOrSeed: recipient.content.secretKey,
-        })).toEqual(sessionDataKey);
+        });
+        expect(opened).toEqual(sessionDataKey);
+        if (!opened || !sealedStatement) throw new Error('Expected the key and share statement from the same grant');
+        expect((await new AES256Encryption(opened).decrypt([decodeBase64(sealedStatement)]))[0]).toMatchObject({
+            teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['recipient'] },
+        });
     });
 
     it.each(['valid', 'rotated', 'missing', 'wrong locator', 'rotated recipient and legacy owner'] as const)('prepares an exact Session share with %s proof', async (proof) => {
         const homeId = `srv_${crypto.randomUUID()}`;
         const contentRoot = new Uint8Array(32).fill(13);
+        await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee', homeId, contentRoot });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
@@ -538,6 +549,9 @@ describe('Session access exact Account transport', () => {
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v2/sessions/same' && init?.method === 'PATCH') {
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
+            }
             if (path === '/v2/sessions/same') return Response.json({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                 encryptionMode: 'e2ee', dataEncryptionKey: encodeBase64(ownerEnvelope, 'base64'),
@@ -570,8 +584,8 @@ describe('Session access exact Account transport', () => {
             subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'edit', canApprovePermissions: false,
         });
         const paths = () => env.request.mock.calls.map(([url]) => new URL(url).pathname)
-            .filter(path => path === '/v2/sessions/same' || path.includes('access-grants') || path.startsWith('/v1/user/'));
-        const preparationPaths = ['/v2/sessions/same', '/v2/sessions/access-grants/list'];
+            .filter(path => path.includes('access-grants') || path.startsWith('/v1/user/'));
+        const preparationPaths = ['/v2/sessions/access-grants/list'];
         if (proof === 'missing' || proof === 'wrong locator') {
             await expect(result).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });
             expect(paths()).toEqual(preparationPaths);
@@ -743,7 +757,9 @@ describe('Session access exact Account transport', () => {
         ['session.access.grant.set', { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false },
             { changed: true, grant: { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false } }],
         ['session.access.context.set', { primaryTeamId: 'team-1' }, { changed: true, primaryTeamId: 'team-1' }],
-    ] as const)('seals the share statement with the Session key before %s reaches the Home', async (actionId, input, result) => {
+        ['session.access.grant.set', { subject: { kind: 'team', teamId: 'rejected-team' }, accessLevel: 'view', canApprovePermissions: false },
+            { changed: true, grant: { subject: { kind: 'team', teamId: 'rejected-team' }, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false } }],
+    ] as const)('seals the share statement before %s and reports a rejected write (%j)', async (actionId, input, result) => {
         // The app entry registers this runtime; the tuple owner under it stays real.
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
@@ -753,6 +769,8 @@ describe('Session access exact Account transport', () => {
         const sessionDataKey = new Uint8Array(32).fill(14);
         const cipher = new AES256Encryption(sessionDataKey);
         const metadata = encodeBase64((await cipher.encrypt([{ v: 1 }]))[0]!, 'base64');
+        const callerEnvelope = encryptDataKeyForRecipientV0(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));
+        const rejectStatement = 'subject' in input && input.subject.teamId === 'rejected-team';
         const requests: string[] = [];
         const sealedShared: string[] = [];
         env.request.mockImplementation(async (url, init) => {
@@ -761,27 +779,48 @@ describe('Session access exact Account transport', () => {
             if (method !== 'GET') requests.push(`${method} ${path}`);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
             if (path === '/v2/sessions/same' && method === 'PATCH') {
+                if (rejectStatement) return Response.json({
+                    error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required',
+                }, { status: 409 });
                 sealedShared.push((JSON.parse(String(init?.body)) as { sharedMetadata: { ciphertext: string } }).sharedMetadata.ciphertext);
                 return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
             }
             if (path === '/v2/sessions/same') return Response.json({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
-                encryptionMode: 'e2ee', dataEncryptionKey: encryptDataKeyForRecipientV0(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64')),
+                encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
                 metadataLayoutVersion: 1, metadataVersion: 1, metadata, ownerMetadata: env.ownerMetadata,
                 agentStateVersion: 1, agentState: null, share: null,
             } });
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
             if (path === '/v2/sessions/access-grants/set' || path === '/v2/sessions/access-context/set') return Response.json(result);
+            if (path === '/v2/sessions/access-grants/list') return Response.json({
+                visibility: 'complete', primaryTeamId: 'team-1', grants: [],
+                owner: { kind: 'account', accountId: 'target-account', firstName: 'Owner', lastName: null, username: 'owner', avatarUrl: null },
+                effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: {
+                    readTranscript: true, submitAgentInput: true, editSessionRecords: true,
+                    approveRuntimePermissions: true, manageAccess: true, managePermissionDelegation: true,
+                    managePublicLink: true, archiveSession: true, renameSession: true, assignResponsibility: true,
+                    stopSession: true, deleteSession: true,
+                } },
+            });
             requests.push(`UNEXPECTED ${method} ${path}`);
             throw new Error(`Unexpected path ${path}`);
         });
-        await executeSessionAccessHttpAction({
+        const action = executeSessionAccessHttpAction({
             scope: { serverId: env.target.id, accountId: 'target-account' },
             availability: 'available', actionId, input: { sessionId: 'same', ...input },
         });
+        if (rejectStatement) {
+            await expect(action).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+            expect(requests).toEqual(['PATCH /v2/sessions/same']);
+            return;
+        }
+        await action;
         // Every metadata write lands first, so a member's wake finds the statement.
-        expect(requests.at(-1)).toBe(`POST ${actionId === 'session.access.grant.set' ? '/v2/sessions/access-grants/set' : '/v2/sessions/access-context/set'}`);
-        expect(requests.slice(0, -1).every(request => request === 'PATCH /v2/sessions/same')).toBe(true);
+        const mutationPath = actionId === 'session.access.grant.set' ? '/v2/sessions/access-grants/set' : '/v2/sessions/access-context/set';
+        const mutation = requests.indexOf(`POST ${mutationPath}`);
+        expect(mutation).toBeGreaterThan(0);
+        expect(requests.slice(0, mutation).every(request => request === 'PATCH /v2/sessions/same')).toBe(true);
         const opened = await cipher.decrypt(sealedShared.map(sealed => decodeBase64(sealed, 'base64')));
         expect(opened.filter(metadata => metadata?.teamShareStatementV1)).toEqual([expect.objectContaining({
             teamShareStatementV1: { v: 1, teamIds: ['team-1'] } })]);
@@ -976,12 +1015,12 @@ describe('Session access exact Account transport', () => {
     });
 
     it('rechecks Account encryption after sealing and before starting the grant mutation', async () => {
+        await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
         const { Encryption } = await import('@/sync/encryption/encryption');
         const secureRandom = await import('@/platform/cryptoRandom');
         const directShare = await import('@/sync/encryption/directShareEncryption');
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encodeHex } = await import('@/encryption/hex');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11); // opens the fixture's shared metadata
         const callerEnvelope = directShare.encryptDataKeyForRecipientV0(
@@ -1011,9 +1050,12 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
 
         let mutationCalls = 0;
-        env.request.mockImplementation(async (url) => {
+        env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption') return new Response(JSON.stringify({ mode: 'e2ee', updatedAt: 1 }));
+            if (path === '/v2/sessions/same' && init?.method === 'PATCH') {
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
+            }
             if (path === '/v2/sessions/same') return new Response(JSON.stringify({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
                 encryptionMode: 'e2ee', dataEncryptionKey: callerEnvelope,
@@ -1141,6 +1183,7 @@ describe('Session access exact Account transport', () => {
     });
 
     it('trusts Plain, setup-pending, and inconsistent recipient readiness for an E2EE direct grant', async () => {
+        await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
@@ -1179,6 +1222,9 @@ describe('Session access exact Account transport', () => {
                         },
                     },
                 }));
+            }
+            if (path === '/v2/sessions/same%2Fid' && init?.method === 'PATCH') {
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
             }
             if (path === '/v2/sessions/same%2Fid') {
                 return new Response(JSON.stringify({ session: {

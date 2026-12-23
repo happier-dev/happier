@@ -17,7 +17,7 @@ import type { SessionCollaborationAvailability } from '@/hooks/session/useSessio
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { readTransferableSessionDataKey } from '@/sync/encryption/readTransferableSessionDataKey';
+import { readTransferableSessionDataKey, readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { encryptDataKeyForPublicShare } from '@/sync/encryption/publicShareEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -97,18 +97,13 @@ export type SessionAccessRequestOptions = Readonly<{
     onShareStatementWithdrawalFailed?: (error: SessionAccessApiError) => void;
 }>;
 
-/**
- * On a device holding the key, names the recipient in the share statement before the grant reaches
- * the Home, so the recipient's wake finds it, and withdraws a person after their grant is gone.
- * Failing it never fails the share: that recipient waits until someone shares with them again.
- */
-async function updateShareStatementWhenKeyHeld(params: Readonly<{
+/** Update the sealed audience after Home acknowledges withdrawal. */
+async function withdrawFromShareStatement(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;
     sessionId: string;
     change: SessionShareStatementChangeV1 | 'retainTeams';
     readSnapshot: () => ReturnType<typeof readSessionSnapshotForAuthority>;
-    rereadKeyAfterMigration?: boolean;
     signal?: AbortSignal;
     onFailure?: (error: SessionAccessApiError) => void;
 }>): Promise<void> {
@@ -116,12 +111,12 @@ async function updateShareStatementWhenKeyHeld(params: Readonly<{
         const snapshot = await params.readSnapshot();
         params.check();
         if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') return;
-        const sessionDataKey = await readTransferableSessionDataKey({
-            session: params.rereadKeyAfterMigration ? await readServedSessionKeyRow(params) : snapshot.servedKeyRow ?? null,
+        const key = await readTransferableSessionKey({
+            session: snapshot.servedKeyRow ?? null,
             encryption: params.authority.context.encryption,
         });
         params.check();
-        if (!sessionDataKey) {
+        if (!key) {
             if (params.onFailure) throw new SessionAccessApiError('session_data_key_unavailable');
             return;
         }
@@ -141,7 +136,7 @@ async function updateShareStatementWhenKeyHeld(params: Readonly<{
             change = { kind: 'retainTeams', access };
         }
         await updateSessionShareStatement({ scope: params.authority.scope, sessionId: params.sessionId,
-            change, isCurrent: () => { params.check(); return true; } });
+            key, change, isCurrent: () => { params.check(); return true; } });
     } catch (error) {
         params.check();
         const failure = error instanceof SessionAccessApiError ? error
@@ -200,27 +195,29 @@ async function materializeSessionGrant(params: Readonly<{
             isCurrent: () => { checkEncryptionScope(); return true; } });
         checkEncryptionScope();
     }
-    await updateShareStatementWhenKeyHeld({ authority: params.authority, check: checkEncryptionScope, sessionId: params.sessionId,
-        change: { kind: 'add', subject: params.mutation.subject }, readSnapshot: async () => snapshot, rereadKeyAfterMigration: requiresLayoutMigration });
-    if (params.mutation.subject.kind !== 'account') {
-        return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
-    }
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
     }
-
-    const recipientAccountId = params.mutation.subject.accountId;
-    const sessionDataKey = await readTransferableSessionDataKey({
+    const key = await readTransferableSessionKey({
         session: requiresLayoutMigration
             ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
             : snapshot.servedKeyRow ?? null,
         encryption,
     });
     checkEncryptionScope();
-    if (!sessionDataKey) {
+    if (key) {
+        await updateSessionShareStatement({ scope: params.authority.scope, sessionId: params.sessionId,
+            key, change: { kind: 'add', subject: params.mutation.subject },
+            isCurrent: () => { checkEncryptionScope(); return true; } });
+    }
+    if (params.mutation.subject.kind !== 'account') {
+        return { mutation: params.mutation, retainedEnvelopeFallback: false, checkCurrentness: checkEncryptionScope };
+    }
+    if (!key) {
         // Only Home commit can decide whether a retained tuple can carry this grant.
         return { mutation: params.mutation, retainedEnvelopeFallback: true, checkCurrentness: checkEncryptionScope };
     }
+    const recipientAccountId = params.mutation.subject.accountId;
     const body = PrepareSessionGrantRecipientRequestV1Schema.parse({
         sessionId: params.sessionId, recipientAccountId, prepareRecipientEnvelope: true,
     });
@@ -233,7 +230,7 @@ async function materializeSessionGrant(params: Readonly<{
     if (!response.ok) throw createSessionAccessApiErrorFromResponse(payload, response.status);
     try {
         const accountEnvelopeInput = await sealPreparedSessionGrantRecipientV1({
-            prepared: payload, accountId: recipientAccountId, dataKey: sessionDataKey, randomBytes: getRandomBytes,
+            prepared: payload, accountId: recipientAccountId, dataKey: key.dataKey, randomBytes: getRandomBytes,
             homeId: resolvePortableServerIdentityForRoutingId(params.authority.scope.serverId),
         });
         checkEncryptionScope();
@@ -397,8 +394,17 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
             if (actionId === 'session.access.context.set') {
                 const { sessionId, primaryTeamId } = SetSessionAccessContextRequestV1Schema.parse(publicInput);
                 if (primaryTeamId !== null) {
-                    await updateShareStatementWhenKeyHeld({ authority, check, sessionId,
-                        change: { kind: 'add', subject: { kind: 'team', teamId: primaryTeamId } }, readSnapshot: () => readKeySnapshot(sessionId) });
+                    const snapshot = await readKeySnapshot(sessionId);
+                    check();
+                    if (snapshot.session.encryptionMode !== 'plain') {
+                        const key = await readTransferableSessionKey({
+                            session: snapshot.servedKeyRow ?? null, encryption: authority.context.encryption,
+                        });
+                        check();
+                        if (key) await updateSessionShareStatement({ scope: authority.scope, sessionId, key,
+                            change: { kind: 'add', subject: { kind: 'team', teamId: primaryTeamId } },
+                            isCurrent: () => { check(); return true; } });
+                    }
                 }
             }
             if (actionId === 'session.access.grant.set') {
@@ -511,7 +517,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     const change = removal?.subject.kind === 'account'
                         ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';
                     // The Home already acknowledged the mutation. A local statement failure cannot undo it.
-                    await updateShareStatementWhenKeyHeld({ authority, check, sessionId, change, signal,
+                    await withdrawFromShareStatement({ authority, check, sessionId, change, signal,
                         onFailure: params.onShareStatementWithdrawalFailed, readSnapshot: () => readKeySnapshot(sessionId) }).catch(() => undefined);
                 }
                 return result;

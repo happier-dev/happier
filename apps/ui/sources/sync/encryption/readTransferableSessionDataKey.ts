@@ -4,6 +4,12 @@ import { decodeBase64 } from '@/encryption/base64';
 import type { ScopedRpcSessionEncryptionContext } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { AES256Encryption } from './encryptor';
 
+export type TransferableSessionKey = Readonly<{
+    envelope: string;
+    dataKey: Uint8Array;
+    sharedMetadata: SessionSharedMetadataV1;
+}>;
+
 export type ServedSessionKeyRow = Readonly<{
     dataEncryptionKey?: unknown;
     metadata?: unknown;
@@ -43,7 +49,7 @@ export async function readTransferableSessionKey(params: Readonly<{
     /** The served Session row: the caller's key envelope, encrypted shared metadata and layout. */
     session: ServedSessionKeyRow | null;
     encryption: Pick<ScopedRpcSessionEncryptionContext, 'decryptEncryptionKey'> | null;
-}>): Promise<Readonly<{ dataKey: Uint8Array; sharedMetadata: SessionSharedMetadataV1 }> | null> {
+}>): Promise<TransferableSessionKey | null> {
     const envelope = params.session?.dataEncryptionKey;
     const metadata = params.session?.metadata;
     if (typeof envelope !== 'string' || !envelope || typeof metadata !== 'string' || !params.encryption) return null;
@@ -54,7 +60,7 @@ export async function readTransferableSessionKey(params: Readonly<{
         metadata,
         metadataLayoutVersion: params.session?.metadataLayoutVersion,
     });
-    return sharedMetadata ? { dataKey: key, sharedMetadata } : null;
+    return sharedMetadata ? { envelope, dataKey: key, sharedMetadata } : null;
 }
 
 export async function readTransferableSessionDataKey(params: Parameters<typeof readTransferableSessionKey>[0]): Promise<Uint8Array | null> {
