@@ -171,6 +171,8 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () => {
     return createBrowserRecordStorageModuleMock();
 });
 type RpcRequest = Readonly<{ sessionId?: string; machineId?: string; serverId?: string | null; scope?: { serverId: string }; method: string; payload: unknown }>;
+/** The Home's own refusal of a Socket RPC it never forwarded, as `rpc-call` acknowledges it. */
+const { HomeRpcRefusal } = vi.hoisted(() => ({ HomeRpcRefusal: class { constructor(readonly acknowledgement: Readonly<{ error: string; errorCode: string; effectAttempted?: false }>) {} } }));
 const transport = vi.hoisted(() => ({ call: vi.fn<(request: RpcRequest) => Promise<unknown>>() }));
 vi.mock('socket.io-client', async () => {
     const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
@@ -192,7 +194,7 @@ vi.mock('socket.io-client', async () => {
             const serverId = profile ? resolveServerProfileScopeIdForIdentifier(profile.id) : undefined;
             const result = await transport.call({ method, payload: raw.params, serverId,
                 ...(target === 'machine_1' ? { machineId: target } : { sessionId: target }) });
-            return { ok: true, result };
+            return result instanceof HomeRpcRefusal ? { ok: false, ...result.acknowledgement } : { ok: true, result };
         });
         return socket;
     } };
@@ -2443,6 +2445,54 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount();
         await send();
         expect(emittedStarts[0]).toMatchObject({ backendTarget: { kind: 'agent', identity: { pluginId: 'acme.review', localId: 'provider' } } });
+    });
+    it('starts on the host it just resumed while the stored Session row still reads stopped', async () => {
+        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,
+            metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } } }));
+        const opened = vi.fn();
+        await mount({ onRunStarted: opened });
+        const baseTransport = transport.call.getMockImplementation()!;
+        const methods: string[] = [];
+        transport.call.mockImplementation(async (request) => {
+            methods.push(request.method);
+            // The daemon answers the resume; the Home publishes the active row later.
+            return request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
+                ? { type: 'success', sessionId: 'session_1' } : baseTransport(request);
+        });
+        await send();
+        await waitFor(() => expect(opened, screen.getTextContent()).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
+        expect(emittedStarts).toHaveLength(1);
+        expect(methods.findIndex(method => method.startsWith('spawn-happy-session')))
+            .toBeLessThan(methods.findIndex(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+                || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1));
+    });
+    // What the Home answers when the Session has no host, or its host lacks the method.
+    it.each([
+        { error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false as const },
+        { error: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE },
+    ])('says the conversation did not start when the Home answers $errorCode, and keeps the draft ready to send again', async (refusal) => {
+        startResults.push(new HomeRpcRefusal(refusal), started());
+        const opened = vi.fn();
+        await mount({ onRunStarted: opened });
+        await send();
+        expect(emittedStarts).toHaveLength(1);
+        const message = screen.findByTestId('execution-run-conversation-error')?.props.children;
+        expect(message).toBeTruthy();
+        expect(message).not.toBe(t('sessionDrafts.executionRunStart.unresolved'));
+        expect(screen.findByTestId('execution-run-conversation-start-another')).toBeNull();
+        expect(input().props.value).toBe('Inspect this');
+        await send();
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
+    });
+    it('shows the reason the host gives when it refuses the start', async () => {
+        // dispatchExecutionRunRpcAction answers a refused start input in this shape.
+        startResults.push({ ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Delegate and plan runs require non-empty instructions',
+            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, issues: [{ code: 'custom', path: ['instructions'] }] } });
+        await mount();
+        await send();
+        expect(screen.findByTestId('execution-run-conversation-error')?.props.children)
+            .toBe('Delegate and plan runs require non-empty instructions');
+        expect(input().props.value).toBe('Inspect this');
     });
     it('rejoins exactly one correlated Run after an uncertain start without starting another', async () => {
         startResults.push(uncertain());

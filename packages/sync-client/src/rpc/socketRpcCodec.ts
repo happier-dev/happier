@@ -16,13 +16,14 @@ export type DecodedSocketRpcRequest = Readonly<{ params: unknown; callId: string
 
 function acknowledgementError(
   error: string, errorCode?: string, failureCause?: unknown, details?: unknown, effectAttempted?: unknown,
-  answeringClients?: unknown, machineAvailabilityDiagnostic?: unknown,
+  answeringClients?: unknown, machineAvailabilityDiagnostic?: unknown, refusedByHome = false,
 ) {
   const failure = createRpcCallError({ error, errorCode, failureCause, effectAttempted, machineAvailabilityDiagnostic,
     details: errorCode === RPC_ERROR_CODES.CLIENT_AMBIGUOUS ? { clients: answeringClients } : details });
-  // Home's availability diagnostic is carried only on the outer refusal.
+  // Only the Home can establish that an unavailable target refused before dispatch.
   const refusedBeforeExecution = errorCode !== RPC_ERROR_CODES.OUTCOME_UNKNOWN
     && (Object.values(RPC_ERROR_CODES).some(code => code === errorCode)
+      || (refusedByHome && errorCode === 'target_unavailable' && effectAttempted === false)
       || (machineAvailabilityDiagnostic !== undefined
         && MachineAvailabilityDiagnosticV1Schema.safeParse(machineAvailabilityDiagnostic).success));
   return refusedBeforeExecution ? markRpcRequestDisposition(failure, 'notSent') : failure;
@@ -92,6 +93,7 @@ async function decodeResult(content: SocketRpcContent, acknowledgement: unknown,
     ack.effectAttempted,
     ack.answeringClients,
     ack.ok === false ? ack.machineAvailabilityDiagnostic : undefined,
+    ack.ok === false,
   );
 }
 /** Responders encode their raw result; the relay owns the outer acknowledgement. */

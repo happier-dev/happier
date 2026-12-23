@@ -131,7 +131,7 @@ describe('forwardRpcCall', () => {
         expect(failures).toEqual([[expect.objectContaining({
             method: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, errorCode: expect.any(String),
             requestId: expect.stringMatching(/^sha256:/), failureCause: { phase: 'rpc.forward' },
-            effectAttempted: null,
+            effectAttempted: false,
         }), expect.any(String)]]);
         expect(JSON.stringify(failures)).not.toMatch(/private-token|private-session|never-log/);
     });
@@ -282,7 +282,7 @@ describe('forwardRpcCall', () => {
             Object.assign(target.data, { clientType: 'machine-scoped', machineId: 'revoked-machine' });
             machineFindFirstMock.mockResolvedValue({ revokedAt: new Date(), replacedByMachineId: null });
             expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {} }))
-                .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false });
             expect(emitWithAck).toHaveBeenCalledOnce();
         } finally { io.sockets.sockets.clear(); vi.restoreAllMocks(); }
     });

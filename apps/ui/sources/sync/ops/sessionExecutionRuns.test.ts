@@ -1,12 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 const sessionRpcMock = vi.hoisted(() => vi.fn());
 // The authenticated Account-scoped RPC transport is a network boundary.
 const sessionAccountRpcMock = vi.hoisted(() => vi.fn());
-const canUseSessionRpcMock = vi.hoisted(() => vi.fn(() => true));
 const readMachineControlTargetMock = vi.hoisted(() => vi.fn(() => ({ machineId: 'machine-1' })));
 const notifyExecutionRunActivityMock = vi.hoisted(() => vi.fn());
 const expectRpcTimeout = expect.objectContaining({ timeoutMs: expect.any(Number) });
@@ -44,8 +43,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 });
 
 vi.mock('./sessionMachineTarget', () => ({
-    INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR: 'Session RPC unavailable for inactive session',
-    canUseSessionRpc: (...args: Parameters<typeof canUseSessionRpcMock>) => canUseSessionRpcMock(...args),
     readMachineControlTargetForSession: (...args: Parameters<typeof readMachineControlTargetMock>) =>
         readMachineControlTargetMock(...args),
 }));
@@ -82,8 +79,6 @@ describe('sessionExecutionRuns', () => {
     afterEach(() => {
         sessionRpcMock.mockReset();
         sessionAccountRpcMock.mockReset();
-        canUseSessionRpcMock.mockReset();
-        canUseSessionRpcMock.mockReturnValue(true);
         readMachineControlTargetMock.mockReset();
         readMachineControlTargetMock.mockReturnValue({ machineId: 'machine-1' });
         notifyExecutionRunActivityMock.mockReset();
@@ -304,27 +299,6 @@ describe('sessionExecutionRuns', () => {
         expect((response as any).error).toBe('Unable to resolve a default base branch for CodeRabbit review.');
     });
 
-    it('fails closed for execution.run.start when the session is inactive', async () => {
-        canUseSessionRpcMock.mockReturnValue(false);
-
-        const response = await sessionExecutionRuns.sessionExecutionRunStart('session-inactive', {
-            intent: 'review',
-            backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            instructions: 'Review this repo.',
-            permissionMode: 'read_only',
-            retentionPolicy: 'ephemeral',
-            runClass: 'bounded',
-            ioMode: 'request_response',
-        });
-
-        expect(sessionRpcMock).not.toHaveBeenCalled();
-        expect(response).toEqual({
-            ok: false,
-            error: 'Session RPC unavailable for inactive session',
-            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-        });
-    });
-
     it('calls execution.run.stop through session RPC', async () => {
         sessionRpcMock.mockResolvedValue({ ok: true });
 
@@ -384,7 +358,6 @@ describe('sessionExecutionRuns', () => {
 
     it('allows execution.run.stop for inactive sessions through session RPC', async () => {
         sessionRpcMock.mockResolvedValue({ ok: true });
-        canUseSessionRpcMock.mockReturnValue(false);
 
         const response = await sessionExecutionRuns.sessionExecutionRunStop('session-inactive', { runId: 'run_1' });
 

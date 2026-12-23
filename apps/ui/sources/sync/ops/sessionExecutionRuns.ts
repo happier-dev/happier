@@ -30,6 +30,7 @@ import {
 import { requiresProviderSafeExecutionRunStartRpc } from '@happier-dev/protocol/execution/runs/startRequest';
 import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
@@ -44,11 +45,7 @@ import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/s
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
-import {
-    INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
-    canUseSessionRpc,
-    readMachineControlTargetForSession,
-} from '@/sync/ops/sessionMachineTarget';
+import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { storage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
@@ -217,14 +214,6 @@ export function isExecutionRunMutationCancelled(result: unknown): boolean {
     return errorCode === 'SOCKET_RPC_ABORTED' || errorCode === 'MACHINE_RPC_ABORTED';
 }
 
-function createInactiveSessionRpcUnavailableResult(): { ok: false; error: string; errorCode: string } {
-    return {
-        ok: false,
-        error: INACTIVE_SESSION_RPC_UNAVAILABLE_ERROR,
-        errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-    };
-}
-
 function resolveExecutionRunSessionServerId(
     sessionId: string,
     requestedServerId?: string | null,
@@ -250,11 +239,6 @@ function createExecutionRunHomeUnavailableResult(): { ok: false; error: string; 
         error: 'Execution Run Home is unavailable',
         errorCode: 'execution_run_home_unavailable',
     };
-}
-
-function ensureExecutionRunMutationAllowed(sessionId: string): { ok: false; error: string; errorCode: string } | null {
-    if (canUseSessionRpc(sessionId)) return null;
-    return createInactiveSessionRpcUnavailableResult();
 }
 
 function createSessionMessageNotResumableResult(): { ok: false; error: string; errorCode: string } {
@@ -312,7 +296,6 @@ export async function sessionExecutionRunStart(
                     isCurrent: captured.accountLifetime.isCurrent, signal: opts?.signal }));
                 account.assertCurrent();
                 opts?.signal?.throwIfAborted();
-                if (session.active === false) return createInactiveSessionRpcUnavailableResult();
                 const state = storage.getState();
                 currentTarget = resolveMachineControlTargetForSessionFromState({ ...state,
                     sessions: { [sessionId]: { ...session, serverId } },
@@ -328,8 +311,6 @@ export async function sessionExecutionRunStart(
                 };
             }
         }
-        const inactiveSessionResult = ensureExecutionRunMutationAllowed(sessionId);
-        if (inactiveSessionResult) return inactiveSessionResult;
         const response = await executionRunSessionRpc<unknown, ExecutionRunStartRequest | ExecutionRunEnsureOrStartRequest>({
             sessionId,
             serverId,
@@ -357,6 +338,11 @@ export async function sessionExecutionRunStart(
         const details = ExecutionRunStartFailureDetailsV1Schema.safeParse(normalizedDetails ?? (
             error && typeof error === 'object' && 'details' in error ? error.details : undefined
         ));
+        if (readRpcRequestDisposition(error) === 'notSent') {
+            return { ok: false, ...failure, details: withExecutionRunStartFailureDetails(
+                details.success ? details.data : undefined, 'noRunCreated',
+            ) };
+        }
         return { ok: false, ...failure, ...(details.success ? { details: details.data } : {}) };
     } finally {
         account?.dispose();

@@ -129,13 +129,6 @@ export function shouldFallbackFromMachineRpc(error: unknown): boolean {
     return false;
 }
 
-export function canUseSessionRpc(sessionId: string): boolean {
-    const state = storage.getState();
-    const session = state.sessions?.[sessionId];
-    if (!session) return true;
-    return session.active !== false;
-}
-
 export {
     resolveDisplayIdentityForSessionFromState,
     resolveDisplayMachineTargetForSessionFromState,

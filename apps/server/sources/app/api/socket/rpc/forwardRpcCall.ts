@@ -108,6 +108,7 @@ function recordMethodUnavailable(params: Readonly<{
         ok: false,
         error: params.targetUnavailable ? "RPC target unavailable" : params.methodNotFound ? RPC_ERROR_MESSAGES.METHOD_NOT_FOUND : RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE,
         errorCode: params.targetUnavailable ? "target_unavailable" : params.methodNotFound ? RPC_ERROR_CODES.METHOD_NOT_FOUND : RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        ...(params.targetUnavailable ? { effectAttempted: false as const } : {}),
         ...(params.machineAvailabilityDiagnostic ? { machineAvailabilityDiagnostic: params.machineAvailabilityDiagnostic } : {}),
     };
 }

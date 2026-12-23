@@ -51,6 +51,19 @@ it.each(['plain', 'e2ee'] as const)('retains the relay failure diagnostic withou
   expect(readRpcRequestDisposition(failure)).toBe('outcomeUnknown');
 });
 
+it.each([
+  { effectAttempted: false, errorCode: 'target_unavailable', disposition: 'notSent' },
+  // An older Home does not say; the start may have run.
+  { effectAttempted: undefined, errorCode: 'target_unavailable', disposition: 'outcomeUnknown' },
+  { effectAttempted: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, disposition: 'outcomeUnknown' },
+])('settles $errorCode with effectAttempted $effectAttempted as $disposition', async ({ effectAttempted, errorCode, disposition }) => {
+  const socket = { emit() {}, timeout: () => ({ emitWithAck: async () => ({ ok: false,
+    error: 'RPC target unavailable', errorCode, effectAttempted }) }) };
+  const failure = await callSocketRpc({ socket, target: { kind: 'session', id: 'guest' }, method: 'execution.run.start',
+    params: {}, content: { mode: 'plain' }, timeoutMs: 30_000 }).catch((error: unknown) => error);
+  expect(readRpcRequestDisposition(failure)).toBe(disposition);
+});
+
 it.each(['plain', 'e2ee'] as const)('retains labeled answering clients from Home ambiguity in %s mode', async mode => {
   const clients = [{ id: 'phone', deviceLabel: 'My phone' }, { id: 'desktop', deviceLabel: null }];
   const socket = { emit() {}, timeout: () => ({ emitWithAck: async () => ({ ok: false,

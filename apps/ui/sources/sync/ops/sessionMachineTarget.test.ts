@@ -912,17 +912,4 @@ describe('sessionMachineTarget', () => {
 
         expect(readMachineControlTargetForSession('s1')).toBeNull();
     });
-
-    it('treats inactive sessions as session-rpc unavailable', async () => {
-        const { canUseSessionRpc } = await import('./sessionMachineTarget');
-        getStateSpy.mockReturnValue({
-            sessions: {
-                s1: {
-                    active: false,
-                },
-            },
-        });
-
-        expect(canUseSessionRpc('s1')).toBe(false);
-    });
 });

@@ -7762,6 +7762,11 @@ its room remains `RPC_METHOD_NOT_AVAILABLE`;
 an absent daemon retains `target_unavailable`. Session-owned routes keep their
 own current-publisher availability decision.
 
+A Home that refuses an unavailable target before forwarding includes the
+existing `effectAttempted: false` field. Updated callers use it to identify an
+unsent request. An older Home can omit the field, in which case callers keep
+the outcome unconfirmed unless the acknowledgement already establishes it.
+
 Workspace filename, content search, replace preview and code intelligence
 use one Protocol classification. An unconfirmed listener returns
 `target_unavailable`. Affirmative `RPC_METHOD_NOT_FOUND` and explicit
