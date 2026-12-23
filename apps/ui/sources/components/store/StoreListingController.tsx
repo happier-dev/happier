@@ -243,7 +243,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const read = useRegistryItem({ kind, sourceId: reference.sourceId, itemId: reference.itemId,
         ...(reference.version ? { version: reference.version } : {}),
         ...(reportTarget ? { creatorProfile: true } : {}),
-        ...(kind === 'workflow' && reportTarget ? { listingDetails: true } : {}) });
+        ...(reportTarget ? { listingDetails: true } : {}) });
     const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
     const sourceTitle = useRegistrySourceDescriptor(reference.sourceId)?.title;

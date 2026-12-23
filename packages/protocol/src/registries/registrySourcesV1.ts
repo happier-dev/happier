@@ -99,8 +99,14 @@ export const RegistrySourceDescriptorV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type RegistrySourceDescriptorV1 = RegistryRemoteSourceDescriptorV1 | RegistryPackagedSourceDescriptorV1;
 /** Kind membership over every descriptor shape. */
-export function registrySourceSupportsKindV1(source: Readonly<{ kinds: readonly RegistryKindV1[] }>, kind: RegistryKindV1): boolean {
-  return source.kinds.includes(kind);
+export function registrySourceSupportsKindV1(
+  source: Readonly<{ kinds: readonly RegistryKindV1[]; format?: RegistryFormatV1; url?: string }>, kind: RegistryKindV1,
+): boolean {
+  if (source.kinds.includes(kind)) return true;
+  // A Community Index serves every kind of its format. The kinds recorded when it was added only
+  // describe what it held then, so a kind it gains later needs no second add.
+  return source.format === 'happier-catalog' && source.url !== undefined && isCommunityIndexCatalogUrlV1(source.url)
+    && REGISTRY_FORMAT_KINDS_V1['happier-catalog'].includes(kind);
 }
 export const RegistrySourcesRecordV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(2),
   sources: z.array(RegistrySourceV1Schema), disabledSourceIds: z.array(z.string().check(z.minLength(1))),
@@ -126,6 +132,9 @@ export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED
 export const HAPPIER_COMMUNITY_SOURCE_ID = 'builtin:happier-community';
 export const COMMUNITY_INDEX_HTTP_PATH_V1 = '/v1/community-index';
 export const COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
+export function isCommunityIndexCatalogUrlV1(catalogUrl: string): boolean {
+  return new URL(catalogUrl).pathname === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1;
+}
 export function communityIndexCatalogUrlV1(indexUrl: string): string {
   return new URL(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, indexUrl).href;
 }

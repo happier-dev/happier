@@ -20122,11 +20122,19 @@ optional `listingDetails` object. The Registry exact item read takes
 keep their existing response shape. An Index from before this selector refuses
 the unknown query option, so the shared reader repeats an unreachable read once
 without it and the Store shows that listing without a description or tags.
-Earlier Apps never send the selector and receive the existing response.
+Earlier Apps never send the selector and receive the existing response. The Store
+requests the projection for every kind of Community listing.
 
 The selected representation has its own validator. Editing the description
 or tags refreshes this representation while preserving the frozen version
 and its payload. The Store displays the current description as plain text.
+
+## Community Index kinds added after a source (unreleased 0.3)
+
+A Registry source for a Community Index keeps the item kinds it held when it was
+added. The shared kind check treats an Index as serving every kind of its format,
+so a kind the Index gains later lists and opens after a refresh without removing
+and adding the source again. Other formats keep their recorded kinds.
 
 ## Community Index owned-listing detail (unreleased 0.3)
 

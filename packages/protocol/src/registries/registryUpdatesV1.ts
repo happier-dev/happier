@@ -1,7 +1,7 @@
 import type { RegistryHostDepsV1 } from './registryHostV1.js';
 import type { RegistryProvenanceV1, RegistryRemoteProvenanceV1 } from './registryItemsV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
-import { resolveLegacyRegistrySourceRefV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import { registrySourceSupportsKindV1, resolveLegacyRegistrySourceRefV1, type RegistryRemoteSourceDescriptorV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpV1, RegistryLatestRefV1 } from './formats/registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { compareRegistryContentRefV1, type RegistryUpstreamCheckV1 } from './registryUpstreamV1.js';
@@ -111,7 +111,7 @@ export async function checkRegistryCopyUpdateV1(ctx: RegistryFetchContextV1, inp
   });
   try {
     ctx.signal?.throwIfAborted();
-    if (!source || !source.kinds.includes(demand.kind) || source.format !== 'happier-catalog') {
+    if (!source || !registrySourceSupportsKindV1(source, demand.kind) || source.format !== 'happier-catalog') {
       throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     }
     // Existing host admission owns enabled state and credentials, before placement.

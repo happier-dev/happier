@@ -501,9 +501,32 @@ it('shows every picture of only the selected asset pack version on the shared li
     const mark = screen.findAllByType(MediaPicture).find(picture => picture.props.testID === 'store.asset.mark');
     expect(mark?.props.uri).toBe(`data:image/png;base64,${png}`);
     await waitForHomeGovernance(() => expect(reads).toEqual([
-        '/v1/community-index/listings/hello/versions/2',
+        '/v1/community-index/listings/hello/versions/2?creatorProfile=1&listingDetails=1',
         '/v1/community-index/listings/hello/engagement',
     ]));
+});
+
+it('opens a kind a Community Index gained after it was added, without adding the Index again', async () => {
+    // The recorded kinds are ['workflow']: the Index held only a Workflow when it was added.
+    const { answer, sourceId } = await setup('asset-later', 'workflow');
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=';
+    answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'asset', itemId: 'hello', title: 'Hello', version: '2',
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [
+            { id: 'item-0', label: 'Wave', mediaType: 'image/png', contentBase64: png }] } } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'hello', version: '2' } as const;
+    const { storeKinds } = await import('./catalog/storeKinds');
+    const Listing = storeKinds.asset.openListing;
+    const { CapabilityListingDetail } = await import('@/components/capabilities/add/CapabilityAddModal');
+    const onClose = () => {};
+    const screen = await renderScreen(<Listing reference={reference} size="details" pushed={false}
+        presented onClose={onClose}>
+        {state => state.kind === 'asset' && state.item
+            ? <CapabilityListingDetail config={state.config} item={state.item} onClose={onClose} pushed={false} /> : null}
+    </Listing>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.gallery')).not.toBeNull());
+    expect(screen.findByTestId('store.listing.failed')).toBeNull();
 });
 
 it('names a restricted Community listing and its reason instead of a retryable failure', async () => {
@@ -547,9 +570,11 @@ it('reports a Community listing through its foreign public Index without forward
     const received: Array<Readonly<{ url: string; init: RequestInit | undefined }>> = [];
     const listingReads: string[] = [];
     const { sourceId } = await setup('asset-public-report', 'asset', async (url, init) => {
-        if (url === `${firstForeignOrigin}/v1/community-index/listings/${slug}/versions/2`
-            || url === `${secondForeignOrigin}/v1/community-index/listings/${slug}/versions/2`) {
-            listingReads.push(url);
+        const read = new URL(url);
+        const readAt = `${read.origin}${read.pathname}`;
+        if (readAt === `${firstForeignOrigin}/v1/community-index/listings/${slug}/versions/2`
+            || readAt === `${secondForeignOrigin}/v1/community-index/listings/${slug}/versions/2`) {
+            listingReads.push(readAt);
             return Response.json({ fetchedAt: 1,
             summary: { sourceId: deriveMarketplaceSourceId(`${firstForeignOrigin}/v1/community-index/catalog.json`), kind: 'asset', itemId: slug, title: 'Unsafe template', version: '2',
                 assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
@@ -991,6 +1016,24 @@ it('renders a published Workflow description as formatted Markdown and its tags 
     // The publisher writes Markdown, so the shared Markdown reader draws it, not plain text.
     await waitForHomeGovernance(() => expect(screen.findAllByType('EnrichedMarkdownText').map(node => node.props.markdown))
         .toEqual([details.markdownDescription]));
+    for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
+});
+
+it('shows a Design listing its published description and tags', async () => {
+    const { serve, sourceId, serverUrl } = await setup('design-listing-details', 'workflow', undefined, undefined, ['designSystem']);
+    const version = '20261220';
+    const details = { markdownDescription: 'A **warm** palette', tags: ['warm', 'serif'] };
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== `/v1/community-index/listings/warm/versions/${version}`) return null;
+        return Response.json({ fetchedAt: 1,
+            payload: { kind: 'designSystem', state: 'published', version, contentBase64: 'IyBXYXJt' },
+            summary: { sourceId, kind: 'designSystem', itemId: 'warm', title: 'Warm', version },
+            ...(url.searchParams.get('listingDetails') === '1' ? { listingDetails: details } : {}) });
+    });
+    const reference = { type: 'registryItem', kind: 'designSystem', sourceId, itemId: 'warm', version } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.designSystem.facts')).not.toBeNull());
     for (const tag of details.tags) expect(screen.getTextContent()).toContain(tag);
 });
 

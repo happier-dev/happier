@@ -222,7 +222,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         itemId:request.itemId,version:request.version,packageContent:source.packageContent,appMappingCorrection:request.appMappingCorrection})};
     }
     const adapter=adapterFor(source);
-    if(!source.kinds.includes(request.kind)) throw new RegistryFetchErrorV1({state:'invalid_source'});
+    if(!registrySourceSupportsKindV1(source, request.kind)) throw new RegistryFetchErrorV1({state:'invalid_source'});
     if(request.op==='list') return {op:'list',page:await adapter.list(operationCtx,{...request,source})};
     const formatCtx: RegistryFetchContextV1 = { ...operationCtx, readTargetItem: async target => {
       const descriptor: RegistrySourceDescriptorV1 = { ...target.source, origin: { kind: 'built_in' }, removable: false };
@@ -549,7 +549,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     switch (actionId) {
       case 'registries.sources.list': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
-        const sources = (await deps.readSources()).filter(source => !args.kind || source.kinds.some(kind => kind === args.kind));
+        const sources = (await deps.readSources()).filter(source => !args.kind || registrySourceSupportsKindV1(source, args.kind));
         const picks = args.kind && args.kind !== 'plugin' ? sources.find(source => source.id === HAPPIER_PICKS_SOURCE_ID) : undefined;
         const page = picks ? await fetchRequest({ op: 'list', sourceId: picks.id, kind: args.kind! }, picks) : undefined;
         output = { sources: page?.op === 'list' && isConfirmedEmptyPicksPage(page.page)
@@ -663,7 +663,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       }
       case 'registries.items.list': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
-        const sources = (await deps.readSources()).filter(source => source.enabled && source.kinds.some(kind => kind === args.kind)
+        const sources = (await deps.readSources()).filter(source => source.enabled && registrySourceSupportsKindV1(source, args.kind)
           && (!args.sourceIds || args.sourceIds.includes(source.id)));
         const pages = await Promise.all(sources.map(async (source): Promise<RegistryListPageV1> => {
           const response = await fetchRequest({ op: 'list', sourceId: source.id, kind: args.kind, contributionFamily: args.contributionFamily, query: args.query, cursor: args.cursor }, source);
