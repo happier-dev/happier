@@ -125,7 +125,7 @@ import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionI
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
-import { resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
+import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
@@ -3842,10 +3842,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ctx = { ...ctx, sessionApprovalConsents };
     }
     if (!existingAdmission && !skipSessionApprovalReads && ctx.approvalProfileId && ctx.approvalProfile === undefined) {
+      // Built-in profiles are known everywhere. A host that cannot read the named profile must not
+      // fall back to the Account settings, which can allow more than the profile does.
+      const builtInProfile = deps.readApprovalProfile ? null : getBuiltInApprovalProfileV1(ctx.approvalProfileId);
+      if (!deps.readApprovalProfile && !builtInProfile) {
+        return { ok: false as const, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      }
       try {
         ctx = { ...ctx, approvalProfile: deps.readApprovalProfile
           ? await deps.readApprovalProfile(ctx.approvalProfileId, ctx)
-          : { profile: null, resolution: { status: 'missing', requestedId: ctx.approvalProfileId } } };
+          : { profile: builtInProfile, resolution: { status: 'available', requestedId: ctx.approvalProfileId } } };
       } catch (error) {
         const errorCode = ctx.signal?.aborted ? 'cancelled' : 'approval_context_unavailable';
         return withActionFailureCauseDiagnostic({ ok: false as const, errorCode, error: errorCode }, error, 'action.approval_profile.read');

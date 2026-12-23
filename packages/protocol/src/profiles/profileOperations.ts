@@ -354,7 +354,6 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const visible = ports.readVisibleProfiles?.() ?? opened.profiles;
       if ('status' in visible) return visible;
       const matches = [...Object.values(BUILT_IN_SESSION_PRESETS), ...visible].filter(profile => `${profile.name}\n${profile.description ?? ''}`.toLocaleLowerCase().includes(query));
-      const ids = new Set(matches.map(profile => profile.id));
       const profiles = [];
       for (const profile of matches) {
         const item = mapAiLaunchProfileToListItemV1(profile, { agentIds: ports.agentIds ?? [] });
@@ -362,8 +361,7 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
         if (located.status !== 'located') return located;
         profiles.push({ profile: item, location: located.location });
       }
-      return { status: 'listed' as const, records: opened.rows.filter(row => ids.has(row.record.id)),
-        profiles, complete: true as const };
+      return { status: 'listed' as const, profiles, complete: true as const };
     },
     save: async (input: ProfileSaveInputV1): Promise<ProfileOperationResult> => {
       const opened = inventory();

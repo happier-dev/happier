@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as z from '../zodRuntimePolicy.js';
 
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -144,6 +145,7 @@ describe('profile and admitted target inputs at the approval router', () => {
         source: { id: 'source', name: 'Repository', revision: 1, owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], attachments: [] } };
       const executor = createActionExecutor({
         readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'approval.request.create': ['agent'], 'approval.request.decide': ['agent'], [carrierId]: ['agent'] } }),
+        readApprovalProfile: async id => bindApprovalProfileV1([], id),
         projectSourcesRead: async () => row, projectSourcesUpdate: async () => row,
         approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'filed' }; },
         approvalsGet: async () => stored,

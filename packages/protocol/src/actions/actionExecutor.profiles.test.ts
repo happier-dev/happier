@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
 import { getActionSpec } from './actionSpecs.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from './approvalProfileIdV1.js';
 import type { ActionId } from './actionIds.js';
 import { createProfileOperations, type ProfileOperationsPorts } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '../profiles/profileActionsV1.js';
@@ -242,7 +244,7 @@ describe('Profile entity Actions', () => {
     const executor = createActionExecutor({
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
     const result = await executor.execute('launch_profiles.search', { query: 'grant' }, context);
-    expect(result).toEqual({ ok: true, result: { status: 'listed', complete: true, records: [], profiles: [{
+    expect(result).toEqual({ ok: true, result: { status: 'listed', complete: true, profiles: [{
       profile: mapAiLaunchProfileToListItemV1(profile, { agentIds: ['codex'] }),
       location: { kind: 'artifact', artifactId: artifact.artifactId, headerVersion: 2, bodyVersion: 3 },
     }] } });
@@ -300,6 +302,42 @@ describe('Profile entity Actions', () => {
       .toMatchObject({ ok: true, result: { status: 'conflict', id: profile.id, revision: 1 } });
   });
 
+  it('lets Read only search profiles without returning a saved environment value', async () => {
+    const store = catalogStore();
+    await store.operations.save({ profile: { ...authored, extraEnvironmentVariables: [
+      { name: 'PRIVATE_ENDPOINT', value: 'literal-environment-value' }] } });
+    const executor = createActionExecutor({
+      profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
+    const readOnly = { surface: 'agent', authority: 'account_automation', approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) } as const;
+    for (const input of [{}, { query: '' }, { query: 'priv' }]) {
+      const found = await executor.execute('launch_profiles.search', input, readOnly);
+      expect(found).toMatchObject({ ok: true, result: { status: 'listed',
+        profiles: expect.arrayContaining([expect.objectContaining({ profile: expect.objectContaining({ id: authored.id }) })]) } });
+      expect(JSON.stringify(found)).not.toContain('literal-environment-value');
+    }
+    expect(await executor.execute('launch_profiles.read', { id: authored.id }, readOnly)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(JSON.stringify(await executor.execute('launch_profiles.read', { id: authored.id }, context)))
+      .toContain('literal-environment-value');
+  });
+
+  it('applies Read only without a profile reader, refuses a named profile it cannot read, and leaves a caller without one alone', async () => {
+    const store = catalogStore();
+    await store.operations.save({ profile: authored });
+    const executor = createActionExecutor({
+      profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
+    const caller = { surface: 'agent', authority: 'account_automation',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) } as const;
+    expect(await executor.execute('launch_profiles.read', { id: authored.id }, { ...caller, approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID }))
+      .toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(await executor.execute('launch_profiles.read', { id: authored.id }, { ...caller, approvalProfileId: 'saved-profile' }))
+      .toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    for (const approvalProfileId of [undefined, null]) {
+      expect(await executor.execute('launch_profiles.read', { id: authored.id }, { ...caller, approvalProfileId }))
+        .toMatchObject({ ok: true });
+    }
+  });
+
   it('reads and searches destination rows, then disables, duplicates and removes through the real owner', async () => {
     const store = catalogStore();
     await store.operations.save({ profile: authored });
@@ -313,7 +351,7 @@ describe('Profile entity Actions', () => {
     if (!read.ok) throw new Error('Private Profile read failed');
     expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(read.result).success).toBe(true);
     expect(await executor.execute('launch_profiles.search', { query: 'priv' }, context))
-      .toMatchObject({ ok: true, result: { status: 'listed', complete: true, records: [{ revision: 0 }] } });
+      .toMatchObject({ ok: true, result: { status: 'listed', complete: true, profiles: [{ location: { kind: 'account_row', revision: 0 } }] } });
     await executor.execute('launch_profiles.enabled.set', { id: authored.id, expectedRevision: 0, enabled: false }, context);
     expect(store.rows.get(authored.id)?.record.enabled).toBe(false);
     expect(await executor.execute('launch_profiles.duplicate', { id: authored.id, expectedRevision: 1,

@@ -207,6 +207,7 @@ describe('workflow built-in Action approval holds', () => {
     let effects = 0;
     let approval: ApprovalRequestV2 | undefined;
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      readApprovalProfile: id => bindApprovalProfileV1([], id),
       machinesList: async () => { effects++; return { items: [] }; },
       approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'selection-approval' }; },
       approvalsGet: async () => approval ?? null,

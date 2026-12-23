@@ -115,12 +115,15 @@ describe('Read only and what an Action hands back', () => {
     expect(UNDECLARED_READ_ACTION_IDS.filter(id => !current.has(id)), 'delete these ids from the list').toEqual([]);
   });
 
-  it.each(['launch_profiles.search', 'launch_profiles.read', 'roles.list', 'roles.get', 'mcp.servers.read', 'agents.acp.backends.get'])(
+  it.each([
+    'launch_profiles.read', 'roles.list', 'roles.get', 'mcp.servers.read', 'agents.acp.backends.get',
+    'session.handoff.prepare_target_result.get',
+  ])(
     'keeps environment values from %s outside Read only and leaves wider profiles unchanged', actionId => {
       const readOnly = getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID);
       if (!readOnly) throw new Error('Missing built-in Read only profile');
       expect(allows(readOnly, actionId)).toBe(false);
-      expect(allows(readOnly, 'launch_profiles.legacy.preview')).toBe(true);
+      expect(allows(readOnly, 'launch_profiles.search')).toBe(true);
       expect(allows({ id: 'account-default', name: 'Account default' }, actionId)).toBe(true);
       expect(allows({ ...readOnly, id: 'custom', actions: { [actionId]: {} } }, actionId)).toBe(true);
     },

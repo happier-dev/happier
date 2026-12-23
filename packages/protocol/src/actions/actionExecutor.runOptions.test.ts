@@ -2,6 +2,7 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { describe, expect, it, vi } from 'vitest';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
@@ -24,6 +25,8 @@ import { decideApprovalRequestTransition } from '../approvals/approvalRequestTra
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   const reviews = createInMemoryReviewRecordPortV1();
   return {
+    // Every host that names a saved profile supplies this reader; the fixture keeps no saved profile.
+    readApprovalProfile: async id => bindApprovalProfileV1([], id),
     reviewRecords: () => reviews,
     executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'm1' }),
     executionRunStart: vi.fn(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' })),

@@ -636,7 +636,7 @@ function createSessionLifecycleActionSpecs() {
     inputSchema: SessionHandoffPrepareTargetRequestSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.handoff.prepare_target_result.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
+    id: 'session.handoff.prepare_target_result.get', returnsContent: 'environment_values', executionPlacement: 'session', sideEffectClass: 'read', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'required'},
     title: 'Get Session handoff target preparation result',
     description: 'Read the prepared-target result for an in-progress session handoff.',
     safety: 'safe',

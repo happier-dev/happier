@@ -531,7 +531,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                             import('@/session/actions/createCliActionDeps'),
                         ]);
                         const { credentials, serverHttpBaseUrl } = operationContext;
-                        const { skillsRead } = createCliActionDeps({
+                        const { skillsRead, readApprovalProfile } = createCliActionDeps({
                             token: credentials.token,
                             credentials,
                             sessionId: '',
@@ -543,7 +543,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                             isCredentialCurrent: () => operationContext.isCurrent(signal),
                             getCurrentSessionSkillItems: () => signal.aborted ? null : readRunnerDeliveredSkillItems(runnerSkills),
                         });
-                        return await createActionExecutor({ skillsRead }).execute(SKILL_READ_ACTION_ID_V1, rawInput, {
+                        return await createActionExecutor({ skillsRead, readApprovalProfile }).execute(SKILL_READ_ACTION_ID_V1, rawInput, {
                             ...context, actionsSettings: operationContext.readSnapshot()?.settings.actionsSettingsV1,
                         });
                     } } : {}),

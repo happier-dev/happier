@@ -25,6 +25,7 @@ import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1, readHostAdm
   readHostReviewedChildRootV1 } from './executor/deploymentRoleChild.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
@@ -190,7 +191,7 @@ describe('session.spawn_new canonical execution', () => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({
       type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
     }));
-    const executor = createActionExecutor({ sessionSpawnNew });
+    const executor = createActionExecutor({ sessionSpawnNew, readApprovalProfile: async id => bindApprovalProfileV1([], id) });
     const result = await executor.execute('session.spawn_new', { ...canonicalInput, ...selection }, {
       surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'account-1',
       defaultSessionId: 'parent-session', actionCaller: agentStartContext.caller, agentStartContext,
@@ -212,6 +213,7 @@ describe('session.spawn_new canonical execution', () => {
     // Native confirmation, Session creation and Artifact persistence are system
     // boundaries; parsing, profile-control routing and dispatch remain real.
     const executor = createActionExecutor({
+      readApprovalProfile: async id => bindApprovalProfileV1([], id),
       presentUserActionConfirmation: async request => { confirmations.push(request); return accept; },
       sessionSpawnNew: async request => { births.push(request);
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }; },
@@ -2087,6 +2089,7 @@ describe('session.spawn_new canonical execution', () => {
       return { ok: true as const };
     });
     const executor = createActionExecutor({
+      readApprovalProfile: async id => bindApprovalProfileV1([], id),
       sessionSpawnNew,
       sessionSpawnNewDirectoryApprovalPreflight,
       approvalsCreate,

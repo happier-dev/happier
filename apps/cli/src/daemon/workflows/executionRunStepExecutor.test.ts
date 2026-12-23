@@ -14,6 +14,7 @@ import { SessionTeamCredentialBindingRejectedError } from '@/api/session/session
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
+import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
@@ -240,6 +241,7 @@ describe('workflow detached Execution Run step executor', () => {
     const providerResumeIdentity = { kind: 'provider_session.v1' as const,
       backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const }, providerSessionId: 'vanished-provider' };
     const actionExecutor = createActionExecutor({
+      readApprovalProfile: async id => bindApprovalProfileV1([], id),
       approvalsCreate: async ({ request }) => { approvals++; approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'detached-profile-review' }; },
       approvalsGet: async () => approval ?? null,
       approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
@@ -334,6 +336,7 @@ describe('workflow detached Execution Run step executor', () => {
     const providerResumeIdentity = { kind: 'provider_session.v1' as const,
       backendTarget: { kind: 'backend' as const, backendId: 'claude', sourceKind: 'built_in' as const }, providerSessionId: 'retained-provider' };
     const actionExecutor = createActionExecutor({
+      readApprovalProfile: async id => bindApprovalProfileV1([], id),
       // Artifact persistence and native Run transport are the process boundaries.
       approvalsCreate: async ({ request }) => {
         approvals++; approval = ApprovalRequestV2Schema.parse(request);
@@ -418,6 +421,7 @@ describe('workflow detached Execution Run step executor', () => {
     // Native transport is the boundary. Its admission consumer uses the real
     // requester owner, rather than treating the daemon Account as the starter.
     const actionExecutor = createActionExecutor({
+      readApprovalProfile: async id => bindApprovalProfileV1([], id),
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
       executionRunStart: async (_sessionId, request, options) => {
         expect(request).toHaveProperty('approvalProfileId', approvalProfileId);

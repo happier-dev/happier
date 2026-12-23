@@ -74,8 +74,8 @@ const ReadResult = lazyZodSchema(() => {
   ]);
 });
 const SearchResult = lazyZodSchema(() => z.union([MutationResult,
-  z.strictObject({ status: z.literal('listed'), records: z.array(z.strictObject({ record: ProfileRecordV1Schema,
-    revision: ProfileRowRevisionV1Schema })), profiles: z.array(z.strictObject({
+  // A search lists profiles without their saved definition; launch_profiles.read opens one.
+  z.strictObject({ status: z.literal('listed'), profiles: z.array(z.strictObject({
       profile: LaunchProfileListItemV1Schema,
       location: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('builtin') }),

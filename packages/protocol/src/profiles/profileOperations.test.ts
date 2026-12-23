@@ -138,7 +138,7 @@ describe('Profile semantic operations', () => {
       readVisibleProfiles: () => [builtin], agentIds: ['codex'],
       writeRecord: async input => ({ status: 'updated', id: input.record.id, revision: 1 }),
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 1 }) });
-    expect(owner.search({ query: 'Azure' })).toMatchObject({ status: 'listed', records: [], complete: true,
+    expect(owner.search({ query: 'Azure' })).toMatchObject({ status: 'listed', complete: true,
       profiles: [{ profile: { id: 'azure-openai', name: 'Azure OpenAI', isBuiltIn: true }, location: { kind: 'builtin' } }] });
   });
   it('refuses selection and search when the captured visible inventory evidence is unavailable', () => {
@@ -519,7 +519,7 @@ describe('Profile semantic operations', () => {
       artifactsById: () => new Map([[artifact.artifactId, artifact]]), agentIds: ['codex'],
       writeRecord: async input => ({ status: 'updated', id: input.record.id, revision: 1 }),
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 1 }) });
-    expect(owner.search({ query: 'alpha' })).toMatchObject({ status: 'listed', records: [], complete: true,
+    expect(owner.search({ query: 'alpha' })).toMatchObject({ status: 'listed', complete: true,
       profiles: [{ profile: { id: 'azure-openai', name: 'Alpha', supportedAgentIds: ['codex'] },
         location: { kind: 'artifact', artifactId: 'published-a', headerVersion: 2, bodyVersion: 3 } }] });
     const visible = owner.read({ id: 'azure-openai' });
