@@ -1,4 +1,5 @@
 import { normalizePluginGitRepositoryUrl, type PluginGitCatalogPointerV1, type PluginGitInstallSource, type PluginGitSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { RegistryFetchErrorV1, type RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 
 import { createRegistryGitProtocolV1 } from '@/registries/gitProtocol';
@@ -50,8 +51,8 @@ export async function previewGitPluginSource(source: PluginGitSourceV1, signal?:
         kind: 'plugin',
         sourceId: 'git-preview',
         itemId: manifest.id,
-        title: manifest.displayName,
-        description: manifest.description,
+        title: resolvePluginLocalizedStringV2Text(manifest.displayName),
+        ...(manifest.description !== undefined ? { description: resolvePluginLocalizedStringV2Text(manifest.description) } : {}),
         version: manifest.version,
         links: { repository: source.locator },
         vendorPlugin: {

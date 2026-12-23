@@ -20,6 +20,10 @@ describe('plugin diagnostic declaration usability', () => {
             .toBe(false);
     });
 
+    it('keeps declaration-backed repair surfaces usable when Account execution bytes are unavailable', () => {
+        expect(classifyPluginDiagnosticUsability('plugin_account_execution_artifact_unavailable')).toBe('runtime');
+    });
+
     it('fails closed for malformed and declaration-owning diagnostics', () => {
         expect(classifyPluginDiagnosticUsability('plugin_manifest_invalid')).toBe('declaration');
         expect(classifyPluginDiagnosticUsability('future_unknown_diagnostic')).toBe('declaration');

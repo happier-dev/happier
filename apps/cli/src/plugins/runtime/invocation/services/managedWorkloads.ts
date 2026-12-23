@@ -55,7 +55,7 @@ export function bindManagedWorkloadsForHost(owner: Readonly<{
         });
         const onAbort = () => { void dispose().catch(() => {}); };
         lifetime.addEventListener('abort', onAbort, { once: true });
-        const workload: ManagedWorkloadHandleV1 = Object.freeze({
+        const workload = Object.freeze<ManagedWorkloadHandleV1>({
             snapshot() { assertAttached(); return owner.machineServiceRows.read(handle); },
             observe(listener) {
                 assertAttached();

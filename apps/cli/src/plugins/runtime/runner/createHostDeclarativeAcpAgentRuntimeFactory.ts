@@ -8,13 +8,13 @@ export function createHostDeclarativeAcpAgentRuntimeFactory(
 ): AgentRuntimeFactory {
     return async (context) => {
         const local = createAcpAgentRuntime(runtime, options);
-        if (!options.cloudFactory) return local;
+        if (!options.cloudFactory || !local.sessions) return local;
 
         const cloudSessions = (await options.cloudFactory(context)).sessions;
         if (!cloudSessions?.resolveCloudSourceDescriptor || typeof cloudSessions.open !== 'function') {
             throw new Error('Declared Cloud Agent factory must provide Session open and descriptor resolution');
         }
-        const localSessions = local.sessions!;
+        const localSessions = local.sessions;
         const resolveCloudDescriptor = cloudSessions.resolveCloudSourceDescriptor.bind(cloudSessions);
         const sessions: NonNullable<typeof local.sessions> = {
             ...localSessions,

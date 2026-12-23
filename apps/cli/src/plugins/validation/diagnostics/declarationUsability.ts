@@ -56,6 +56,7 @@ const PLUGIN_DIAGNOSTIC_USABILITY_CLASS: Readonly<Record<
     // single runtime registration. The static declarations remain valid, so
     // host-rendered configuration and recovery stay reachable.
     plugin_daemon_module_load_failed: 'runtime',
+    plugin_account_execution_artifact_unavailable: 'runtime',
     plugin_activation_failed: 'runtime',
     plugin_runtime_capability_missing: 'runtime',
     plugin_permission_missing: 'runtime',

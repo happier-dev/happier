@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RegistryFetchErrorV1 } from '@happier-dev/protocol/registries';
 
 import * as scm from '@/scm/runtime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { previewGitPluginSource, withResolvedGitPluginSource } from './git';
 
 const { releaseFetch } = vi.hoisted(() => ({
@@ -370,6 +371,21 @@ describe('Git plugin source acquisition', () => {
       });
       expect(completePack.result).toEqual(wide.result);
       expect(completePack.uploadPacks).toHaveLength(1);
+
+      const localizedRoot = join(repo, 'localized');
+      await mkdir(join(localizedRoot, '.happier-plugin'), { recursive: true });
+      await writeFile(join(localizedRoot, '.happier-plugin', 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+        id: 'example.localized',
+        version: '1.0.0',
+        displayName: { key: 'preview.title', fallback: 'Preview kit' },
+        description: { key: 'preview.description', fallback: 'Preview the kit' },
+      })));
+      await runRepo(['add', 'localized']);
+      await runRepo(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'localized preview']);
+      const localized = await observeCase(() => previewGitPluginSource({ locator: otherHostLocator, subdirectory: 'localized' }));
+      expect(localized.result).toMatchObject({
+        ok: true, summary: { title: 'Preview kit', description: 'Preview the kit' },
+      });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

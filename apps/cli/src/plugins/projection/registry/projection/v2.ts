@@ -47,6 +47,7 @@ import {
 import { collectResolvedGeneratedReactNativeClientContributionArtifactOwners } from '../ui/generatedUiArtifactOwners';
 import { pluginBrowserProjectionFamily } from '../browser';
 import { providerProjectionFamily } from '../providers';
+import { readAgentPrimaryRuntime } from '../agentContributionDefinition';
 import { connectedAccountProjectionFamily } from '../connectedAccounts';
 import { voiceProviderProjectionFamily } from '../voiceDeclarations';
 import { rolesProjectionFamily } from '../roles';
@@ -727,7 +728,7 @@ export function buildAgentsById(
                 ? { requestCoverage: agent.richDefinition.definition.requestCoverage }
                 : {}),
             identity,
-            ...(agent.richDefinition?.definition.runtime.cloud === true ? { cloudSession: true } : {}),
+            ...(readAgentPrimaryRuntime(agent.richDefinition?.definition)?.cloud === true ? { cloudSession: true } : {}),
             title: readAgentTitle(agent),
             subtitle: readAgentSubtitle(agent),
             channel: agent.provenance === 'external' ? 'plugin' : undefined,

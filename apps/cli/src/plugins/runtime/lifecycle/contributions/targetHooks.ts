@@ -280,8 +280,6 @@ export function createTargetHookHandlerRegistry(params: Readonly<{
                                 ? invocationServices.createOrdinaryServiceBinding(
                                     entry.occurrenceId,
                                     `${contribution.qualifiedId}:binding`,
-                                    [],
-                                    contribution.qualifiedId,
                                 )
                                 : invocationServices.resolveInvocationHostPolicy?.({
                                     pluginId: plugin.id,

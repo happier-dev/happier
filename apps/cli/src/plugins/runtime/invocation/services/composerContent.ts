@@ -26,7 +26,7 @@ import {
 export type StablePluginComposerContentOwner = Readonly<{
     bind(input: Readonly<{
         seed: PluginInvocationServicesSeed;
-        fileSystem: FileSystemService;
+        fileSystem: Pick<FileSystemService, 'readFile'>;
     }>): ComposerContentService | null;
 }>;
 

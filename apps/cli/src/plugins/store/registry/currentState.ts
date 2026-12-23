@@ -435,7 +435,10 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     trust: PluginTrustRecord;
     updatePolicy: PluginUpdatePolicyV1;
     optionalAccess: readonly PluginAccessSelection[];
-    prepareRuntime?: (materializationId: string) => Promise<PreparedPluginRegistryRuntime>;
+    prepareRuntime?: (
+      materializationId: string,
+      installationState: PluginInstallationStateRevision,
+    ) => Promise<PreparedPluginRegistryRuntime>;
     installReviewPrincipalDigest?: PluginInstallReviewPrincipalDigest;
     installReviewPrincipalPresentation?: PluginInstallReviewPrincipalPresentationV1;
   }>) => Promise<PluginRegistryStateMutationResult | null>;
@@ -656,11 +659,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     return current;
   }
 
-  async function readPersistedCurrent(): Promise<Readonly<{
-    commit: PluginRegistryCommitRecord;
-    revision: PluginInstallationStateRevision;
-    catalog: PluginStateFileV1;
-  }> | null> {
+  async function readPersistedCurrent(): Promise<Awaited<ReturnType<typeof readCommittedState>> | null> {
     const commit = await readCurrentCommit();
     if (!commit) return null;
     return await readCommittedState(paths, commit);

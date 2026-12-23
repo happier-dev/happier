@@ -39,7 +39,6 @@ import {
     bindDeclaredEventSubscriptions,
     createStablePluginEventsBroker,
     PluginEventDeliveryCancelled,
-    type DeclaredEventSubscriptionRegistration,
     type PluginInvocationEventsHost,
     type StablePluginEventsBroker,
 } from './events';
@@ -957,22 +956,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         publishHostEvent(event: import('@happier-dev/protocol').HostSemanticEventV1): void {
             broker.publishHostEvent(event);
         },
-        bindDeclaredEventSubscriptions(params: Readonly<{
-            registrations: readonly DeclaredEventSubscriptionRegistration[];
-            isOccurrenceCurrent(registration: DeclaredEventSubscriptionRegistration): boolean;
-            isEffectCapable?(registration: DeclaredEventSubscriptionRegistration): boolean;
-            createContext(input: Readonly<{
-                pluginId: string;
-                pluginVersion: string;
-                occurrenceId: string;
-                localId: string;
-                sessionId?: string;
-                signal: AbortSignal;
-            }>): Readonly<{
-                context: import('@happier-dev/plugin-sdk').PluginInvocationContext;
-                complete(): void;
-            }>;
-        }>) {
+        bindDeclaredEventSubscriptions(params: Omit<Parameters<typeof bindDeclaredEventSubscriptions>[0], 'host'>) {
             return bindDeclaredEventSubscriptions({ host: events, ...params });
         },
         async resolveHostBinding(...args: Parameters<typeof resolveBaseHostBinding>) {

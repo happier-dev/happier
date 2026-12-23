@@ -3391,7 +3391,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ...captured.lifecycle,
                 async stop(...args: Parameters<typeof captured.lifecycle.stop>) {
                     const result = await captured.lifecycle.stop(...args);
-                    if (result.status === 'stopped') await captured.release();
+                    if ('status' in result && result.status === 'stopped') await captured.release();
                     return result;
                 },
             });
@@ -4202,7 +4202,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     invocationServiceOwners = createProductionPluginInvocationServiceOwners({
         ...(installedHostEventAccount ? { installedHostEventAccount } : {}),
         connectedAccountDiagnosticLocation: {
-            homeId: params?.accountExecution?.serverIdentityId ?? sessionCredentialsHomeServerIdentityId,
+            homeId: params?.accountExecution?.serverIdentityId ?? sessionCredentialsHomeServerIdentityId ?? undefined,
             machineId: pluginActionMachineId,
         },
         ...(deploymentTelemetry ? { deploymentTelemetry } : {}),

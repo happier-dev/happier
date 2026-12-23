@@ -422,7 +422,7 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
     assertStillAvailable(): Promise<void>;
     manifest: CanonicalPluginManifest;
     manifestAuthority: 'external' | 'bundled_first_party';
-    declaredAgent: CanonicalPluginManifest['contributes']['agents'][number];
+    declaredAgent: PluginAgentContributionV2;
 } & (
     | Readonly<{
         bindingKind: 'plugin_factory_v1';
@@ -543,7 +543,6 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         );
     }
     const proof = {
-        binding,
         sourceKind: binding.sourceCustody.kind,
         rootPath,
         cacheIdentity: retainedSource?.cacheIdentity ?? `development:${params.developmentOccurrenceId}`,
@@ -570,7 +569,7 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         }
         return Object.freeze({ ...proof, binding, bindingKind: binding.kind, managedFiles: generation?.record.files ?? null });
     }
-    if (hostDeclarativeAcpBinding) {
+    if ('kind' in binding) {
         const runtime = readAgentPrimaryRuntime(declaredAgent);
         if (
             runtime?.kind !== 'acp'
@@ -617,6 +616,7 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         }
         return Object.freeze({
             ...proof,
+            binding,
             bindingKind: 'host_declarative_acp_v1' as const,
             runtime,
         });
@@ -660,6 +660,7 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
     }
     return Object.freeze({
         ...proof,
+        binding,
         bindingKind: 'plugin_factory_v1' as const,
         fact,
     });

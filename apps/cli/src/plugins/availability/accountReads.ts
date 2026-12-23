@@ -50,6 +50,8 @@ export async function readCurrentAccountPluginIntent(input: AccountReadBinding &
 export async function readNamedAccountPluginIntentReads(input: AccountReadBinding & Readonly<{
     pluginIds: readonly string[];
     includeDeclarationIdentities?: boolean;
+    /** The same Account lifetime fence used by the availability census. */
+    isCurrent?: () => boolean;
 }>) {
     const pluginIds = [...new Set(input.pluginIds)].sort();
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();

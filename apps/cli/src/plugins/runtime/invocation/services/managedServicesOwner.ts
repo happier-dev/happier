@@ -260,6 +260,10 @@ export type EnvironmentProjectManagedServiceHandle = Extract<ProjectManagedServi
     actionScope: Readonly<{ kind: 'environment'; environmentId: string }>;
     controlNative: NonNullable<ProjectManagedServiceHandle['controlNative']>;
 }>;
+function isEnvironmentProjectManagedServiceHandle(handle: ProjectManagedServiceHandle): handle is EnvironmentProjectManagedServiceHandle {
+    return handle.kind === 'environment' && handle.identity !== undefined && handle.lifecyclePurpose === 'deployment'
+        && handle.actionScope.kind === 'environment' && handle.controlNative !== undefined;
+}
 export type ProjectManagedServiceSupervisionInput = ProjectManagedServiceWitness & Readonly<{
     specIdentity: string;
     /** Exact native evidence supplied by the admitted capture, never inferred from labels. */
@@ -588,7 +592,7 @@ function managedServiceSpecConflict(incumbentIdentity: string, requestedIdentity
         message: `The managed service specification differs in ${field}. Restart the provider service to apply the requested specification.`,
         failureCause: {
             phase: 'managed_service.supervise',
-            errorClass: 'PluginError',
+            errorClass: 'Error',
             errorCode: code,
             httpStatus: null,
             nativeErrorReason: field,
@@ -3031,7 +3035,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         generation: Readonly<{ deploymentId: string; containerIds: readonly string[] }>): ReturnType<NonNullable<ProjectBuiltinNativeLifecycle['readLogRedactionLease']>>;
     /** One inventory pass, carrying exact mounted custody through settlement. */
     resolveMachineServiceTarget(target: Readonly<{ serverId: string; machineId: string; serviceId: string; logs?: boolean }>):
-        Promise<Readonly<{ handle: ProjectManagedServiceHandle | MachineManagedServiceHandle; isMounted(): boolean }> | null>;
+        Promise<Readonly<{ handle: WorkspaceProjectManagedServiceHandle | EnvironmentProjectManagedServiceHandle | MachineManagedServiceHandle; isMounted(): boolean }> | null>;
     resolveProjectServiceDeclaration(targetId: string): ProjectManagedServiceHandle | null;
     listProjectServices(): readonly ProjectManagedServiceHandle[];
     listProjectServices(options: Readonly<{ requireComplete: true; workspaceRoot?: string }>): Promise<readonly ProjectManagedServiceHandle[]>;
@@ -4464,9 +4468,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         const inventory = await activity.read();
         if (inventory.coverage !== 'complete') throw managedServiceUnavailable('project_custody_inventory_incomplete', 'Project service custody is unavailable');
         for (const handle of handles) {
-            if (!inventory.items.some(item => item.ownerRef === handle.instanceId && item.state !== 'settled')) continue;
-            const roots = handle.kind === 'workspace' ? [handle.workspace.rootPath, handle.cwd] : [handle.cwd];
-            for (const root of roots) {
+            if (handle.kind !== 'workspace' || !inventory.items.some(item => item.ownerRef === handle.instanceId && item.state !== 'settled')) continue;
+            for (const root of [handle.workspace.rootPath, handle.cwd]) {
                 // A retained registration remains meaningful after external deletion.
                 const physical = await realpath(root).catch((error: unknown) => {
                     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return root;
@@ -5292,6 +5295,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 if (!isManagedServiceSemanticEntry(entry) || (entry.authority !== 'project' && entry.authority !== 'machine')) continue;
                 const handle = entry.authority === 'project' ? entry.project.handle : entry.machine.handle;
                 if (!handle || handle.serviceId !== target.serviceId || (handle.kind === 'workspace' && !target.logs)) continue;
+                if (handle.kind === 'environment' && !isEnvironmentProjectManagedServiceHandle(handle)) continue;
                 const placement = handle.kind === 'workspace' ? handle.workspace : handle;
                 if (handle.kind !== 'workspace' && (placement.machineId !== target.machineId
                     || !await isServerProfileHomeIdentity(target.serverId, placement.serverId)

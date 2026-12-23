@@ -26,7 +26,9 @@ export function createRuntimeDiagnostics(input: Readonly<{
     function hasActivatedScmBackendsFor(pluginIds: Iterable<string>): boolean {
         if (activation.activatedPluginIds.size === 0) return false;
         const scmPluginIds = new Set<string>();
-        for (const backend of contributions.scmBackends ?? []) scmPluginIds.add(backend.pluginId);
+        for (const backend of contributions.scmBackends ?? []) {
+            if (backend.pluginId !== undefined) scmPluginIds.add(backend.pluginId);
+        }
         for (const registration of activation.scmBackendRegistrations ?? []) scmPluginIds.add(registration.pluginId);
         for (const backend of activation.scmBackendsById.values()) {
             if (backend.pluginId) scmPluginIds.add(backend.pluginId);

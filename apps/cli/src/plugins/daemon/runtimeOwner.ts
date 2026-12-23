@@ -118,6 +118,8 @@ export type DaemonPluginRuntimeOwner = Readonly<{
   prepareMcpEventSources: (prepareCatalog: () => Promise<void>) => Promise<void>;
   /** Retry failed Account admission when the existing Machine transport authenticates. */
   recoverAccountCensusAfterConnect: () => Promise<void>;
+  /** Retry Plugin database allocations that had no storage when their volume was unavailable. */
+  recoverDaemonDatabaseAllocations: () => Promise<void>;
   /** Replays the exact current install-registry snapshot after transport recovery. */
   reportCurrentAvailability: () => Promise<void>;
   /** Republishes only the plugins whose Machine-role admission changed (no restart). */

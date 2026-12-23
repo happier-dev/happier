@@ -23,12 +23,13 @@ export async function withPluginPublicationTempDirectory<T>(
 /** A generated template is an ordinary descriptor package consumed by the same pack owner. */
 export async function withPublicationProject<T>(input: Readonly<{ projectRoot?: string; botTemplate?: PluginPublicationBotTemplate;
   publication?: PluginPublicationMetadata }>, use: (projectRoot: string) => Promise<T>): Promise<T> {
-  if (!input.botTemplate) {
+  const { botTemplate } = input;
+  if (!botTemplate) {
     if (!input.projectRoot) throw new Error('publication_source_required');
     return use(input.projectRoot);
   }
   return withPluginPublicationTempDirectory('bot-template-publication', async root => {
-    const { release } = input.botTemplate;
+    const { release } = botTemplate;
     const packageName = input.publication?.packageName ?? 'happier-plugin-bot-template';
     const version = input.publication?.version ?? release.version;
     const changelog = input.publication?.changelog ?? release.changelog;

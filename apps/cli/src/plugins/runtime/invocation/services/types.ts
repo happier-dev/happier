@@ -27,6 +27,8 @@ export type BeginPluginInvocationDiagnosticScope = (
     secretInputPaths: readonly string[],
 ) => void;
 
+import type { AgentInvocationTurnAdmissionWitness } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
+
 export type { AgentInvocationTurnAdmissionWitness } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 
 /** Exact host Run controller's Workflow identity and existing terminal failure sink. */

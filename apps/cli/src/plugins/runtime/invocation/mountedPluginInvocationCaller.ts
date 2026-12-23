@@ -100,13 +100,11 @@ export async function deriveMountedPluginInvocationCaller(input: Readonly<{
                 ? contributions.actions?.some(action => matchesCallerContributionId(action.id)
                     && (action.execution.target === 'account' || action.execution.target === 'client'))
                     || contributions.workItems?.some(entry => entry.id === binding.contributionLocalId) === true
-                : invocation?.kind === 'mountedPluginSurface' && (() => {
-                    const mountedSurfaces: ReadonlyArray<Readonly<{ id: string }>> = [
-                        ...contributions.ui.views, ...contributions.ui.settingsPages,
-                        ...contributions.targetedPluginContributions,
-                    ];
-                    return mountedSurfaces.some(surface => matchesCallerContributionId(surface.id));
-                })();
+                : invocation?.kind === 'mountedPluginSurface' && (
+                    contributions.ui.views.some(surface => matchesCallerContributionId(surface.id))
+                    || contributions.ui.settingsPages.some(surface => matchesCallerContributionId(surface.id))
+                    || contributions.targetedPluginContributions.some(surface => matchesCallerContributionId(surface.id))
+                );
             if (!declaredCaller) return false;
             if (accountSourceCustody.kind === 'account_release') {
                 return pluginSourceCustodyEqual(accountSourceCustody, selection.sourceCustody);

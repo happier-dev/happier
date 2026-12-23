@@ -938,7 +938,7 @@ describe('managed-services SVC09 owner', () => {
     it.each([
         ['stopped', { kind: 'observed', state: 'stopped' }],
         ['accepted', { kind: 'accepted' }],
-        ['unsupported', { kind: 'unsupported', reason: 'unsupported' }],
+        ['unsupported', { code: 'fixture_stop_unsupported' }],
         ['termination_incomplete', { kind: 'outcome_unknown' }],
     ] as const)('holds adopted Machine service control custody and its %s settlement through unwatch and rewatch', async (status, expected) => {
         const { owner } = createLifecycleHarness([], 'daemon');
@@ -955,7 +955,8 @@ describe('managed-services SVC09 owner', () => {
         const observation = { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null };
         const lifecycle = {
             async inspect() { return observation; },
-            async stop() { stops++; enteredStop(); await stopping; return { status }; },
+            async stop() { stops++; enteredStop(); await stopping;
+                return status === 'unsupported' ? { kind: status, code: 'fixture_stop_unsupported' } : { status }; },
         } satisfies ManagedServiceNativeLifecycleV1;
         try {
             const first = await owner.superviseMachine({ serverId: 'home', machineId: 'machine', watch, lifecycle,
@@ -972,8 +973,10 @@ describe('managed-services SVC09 owner', () => {
             await new Promise<void>(resolve => setImmediate(resolve));
             expect({ replacementInspections, released }).toEqual({ replacementInspections: 0, released: 0 });
             resolveStop();
-            expect(await controlling).toEqual(expected);
-            await Promise.all([controlling, retiring]);
+            // A refused stop keeps the native service's own refusal code.
+            if (status === 'unsupported') await expect(controlling).rejects.toMatchObject(expected);
+            else expect(await controlling).toEqual(expected);
+            await retiring;
             const replacement = await replacing;
             expect(replacement).not.toBe(first);
             expect({ replacementInspections, released, stops }).toEqual({ replacementInspections: 1, released: 1, stops: 1 });
@@ -1981,8 +1984,10 @@ describe('managed-services SVC09 owner', () => {
                 inspect: async () => ({ phase: workspaceStopped ? 'stopped' : 'running', readiness: 'ready', endpoint: null }),
                 stop: async () => { workspaceStopped = true; return { status: 'stopped' }; },
             } } } });
+            await expect(owner.isWorkspaceStopped(workspace.workspace.rootPath)).resolves.toBe(false);
             await workspaceHandle.stop();
             expect(workspaceStopped).toBe(true);
+            await expect(owner.isWorkspaceStopped(workspace.workspace.rootPath)).resolves.toBe(true);
             expect(nativeStops).toEqual([]);
             let detachTransitions = 0;
             const detachObservation = web.observeHealth(() => { detachTransitions++; });
@@ -2682,6 +2687,7 @@ describe('managed-services SVC09 owner', () => {
             expect(projectActionFailureCauseV1(conflict, 'providers.runtime_start')).toMatchObject({
                 errorCode: 'plugin_managed_service_spec_conflict',
                 phase: 'managed_service.supervise',
+                errorClass: 'Error',
                 nativeErrorReason: 'mode.launch.env',
             });
             expect(harness.exec.spawn).toHaveBeenCalledOnce();
@@ -2990,7 +2996,7 @@ describe('managed-services SVC09 owner', () => {
                 expect(admission.launch.cwd).toBe(process.cwd());
                 return {
                     inspect: async () => ({ phase: 'running', readiness: 'not_reported', endpoint: null }),
-                    stop: async () => ({ status: stoppable ? 'stopped' : 'unsupported' }),
+                    stop: async () => stoppable ? { status: 'stopped' } : { kind: 'unsupported', code: 'fixture_stop_unsupported' },
                 };
             },
         });
@@ -3002,10 +3008,10 @@ describe('managed-services SVC09 owner', () => {
         };
         const handle = await services.supervise(spec);
         expect(handle.snapshot()).toMatchObject({ mode: 'native', state: 'running', readiness: 'not_reported', baseUrl: null });
-        await expect(handle.stop()).rejects.toMatchObject({ code: 'plugin_managed_service_unavailable' });
+        await expect(handle.stop()).rejects.toMatchObject({ data: { failureCause: { errorCode: 'fixture_stop_unsupported' } } });
         expect(handle.snapshot().state).toBe('running');
         expect(await services.supervise(spec)).toBe(handle);
-        await expect(handle.dispose()).rejects.toMatchObject({ code: 'plugin_managed_service_unavailable' });
+        await expect(handle.dispose()).rejects.toMatchObject({ data: { failureCause: { errorCode: 'fixture_stop_unsupported' } } });
         expect(handle.snapshot().state).toBe('running');
         expect(owner.readRetainedSemanticCustodyCount()).toBe(1);
         stoppable = true;

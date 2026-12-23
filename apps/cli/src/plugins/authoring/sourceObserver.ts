@@ -573,6 +573,7 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
       if (delivery !== undefined) {
         return Promise.resolve(delivery).then(() => undefined, () => undefined);
       }
+      return undefined;
     },
     failure,
   };

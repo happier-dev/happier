@@ -140,7 +140,7 @@ function qualifiedKey(pluginId: string | undefined, localId: string): string {
 }
 
 export function resolveRunnerManagedDependencyQualifiedIds(
-    binding: AgentSessionRunnerBindingV1,
+    binding: Pick<AgentSessionRunnerBindingV1, 'pluginId'>,
     hostAccessRequests: readonly Readonly<{
         request: PluginHostAccessRequestV2;
         required: boolean;

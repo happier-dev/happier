@@ -45,21 +45,16 @@ describe('buildPluginProjectionV2 external sessions', () => {
             }] });
     });
 
-    it('preserves the configured-path override and only advertises native Import to readers that opt in', async () => {
+    it.each(['session-primary', 'history-only'])('projects the %s external Session source and gates native Import', async (kind) => {
         const definition = PluginContributesV2Schema.parse({
             agents: [{
                 id: 'acme-agent',
                 title: 'Acme Agent',
-                runtime: { kind: 'custom' },
-                primary: 'sessions',
                 capabilities: {
                     surfaces: ['externalSessions'],
-                    sessions: {
-                        open: ['create'],
-                        delivery: ['newTurn'],
-                        cancel: true,
-                    },
+                    ...(kind === 'session-primary' ? { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } : {}),
                 },
+                ...(kind === 'session-primary' ? { runtime: { kind: 'custom' }, primary: 'sessions' } : {}),
                 surfaces: {
                     externalSession: {
                         sources: [{

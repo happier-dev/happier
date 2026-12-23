@@ -318,8 +318,7 @@ function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorage
             if (!identity) return parseValues(await readFile(filePath, 'utf8'));
             const cached = snapshots.get(filePath);
             if (cached?.identity === identity) return await cached.values;
-            const values: Promise<JsonObject> = (async () => {
-                const file = await open(filePath, 'r');
+            const values = open(filePath, 'r').then(async (file): Promise<JsonObject> => {
                 try {
                     // Atomic replacement can occur between stat and open.
                     // Tag a snapshot only with the identity of the opened file.
@@ -329,7 +328,7 @@ function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorage
                 } finally {
                     await file.close();
                 }
-            })();
+            });
             snapshots.set(filePath, { identity, values });
             try {
                 return await values;

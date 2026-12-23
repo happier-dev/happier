@@ -72,7 +72,7 @@ function sourceSpec(
 export async function createRetainedRunnerManagedDependenciesHost(
     params: Readonly<{
         paths: PluginStorePaths;
-        binding: AgentSessionRunnerBindingV1;
+        binding: Pick<AgentSessionRunnerBindingV1, 'pluginId' | 'sourceCustody'>;
         hostAccessRequests: readonly Readonly<{
             request: PluginHostAccessRequestV2;
             required: boolean;

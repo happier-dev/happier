@@ -844,7 +844,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     message: 'The exact Session address is outside this invocation\'s bound Home' });
             }
             sessionAddress = scoped.sessionAddress;
-            workflowOrigin = 'workflowOrigin' in scoped ? scoped.workflowOrigin : undefined;
+            workflowOrigin = 'workflowOrigin' in scoped && scoped.workflowOrigin === true ? true : undefined;
         }
         if (spec.surfaces.plugin !== true && !contributionRef) {
             throw new PluginError({
