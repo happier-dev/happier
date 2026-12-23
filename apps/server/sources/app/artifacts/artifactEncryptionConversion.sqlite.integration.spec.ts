@@ -1,13 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0,
     type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import * as files from '@/storage/blob/files';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createAccountPqMigrationRecipient, createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { readAccountPqModeConversionBindingInTx, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, readArtifactBlob, cleanupRejectedArtifactBlobUploads } from './artifactBlobService';
 import { artifactConversionBlobKey, stageArtifactBlobAccountEncryptionConversion, prepareArtifactAccountEncryptionConversionBlobs, cancelArtifactBlobAccountEncryptionConversion } from './artifactEncryptionConversionBlobService';
@@ -21,9 +23,15 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
     beforeEach(() => harness.resetEnv());
     afterAll(async () => { if (harness) await harness.close(); });
     const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    /** The Artifact key envelope today's App and CLI write: sealed to the Account's current recipient. */
+    const sealArtifactKey = async (recipient: VerifiedOtherResourceRecipientV1) => (await sealAccountRecipientDataKey({
+        recipient: { kind: 'other', recipient }, purpose: 'artifact', dataKey: randomBytes(32), randomBytes })).encryptedDataKey;
 
     it.each(['anonymous', 'signed_in'] as const)('retains %s links without mutation when conversion cannot rewrap them, then converts after revocation', async audience => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain', ...createSignedAccountContentBinding() } });
+        const owner = await createAccountPqMigrationRecipient('plain', audience === 'anonymous' ? 41 : 43);
+        const target = await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, owner.enrollment));
+        if (!target) throw new Error('Missing admitted target Account');
+        const targetRecipient = projectVerifiedOtherResourceRecipientV1(target.binding);
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             lastUpdateOperation: 'previous-accepted-operation',
             header: Buffer.from(encodePlainArtifactStoredContent({ title: 'Linked' }), 'base64'),
@@ -38,12 +46,12 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             artifactId: artifact.id, expectedHeaderVersion: 1, expectedBodyVersion: 1,
             expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: Buffer.from([2, 1]).toString('base64'), body: Buffer.from([2, 2]).toString('base64'),
-            dataEncryptionKey: Buffer.from([3, 4]).toString('base64'), recipientKeyEnvelopes: [], revisions: [], blobs: [],
+            dataEncryptionKey: await sealArtifactKey(targetRecipient), recipientKeyEnvelopes: [], revisions: [], blobs: [],
         }] };
         const inventory = () => inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10 }));
         const convert = () => inTx(async tx => {
             const result = await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
-                fromMode: 'plain', toMode: 'e2ee', directive });
+                fromMode: 'plain', toMode: 'e2ee', directive, targetRecipient });
             if (result.status === 'applied') await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
             return result;
         });
@@ -100,11 +108,14 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
     });
 
     async function sourceFixture() {
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const { id } = await createEnrolledE2eeFixtureAccount();
+        const owner = await db.account.findUniqueOrThrow({ where: { id } });
+        const targetRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [id]))).get(id)?.recipient;
+        if (!targetRecipient) throw new Error('Missing current Account recipient');
         const artifactId = randomUUID();
         const blobs = [Uint8Array.of(0, 255, 12), Uint8Array.of(128, 0, 42)].map(bytes => ({ blobId: randomUUID(), bytes }));
         const artifact = await db.artifact.create({ data: { id: artifactId, accountId: owner.id, header: Uint8Array.of(2, 1),
-            body: Uint8Array.of(2, 2), dataEncryptionKey: Uint8Array.of(3, 4), headerVersion: 1, bodyVersion: 2,
+            body: Uint8Array.of(2, 2), dataEncryptionKey: Buffer.from(await sealArtifactKey(targetRecipient), 'base64'), headerVersion: 1, bodyVersion: 2,
             currentBlobId: blobs[0]!.blobId, revisions: { create: { bodyVersion: 1, body: Uint8Array.of(2, 3), blobId: blobs[1]!.blobId } } },
             include: { revisions: true } });
         for (const blob of blobs) {
@@ -115,11 +126,11 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
                 await completeArtifactBlobCandidateCustodyInTx(tx, prepared!);
             });
         }
-        return { owner, artifact, blobs };
+        return { owner, artifact, blobs, targetRecipient };
     }
 
     it('keeps incomplete conversion unchanged, atomically converts every retained blob, binds exact replay, and cancels only unconsumed stages', async () => {
-        const { owner, artifact, blobs } = await sourceFixture();
+        const { owner, artifact, blobs, targetRecipient } = await sourceFixture();
         const stages = await Promise.all(blobs.map(blob => stageArtifactBlobAccountEncryptionConversion({ accountId: owner.id,
             artifactId: artifact.id, blobId: blob.blobId, content: { t: 'plain', v: Buffer.from(blob.bytes).toString('base64') } })));
         const body = (index: number) => encodePlainArtifactStoredContent({ body: { blobId: blobs[index]!.blobId,
@@ -182,7 +193,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         const reversePrepared = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: owner.id, directive: reverse });
         await inTx(async tx => {
             expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: 'plain', toMode: 'e2ee', directive: reverse,
-                preparedBlobs: reversePrepared })).toEqual({ status: 'applied' });
+                preparedBlobs: reversePrepared, targetRecipient })).toEqual({ status: 'applied' });
             await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
         });
         for (const [index, blob] of blobs.entries()) await expect(readArtifactBlob({ actorAccountId: owner.id, artifactId: artifact.id,

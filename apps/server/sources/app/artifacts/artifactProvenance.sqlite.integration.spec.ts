@@ -14,7 +14,8 @@ import { migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMig
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactAccountEncryptionMigrationInventory';
 import { storePlainArtifactDbBytes } from './artifactStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { createDeferred } from '@/testkit/createDeferred';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -27,7 +28,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-artifact-provenance-', initEncrypt: true, initFiles: true, env: {
             HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: 'server_sealed',
             HAPPIER_SQL_TELEMETRY: '1',
@@ -36,6 +37,17 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
     afterEach(() => vi.restoreAllMocks());
+
+    /** Seal as today's App does: to the exact current recipient the Home publishes for an enrolled Account. */
+    async function currentRecipientSealer(accountId: string) {
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient;
+        if (!recipient) throw new Error('Missing current Account recipient');
+        const seal = async (dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') => (await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient }, purpose, dataKey, randomBytes: tweetnacl.randomBytes })).encryptedDataKey;
+        return { seal, fingerprint: recipient.bindingFingerprint };
+    }
+    const sealLegacyArtifactKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(
+        sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes })));
 
     it('reads additive persisted provenance through inventory and conversion without accepting it as new content', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -180,33 +192,32 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
     it('initializes a legacy E2EE private key once under the existing body CAS', async () => {
         // Socket delivery is the network boundary; CAS, access and event production stay real.
         const events = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        const editor = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const editor = await createEnrolledE2eeFixtureAccount();
+        const ownerRecipient = await currentRecipientSealer(owner.id);
+        const editorRecipient = await currentRecipientSealer(editor.id);
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
-        const wrap = (key: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'artifact',
-            suite: 'legacy',
-            dataKey: key, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
-        })));
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
         const id = crypto.randomUUID();
         const headers = (accountId: string) => ({ 'x-test-user-id': accountId });
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
-                id, header: await encode({ title: 'Legacy' }, contentKey), body: await encode({ body: 'Legacy' }, contentKey),
-                dataEncryptionKey: wrap(contentKey, owner.contentPublicKey!),
-            } })).statusCode).toBe(200);
+            // Saved by a 0.2 App before the upgrade: a legacy key envelope and no private metadata key.
+            await db.artifact.create({ data: { id, accountId: owner.id, headerVersion: 1, bodyVersion: 1,
+                header: privacyKit.decodeBase64(await encode({ title: 'Legacy' }, contentKey)),
+                body: privacyKit.decodeBase64(await encode({ body: 'Legacy' }, contentKey)),
+                dataEncryptionKey: privacyKit.decodeBase64(sealLegacyArtifactKey(contentKey, owner.content.publicKey)) } });
             await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id } });
             const census = (await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/access/recipients`, headers: headers(owner.id) })).json();
-            const ownerWrap = wrap(privateKey, owner.contentPublicKey!);
+            const ownerWrap = await ownerRecipient.seal(privateKey, 'artifact-provenance');
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
                 artifactId: id, expectedDataEncryptionKey: census.dataEncryptionKey,
                 recipientKeyEnvelopes: [{ recipientAccountId: editor.id, recipientContentPublicKeyFingerprint: census.recipients.find((r: { recipientAccountId: string }) => r.recipientAccountId === editor.id).contentPublicKeyFingerprint,
-                    encryptedDataKey: wrap(contentKey, editor.contentPublicKey!) }],
+                    encryptedDataKey: await editorRecipient.seal(contentKey, 'artifact') }],
             } })).statusCode).toBe(200);
             const metadata = await encode({ v: 1, artifactId: id, bodyVersion: 2, provenance: { savedBy: { kind: 'agent', accountId: editor.id, sessionId: 'agent-session' } } }, privateKey);
-            const payload = { expectedBodyVersion: 1, body: await encode({ body: 'Agent save' }, contentKey), provenance: metadata, provenanceDataEncryptionKey: ownerWrap };
+            const payload = { expectedBodyVersion: 1, body: await encode({ body: 'Agent save' }, contentKey), provenance: metadata, provenanceDataEncryptionKey: ownerWrap,
+                expectedOwnerContentPublicKeyFingerprint: ownerRecipient.fingerprint };
             const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(editor.id), payload });
             expect(updated.statusCode, updated.body).toBe(200);
             const persistedHead = await db.artifact.findUniqueOrThrow({ where: { id } });
@@ -227,19 +238,20 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(owner.id) })).json()).toMatchObject({ provenance: metadata, provenanceDataEncryptionKey: ownerWrap });
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(editor.id) })).json()).toMatchObject({ provenance: null, provenanceDataEncryptionKey: null });
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/revisions`, headers: headers(owner.id) })).json().revisions).toMatchObject([{ bodyVersion: 1, provenance: null }]);
-            const editorPrivateWrap = wrap(privateKey, editor.contentPublicKey!);
+            const editorPrivateWrap = await editorRecipient.seal(privateKey, 'artifact-provenance');
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
                 artifactId: id, expectedDataEncryptionKey: census.dataEncryptionKey, expectedProvenanceDataEncryptionKey: ownerWrap,
                 recipientKeyEnvelopes: [{ recipientAccountId: editor.id,
                     recipientContentPublicKeyFingerprint: census.recipients.find((r: { recipientAccountId: string }) => r.recipientAccountId === editor.id).contentPublicKeyFingerprint,
-                    encryptedDataKey: wrap(contentKey, editor.contentPublicKey!), encryptedProvenanceDataKey: editorPrivateWrap }],
+                    encryptedDataKey: await editorRecipient.seal(contentKey, 'artifact'), encryptedProvenanceDataKey: editorPrivateWrap }],
             } })).statusCode).toBe(200);
             const nextMetadata = await encode({ v: 1, artifactId: id, bodyVersion: 3,
                 provenance: { savedBy: { kind: 'agent', accountId: editor.id, sessionId: 'agent-session' } } }, privateKey);
             const nextPayload = { expectedBodyVersion: 2, body: await encode({ body: 'Another agent save' }, contentKey), provenance: nextMetadata };
             // A grant wrap is not the Artifact owner's persisted wrap.
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(editor.id),
-                payload: { ...nextPayload, provenanceDataEncryptionKey: editorPrivateWrap } })).statusCode).toBe(400);
+                payload: { ...nextPayload, provenanceDataEncryptionKey: editorPrivateWrap,
+                    expectedOwnerContentPublicKeyFingerprint: ownerRecipient.fingerprint } })).statusCode).toBe(400);
             events.mockClear();
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(editor.id), payload: nextPayload })).statusCode).toBe(200);
             for (const account of [owner, editor]) {
@@ -253,20 +265,26 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
 
     it.each(['plain', 'e2ee'] as const)('keeps %s head/history attribution private to owner and grant recipients', async mode => {
         const events = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
-        const owner = await db.account.create({ data: { encryptionMode: mode, ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
-        const recipient = await db.account.create({ data: { encryptionMode: mode, ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const owner = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : await db.account.create({ data: { encryptionMode: mode } });
+        // The E2EE recipient replaces its recovery key near the end, when `rotate` is released.
+        const enrolled = createDeferred<string>();
+        const rotate = createDeferred<void>();
+        const rotation = mode === 'e2ee' ? createRotatedE2eeAccount({
+            beforeRotation: async accountId => { enrolled.resolve(accountId); await rotate.promise; },
+        }) : null;
+        const recipient = rotation
+            ? { id: await Promise.race([enrolled.promise, rotation.then(account => account.accountId)]) }
+            : await db.account.create({ data: { encryptionMode: mode } });
+        const ownerRecipient = mode === 'e2ee' ? await currentRecipientSealer(owner.id) : null;
+        const recipientSealer = mode === 'e2ee' ? await currentRecipientSealer(recipient.id) : null;
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = crypto.randomUUID();
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
         const encode = async (value: unknown, key: Uint8Array) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
-        const wrap = (key: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'artifact',
-            suite: 'legacy',
-            dataKey: key, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
-        })));
-        const ownerPrivateWrap = mode === 'e2ee' ? wrap(privateKey, owner.contentPublicKey!) : undefined;
+        const ownerPrivateWrap = await ownerRecipient?.seal(privateKey, 'artifact-provenance');
+        const ownerFacts = ownerRecipient ? { expectedOwnerContentPublicKeyFingerprint: ownerRecipient.fingerprint } : {};
         const provenance = (bodyVersion: number, restoredFromBodyVersion?: number) => ({ v: 1, artifactId: id, bodyVersion,
             provenance: { savedBy: { kind: 'person', accountId: owner.id }, ...(restoredFromBodyVersion ? { restoredFromBodyVersion } : {}) } });
         const private1 = await encode(provenance(1), privateKey);
@@ -276,7 +294,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         await withAuthenticatedTestApp(app => { artifactsRoutes(app); publicShareRoutes(app); }, async app => {
             const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
                 id, header: await encode({ kind: 'text', title: 'Public text' }, contentKey), body: await encode({ body: 'First' }, contentKey),
-                dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : wrap(contentKey, owner.contentPublicKey!),
+                dataEncryptionKey: ownerRecipient ? await ownerRecipient.seal(contentKey, 'artifact') : ARTIFACT_PLAIN_DATA_KEY_MARKER, ...ownerFacts,
                 provenance: private1, ...(ownerPrivateWrap ? { provenanceDataEncryptionKey: ownerPrivateWrap } : {}),
             } });
             expect(created.statusCode, created.body).toBe(200);
@@ -287,7 +305,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             const refused = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(owner.id), payload: {
                 body: await encode({ body: 'Refused' }, contentKey), expectedBodyVersion: 1,
                 provenance: mode === 'plain' ? await encode(provenance(99), privateKey) : private2,
-                provenanceDataEncryptionKey: mode === 'plain' ? wrap(privateKey, tweetnacl.box.keyPair().publicKey) : wrap(tweetnacl.randomBytes(32), owner.contentPublicKey!),
+                provenanceDataEncryptionKey: ownerRecipient ? await ownerRecipient.seal(tweetnacl.randomBytes(32), 'artifact-provenance')
+                    : sealLegacyArtifactKey(privateKey, tweetnacl.box.keyPair().publicKey), ...ownerFacts,
             } });
             expect(refused.statusCode, refused.body).toBe(400);
             expect(await db.artifactRevision.count({ where: { artifactId: id } })).toBe(0);
@@ -300,21 +319,21 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             }
             await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
             let recipientPrivateWrap: string | undefined;
-            if (mode === 'e2ee') {
+            if (recipientSealer) {
                 const census = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/access/recipients`, headers: headers(owner.id) });
                 const fingerprint = census.json().recipients.find((row: { recipientAccountId: string }) => row.recipientAccountId === recipient.id).contentPublicKeyFingerprint;
-                recipientPrivateWrap = wrap(privateKey, recipient.contentPublicKey!);
+                recipientPrivateWrap = await recipientSealer.seal(privateKey, 'artifact-provenance');
                 const stale = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
                     artifactId: id, expectedDataEncryptionKey: created.json().dataEncryptionKey,
                     recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, recipientContentPublicKeyFingerprint: fingerprint,
-                        encryptedDataKey: wrap(contentKey, recipient.contentPublicKey!), encryptedProvenanceDataKey: recipientPrivateWrap }],
+                        encryptedDataKey: await recipientSealer.seal(contentKey, 'artifact'), encryptedProvenanceDataKey: recipientPrivateWrap }],
                 } });
                 expect(stale.statusCode, stale.body).toBe(409);
                 expect(stale.json()).toEqual({ error: 'artifact_data_key_changed' });
                 const committed = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
                     artifactId: id, expectedDataEncryptionKey: created.json().dataEncryptionKey, expectedProvenanceDataEncryptionKey: ownerPrivateWrap,
                     recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, recipientContentPublicKeyFingerprint: fingerprint,
-                        encryptedDataKey: wrap(contentKey, recipient.contentPublicKey!), encryptedProvenanceDataKey: recipientPrivateWrap }],
+                        encryptedDataKey: await recipientSealer.seal(contentKey, 'artifact'), encryptedProvenanceDataKey: recipientPrivateWrap }],
                 } });
                 expect(committed.statusCode, committed.body).toBe(200);
             }
@@ -391,17 +410,18 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(owner.id) })).json()).toMatchObject({
                 provenance: restoredPrivate, bodyVersion: 3,
             });
-            if (mode === 'e2ee') {
-                const rebound = createSignedAccountContentBinding();
-                await db.account.update({ where: { id: recipient.id }, data: rebound });
+            if (rotation) {
+                rotate.resolve();
+                await rotation;
+                const rebound = await currentRecipientSealer(recipient.id);
                 const census = (await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/access/recipients`, headers: headers(owner.id) })).json();
                 const replacement = { recipientAccountId: recipient.id, recipientContentPublicKeyFingerprint: census.recipients.find((r: { recipientAccountId: string }) => r.recipientAccountId === recipient.id).contentPublicKeyFingerprint,
-                    encryptedDataKey: wrap(contentKey, rebound.contentPublicKey) };
+                    encryptedDataKey: await rebound.seal(contentKey, 'artifact') };
                 expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
                     artifactId: id, expectedDataEncryptionKey: created.json().dataEncryptionKey, recipientKeyEnvelopes: [replacement],
                 } })).statusCode).toBe(200);
                 expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(recipient.id) })).json()).toMatchObject({ provenance: null, provenanceDataEncryptionKey: null });
-                const repaired = { ...replacement, encryptedProvenanceDataKey: wrap(privateKey, rebound.contentPublicKey) };
+                const repaired = { ...replacement, encryptedProvenanceDataKey: await rebound.seal(privateKey, 'artifact-provenance') };
                 expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
                     artifactId: id, expectedDataEncryptionKey: created.json().dataEncryptionKey, expectedProvenanceDataEncryptionKey: ownerPrivateWrap,
                     recipientKeyEnvelopes: [repaired],

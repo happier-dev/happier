@@ -1,4 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
@@ -6,6 +9,7 @@ import tweetnacl from 'tweetnacl';
 import { encodeHex } from 'privacy-kit';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     signAccountContentKeyBindingV1, sealAccountScopedBlobCiphertext, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -37,11 +41,9 @@ import { buildAccountEncryptionMigrationStorageDirectives, type AccountEncryptio
 import { Encryption } from '../../../../../../ui/sources/sync/encryption/encryption';
 import { ArtifactEncryption } from '../../../../../../ui/sources/sync/encryption/artifactEncryption';
 import { createUiTaskResourceCrypto } from '../../../../../../ui/sources/sync/encryption/taskResourceCrypto';
+import type { AccountScopedStorageContext } from '../../../../../../ui/sources/sync/encryption/accountStorageContext';
 import { settingsParse } from '../../../../../../ui/sources/sync/domains/settings/settings';
 
-const seed = new Uint8Array(32).fill(7);
-const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(seed).publicKey;
-const credentials = { token: 'test-token', secret: Buffer.from(seed).toString('base64url') };
 const storageDirectives = { machines: { action: 'assert_empty' as const }, todos: { action: 'assert_empty' as const },
     artifacts: { action: 'assert_empty' as const }, sessions: { action: 'assert_empty' as const },
     reviewComments: { action: 'assert_empty' as const }, sessionOrganization: { action: 'assert_empty' as const }, pets: { action: 'assert_empty' as const } };
@@ -56,28 +58,51 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
     afterAll(async () => { await harness?.close(); });
 
     async function fixture(fromMode: 'plain' | 'e2ee', rawSettings: Record<string, unknown> | null) {
-        const signing = tweetnacl.sign.keyPair();
+        // One recovery secret derives the signing, content and current recipient keys, as in the App.
+        const secret = tweetnacl.randomBytes(32);
+        const credentials = { token: 'test-token', secret: Buffer.from(secret).toString('base64url') };
+        const material = { type: 'legacy' as const, secret, contentRoot: deriveAccountContentRootV2(secret) };
+        const encryption = await Encryption.create(secret);
+        const contentPublicKey = encryption.contentDataKey;
+        const signing = tweetnacl.sign.keyPair.fromSeed(secret);
         const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
         const keyProof = { v: 1 as const, publicKey: Buffer.from(signing.publicKey).toString('base64'),
             contentPublicKey: Buffer.from(contentPublicKey).toString('base64'), contentPublicKeySig: Buffer.from(contentPublicKeySig).toString('base64'),
             sign: (input: Uint8Array) => Buffer.from(tweetnacl.sign.detached(input, signing.secretKey)).toString('base64') };
         const content = rawSettings === null ? null : fromMode === 'plain' ? storePlainAccountSettingsDbValue({ accountId: 'fixture', content: { t: 'plain', v: rawSettings } })
-            : sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: { type: 'legacy', secret: seed },
+            : sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: { type: 'legacy', secret },
                 payload: rawSettings, randomBytes: length => new Uint8Array(length).fill(9) });
         const account = await db.account.create({ data: { encryptionMode: fromMode, settings: content,
             publicKey: encodeHex(new Uint8Array(signing.publicKey)), contentPublicKey: new Uint8Array(contentPublicKey),
             contentPublicKeySig: new Uint8Array(contentPublicKeySig) } });
+        // A keyed Plain Account that never enrolled is enrolled by its conversion to E2EE.
+        const enrollment = fromMode === 'e2ee' ? null : await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            homeId: await getOrCreateServerIdentityId(), accountId: account.id, recoverySecret: secret, randomBytes: tweetnacl.randomBytes });
+        /** What the App derives from Home currentness before it builds a conversion. */
+        const transition = async () => {
+            const { encryptionMode, accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: account.id },
+                select: { encryptionMode: true, accountScopedWriteV2At: true } });
+            const stampedAt = accountScopedWriteV2At?.getTime() ?? null;
+            const policy = (mode: 'plain' | 'e2ee') => admitAccountWritePolicy({ mode, accountScopedWriteV2At: stampedAt });
+            const sourceStorage: AccountScopedStorageContext = encryptionMode === 'e2ee'
+                ? { mode: 'e2ee', material, writePolicy: policy('e2ee') } : { mode: 'plain', material: null, writePolicy: policy('plain') };
+            return { sourceStorage, targetWritePolicy: policy(encryptionMode === 'e2ee' ? 'plain' : 'e2ee'),
+                ...(encryptionMode === 'plain' && enrollment ? { targetRecipientHomeId: enrollment.binding.homeId,
+                    targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(enrollment.binding) } : {}) };
+        };
         const build = async (source: Record<string, unknown> | null, directives: AccountEncryptionMigrationStorageDirectives = storageDirectives) => {
             const current = await db.account.findUniqueOrThrow({ where: { id: account.id } });
             const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(current);
-            const common = { credentials, expectedAccountVersion: current.seq, expectedSettingsVersion: current.settingsVersion,
+            const { sourceStorage, targetWritePolicy } = await transition();
+            const common = { expectedAccountVersion: current.seq, expectedSettingsVersion: current.settingsVersion,
                 expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
                 settings: settingsParse(source ?? {}), rawSettings: source, connectedServiceProfiles: [], automations: [], storageDirectives: directives };
             // The boundary must retain the nullable Settings baseline, including a present empty object.
-            return current.encryptionMode === 'e2ee' ? buildAccountEncryptionMigrateToPlainRequest({ ...common,
+            return sourceStorage.mode === 'e2ee' ? buildAccountEncryptionMigrateToPlainRequest({ ...common, sourceStorage,
                 fetchConnectedServiceCredentialSealed: async () => { throw new Error('No Connected Accounts in this fixture'); },
                 decryptAutomationTemplateRaw: async () => { throw new Error('No Automations in this fixture'); } })
-                : buildAccountEncryptionMigrateToE2eeRequest({ ...common, accountId: account.id, keyProof, targetMaterial: { type: 'legacy', secret: seed },
+                : buildAccountEncryptionMigrateToE2eeRequest({ ...common, accountId: account.id, keyProof, targetMaterial: material, targetWritePolicy,
+                    recipientProof: { targetAccountRecipient: enrollment! },
                     fetchConnectedServiceCredentialPlain: async () => { throw new Error('No Connected Accounts in this fixture'); } });
         };
         const app = Fastify({ logger: false });
@@ -88,6 +113,8 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             request.userId = account.id;
             request.authAuthority = 'present_user';
             request.authTokenKind = 'account';
+            request.authTokenLegacy = false;
+            request.authMachineId = null;
             captureAccountStoredContentCompatibilityForHttpRequest(request);
         });
         const api = app as unknown as AccountApi;
@@ -95,7 +122,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
         registerAccountEncryptionMigrateRoutes(api);
         const send = (payload: AccountEncryptionMigrateRequest) => app.inject({ method: 'POST', url: '/v1/account/encryption/migrate', payload,
             headers: buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
-        return { account, app, build, send };
+        return { account, app, build, send, transition, credentials, encryption };
     }
 
     it('rejects the former client default object for a zero-row Settings inventory with the recorded HTTP refusal', async () => {
@@ -129,7 +156,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
     });
 
     it('converts an unshared Task and its comment together and rejects an incomplete pair atomically', async () => {
-        const { account, app, build, send } = await fixture('plain', null);
+        const { account, app, build, send, transition, credentials, encryption } = await fixture('plain', null);
         try {
             const taskId = crypto.randomUUID();
             const task = await db.userKVStore.create({ data: { accountId: account.id, key: `todo.${taskId}`,
@@ -143,7 +170,6 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             if (!created.ok) throw new Error(created.error);
             const discussionId = created.value.discussion.id;
             const read = () => readDiscussionMessages({ ...reader, discussionId, messageId: created.value.firstMessage.id, includeKeyContext: true });
-            const encryption = await Encryption.createFromContentKeyPair({ publicKey: contentPublicKey, machineKey: seed });
             const scope = { scope: { accountId: account.id, serverId: 'fixture-home' }, isCurrent: () => true };
             const load = async (domain: 'todos' | 'discussions') => {
                 const response = await app.inject({ method: 'GET', url: `/v1/account/encryption/migrate/${domain}/inventory` });
@@ -155,7 +181,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
                 expect(todos).toMatchObject([{ key: task.key, resource: { ownerAccountId: account.id, encryptionMode: fromMode } }]);
                 const discussionsInventory = DiscussionAccountEncryptionInventoryV1Schema.parse(await load('discussions'));
                 expect(discussionsInventory.items).toMatchObject([{ discussionId, taskKey: task.key }]);
-                const directives = await buildAccountEncryptionMigrationStorageDirectives({ fromMode,
+                const directives = await buildAccountEncryptionMigrationStorageDirectives({ ...await transition(), fromMode,
                     toMode: fromMode === 'plain' ? 'e2ee' : 'plain', sourceEncryption: fromMode === 'plain' ? null : encryption,
                     targetEncryption: fromMode === 'plain' ? encryption : null, scope, todos, discussionsInventory,
                     machines: [], artifacts: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
@@ -191,9 +217,9 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             expect(encryptedComment).toMatchObject({ ok: true, value: { messages: [{ id: created.value.firstMessage.id, content: { t: 'encrypted' } }] } });
             if (!encryptedComment.ok || !encryptedComment.value.keyContext?.taskKey) throw new Error('Expected the Task key context');
             const { wrappedDiscussionKey, encryptedTaskKey } = encryptedComment.value.keyContext.taskKey;
-            const taskDataKey = await encryption.decryptEncryptionKey(encryptedTaskKey, scope.scope);
-            if (!taskDataKey) throw new Error('Task key unavailable');
             const cryptoForTask = createUiTaskResourceCrypto(encryption, scope.scope);
+            const taskDataKey = await cryptoForTask.openKey(encryptedTaskKey);
+            if (!taskDataKey) throw new Error('Task key unavailable');
             const discussionDataKey = await openDiscussionTaskWrappedKeyV1(wrappedDiscussionKey, taskDataKey, cryptoForTask.open);
             expect(discussionDataKey).toHaveLength(32);
 
@@ -209,7 +235,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
     });
 
     it.each(['e2ee', 'plain'] as const)('converts a fresh %s Account with its sign-in Notice and rejects stale inventory', async fromMode => {
-        const { account, app, build, send } = await fixture(fromMode, null);
+        const { account, app, build, send, transition, credentials, encryption } = await fixture(fromMode, null);
         const api = app as unknown as AccountApi;
         registerAccountEncryptionRoutes(api);
         artifactsRoutes(api);
@@ -245,10 +271,9 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             expect(incomplete.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
             expect(await inventory(fromMode)).toEqual(sourceInventory);
 
-            const encryption = await Encryption.createFromContentKeyPair({ publicKey: contentPublicKey, machineKey: seed });
             const scope = { scope: { accountId: account.id, serverId: 'fixture-home' }, isCurrent: () => true };
             const directives = await buildAccountEncryptionMigrationStorageDirectives({
-                fromMode, toMode,
+                ...await transition(), fromMode, toMode,
                 sourceEncryption: fromMode === 'e2ee' ? encryption : null,
                 targetEncryption: toMode === 'e2ee' ? encryption : null,
                 scope, artifacts: sourceInventory, machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
@@ -269,7 +294,8 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             expect(targetNotice.id).toBe(notice.id);
 
             const encrypted = fromMode === 'e2ee' ? notice : targetNotice;
-            const key = await encryption.decryptEncryptionKey(encrypted.dataEncryptionKey, scope.scope);
+            const key = await encryption.decryptEncryptionKey(encrypted.dataEncryptionKey,
+                { ...scope.scope, dataKeyPurpose: encrypted.dataKeyPurpose ?? 'artifact', workClass: 'interactive' });
             if (!key) throw new Error('Expected the notice key to open with the Account content key');
             const artifactEncryption = new ArtifactEncryption(key);
             const header = await artifactEncryption.decryptHeaderRaw(encrypted.header);
