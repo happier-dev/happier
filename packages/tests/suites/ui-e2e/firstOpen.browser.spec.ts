@@ -2501,7 +2501,7 @@ for (const { look, viewport, colorScheme } of connectLooks) {
                 const [used] = await Promise.all([waitForApprovalResponse(), approve.click()]);
                 expect(used.status()).toBe(409);
                 expect(await used.json()).toEqual({ error: 'already_completed' });
-                await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('This phone was already added');
+                await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('The new device was already added');
                 await expect(page.getByTestId('restore-enrollment-open-devices')).toBeVisible();
                 await expect(page.getByTestId('restore-enrollment-go-home')).toBeVisible();
                 await captureConnectFrame(page, 'device-already-added', look);
