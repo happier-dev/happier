@@ -535,7 +535,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const hasHostedLaunchOption = !!flowHeading && !props.presetOnly && !accountAcquire && !pooledDraft
         && provisioner?.descriptor.hostedController === true;
     const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
-        accountLifetime: hasHostedLaunchOption && !preset ? catalog.binding : null,
+        accountLifetime: hasHostedLaunchOption ? catalog.binding : null,
     });
     const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
     const hostedLaunchRefusal = hasHostedLaunchOption ? readHostedPresetLaunchRefusalV1(hostedMode) : null;
@@ -1720,7 +1720,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
             {flowHostedChosen && hostedLaunchRefusal ? <ManagedFlowFactLine glyph="lock" testID={`managed-config.flow.${hostedLaunchRefusal}`}
                 text={describeManagedPresetAvailabilityFailure(hostedLaunchRefusal)} /> : null}
-            {homeCaretaker ? <ManagedFlowHostedToken homeName={homeName} providerName={title} machineName={draft.name} /> : null}
+            {homeCaretaker ? <ManagedFlowHostedToken homeName={homeName} providerName={title} machineName={draft.name}
+                sessionsEndToEndEncrypted={hostedAccountMode.status === 'ready' && hostedAccountMode.mode === 'e2ee'} /> : null}
             {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
@@ -2202,11 +2203,11 @@ function ManagedFlowManagedFrom(props: Readonly<{
 }
 
 /** The Home chosen: how it keeps the provider's token, for what a one-off machine needs (lab o-2cloud). */
-function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName: string; machineName: string }>) {
+function ManagedFlowHostedToken(props: Readonly<{ homeName: string; providerName: string; machineName: string; sessionsEndToEndEncrypted: boolean }>) {
     const offer = useAlwaysOnOffer(props.homeName);
     return <CorePluginUiPresentationScope>
         <HomeTokenInformation offer={offer} providerName={props.providerName} purpose="oneOffMachine" machineName={props.machineName}
-            testID="managed-config.flow.token" />
+            sessionsEndToEndEncrypted={props.sessionsEndToEndEncrypted} testID="managed-config.flow.token" />
     </CorePluginUiPresentationScope>;
 }
 

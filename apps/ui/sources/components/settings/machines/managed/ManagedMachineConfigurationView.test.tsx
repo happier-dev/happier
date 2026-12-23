@@ -613,6 +613,77 @@ describe('mounted managed configurator', () => {
       expect(screen.findByTestId('managed-config.retained-choice')).toBeNull();
     } finally { await screen.unmount(); }
   });
+  // A Team preset keeps its author's plain mode, so an encrypted Account can start it from the Home too.
+  it.each([
+    { account: 'e2ee', focused: null },
+    { account: 'plain', focused: null },
+    { account: 'e2ee', focused: 'plain' },
+    { account: 'plain', focused: 'e2ee' },
+  ] as const)('says the sessions stay end-to-end encrypted only for the $account Account the form belongs to (focused elsewhere: $focused)', async ({ account, focused }) => {
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { alwaysOnAccountPlanFixture } = await import('@/dev/testkit/fixtures/alwaysOnAccountPlan');
+    const { teamSummaryFixture, teamCapabilitiesFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+    const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    onTestFinished(resetAccountPlanResourceForTests);
+    const name = `${account}-${focused ?? 'same'}`;
+    const addAccount = async (label: string, accountId: string, mode: 'plain' | 'e2ee') => {
+      const credentials = mode === 'e2ee' ? {
+        token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url'),
+      } : undefined;
+      const serverId = await addPresetHome({ name: label, serverUrl: `https://one-off-token-${label}-${name}.example`,
+        serverIdentityId: `srv_one_off_token_${label}_${account}_${focused ?? 'same'}`, accountId, currentAccount: true,
+        accountEncryptionMode: mode, credentials, teamsEnabled: true });
+      if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
+        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+      harness.answer(serverId, '/v1/account/plan', { body: alwaysOnAccountPlanFixture('proAtLimit') });
+      return serverId;
+    };
+    const serverId = await addAccount('form', 'owner', account);
+    if (focused) await addAccount('focused', 'someone-else', focused);
+    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', hostedController: true } };
+    const preset = createPlainManagedMachinePresetFixture({ id: 'team-sandbox', homeId: `srv_one_off_token_form_${account}_${focused ?? 'same'}`,
+      revision: 0, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController,
+      launch: { provider: sandbox.contribution, schemaVersion: 1, name: 'Team sandbox', choices: { cpu: 2 } } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerExternalActionAccountForHome(harness, serverId, {
+      ...defaultController, actionId, tokenEpoch: 0, execute: () => result,
+    });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} presetId={preset.id}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const sessionsLine = 'stay end-to-end encrypted';
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findByType(LookedAfterByField)).toBeDefined());
+      await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('can read it to act for you'));
+      if (account === 'plain') {
+        // The Account's answer is in before its absence is checked.
+        const context = await captureLazyActionAccountContext(serverId);
+        try { expect(await context.resolveAccountMode()).toBe('plain'); } finally { context.dispose(); }
+        await flushHookEffects();
+        expect(screen.getTextContent()).not.toContain(sessionsLine);
+        return;
+      }
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sessionsLine));
+      // Withdrawn until the Account answers again: while its mode is not known, nothing is claimed.
+      act(() => { invalidateAccountEncryptionModeCache({ serverId }); });
+      expect(screen.getTextContent()).not.toContain(sessionsLine);
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sessionsLine));
+    } finally { await screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, edits a form-echoing provider\'s fields in their choices\' place and repeats none under More settings (lab o-2more)', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
