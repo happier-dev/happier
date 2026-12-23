@@ -1103,7 +1103,7 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
             payload: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1,
         ): import('@happier-dev/protocol/plugins/ui').PluginUiHostApiRequestEnvelopeV1 {
             return { version: 1, requestId: `request:${method}`, method, payload,
-                surface: { pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-page', surfaceId: 'card:mounted', placement: 'sessionWidget',
+                surface: { pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-page', surfaceId: 'card:mounted', placement: 'sessionPane',
                     platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } };
         }
         const focusResults: Array<ReturnType<typeof PluginUiFocusComposerResultV1Schema.parse>> = [];
