@@ -199,7 +199,7 @@ test('an attached custody keeps the permit after its driver is killed, until cus
   assert.equal(await lockedPermits(root), 0);
 });
 
-test('a direct payload inherits neither the slot lock nor its private descriptor', linux, async t => {
+test('a direct payload runs without Vitest\'s module cache and inherits neither the slot lock nor its private descriptor', linux, async t => {
   const { root } = await createTempFixture(t, { prefix: 'direct-focused-slot-' });
   const custody = fileURLToPath(new URL('./remote_execution_custody.sh', import.meta.url));
   const { binDir } = writeFakeBin({ root, name: 'systemctl', content: `#!/bin/bash
@@ -231,7 +231,7 @@ test('a direct payload inherits neither the slot lock nor its private descriptor
       try { return fs.readlinkSync('/proc/self/fd/' + fd); } catch { return ''; }
     });
     const leaked = process.env.HAPPIER_FOCUSED_SLOT_LEASE_FD || links.some(path => path.includes('focused-direct-slots-'));
-    process.exit(leaked ? 99 : 81);
+    process.exit(leaked ? 99 : process.env.VITEST_FS_MODULE_CACHE !== '0' ? 98 : 81);
   `;
   const child = startDriver(root, 'payload', ['bash', custody, 'run', join(root, 'payload.pid'), 'payload',
     process.execPath, '-e', program], { env });

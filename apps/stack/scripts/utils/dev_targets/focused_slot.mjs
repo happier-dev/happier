@@ -190,8 +190,10 @@ async function runAttached({ execution, diskFloorBytes, slots }, command, args) 
       // Share the locked open file description with outer custody. SSH or
       // driver death closes stdin and leaves capacity occupied until custody
       // settles. Custody closes the descriptor at its payload boundary.
+      // Vitest's own module cache is on by default. No later run could reuse it
+      // here, so it only cost writing thousands of files in every run.
       const custody = spawn(command, args, {
-        env: { ...process.env, HAPPIER_FOCUSED_SLOT_LEASE_FD: String(custodyPermitFd) },
+        env: { ...process.env, VITEST_FS_MODULE_CACHE: '0', HAPPIER_FOCUSED_SLOT_LEASE_FD: String(custodyPermitFd) },
         stdio: ['pipe', 'inherit', 'inherit', ...Array(custodyPermitFd - 3).fill('ignore'), permit],
       });
       const endCustodyInput = () => custody.stdin.end();
