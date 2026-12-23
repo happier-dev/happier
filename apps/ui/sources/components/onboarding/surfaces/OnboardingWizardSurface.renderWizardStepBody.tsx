@@ -36,6 +36,7 @@ import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountS
 import type { WelcomeAuthenticationMethod } from '../preAuth/composeWelcomeEntryModel';
 
 import type { WizardStepId } from '../state/wizardTypes';
+import type { WizardBackOverride, WizardPrimaryOverride, WizardSkipOverride } from '../hooks/useWizardChromeOverrides';
 
 import type { OnboardingWizardSurfaceStyles } from './OnboardingWizardSurface.styles';
 
@@ -59,24 +60,6 @@ const LazyLostAccessEmbedded = retryableLazy(() =>
         default: module.LostAccessEmbedded,
     })),
 );
-type WizardPrimaryOverride = Readonly<{
-    label: string;
-    disabled: boolean;
-    onPress: (() => void) | (() => Promise<void>);
-}>;
-
-type WizardBackOverride = Readonly<{
-    hidden?: boolean;
-    label?: React.ReactNode;
-    onPress?: () => void;
-}>;
-
-type WizardSkipOverride = Readonly<{
-    hidden?: boolean;
-    label?: React.ReactNode;
-    disabled?: boolean;
-    onPress?: () => void;
-}>;
 
 export function renderOnboardingWizardStepBody(params: Readonly<{
     stepId: WizardStepId;

@@ -5,8 +5,8 @@ import type { WizardStepId } from '../state/wizardTypes';
 
 export type WizardPrimaryOverride = Readonly<{
     label: React.ReactNode;
-    disabled: boolean;
-    onPress: (() => void) | (() => Promise<void>);
+    disabled?: boolean;
+    onPress: () => void | Promise<void>;
 }>;
 
 export type WizardBackOverride = Readonly<{
@@ -64,7 +64,7 @@ function createScopedPrimaryOverride(
     return {
         __stepId: stepId,
         label: next.label,
-        disabled: next.disabled,
+        disabled: next.disabled === true,
         onPress,
     };
 }
