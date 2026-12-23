@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,10 +47,12 @@ it('rejects a native config-root write through the public skill contract kit', a
       alias: { vitest: fileURLToPath(new URL('../../../../node_modules/vitest/dist/index.js', import.meta.url)) },
     });
     await writeFile(fixturePath, bundled.outputFiles[0]!.text);
-    const output = await runBoundedFixtureCommand('Native skill write fixture', directory, [
+    const reportPath = join(directory, 'report.json');
+    await runBoundedFixtureCommand('Native skill write fixture', directory, [
       fileURLToPath(new URL('../../../../node_modules/vitest/vitest.mjs', import.meta.url)),
-      'run', '--root', directory, '--config', configPath, '--reporter=json',
+      'run', '--root', directory, '--config', configPath, '--reporter=json', `--outputFile=${reportPath}`,
     ], { expectedExitCode: 1 });
+    const output = await readFile(reportPath, 'utf8');
     const report: unknown = JSON.parse(output);
     expect(report !== null && typeof report === 'object' ? Reflect.get(report, 'numFailedTests') : null, output).toBeGreaterThan(0);
     expect(output).toContain('K5:');
