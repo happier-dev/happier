@@ -1,5 +1,5 @@
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
@@ -52,6 +52,14 @@ export function requiresWorkflowMachineActionAdmission(actionId: string, context
     && parent !== undefined && isMachineSetupCombinedActionIdV1(parent);
   return (isOrdinaryMachineSetupNativeActionIdV1(actionId) || setupInstall)
     && (!origin || origin.runId !== caller.runId || origin.requestId !== context?.actionRequestId);
+}
+
+/** An admitted options read may ask its own Machine for the Agent choices those options list. */
+function isOptionsInventoryProbe(rootActionId: string | undefined, method: string, request: unknown, effectActionId: string | undefined): boolean {
+  if (rootActionId !== 'action.options.resolve' || method !== RPC_METHODS.CAPABILITIES_INVOKE
+    || !request || typeof request !== 'object' || !('method' in request)) return false;
+  const probe = Object.entries(NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1).find(([name]) => name === request.method);
+  return probe !== undefined && probe[1] === effectActionId;
 }
 
 export type CliMachineActionCall = (input: Readonly<{
@@ -448,11 +456,7 @@ export function createCliMachineActionTransport(
     // Keep that original proof through the native effect gate, rather than
     // re-entering Account HTTP under the child's ungranted inventory Action.
     const admittedLocalDiscovery = Boolean(boundToThisMachine && input.context?.externalActionCredential && managedBinding
-      && managedBinding.actionId === 'action.options.resolve'
-      && input.method === RPC_METHODS.CAPABILITIES_INVOKE
-      && input.request && typeof input.request === 'object' && 'method' in input.request
-      && (input.effectActionId === 'agents.models.list' && input.request.method === 'probeModels'
-        || input.effectActionId === 'agents.config_options.list' && input.request.method === 'probeConfigOptions')
+      && isOptionsInventoryProbe(managedBinding.actionId, input.method, input.request, input.effectActionId)
       && originalRequester && originalRequester.authorization === input.context.externalActionExecutionAuthorization
       && managedBinding.installationId === params.externalActionMachineInstallationId);
     const admittedProcessRead = (admittedLocalRequester || admittedLocalAction) && input.processEnvironmentRead !== undefined
@@ -538,8 +542,9 @@ export function createCliMachineActionTransport(
         && effectSpec?.success === true && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
       // Retained requester custody supplies identity, not authority for another
       // Action. Spend only this root or the existing issuer's admitted child.
-      if ((!admittedReviewScmEffect && nativeEffect !== input.effectActionId)
-        || retainedRoot.actionId !== input.effectActionId && !issuedEffect && !rootReviewScmPreparation) {
+      if (!isOptionsInventoryProbe(retainedRoot.actionId, input.method, input.request, input.effectActionId)
+        && ((!admittedReviewScmEffect && nativeEffect !== input.effectActionId)
+          || retainedRoot.actionId !== input.effectActionId && !issuedEffect && !rootReviewScmPreparation)) {
         throw new MachineRpcTargetNotCurrentError(input.machineId, 'child_not_derived');
       }
     }

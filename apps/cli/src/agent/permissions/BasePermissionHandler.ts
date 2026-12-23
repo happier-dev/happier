@@ -21,7 +21,6 @@ import { ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION } from '@h
 import { SessionNeedsYouRaiseInputV1Schema, type SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { SESSION_NEEDS_YOU_REQUEST_SOURCE } from './requestKind';
-import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
 import { isApprovalReviewerModelEligible } from './approvalReviewerEligibility';
 import { logger } from "@/ui/logger";
@@ -847,16 +846,14 @@ export abstract class BasePermissionHandler {
         };
         const metadata = this.session.getMetadataSnapshot();
         if (!await isApprovalReviewerModelEligible(context.toolName, reviewedInput, metadata?.path ?? '')) return 'escalate';
-        const backend = resolveBackendTargetFromSessionMetadata(metadata);
-        if (!backend) return 'escalate';
         const projection = projectRemoteMediatedRequestSummary({ kind: 'permission', toolName: context.toolName, toolInput: reviewedInput });
         if (!projection || !this.isApprovalReviewerEnabled()) return 'escalate';
         const start = await this.session.executionRuns.start({
             roleId: 'approval_reviewer', intent: 'task',
-            backendTarget: backend,
             permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
             // Target-host admission owns the role engine, Launch Profile and
             // rendered role block. This is only the request-specific task.
+            // Naming an Agent here would replace the one chosen for the Role.
             instructions: 'Assess this pending tool request and return the requested JSON result.',
             intentInput: { input: projection, resultSchema: {
                 type: 'object', properties: { decision: { type: 'string', enum: ['allow_once', 'escalate'] }, reason: { type: 'string' } },

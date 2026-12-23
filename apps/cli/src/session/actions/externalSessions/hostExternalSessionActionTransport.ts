@@ -12,6 +12,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExternalSessionReadAfterAddressV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { CliOriginalAccountMachineActionDispatch } from '../cliActionDeps/machineTransport';
 import type { StoredCredentials } from '@/persistence';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { callExactMachineRpc, executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
@@ -154,7 +155,8 @@ export function createHostExternalSessionActionTransport(params: Readonly<{
       });
       return { ok: true, result: response };
   } });
-  return async (args) => {
+  // The Link is read from the same Home as the call that follows it.
+  return async (args) => await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, async () => {
     const { actionId, input, context, signal } = args;
     // Restricted external callers need the daemon's proof-carrying local owner;
     // never replace their credential with this ordinary Account transport.
@@ -169,5 +171,5 @@ export function createHostExternalSessionActionTransport(params: Readonly<{
         serverHttpBaseUrl: params.serverHttpBaseUrl, ...(signal ? { signal } : {}) });
     }
     return await execute(args);
-  };
+  });
 }
