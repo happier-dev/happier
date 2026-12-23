@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getHappierTempRoot, getHappierTempDirOwnerPath, readHappierTempDirOwner, readHappierTempDirOwnerLiveness } from '@happier-dev/cli-common/tempDirs';
-import { check, directoriesAtDepth, entries, exists, inUse, isInUse, item, listedEntryStat, newestChange, safe, unavailableDirectory, opaqueItemTitle } from './filesystem';
+import { check, directoriesAtDepth, entries, exists, inUse, isInUse, item, listedEntryStat, mapBounded, newestChange, safe, STORAGE_FS_WALK_CONCURRENCY, unavailableDirectory, opaqueItemTitle } from './filesystem';
 import type { StorageCategoryContext, StorageCategoryDefinition, StorageCategoryVerdict } from './types';
 import { filesystemCategoryAdapters } from './filesystemAdapters';
 
@@ -56,6 +56,7 @@ export const temporary: StorageCategoryDefinition = {
         const denied = unavailableDirectory(context, 'temporary');
         // An unavailable OS temp listing never turns the unowned OS parent into a storage item.
         const legacy = (await entries(tempParent, () => denied(markedRoot), context.discoveryPaths)).filter(path => basename(path).startsWith('happier-') && path !== markedRoot);
+        const legacyPaths = new Set(legacy);
         const candidates = [...await entries(markedRoot, denied, context.discoveryPaths), ...legacy];
         const scratchRoots = [...(context.deps.installDir ? [join(context.deps.installDir, '.tmp')] : []),
             ...(await directoriesAtDepth(join(context.deps.happyHomeDir, 'tools'), 1, denied, context.discoveryPaths)).map(tool => join(tool, '.tmp'))];
@@ -65,12 +66,12 @@ export const temporary: StorageCategoryDefinition = {
         }
         // Independent sibling metadata must not pay a scan-ingestion turn for
         // every directory. Preserve listing order after the reads settle.
-        const listed = await Promise.all([...new Set(candidates)].filter(path => !path.endsWith('.owner.json')).map(async path => {
+        const listed = await mapBounded([...new Set(candidates)].filter(path => !path.endsWith('.owner.json')), STORAGE_FS_WALK_CONCURRENCY, async path => {
             const stat = await listedEntryStat(path, denied);
             if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) return null;
-            return item('temporary', path, await temporaryCanGo(path, context, legacy.includes(path)),
+            return item('temporary', path, await temporaryCanGo(path, context, legacyPaths.has(path)),
                 { title: opaqueItemTitle(path, 'Happier temporary files'), evidence: ['happier_temporary_directory'] });
-        }));
+        });
         result.push(...listed.filter(item => item !== null));
         const facts = new Map(context.temporaryFacts.map(fact => [fact.path, fact.state]));
         for (const root of scopedRoots(context)) {

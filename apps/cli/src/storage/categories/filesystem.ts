@@ -1,6 +1,7 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import type { HappierStorageCategoryIdV1, StorageReadIssueV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { StorageCategoryContext, StorageCategoryItem, StorageCategoryVerdict, StoragePathUse } from './types';
@@ -95,6 +96,7 @@ export function item(categoryId: HappierStorageCategoryIdV1, path: string, verdi
 }
 export const STORAGE_FS_WALK_CONCURRENCY = 16;
 
+/** Gives way as it goes, so the daemon keeps answering while it works through many items. */
 export async function mapBounded<T, R>(
     items: readonly T[],
     concurrency: number,
@@ -109,6 +111,7 @@ export async function mapBounded<T, R>(
             const index = nextIndex;
             nextIndex += 1;
             if (index >= items.length) return;
+            if (index % concurrency === concurrency - 1) await yieldToEventLoop();
             results[index] = await fn(items[index]!);
         }
     }));

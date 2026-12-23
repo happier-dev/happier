@@ -14,7 +14,7 @@ import { createStorageService, type StorageServiceDeps } from './storageService'
 // Hold and count only OS boundaries; catalog, measurement and publication stay real.
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof filesystem>();
-    return { ...actual, readdir: vi.fn(actual.readdir) };
+    return { ...actual, readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat) };
 });
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof childProcess>();
@@ -59,6 +59,33 @@ async function holdDirectory(path: string, fail?: () => boolean) {
     return { entered, release, restore: () => read.mockImplementation(actual.readdir) };
 }
 const measurements = () => vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.[0] === 'disk-measure').length;
+
+it('answers other requests while it reads a computer with many temporary folders', async () => {
+    const { service, home } = await fixture('many-temporary-folders');
+    const folders = new Set(Array.from({ length: 1_000 }, (_, index) => join(home, 'tmp', `happier-folder-${index}`)));
+    await Promise.all([...folders].map(path => mkdir(path, { recursive: true })));
+    const actual = await vi.importActual<typeof filesystem>('node:fs/promises');
+    let startedThisTurn = 0;
+    let mostInOneTurn = 0;
+    vi.mocked(filesystem.lstat).mockImplementation((async (...args: Parameters<typeof filesystem.lstat>) => {
+        if (folders.has(String(args[0]))) mostInOneTurn = Math.max(mostInOneTurn, ++startedThisTurn);
+        return actual.lstat(...args);
+    }) as typeof filesystem.lstat);
+    let reading = true;
+    // Each pass is a moment in which the daemon can answer something else.
+    const otherRequests = (async () => { while (reading) { startedThisTurn = 0; await nextTurn(); } })();
+    try {
+        await service.refresh();
+        const summary = await service.summary();
+        expect(summary.categories.find(category => category.categoryId === 'temporary')?.count).toBe(folders.size);
+        expect(mostInOneTurn).toBeGreaterThan(0);
+        expect(mostInOneTurn).toBeLessThan(folders.size / 2);
+    } finally {
+        reading = false; await otherRequests;
+        vi.mocked(filesystem.lstat).mockImplementation(actual.lstat);
+        service.dispose();
+    }
+});
 
 it('reads reclaimable APFS capacity on Storage demand alone and preserves the free-now figure', async () => {
     const execFile = vi.fn(async () => ({ stdout: '650000', stderr: '' }));

@@ -9,7 +9,7 @@ import { physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowing
   realStoragePathWithAbsentSuffix as realpathWithAbsentSuffix, storageAbsolutePath, storagePathToFs,
   storagePathComparisonBytes, storagePathDirname, storagePathLeaf, storagePathContains } from '../storagePath';
 import { createStoragePathComparator, createStoragePathIndex, type StoragePathComparator } from '../storagePath';
-import { isPermissionError } from '../categories/filesystem';
+import { isPermissionError, mapBounded, STORAGE_FS_WALK_CONCURRENCY } from '../categories/filesystem';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { readOwnServerDeploymentStorageRootForPathForHost, type OwnServerDeploymentStoragePaths } from '@/deployments/targets/ownServer/paths';
 
@@ -338,7 +338,7 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
     if (!absolute) throw Object.assign(new Error('Storage path must be absolute'), { code: 'invalid_storage_path' });
     return absolute.path;
   };
-  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => Promise.all(storageProtectionRules(facts).map(async (rule): Promise<Rule[]> => {
+  const physicalRules = (await timeWebLatencyPhase('storage.classification.rules', () => mapBounded(storageProtectionRules(facts), STORAGE_FS_WALK_CONCURRENCY, async (rule): Promise<Rule[]> => {
     const path = expand(rule.path);
     let leaf: string;
     try { leaf = await physicalPathWithoutFollowingLeaf(path); }
@@ -363,7 +363,7 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
     }
     const except = rule.except ? await realpathWithAbsentSuffix(expand(rule.except)) : undefined;
     return [...new Set([leaf, target])].map(path => ({ ...rule, path, except }));
-  })))).flat();
+  }))).flat();
   const dataRoots = [...new Set([...(facts.dataHomes ?? []), ...(facts.deploymentPaths
     ? [facts.deploymentPaths.serversDir, facts.deploymentPaths.activeServerDir] : [])])];
   const physicalDataRoots = new Map(await timeWebLatencyPhase('storage.classification.data-homes', () => Promise.all(dataRoots.map(async path =>
@@ -392,7 +392,7 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
       ...(candidate.managedItemPath ? [expand(candidate.managedItemPath)] : [])]).concat(
         (facts.cwdExemptWorktreePaths ?? []).map(expand)));
     const cwdExemptKeys = new Set((facts.cwdExemptWorktreePaths ?? []).map(path => readKey(paths.get(expand(path))!)));
-    return Promise.all(expanded.map(async (candidate): Promise<StoragePathClassification> => {
+    return mapBounded(expanded, STORAGE_FS_WALK_CONCURRENCY, async (candidate): Promise<StoragePathClassification> => {
       const physical = paths.get(candidate.path)!;
       const candidateFacts = { ...resolved, managedItemPath: candidate.managedItemPath
         ? paths.get(expand(candidate.managedItemPath)) : undefined };
@@ -432,7 +432,7 @@ async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
         }
       }
       return direct;
-    }));
+    });
   });
   return classify;
 }

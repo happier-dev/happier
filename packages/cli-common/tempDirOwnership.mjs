@@ -177,9 +177,10 @@ export function readHappierTempDirOwnerLiveness(owner) {
   if (!owner.processInstanceFingerprint) return 'unknown';
   // A sandbox cannot see the host's processes. Its missing PID proves nothing about an owner outside it.
   if (owner.pidNamespace && owner.pidNamespace !== readPidNamespace()) return 'unknown';
-  const fingerprint = readProcessInstanceFingerprintSync(owner.pid, { expectedFingerprint: owner.processInstanceFingerprint });
-  if (fingerprint !== null) return fingerprint === owner.processInstanceFingerprint ? 'alive' : 'gone';
+  // Asked first: off Linux, reading the start time runs another program for each owner.
   try { process.kill(owner.pid, 0); }
   catch (error) { if (error && typeof error === 'object' && error.code === 'ESRCH') return 'gone'; }
+  const fingerprint = readProcessInstanceFingerprintSync(owner.pid, { expectedFingerprint: owner.processInstanceFingerprint });
+  if (fingerprint !== null) return fingerprint === owner.processInstanceFingerprint ? 'alive' : 'gone';
   return 'unknown';
 }
