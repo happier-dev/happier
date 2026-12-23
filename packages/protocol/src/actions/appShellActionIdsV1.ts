@@ -3,6 +3,7 @@ import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
 
 /** Action identity leaf: schema modules and the registry share these constants. */
 export const INBOX_GET_ACTION_ID_V1 = 'inbox.get' as const;
+export const SESSION_WORK_GET_ACTION_ID_V1 = 'session.work.get' as const;
 export const INBOX_NOTICE_DISMISS_ACTION_ID_V1 = 'inbox.notice.dismiss' as const;
 export const INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 = 'inbox.notice.reminder.set' as const;
 export function isAccountNoticeMutationActionIdV1(id: string): id is typeof INBOX_NOTICE_DISMISS_ACTION_ID_V1 | typeof INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 {
@@ -22,7 +23,7 @@ export const ACCOUNT_APP_SHELL_ACTION_IDS = [
     'session.draft.open', 'session.draft.delete',
 ] as const;
 export const APP_SHELL_ACTION_IDS = [
-    'session.work.get', ...ACCOUNT_APP_SHELL_ACTION_IDS, SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1,
+    SESSION_WORK_GET_ACTION_ID_V1, ...ACCOUNT_APP_SHELL_ACTION_IDS, SESSION_DRAFT_DIRECTORY_SET_ACTION_ID_V1,
     SESSION_DRAFT_MODEL_SET_ACTION_ID_V1, SESSION_DRAFT_AGENT_SET_ACTION_ID_V1,
     'session.draft.append', ...Object.values(SIDE_CHAT_ACTION_IDS),
 ] as const;

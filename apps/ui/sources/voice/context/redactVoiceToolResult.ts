@@ -17,6 +17,7 @@ import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/ac
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
 import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
+import { INBOX_GET_ACTION_ID_V1, SESSION_WORK_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readApprovalAutomaticChecksDecision } from '@/components/approvals/approvalAutomaticChecksDecision';
@@ -168,6 +169,11 @@ const GATED_PENDING_REQUEST_COUNT_KEYS: ReadonlySet<string> = new Set([
  */
 function redactPendingRequestState(value: unknown): unknown {
   const record = value as Readonly<Record<string, unknown>>;
+  // A question's context: its kind and handler stay, what the agent wrote with it does not.
+  if ((record.mode === 'wait' || record.mode === 'continue') && typeof record.lasting === 'boolean') {
+    const { assumption: _assumption, recommendation: _recommendation, reason: _reason, ...question } = record;
+    return question;
+  }
   // Necessary-condition prefilters avoid allocating failed ZodError objects on
   // non-awareness / non-activity-digest object nodes while running the exact
   // protocol schemas on every candidate shape.
@@ -346,6 +352,25 @@ export function isVoiceToolResultBlockedByPrivacy(
   if (prefs?.shareDeviceInventory !== true && isInventoryPrivacyVoiceToolName(actionId)) return true;
   if (prefs?.shareRecentMessages !== true && isRecentMessagesPrivacyVoiceToolName(actionId)) return true;
   return false;
+}
+
+/** Session text these reads carry under names that mean something else in other results. Addresses stay. */
+function projectMountedReadForProvider(actionId: string, value: unknown, prefs: VoiceToolResultRedactionPrefs): unknown {
+  const result = readResultRecord(value);
+  if (!Array.isArray(result.items)) return value;
+  const shareSummary = prefs?.shareSessionSummary === true;
+  return { ...result, items: result.items.map(item => {
+    if (actionId === SESSION_WORK_GET_ACTION_ID_V1) {
+      // A sub-agent's facts line is its task.
+      const { facts: _facts, ...work } = readResultRecord(item);
+      return shareSummary ? item : work;
+    }
+    // An Inbox row names its source with its title, and a Session row's context is its folder.
+    const { context, source, ...row } = readResultRecord(item);
+    const { displayName: _displayName, ...address } = readResultRecord(source);
+    return { ...row, source: shareSummary ? source : address,
+      ...(shareSummary && (prefs?.shareFilePaths === true || address.kind !== 'session') ? { context } : {}) };
+  }) };
 }
 
 function readResultRecord(value: unknown): Readonly<Record<string, unknown>> {
@@ -586,6 +611,9 @@ export function redactVoiceToolResultForProvider(
   }
   if (actionId === AGENT_MODELS_LIST_ACTION_ID_V1) {
     return projectModelList(value, prefs);
+  }
+  if (actionId === INBOX_GET_ACTION_ID_V1 || actionId === SESSION_WORK_GET_ACTION_ID_V1) {
+    value = projectMountedReadForProvider(actionId, value, prefs);
   }
   if (actionId === FILE_VIEW_GET_ACTION_ID_V1 && resultRecord.ok !== false) {
     const { tabId, changesScope, mode, blame } = resultRecord;

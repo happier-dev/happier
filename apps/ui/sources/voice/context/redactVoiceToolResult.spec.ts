@@ -527,14 +527,14 @@ describe('redactVoiceToolResultValue', () => {
   });
 
   it('decides every free-text field a Session read returns under the summary preference', () => {
-    type Node = Readonly<{ type?: string; enum?: unknown; const?: unknown; anyOf?: Node[]; oneOf?: Node[]; allOf?: Node[]; items?: Node;
+    type Node = Readonly<{ type?: string | readonly string[]; enum?: unknown; const?: unknown; anyOf?: Node[]; oneOf?: Node[]; allOf?: Node[]; items?: Node;
       properties?: Readonly<Record<string, Node>> }>;
     const kept = new Set<string>();
     // One sample per free-text field, at its real place in the result, through the real redactor.
     const visit = (node: Node, path: readonly string[]) => {
       for (const branch of [...node.anyOf ?? [], ...node.oneOf ?? [], ...node.allOf ?? []]) visit(branch, path);
       if (node.items) visit(node.items, path);
-      if (node.type === 'string' && node.enum === undefined && node.const === undefined && path.length > 0) {
+      if ([node.type].flat().includes('string') && node.enum === undefined && node.const === undefined && path.length > 0) {
         const sample = path.reduceRight<unknown>((value, key) => ({ [key]: value }), 'FREE_TEXT');
         const sent = JSON.stringify(redactVoiceToolResultValue(sample, { ...SHARE_ALL, shareSessionSummary: false }));
         if (sent.includes('FREE_TEXT')) kept.add(path.join('.'));
@@ -542,10 +542,36 @@ describe('redactVoiceToolResultValue', () => {
       for (const [key, child] of Object.entries(node.properties ?? {})) visit(child, [...path, key]);
     };
     visit(z.toJSONSchema(getActionSpec('session.activity.get').outputSchema!, { unrepresentable: 'any' }) as Node, []);
-    // Ids and places only. A new field fails here until someone decides whether it describes the Session's work.
+    // Ids, places and online state only. A new field fails here until someone decides whether it describes the Session's work.
     expect([...kept].sort()).toEqual(['lineage.sourceSessionId', 'manager.sessionId', 'origin.discussionParticipant.discussionId',
-      'origin.discussionParticipant.participantSlotId', 'origin.runId', 'permissionRequestIds', 'sessionId', 'workspace.machineId',
+      'origin.discussionParticipant.participantSlotId', 'origin.runId', 'permissionRequestIds', 'presence', 'sessionId', 'workspace.machineId',
       'workspace.path', 'workspace.projectName', 'workspace.worktreeName']);
+  });
+
+  it('holds back a pending question’s words with the request preference and an Inbox row’s names with the summary preference', () => {
+    const row = {
+      key: 'k', type: 'decision', view: 'needs_you', title: 'PRIVATE TITLE', context: 'PRIVATE FOLDER',
+      source: { kind: 'session', id: 's1', serverId: 'home', displayName: 'PRIVATE TITLE' }, focus: { kind: 'session', serverId: 'home', id: 's1' },
+      question: { mode: 'continue', lasting: false, type: 'decision', assumption: 'PRIVATE ASSUMPTION', recommendation: 'PRIVATE ADVICE',
+        reason: 'PRIVATE REASON', requestId: 'request-1', currentHandler: { kind: 'person' } },
+    };
+    const inbox = { status: 'ready', items: [row] };
+    const read = (prefs: Partial<Record<keyof typeof SHARE_ALL, boolean>>) => JSON.stringify(redactVoiceToolResultForProvider('inbox_get', inbox, { ...SHARE_ALL, ...prefs }));
+    expect(JSON.parse(read({}))).toEqual(inbox);
+    const withoutRequests = read({ sharePermissionRequests: false });
+    for (const words of ['ASSUMPTION', 'ADVICE', 'REASON']) expect(withoutRequests).not.toContain(words);
+    const withoutSummary = read({ shareSessionSummary: false });
+    expect(withoutSummary).not.toContain('PRIVATE TITLE');
+    expect(withoutSummary).not.toContain('PRIVATE FOLDER');
+    expect(read({ shareFilePaths: false })).not.toContain('PRIVATE FOLDER');
+    // Voice can still open the row.
+    for (const sent of [withoutRequests, withoutSummary]) expect(JSON.parse(sent).items[0]).toMatchObject({
+      focus: { kind: 'session', serverId: 'home', id: 's1' }, source: { kind: 'session', id: 's1' }, question: { type: 'decision' } });
+
+    const work = { status: 'ready', sessionId: 's1', items: [{ key: 'agent', title: 'PRIVATE TASK', facts: ['PRIVATE DETAIL'], status: { word: 'Working' } }] };
+    expect(redactVoiceToolResultForProvider('session_work_get', work, SHARE_ALL)).toEqual(work);
+    expect(redactVoiceToolResultForProvider('session_work_get', work, { ...SHARE_ALL, shareSessionSummary: false }))
+      .toEqual({ status: 'ready', sessionId: 's1', items: [{ key: 'agent', status: { word: 'Working' } }] });
   });
 
   it('withholds awareness request state and private work without changing the canonical result', () => {
