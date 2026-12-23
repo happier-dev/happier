@@ -1931,7 +1931,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         target = observedModelId === configuredTarget.selection.modelId
           ? configuredTarget
           : await params.authorize({ ...configuredTarget.selection, modelId: observedModelId });
-        if (configuredTarget.selection.providerConnectionId === null
+        if (target !== configuredTarget
+          && configuredTarget.selection.providerConnectionId === null
           && target.selection.providerConnectionId === null
           && configuredTarget.readAppliedTeamCredentialModel) {
           // Model-only readback observes the current runtime, not a request

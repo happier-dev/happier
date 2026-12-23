@@ -4425,7 +4425,8 @@ async function runHostedSessionRuntime(
     }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
     if (startupRegistrationLifetime.signal.aborted) return unavailable('session_retired');
     if (!modelTransitionCoordinator) return unavailable('model_coordinator_unavailable');
-    const after = await modelTransitionCoordinator.readChildStartTarget();
+    // A Session still starting may report its model anew meanwhile; the same wait applies.
+    const after = await modelTransitionCoordinator.readChildStartTarget(options);
     if (connected === null) return unavailable('connected_services_read_failed');
     if (after.status !== 'applied') return unavailable('model_transition_unavailable', {
       phase: 'after_connected_services', reason: after.reason,
