@@ -755,7 +755,7 @@ export async function refreshOwnSessionOwnerMetadata(params: Readonly<{
     ...(params.signal ? { currentness: { signal: params.signal } } : {}),
   });
   return updated.mode === 'owner' ? { ownerMetadata: updated.ownerMetadataEnvelope, metadataVersion: updated.metadataVersion,
-    agentStateVersion: updated.agentStateVersion, displayProjectionV1: updated.displayProjectionV1 } : null;
+    agentStateVersion: updated.agentStateVersion, displayProjectionV1: updated.displayProjectionV1 ?? undefined } : null;
 }
 
 export async function prepareSessionMetadataTuplePatchForTransaction(
