@@ -893,7 +893,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 credentials: Object.freeze({ token: '', encryption: null }) satisfies StoredCredentials as StoredCredentials })
             : undefined;
         const requesterMaterialUnavailable = () => dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
-            'Grant this token content access to use Account Data');
+            'Grant this token content access to use Account Data. Content access only works on your own computers.');
         const sessionCaller = Boolean(requester?.agentCaller || context?.sessionActionOrigin
             || authorization?.binding.sessionActionOrigin || (context && isAgentCaller(context)));
         const automation = sessionCaller || external?.authority === 'account_automation'

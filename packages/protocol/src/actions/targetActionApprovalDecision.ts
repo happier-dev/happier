@@ -270,8 +270,7 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
       // Artifact feed supplies observations, never a live approval witness.
       const proof = context?.requesterApprovalDecision;
       const delivery = await coordinator.resolveBlockingDecision({ artifactId, request: approved, decision: 'approve', decisionAuthority: context?.authority ?? 'account_automation',
-        ...(proof ? { requesterApprovalDecision: { ...proof,
-          isCurrent: async () => await proof.isCurrent() && await isRequesterSourceCurrent(approved) } } : {}) });
+        ...(proof ? { requesterApprovalDecision: proof } : {}) });
       // Persisted consent cannot wake a different process's private waiter.
       // Reuse the existing no-effect refusal when no live decision was delivered.
       return delivery.resolved ? buildTargetActionApprovalDecisionResult(approved) : await settleUnavailable();

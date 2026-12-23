@@ -1,10 +1,11 @@
+import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
     CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, type ConnectedAccountDaemonControlResponse } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -39,7 +40,10 @@ const rpcFailures: unknown[] = [];
 installDisconnectedServerSocketBoundary((socket) => {
     configureConnectedServerSocketBoundary(socket);
     vi.spyOn(socket, 'timeout').mockReturnValue(socket);
-    socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (_event, payload: SocketRpcRequestPayload) => {
+    const answerConnection = socket.emitWithAck;
+    socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: SocketRpcRequestPayload) => {
+        // The connection's own liveness check is not a request to the computer.
+        if (event !== SOCKET_RPC_EVENTS.CALL) return answerConnection.call(socket, event, payload);
         outgoing.push(payload);
         if (rpcFailures.length) return rpcFailures.shift();
         if (!answers.length) throw new Error('Unexpected connected-account daemon request');
@@ -295,9 +299,16 @@ describe('connected-account daemon machine RPC', () => {
         { path: '/oauth/connected-account/callback', prefix: 'connected-account-oauth-callback' },
         { path: '/oauth/mcp/callback', prefix: 'mcp-oauth-callback' },
     ] as const)('warm callback $path offers Paste after the same-Account lookup finds no attempt', async ({ path, prefix }) => {
-        const { BaseNavigationContainer, createNavigationContainerRef, createNavigatorFactory,
+        const { BaseNavigationContainer } = await import('expo-router/build/react-navigation/core/BaseNavigationContainer');
+        const { createNavigationContainerRef, createNavigatorFactory,
             getPathFromState, useNavigationBuilder } = await import('expo-router/build/react-navigation/core/index');
         const { StackActions, StackRouter } = await import('expo-router/build/react-navigation/routers/index');
+        // The two providers ExpoRoot puts around every navigation container, loaded the way the container loads its own.
+        const requireLikeExpoRouter = createRequire(import.meta.url);
+        const { RoutingQueueProvider }: typeof import('expo-router/build/global-state/routingQueueContext') =
+            requireLikeExpoRouter('expo-router/build/global-state/routingQueueContext');
+        const { RemovalPreventionProvider }: typeof import('expo-router/build/global-state/removalPrevention') =
+            requireLikeExpoRouter('expo-router/build/global-state/removalPrevention');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { resolveHref } = await import('expo-router/build/link/href');
         const { default: Route } = path.includes('/mcp/')
@@ -310,15 +321,19 @@ describe('connected-account daemon machine RPC', () => {
         });
         callbackBoundary.active = true;
         const browser = globalThis as unknown as Record<string, unknown>;
-        const browserKeys = ['location', 'history', 'opener', 'navigator'];
+        const browserKeys = ['location', 'history', 'opener', 'navigator', 'window'];
         const previous = Object.fromEntries(browserKeys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
         browser.location = new URL('https://cloud.happier.dev/settings/connected-services');
         browser.opener = null;
         const copy = vi.fn(async (_value: string) => {});
         Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: copy } } });
-        browser.history = { state: null, replaceState(_state: unknown, _unused: string, href: string) {
+        const showHref = (_state: unknown, _unused: string, href: string) => {
             browser.location = new URL(href, 'https://cloud.happier.dev');
-        } };
+        };
+        browser.history = { state: null, replaceState: showHref, pushState: showHref };
+        // Expo Router's container keeps the browser history itself.
+        browser.window = { get location() { return browser.location; }, get history() { return browser.history; },
+            addEventListener() {}, removeEventListener() {} };
         const native = createNavigationContainerRef();
         const config = { screens: { credentials: 'settings/connected-services', callback: path.slice(1) } };
         function Navigator({ children }: React.PropsWithChildren) {
@@ -336,11 +351,15 @@ describe('connected-account daemon machine RPC', () => {
             children: React.createElement(React.Fragment),
         }); }
         const projectNavigation = () => { browser.location = new URL(getPathFromState(native.getRootState(), config), 'https://cloud.happier.dev'); };
-        const screen = await renderScreen(React.createElement(BaseNavigationContainer, { ref: native, onStateChange: projectNavigation,
+        const screen = await renderScreen(React.createElement(RoutingQueueProvider, null, React.createElement(RemovalPreventionProvider, null,
+            React.createElement(BaseNavigationContainer, { ref: native, onStateChange: projectNavigation,
+            // Expo Router always starts its container from a complete state.
+            initialState: { stale: false, type: 'stack', key: 'root', routeKeySeq: 1, index: 0, routeNames: ['credentials', 'callback'],
+                routes: [{ key: 'credentials-0', name: 'credentials' }] },
             children: React.createElement(Stack.Navigator, { initialRouteName: 'credentials' },
                 React.createElement(Stack.Screen, { name: 'credentials', component: Credentials }),
                 React.createElement(Stack.Screen, { name: 'callback', component: Route })),
-        }));
+        }))));
         const query = '?code=code&state=missing-attempt.nonce&iss=https%3A%2F%2Fissuer.example';
         try {
             await act(async () => { navigation.push(`${path}${query}`); });
