@@ -1259,6 +1259,58 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-again',
         event_id: 'next-transcript', transcript: 'And now?' });
       await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual(['response.create']));
+      emit({ type: 'response.created', event_id: 'followed', response: { id: 'follow-up', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'followed_done', response: { id: 'follow-up', status: 'completed', output: [] } });
+
+      // An ordinary window is far larger than one message to the service.
+      const full = { width: 1920, height: 1080 };
+      feature.presentComputerCapture(binding, { ok: true, result: { status: 'captured', sourceId: 'shared-window', target: source.target,
+        provider: 'cua', captureId: 'full-window', geometry: { captureWidth: full.width, captureHeight: full.height,
+          nativeWidth: full.width, nativeHeight: full.height, scaleX: 1, scaleY: 1, originX: 0, originY: 0, crop: { x: 0, y: 0, ...full } },
+        frame: { mimeType: 'image/png', base64: raster.noise(full.width, full.height).split(',')[1] } } });
+      const wide = binding.marks.read()?.picture;
+      if (!wide) throw new Error('Expected the captured window');
+      binding.marks.update(wide, 'person', [
+        { id: 'far', kind: 'step', size: 'm', color: 'red', at: { x: 1800, y: 1000 } },
+        { id: 'hidden', kind: 'blur', size: 's', rect: { x: 0, y: 0, width: 960, height: 540 } },
+      ]);
+      // A person's picture and a tool's picture travel in one request beside the instructions, tools and words.
+      const expectSmallPicture = (uri: string, mimeType: string) => {
+        const [format, base64] = uri.split(';base64,');
+        expect(format).toBe(`data:${mimeType}`);
+        expect(base64!.length).toBeLessThanOrEqual(VOICE_WEBRTC_LIMITS.outboundControlBytes / 3);
+        const { width, height } = raster.size(uri);
+        expect(width / height).toBeCloseTo(full.width / full.height, 1);
+        const [red, green, blue] = raster.pixels(uri)!; // The covered corner.
+        expect(Math.max(red!, green!, blue!)).toBeLessThan(16);
+      };
+      const large = sent().length;
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'large', event_id: 'large_start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'large', event_id: 'large_end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'large', event_id: 'large_commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'large',
+        event_id: 'large_transcript', transcript: 'What is in the corner?' });
+      await vi.waitFor(() => expect(sent().slice(large).map(event => event.type)).toEqual([
+        'conversation.item.create', 'response.create',
+      ]), { timeout: 20_000 });
+      const [picture1080, capture1080, marks1080] = sent()[large]!.item.content;
+      expectSmallPicture(picture1080.image_url, 'image/webp');
+      // The capture and its marks keep the real window's own pixels.
+      expect(capture1080.text).toBe('[captureId of preceding image] full-window');
+      expect(marks1080.text).toContain('"width":1920,"height":1080');
+      expect(marks1080.text).toContain('"x":1800,"y":1000');
+
+      raster.encodesWebp = false; // WebKit cannot encode WebP.
+      emit({ type: 'response.created', event_id: 'looking', response: { id: 'look', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'looked', response: { id: 'look', status: 'completed', output: [{
+        type: 'function_call', call_id: 'look-again', name: 'action_execute',
+        arguments: JSON.stringify({ actionId: 'computer.capture', input: {} }),
+      }] } });
+      const toolResult = () => sent().find(event => event.item?.call_id === 'look-again')?.item;
+      await vi.waitFor(() => expect(toolResult()).toBeDefined(), { timeout: 20_000 });
+      expect(JSON.parse(toolResult().output)).toMatchObject({ ok: true, result: { captureId: 'full-window' } });
+      expectSmallPicture(toolResult().image.image_url, 'image/jpeg');
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected' });
       binding.release();
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/no Computer window or display is shared/i));
     } finally {

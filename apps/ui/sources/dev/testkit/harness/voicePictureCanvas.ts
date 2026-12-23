@@ -18,7 +18,15 @@ export async function installVoicePictureCanvas() {
         constructor(width: number, height: number) {
             const canvas = kit.MakeCanvas(width, height);
             return Object.assign(canvas, {
-                convertToBlob: async () => new Blob([new Uint8Array(bytes(canvas.toDataURL()))], { type: 'image/png' }),
+                convertToBlob: async ({ type = 'image/png', quality = 0.92 }: { type?: string; quality?: number } = {}) => {
+                    const png = new Uint8Array(bytes(canvas.toDataURL()));
+                    // An engine answers PNG for a type it cannot encode.
+                    const format = type === 'image/jpeg' ? kit.ImageFormat.JPEG
+                        : type === 'image/webp' && raster.encodesWebp ? kit.ImageFormat.WEBP : null;
+                    if (!format) return new Blob([png], { type: 'image/png' });
+                    const image = kit.MakeImageFromEncoded(png)!;
+                    try { return new Blob([new Uint8Array(image.encodeToBytes(format, quality * 100)!)], { type }); } finally { image.delete(); }
+                },
             });
         }
     });
@@ -45,9 +53,26 @@ export async function installVoicePictureCanvas() {
         context.fillRect(1, 1, 1, 1);
         return canvas.toDataURL();
     }
-    return {
+    const raster = {
+        encodesWebp: true,
         uri: picture('#0000ff'),
         picture,
+        /** Random pixels: the picture that compresses worst. */
+        noise(width: number, height: number) {
+            const data = new Uint8ClampedArray(width * height * 4);
+            let seed = 1;
+            for (let index = 0; index < data.length; index += 1) {
+                seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+                data[index] = index % 4 === 3 ? 255 : seed;
+            }
+            const canvas = kit.MakeCanvas(width, height);
+            canvas.getContext('2d')!.putImageData({ data, width, height } as ImageData, 0, 0);
+            return canvas.toDataURL();
+        },
+        size(uri: string) {
+            const image = kit.MakeImageFromEncoded(new Uint8Array(bytes(uri)))!;
+            try { return { width: image.width(), height: image.height() }; } finally { image.delete(); }
+        },
         pixels(uri: string) {
             const data = skia.Data.fromBytes(bytes(uri));
             const image = skia.Image.MakeImageFromEncoded(data);
@@ -60,4 +85,5 @@ export async function installVoicePictureCanvas() {
             }
         },
     };
+    return raster;
 }

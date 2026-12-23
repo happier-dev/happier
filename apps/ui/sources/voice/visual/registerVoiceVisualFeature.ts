@@ -2,6 +2,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
+import { prepareVoicePicture } from './prepareVoicePicture';
 import { readVoiceVisualPreferences } from './readVoiceVisualPreferences';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { readRegisteredBrowserContextAnnotationAdapter } from '@/sync/domains/browser/context/runtimeAnnotationRegistry';
@@ -153,7 +154,8 @@ function readSharedBrowserObservation(
             const prefix = 'data:image/png;base64,';
             const { uri } = outcome.source;
             if (!uri.startsWith(prefix)) return null;
-            return { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)) };
+            const picture = await prepareVoicePicture({ kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)) });
+            return signal.aborted || !isCurrent() ? null : picture;
         },
     };
 }
@@ -542,15 +544,19 @@ export async function registerVoiceVisualFeature(
                         const image = await flattenAnnotatedImage({ uri, ...held.picture.image }, {
                             ...held.person, marks: held.person.marks.filter(mark => mark.kind === 'blur'),
                         }, { opaqueRedaction: true });
-                        return image.ok && !signal.aborted && isCurrent() ? { kind: 'image', mimeType: 'image/png', bytes: image.png,
+                        if (!image.ok || signal.aborted || !isCurrent()) return null;
+                        const picture = await prepareVoicePicture({ kind: 'image', mimeType: 'image/png', bytes: image.png,
                             ...(held.person.crop ? {} : { captureId: held.picture.id, ...(marks.length ? { marks: { ...held.person, marks } } : {}) }),
-                        } : null;
+                        });
+                        return !signal.aborted && isCurrent() ? picture : null;
                     }
                     const data = /^data:image\/(png|jpeg|webp);base64,/.exec(uri);
                     if (!data) return null;
                     const bytes = decodeBase64(uri.slice(data[0].length));
-                    return bytes.length ? { kind: 'image', mimeType: `image/${data[1]}`, bytes, captureId: held.picture.id,
-                        ...(held.person.marks.length ? { marks: held.person } : {}) } : null;
+                    if (!bytes.length) return null;
+                    const picture = await prepareVoicePicture({ kind: 'image', mimeType: `image/${data[1]}`, bytes, captureId: held.picture.id,
+                        ...(held.person.marks.length ? { marks: held.person } : {}) });
+                    return !signal.aborted && isCurrent() ? picture : null;
                 },
             };
         },

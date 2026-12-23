@@ -7,14 +7,14 @@ import { markTextFont } from './markTextFont';
 import { blurBlockEdge, pixelateSourcePixels } from './pixelate';
 
 type Raster = OffscreenCanvas | HTMLCanvasElement;
-function createRaster(width: number, height: number): Raster | null {
+export function createRaster(width: number, height: number): Raster | null {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = width; canvas.height = height;
   return canvas;
 }
-function context2d(canvas: Raster) {
+export function context2d(canvas: Raster) {
   return canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
 }
 async function decodeSource(source: ImageAnnotationSource): Promise<HTMLImageElement> {
@@ -25,10 +25,13 @@ async function decodeSource(source: ImageAnnotationSource): Promise<HTMLImageEle
   });
   return image;
 }
+export async function encodeRaster(canvas: Raster, type: string, quality?: number): Promise<Blob | null> {
+  return 'convertToBlob' in canvas
+    ? await canvas.convertToBlob({ type, quality })
+    : await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
+}
 async function encodePng(canvas: Raster): Promise<Uint8Array | null> {
-  const blob = 'convertToBlob' in canvas
-    ? await canvas.convertToBlob({ type: 'image/png' })
-    : await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  const blob = await encodeRaster(canvas, 'image/png');
   return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
 }
 function clippedRect(rect: ImageRectV1, source: ImageAnnotationSource): ImageRectV1 {
