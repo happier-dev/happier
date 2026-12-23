@@ -705,6 +705,10 @@ describe('Certificate on Sign-in platforms', () => {
         await screen.pressByTestIdAsync(`${ROW}.save`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Maya Chen'));
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.mappingReview.relinkRequired');
+        // It names the new rule and only the groups with someone in them.
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.identityFingerprint');
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.mappingReview.untilThen');
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.mappingReview.blocked');
         expect(screen.findHostByTestId('home-certificate-mapping-review-confirm')?.props.accessibilityState).toMatchObject({ disabled: true });
         await screen.pressByTestIdAsync('home-certificate-mapping-review-back');
         expect(screen.getTextContent()).not.toContain('Maya Chen');

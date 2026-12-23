@@ -11,6 +11,7 @@ import type { HomeAdministrationContext } from '../../governance/homeAdministrat
 import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import { useHomeSettingsWrite } from '../../governance/useHomeSettingsWrite';
 import { confirmHomeCertificateMapping } from './HomeCertificateMappingReviewSheet';
+import { homeCertificateSectionValue } from './homeCertificatePresentation';
 import {
     homeCertificateDraftActions,
     useHomeCertificateDraft,
@@ -126,6 +127,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
                 const confirmation = await confirmHomeCertificateMapping({
                     serverId: context.scope.serverId,
                     canManageAccounts: context.projection.capabilities.manageAccounts,
+                    recogniseBy: entries ? homeCertificateSectionValue('recognise', { entries, draft, projection: context.projection, dirty: false }) : '',
                     focusReturnRef,
                     review: proposed.review,
                     onPage: async (cursor) => (await reviewChange(cursor)).review,
@@ -142,7 +144,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
         } finally {
             saving.current = false;
         }
-    }, [context.projection.capabilities.manageAccounts, context.scope.serverId, settings, store, write]);
+    }, [context.projection, context.scope.serverId, entries, settings, store, write]);
 
     const editable = context.projection.capabilities.manageHomeSettings && context.mutationsAvailable;
     return React.useMemo(

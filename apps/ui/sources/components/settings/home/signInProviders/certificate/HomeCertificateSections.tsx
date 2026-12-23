@@ -235,6 +235,7 @@ function GatewayTrustPart(props: SectionProps) {
                 <ItemGroup header="none">
                     <Item
                         title={t('homeGovernance.certificate.forwardedTrustChoice')}
+                        titleLines={0}
                         subtitle={trustFixedOff
                             ? t('homeGovernance.certificate.forwardedFixedOff')
                             : t('homeGovernance.certificate.forwardedTrustNote')}

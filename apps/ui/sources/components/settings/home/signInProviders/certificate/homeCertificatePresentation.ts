@@ -239,9 +239,9 @@ export function homeCertificateSectionDescription(section: HomeCertificateSectio
     }
 }
 
-/** The identity headers a gateway sends, one `name: <field>` line each, for the Your gateway template. */
+/** What to copy into the gateway: the nginx directive, or the headers it sends, one `name: <field>` line each. */
 export function homeCertificateHeaderTemplate(entries: HomeCertificateEntries, format: HomeCertificateForwardedFormat): string {
-    if (format === 'nginx_escaped_pem') return `${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]}: $ssl_client_escaped_cert`;
+    if (format === 'nginx_escaped_pem') return `proxy_set_header ${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]} $ssl_client_escaped_cert;`;
     if (format === 'rfc9440_client_cert') return `${HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT[format]}: :<base64 DER>:`;
     return entries.headers
         .map((entry) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HOME_CERTIFICATE_HEADER_FIELDS.get(entry.key) ?? 'value'}>`)

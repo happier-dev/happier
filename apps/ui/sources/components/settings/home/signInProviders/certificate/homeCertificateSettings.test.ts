@@ -147,6 +147,7 @@ describe('Certificate card words', () => {
             [`${MTLS}FORWARDED_EMAIL_HEADER`]: { value: 'x-client-email' },
             [`${MTLS}FORWARDED_FINGERPRINT_HEADER`]: { value: 'x-client-fingerprint' },
         });
+        expect(homeCertificateHeaderTemplate(entries, 'nginx_escaped_pem')).toBe('proxy_set_header x-happier-client-cert $ssl_client_escaped_cert;');
         expect(homeCertificateHeaderTemplate(entries, 'legacy_headers')).toBe('x-client-email: <email>\nx-client-fingerprint: <fingerprint>');
     });
 

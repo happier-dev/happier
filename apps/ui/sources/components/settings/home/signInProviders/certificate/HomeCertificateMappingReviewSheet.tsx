@@ -1,11 +1,16 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import type { HomeMtlsMappingReviewV1 } from '@happier-dev/protocol/home/governance';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Item } from '@/components/ui/lists/Item';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -19,6 +24,8 @@ type ImpactItem = HomeMtlsMappingReviewV1['impact']['items'][number];
 type ReviewProps = Readonly<{
     serverId: string;
     canManageAccounts: boolean;
+    /** The field people will be recognised by, as the card names it. */
+    recogniseBy: string;
     review: HomeMtlsMappingReviewV1;
     onPage: (cursor: string) => Promise<HomeMtlsMappingReviewV1 | null>;
     onDecision: (confirmation: string | null) => void;
@@ -45,6 +52,8 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
     const alive = React.useRef(false);
     const router = useRouter();
     const gutter = useFlowSheetGutterPx();
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
 
     React.useEffect(() => {
         alive.current = true;
@@ -83,14 +92,18 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
     };
 
     const title = t('homeGovernance.certificate.mappingReview.title');
+    const notReady = counts.needsAttention + counts.blocked;
+    const subtitle = notReady > 0
+        ? t('homeGovernance.certificate.mappingReview.notReady', { count: notReady })
+        : t('homeGovernance.certificate.mappingReview.beforeSaving');
     React.useLayoutEffect(() => {
         setChrome?.({
             ...REVIEW_CHROME,
             title,
+            subtitle,
             footer: (
-                <ModalCardFooterActions cancel={{ testID: `${TEST_ID}-back`, title: t('common.back'), onPress: () => choose(null) }}>
+                <ModalCardFooterActions note={notReady > 0 ? t('homeGovernance.certificate.mappingReview.untilThen') : undefined} cancel={{ testID: `${TEST_ID}-back`, title: t('common.back'), onPress: () => choose(null) }}>
                     <RoundButton
-                        size="small"
                         testID={`${TEST_ID}-confirm`}
                         title={t('common.save')}
                         disabled={!confirmation || impactChanged || loadingPage}
@@ -99,45 +112,73 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                 </ModalCardFooterActions>
             ),
         });
-    }, [choose, confirmation, impactChanged, loadingPage, setChrome, title]);
+    }, [choose, confirmation, impactChanged, loadingPage, notReady, setChrome, subtitle, title]);
 
-    const groupHeadings = {
-        automatic: t('homeGovernance.certificate.mappingReview.automatic', { count: counts.automatic }),
-        needs_attention: t('homeGovernance.certificate.mappingReview.needsAttention', { count: counts.needsAttention }),
-        blocked: t('homeGovernance.certificate.mappingReview.blocked', { count: counts.blocked }),
-    } satisfies Record<ImpactItem['status'], string>;
+    // Whoever stands in the way first; those who move by themselves need nothing.
+    const groups = [
+        { status: 'blocked', count: counts.blocked, heading: t('homeGovernance.certificate.mappingReview.blocked', { count: counts.blocked }) },
+        { status: 'needs_attention', count: counts.needsAttention, heading: t('homeGovernance.certificate.mappingReview.needsAttention', { count: counts.needsAttention }) },
+        { status: 'automatic', count: counts.automatic, heading: t('homeGovernance.certificate.mappingReview.automatic', { count: counts.automatic }) },
+    ] as const satisfies readonly Readonly<{ status: ImpactItem['status']; count: number; heading: string }>[];
+    const facts = [{ label: t('homeGovernance.certificate.recogniseTitle'), value: props.recogniseBy }];
     return (
-        <View style={{ paddingHorizontal: gutter }} testID={`${TEST_ID}-body`}>
-            <Text variant="body">{t('homeGovernance.certificate.mappingReview.beforeSaving')}</Text>
+        <View style={[styles.body, { paddingHorizontal: gutter }]} testID={`${TEST_ID}-body`}>
+            <HappierMetadata entries={facts} theme={pluginTheme} />
             {impact.teamRequiresCertificate ? (
-                <Text accessibilityRole="alert">{t('homeGovernance.certificate.mappingReview.teamRequired')}</Text>
+                <NoticeLine testID={`${TEST_ID}-team`} iconName="warning-circle" iconColor={theme.colors.state.warning.foreground}
+                    title={t('homeGovernance.certificate.mappingReview.teamRequired')} wrap />
             ) : null}
-            {Object.entries(groupHeadings).map(([status, heading]) => (
-                <View key={status}>
-                    <Text variant="body" accessibilityRole="header">{heading}</Text>
-                    {items.filter((item) => item.status === status).map((item) => (
-                        <Item
-                            key={item.accountId}
-                            title={item.displayName ?? t('homeGovernance.certificate.mappingReview.unnamedAccount')}
-                            subtitle={itemRemedy(item.reason)}
-                            showChevron={canManageAccounts && status !== 'automatic'}
-                            {...(canManageAccounts && status !== 'automatic' ? { onPress: () => {
-                                choose(null);
-                                router.push(homeAdministrationAccountPath(serverId, item.accountId) as never);
-                            } } : {})}
-                        />
-                    ))}
+            {groups.filter((group) => group.count > 0).map((group) => (
+                <View key={group.status} style={styles.group}>
+                    <Text variant="body" emphasis="semiBold" accessibilityRole="header" style={styles.primary}>{group.heading}</Text>
+                    {items.filter((item) => item.status === group.status).map((item) => {
+                        const name = item.displayName ?? t('homeGovernance.certificate.mappingReview.unnamedAccount');
+                        return (
+                            <View key={item.accountId} style={styles.person} testID={`${TEST_ID}-person:${item.accountId}`}>
+                                <Avatar id={item.accountId} size={PERSON_MARK_PX} monogram={item.displayName ?? null} />
+                                <View style={styles.personText}>
+                                    {canManageAccounts && group.status !== 'automatic' ? (
+                                        <TextLinkButton
+                                            testID={`${TEST_ID}-open:${item.accountId}`}
+                                            label={name}
+                                            tone="strong"
+                                            onPress={() => {
+                                                choose(null);
+                                                router.push(homeAdministrationAccountPath(serverId, item.accountId) as never);
+                                            }}
+                                        />
+                                    ) : <Text variant="body" emphasis="semiBold" style={styles.primary}>{name}</Text>}
+                                    <Text variant="meta" style={styles.secondary}>{itemRemedy(item.reason)}</Text>
+                                </View>
+                            </View>
+                        );
+                    })}
                 </View>
             ))}
             {impactChanged || pageFailed ? (
-                <Text accessibilityRole="alert">{t(impactChanged ? 'homeSettings.page.conflictBody' : 'homeGovernance.certificate.mappingReview.pageFailed')}</Text>
+                <NoticeLine testID={`${TEST_ID}-failure`} iconName="warning-circle" iconColor={theme.colors.state.danger.foreground}
+                    title={t(impactChanged ? 'homeSettings.page.conflictBody' : 'homeGovernance.certificate.mappingReview.pageFailed')} wrap />
             ) : null}
             {nextCursor && !impactChanged ? (
-                <RoundButton size="small" display="inverted" testID={`${TEST_ID}-load-more`} title={t('homeGovernance.loadMore')} loading={loadingPage} onPress={() => { void loadMore(); }} />
+                <View style={styles.more}>
+                    <RoundButton size="small" display="secondary" testID={`${TEST_ID}-load-more`} title={t('homeGovernance.loadMore')} loading={loadingPage} onPress={() => { void loadMore(); }} />
+                </View>
             ) : null}
         </View>
     );
 }
+
+const PERSON_MARK_PX = 28;
+
+const styles = StyleSheet.create((theme) => ({
+    body: { gap: theme.space.s16 },
+    group: { gap: theme.space.s12 },
+    person: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
+    personText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+    more: { alignItems: 'flex-start' },
+    primary: { color: theme.colors.text.primary },
+    secondary: { color: theme.colors.text.secondary },
+}));
 
 const REVIEW_CHROME = {
     kind: 'card',
@@ -146,6 +187,7 @@ const REVIEW_CHROME = {
     screenKey: 'mapping-impact',
     phonePresentation: 'sheet',
     scrollHost: 'bounded',
+    bodyScroll: 'auto',
     dimensions: { size: 'md' },
 } as const;
 
