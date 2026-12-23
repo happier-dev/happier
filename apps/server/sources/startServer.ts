@@ -234,12 +234,13 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     // Running it here reuses the one provider dispatch above instead of giving
     // the operator command a second, subtly different way to open the Home, and
     // returns before any listener, file backend, or worker opens.
+    const closeDb = () => dbProvider === 'pglite' ? shutdownDbPglite() : shutdownDbClient();
     if (options?.claimHomeOwner) {
         const { runHomeOwnerClaimCommand } = await import('@/app/home/governance/claimHomeOwnerCommand');
         const claim = await runHomeOwnerClaimCommand(options.claimHomeOwner);
         process.stdout.write(`${JSON.stringify(claim.output)}\n`);
         process.exitCode = claim.exitCode;
-        await shutdownDbClient();
+        await closeDb();
         return;
     }
     if (options?.printHomeClaimCode) {
@@ -247,7 +248,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         const printed = await runPrintHomeClaimCodeCommand();
         process.stdout.write(`${JSON.stringify(printed.output)}\n`);
         process.exitCode = printed.exitCode;
-        await shutdownDbClient();
+        await closeDb();
         return;
     }
 
