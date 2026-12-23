@@ -1,3 +1,4 @@
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,15 +26,16 @@ import { teamGroupFixture, teamMembershipFixture, teamPolicyFixture, teamSummary
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { encodeBase64 } from '@/encryption/base64';
-import { encodeHex } from '@/encryption/hex';
+import { decodeHex, encodeHex } from '@/encryption/hex';
 import { createAccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
-import { createDataKeyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createDataKeyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -49,7 +51,9 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 /** The manager's real content key pair; persisted credentials carry its secret as `machineKey`. */
-const MANAGER = vi.hoisted(() => ({ accountId: 'manager', keys: null as null | { publicKey: Uint8Array; secretKey: Uint8Array } }));
+const MANAGER = vi.hoisted(() => ({ accountId: 'manager', keys: null as null | { publicKey: Uint8Array; secretKey: Uint8Array },
+    /** Recovery secret of an Account whose own current key is signed, so it can seal its own content. */
+    secret: null as null | Uint8Array }));
 const TEAM_DIRECTORY = vi.hoisted(() => ({ items: [] as Array<{
     id: string;
     name: string;
@@ -94,12 +98,21 @@ type EnvelopePage = Readonly<{
     nextCursor?: string | null;
 }>;
 
-function createRecipientEnvelopeItem() {
+const HOME_IDENTITY_ID = 'srv_session_access_home';
+/** Each person's signed current key, as this Home publishes it; Session keys are only sealed to one of these. */
+const CURRENT_RECIPIENTS = new Map(await Promise.all([RECIPIENT_ID, 'first', 'second', 'carol'].map(async (accountId) => {
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: HOME_IDENTITY_ID, accountId, recoverySecret: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes });
+    return [accountId, { recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient }] as const;
+})));
+
+function createRecipientEnvelopeItem(recipientAccountId = RECIPIENT_ID) {
     const content = tweetnacl.box.keyPair();
     const signing = tweetnacl.sign.keyPair();
     return {
-        recipientAccountId: RECIPIENT_ID,
+        recipientAccountId,
         envelopeState: 'missing',
+        currentRecipient: CURRENT_RECIPIENTS.get(recipientAccountId),
         contentKey: {
             status: 'available',
             accountSigningPublicKey: encodeHex(signing.publicKey),
@@ -129,10 +142,11 @@ function initializeActionSettings(scope: Readonly<{ serverId: string; accountId:
     );
 }
 
-async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolean; sessionEncrypted?: boolean }>) {
+async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolean; sessionEncrypted?: boolean; sharedWith?: readonly string[]; sealsOwnContent?: true }>) {
     const sessionEncrypted = options.sessionEncrypted ?? options.encrypted;
     TEAM_DIRECTORY.items = [];
-    MANAGER.keys = options.encrypted ? tweetnacl.box.keyPair() : null;
+    MANAGER.secret = options.sealsOwnContent ? tweetnacl.randomBytes(32) : null;
+    MANAGER.keys = options.encrypted && !MANAGER.secret ? tweetnacl.box.keyPair() : null;
 
     const features = createRootLayoutFeaturesResponse();
     if (!tryWriteServerEnabledBitInPlace(features, 'teams', true)) throw new Error('Expected the canonical Teams feature bit');
@@ -191,16 +205,22 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     const managerCredentials = readManagerCredentials();
     const currentSession = createPlainSessionCurrentProjectionRecordFixture({ id: SESSION_ID, metadata: null, metadataVersion: 4, agentStateVersion: 5 });
     if (currentSession.ownerMetadata?.t !== 'plain') throw new Error('Expected the canonical plain owner fixture');
-    const currentOwnerMetadata = MANAGER.keys ? sealSessionOwnerMetadataEnvelopeV1({
+    const currentOwnerMetadata = options.encrypted ? sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: resolveAccountScopedCryptoMaterialFromCredentials(managerCredentials),
         ownerMetadata: currentSession.ownerMetadata.v, randomBytes: tweetnacl.randomBytes,
     }) : currentSession.ownerMetadata;
-    const [currentSharedMetadata] = sessionEncrypted ? await new AES256Encryption(sessionDataKey).encrypt([{ v: 1 }]) : [];
+    const [currentSharedMetadata] = sessionEncrypted ? await new AES256Encryption(sessionDataKey).encrypt([{ v: 1,
+        // Whom the owner already shared this Session with. Only they are sent its key without a new share.
+        ...(options.sharedWith ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: options.sharedWith } } : {}) }]) : [];
+    // The Home's stored tuple for this Session. Sharing seals whom it was shared with into it first.
+    let storedTuple = {
+        metadata: currentSharedMetadata ? encodeBase64(currentSharedMetadata, 'base64') : currentSession.metadata, metadataVersion: 4,
+        ownerMetadata: currentOwnerMetadata, agentState: null as string | null, agentStateVersion: 5,
+    };
 
     const request: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (url, init) => {
         const path = new URL(String(url)).pathname;
-        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
         if (path === '/v2/cursor') return Response.json({ cursor: '0' });
         if (path === '/v1/session-access/principals/resolve') {
             const body = JSON.parse(String(init?.body)) as { subjects: Array<{ kind: string; accountId?: string }> };
@@ -252,7 +272,9 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
                 reason: subject.kind === 'team' && subject.teamId === state.primaryTeamId && !state.contextArchived ? null : reason,
             })) });
         }
-        if (path.startsWith('/v2/sessions/')) paths.push(`${init?.method === 'PATCH' ? 'PATCH ' : ''}${path}`);
+        const preparesRecipient = path === '/v2/sessions/access-grants/list'
+            && JSON.parse(String(init?.body ?? '{}')).prepareRecipientEnvelope === true;
+        if (path.startsWith('/v2/sessions/') && !preparesRecipient) paths.push(`${init?.method === 'PATCH' ? 'PATCH ' : ''}${path}`);
         // The shared Action front door reads the Account's own settings before it
         // dispatches; this Home has never stored any.
         if (path === '/v2/account/settings') return new Response(JSON.stringify({ content: null, version: 0 }));
@@ -262,7 +284,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             // The same Home features the snapshot was primed with, plus the
             // stored-content compatibility declaration a current Home publishes.
             const published = features as unknown as Readonly<{ capabilities?: Readonly<Record<string, unknown>> }>;
-            return new Response(JSON.stringify({ ...features, capabilities: {
+            return Response.json({ ...features, capabilities: {
                 ...(published.capabilities ?? {}),
                 accountStoredContentCompatibility: {
                     v: 1,
@@ -270,7 +292,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
                     currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                     declarationTransport: 'http-header-and-socket-auth-v1',
                 },
-            } }));
+            } });
         }
         const artifactResponse = artifacts.handle(path, init);
         if (artifactResponse) return await artifactResponse;
@@ -280,6 +302,8 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             return new Response(JSON.stringify({ mode: options.encrypted ? 'e2ee' : 'plain', updatedAt: 1 }));
         }
         if (path === '/v1/account/encryption/currentness') {
+            if (MANAGER.secret) return Response.json(await createSealingLegacyAccountEncryptionCurrentnessFixture({
+                secret: MANAGER.secret, homeId: HOME_IDENTITY_ID, accountId: MANAGER.accountId }));
             return Response.json(MANAGER.keys
                 ? createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: MANAGER.keys.secretKey, publicKey: MANAGER.keys.publicKey })
                 : createPlainAccountEncryptionCurrentnessFixture());
@@ -295,6 +319,13 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             } }));
         }
         if (path === '/v2/sessions/access-grants/list') {
+            // Before a grant, the Home names the one recipient key the Session key is sealed to.
+            const key = recipientEnvelopeItem.contentKey;
+            if (preparesRecipient) return Response.json({
+                kind: 'legacy', recipientAccountId: RECIPIENT_ID,
+                recipientEd25519Pk: encodeBase64(decodeHex(key.accountSigningPublicKey), 'base64url'),
+                contentPublicKey: key.contentPublicKey, contentPublicKeySig: key.contentPublicKeySignature,
+            });
             if (state.grantListFailure) {
                 const { status, code, signInTeamId } = state.grantListFailure;
                 return Response.json({ error: code, ...(signInTeamId ? { signInTeamId } : {}) }, { status });
@@ -346,19 +377,33 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
             await state.mutationGate;
             return new Response(JSON.stringify({ changed: state.mutationChanged, subject: GRANT_ROW.grant.subject }));
         }
+        // The shared Home boundary answers a Session batch from the by-ID route below.
+        if (path === '/v2/sessions/read-batch') return null;
         const sessionSnapshotMatch = path.match(/^\/v2\/sessions\/([^/]+)$/);
         if (sessionSnapshotMatch && init?.method === 'PATCH') {
-            // The Home's tuple CAS for this Session: it stores the owner's split and
-            // answers with the committed layout-1 versions.
-            const patch = JSON.parse(String(init.body)) as { mode: string; source?: { metadata: { version: number }; agentState: { version: number } } };
+            // The Home's tuple CAS for this Session: the owner's split of a predecessor, then
+            // ordinary owner writes against the committed layout-1 versions.
+            const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
             state.metadataPatches.push(patch);
-            if (patch.mode !== 'owner_migration' || !patch.source) return new Response(JSON.stringify({ error: 'unexpected' }), { status: 400 });
+            if (patch.mode !== 'owner_migration' && patch.mode !== 'owner') return Response.json({ error: 'unexpected' }, { status: 400 });
+            const target = patch.mode === 'owner_migration' ? patch.target : patch;
+            const expected = patch.mode === 'owner_migration'
+                ? { metadata: patch.source.metadata.version, agentState: patch.source.agentState.version }
+                : { metadata: patch.sharedMetadata.expectedVersion, agentState: patch.agentState.expectedVersion };
+            if (expected.metadata !== storedTuple.metadataVersion || expected.agentState !== storedTuple.agentStateVersion) {
+                return Response.json({ code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                    sharedMetadata: { version: storedTuple.metadataVersion }, agentState: { version: storedTuple.agentStateVersion } }, { status: 409 });
+            }
             state.predecessorSession = null;
-            return new Response(JSON.stringify({
+            storedTuple = {
+                metadata: target.sharedMetadata.ciphertext, metadataVersion: expected.metadata + 1, ownerMetadata: target.ownerMetadata,
+                agentState: target.agentState.ciphertext, agentStateVersion: expected.agentState + 1,
+            };
+            return Response.json({
                 success: true, metadataLayoutVersion: 1,
-                sharedMetadata: { version: patch.source.metadata.version + 1 },
-                agentState: { version: patch.source.agentState.version + 1 },
-            }));
+                sharedMetadata: { version: storedTuple.metadataVersion },
+                agentState: { version: storedTuple.agentStateVersion },
+            });
         }
         if (sessionSnapshotMatch && state.predecessorSession && decodeURIComponent(sessionSnapshotMatch[1]!) === SESSION_ID) {
             return new Response(JSON.stringify({ session: state.predecessorSession }));
@@ -377,10 +422,7 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
                 // is not a "metadata-free" Session: it fails the by-ID parse and sends
                 // the read down the compat list fallback, so the key pass would never
                 // see this Session's own envelope.
-                metadataLayoutVersion: 1, metadataVersion: 4,
-                metadata: currentSharedMetadata ? encodeBase64(currentSharedMetadata, 'base64') : currentSession.metadata,
-                ownerMetadata: currentOwnerMetadata,
-                agentStateVersion: 5, agentState: null, share: null,
+                metadataLayoutVersion: 1, ...storedTuple, share: null,
                 // A collaboration-enabled Home is asked for `accessProjectionVersion=1`,
                 // and that projection is parsed strictly: without the effective-access
                 // and responsibility pair the by-ID read returns `invalid_response`, so
@@ -411,12 +453,14 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
     };
     const connection = await restoreServerAccountForTest({
         serverUrl: 'https://collaboration.example.test',
+        serverIdentityId: HOME_IDENTITY_ID,
         accountId: MANAGER.accountId,
         credentials: managerCredentials,
         request,
     });
     disposeConnection = connection.dispose;
-    const profile = connection.home;
+    // Account scopes name the Home by its own identity, not by this device's saved row.
+    const profile = { ...connection.home, id: HOME_IDENTITY_ID };
     initializeActionSettings({ serverId: profile.id, accountId: MANAGER.accountId });
     return { profile, paths, teamPaths, candidatePaths, envelopeStates, state, sessionDataKey, artifacts };
 }
@@ -424,8 +468,10 @@ async function setupHome(options: Readonly<{ sharing: boolean; encrypted: boolea
 type ProbeProps = Readonly<{ serverId: string; sessionId?: string; metadataLayoutVersion?: number; detailsDemanded?: boolean; onRender: (controller: SessionAccessEditorController) => void }>;
 
 function readManagerCredentials(): AuthCredentials {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: MANAGER.accountId })).toString('base64url')}.signature`;
+    if (MANAGER.secret) return { token, secret: encodeBase64(MANAGER.secret, 'base64url') };
     return {
-        token: `e30.${Buffer.from(JSON.stringify({ sub: MANAGER.accountId })).toString('base64url')}.signature`,
+        token,
         ...(MANAGER.keys ? { encryption: {
             publicKey: encodeBase64(MANAGER.keys.publicKey, 'base64'),
             machineKey: encodeBase64(MANAGER.keys.secretKey, 'base64'),
@@ -474,6 +520,7 @@ afterEach(async () => {
     disposeConnection = undefined;
     storage.setState(storage.getInitialState(), true);
     MANAGER.keys = null;
+    MANAGER.secret = null;
     webLocks.restore();
 });
 
@@ -593,7 +640,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
     );
 
     it.each([undefined, RECIPIENT_ID])('admits manual preparation through its exact Action before sealing: %s', async recipient => {
-        const home = await setupHome({ sharing: true, encrypted: true });
+        const home = await setupHome({ sharing: true, encrypted: true, sharedWith: [RECIPIENT_ID] });
         home.state.granted = true;
         const controller = await mountController(home.profile.id);
         await vi.waitFor(() => expect(controller().model.encryption?.statusKey).toBe('ready'));
@@ -654,7 +701,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
     });
 
     it('starts preparation for a replacement Session while the previous scope is still in flight', async () => {
-        const home = await setupHome({ sharing: true, encrypted: true });
+        const home = await setupHome({ sharing: true, encrypted: true, sharedWith: [RECIPIENT_ID] });
         home.state.envelopePages = [
             { summary: { prepared: 0, pending: 1, invalid: 0, recipientKeyUnavailable: 0 }, items: [createRecipientEnvelopeItem()] },
             // Replacement Session discovery.
@@ -1174,9 +1221,9 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(0));
 
         // The removed recipient's stored tuple goes inert at the key owner. The
-        // authoritative aggregate refreshes, but no key is opened and no page is patched.
+        // authoritative aggregate refreshes, but nothing is sealed to anyone and no page is patched.
         expect(home.paths.some((path) => path.startsWith('PATCH '))).toBe(false);
-        expect(home.paths.filter((path) => path === `/v2/sessions/${SESSION_ID}`)).toHaveLength(0);
+        expect(home.state.uploaded).toBeNull();
         // A healthy audience stays quiet: one ready line and no preparation action.
         expect(controller().model.encryption?.actionLabel).toBeUndefined();
         expect(controller().model.encryption?.summaryLabel).toBe('Ready for everyone with access');
@@ -1213,10 +1260,10 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         home.state.envelopePages.push(
             // The explicit diagnostic: healthy rows included, and more behind a cursor.
             { summary: { prepared: 2, pending: 0, invalid: 0, recipientKeyUnavailable: 0 },
-                items: [{ ...createRecipientEnvelopeItem(), recipientAccountId: 'first', envelopeState: 'prepared' }],
+                items: [{ ...createRecipientEnvelopeItem('first'), envelopeState: 'prepared' }],
                 nextCursor: encodeSessionDataKeyEnvelopeCursorV1('first') },
             { summary: { prepared: 2, pending: 0, invalid: 0, recipientKeyUnavailable: 0 },
-                items: [{ ...createRecipientEnvelopeItem(), recipientAccountId: 'second', envelopeState: 'prepared' }] },
+                items: [{ ...createRecipientEnvelopeItem('second'), envelopeState: 'prepared' }] },
         );
         const controller = await mountController(home.profile.id);
         await vi.waitFor(() => expect(controller().model.encryption).toBeDefined());
@@ -1242,12 +1289,12 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         // final diagnostic recheck still contains healthy rows after the acknowledged write.
         const firstPage: EnvelopePage = {
             summary: { prepared: 2, pending: 0, invalid: 0, recipientKeyUnavailable: 0 },
-            items: [{ ...createRecipientEnvelopeItem(), recipientAccountId: 'first', envelopeState: 'prepared' }],
+            items: [{ ...createRecipientEnvelopeItem('first'), envelopeState: 'prepared' }],
             nextCursor: encodeSessionDataKeyEnvelopeCursorV1('first'),
         };
         home.state.envelopePages.push(firstPage, {
             summary: firstPage.summary,
-            items: [{ ...createRecipientEnvelopeItem(), recipientAccountId: 'second', envelopeState: 'prepared' }],
+            items: [{ ...createRecipientEnvelopeItem('second'), envelopeState: 'prepared' }],
         }, firstPage, firstPage);
         await act(async () => { controller().actions.prepareAccess('second'); });
         await vi.waitFor(() => expect(home.state.uploaded?.recipientAccountId).toBe('second'));
@@ -1306,7 +1353,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         TEAM_MEMBER_LOOKUPS.members = [{ accountId: 'carol',
             account: { name: 'Carol Shaw', firstName: 'Carol', lastName: 'Shaw', username: 'carol', avatarUrl: null } }];
         home.state.envelopePages.push({ summary: { prepared: 0, pending: 1, invalid: 0, recipientKeyUnavailable: 0 },
-            items: [{ ...createRecipientEnvelopeItem(), recipientAccountId: 'carol' }] },
+            items: [{ ...createRecipientEnvelopeItem('carol') }] },
         { summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, items: [] });
         const controller = await mountController(home.profile.id);
         await act(async () => { controller().actions.toggleAllRecipients(); });
@@ -1381,7 +1428,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
     });
 
     it('lists the discovered exceptions beneath the aggregate by default and re-reads them after a pass', async () => {
-        const home = await setupHome({ sharing: true, encrypted: true });
+        const home = await setupHome({ sharing: true, encrypted: true, sharedWith: [RECIPIENT_ID] });
         home.state.granted = true;
         home.state.envelopePages = [
             // Discovery already carries the exception rows the aggregate counts.
@@ -1474,7 +1521,7 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
     });
 
     it.each([undefined, RECIPIENT_ID])('prepares encrypted access after the person confirms: %s', async recipient => {
-        const home = await setupHome({ sharing: true, encrypted: true });
+        const home = await setupHome({ sharing: true, encrypted: true, sharedWith: [RECIPIENT_ID] });
         home.state.granted = true;
         const actionId = recipient === undefined ? 'session.access.encryption.prepare' : 'session.access.encryption.reprepare';
         await requireSharedActionConfirmation({ serverId: home.profile.id, accountId: MANAGER.accountId }, [actionId]);
@@ -1515,8 +1562,7 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
         await act(async () => { answer.resolve(true); });
 
-        await vi.waitFor(() => expect(controller().model.grants).toHaveLength(1));
-        expect(controller().model.grants[0]?.operation).toEqual({ kind: 'idle' });
+        await vi.waitFor(() => expect(controller().model.grants).toMatchObject([{ operation: { kind: 'idle' } }]));
         expect(home.paths.filter(path => path === '/v2/sessions/access-grants/set')).toHaveLength(1);
         expectNoDurableApproval(home, controller());
     });
@@ -1544,7 +1590,7 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
     });
 
     it('holds the same access widening for durable approval when requested by automation', async () => {
-        const home = await setupHome({ sharing: true, encrypted: true, sessionEncrypted: false });
+        const home = await setupHome({ sharing: true, encrypted: true, sessionEncrypted: false, sealsOwnContent: true });
         const controller = await mountController(home.profile.id);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => null });
@@ -1556,8 +1602,7 @@ describe('useLiveSessionAccessEditorController native confirmation', () => {
             actionRequestId: 'agent-request-session-access',
         });
         const [artifactId] = approvalIds(home);
-        expect(artifactId).toBeDefined();
-        expect(approvalIds(home)).toHaveLength(1);
+        expect(approvalIds(home), JSON.stringify(result)).toHaveLength(1);
         expect(result).toMatchObject({ ok: true, result: { artifactId } });
         expect(home.artifacts.readPlainBody(artifactId!)).toBeNull();
         expect(Modal.confirm).not.toHaveBeenCalled();
@@ -1696,7 +1741,8 @@ describe('useLiveSessionAccessEditorController historical (0.2) Session', () => 
 
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
         await vi.waitFor(() => expect(controller().model.grants).toHaveLength(1));
-        expect(home.state.metadataPatches).toHaveLength(1);
+        // The split comes first, then the sealed record of whom this Session was shared with.
+        expect(home.state.metadataPatches.map((patch) => patch.mode)).toEqual(['owner_migration', 'owner']);
         expect(home.paths.indexOf(`PATCH /v2/sessions/${SESSION_ID}`))
             .toBeLessThan(home.paths.indexOf('/v2/sessions/access-grants/set'));
         expect(controller().model.historicalLayout).toBeUndefined();
