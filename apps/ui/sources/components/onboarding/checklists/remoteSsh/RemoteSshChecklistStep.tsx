@@ -149,11 +149,20 @@ function buildRelayAccessTargetFromResolvedFormState(params: Readonly<{
     };
 }
 
+/** What a finished set-up over SSH hands on: the machine or Home it made, and how to act on it further. */
+export type RemoteSshCompletion = Readonly<{
+    machineId: string | null;
+    relayRuntimeUrl: string | null;
+    relayAccessTarget: RelayAccessTaskTarget | null;
+    relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
+    runWithRelayAccessTarget?: <T>(run: (target: RelayAccessTaskTarget, startSpec?: (spec: SystemTaskSpec) => Promise<string>, admittedUpstreamUrl?: string | null) => Promise<T>) => Promise<T>;
+    mode: RemoteSshChecklistMode;
+}>;
+
 export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep(props: Readonly<{
     testID?: string;
     mode: RemoteSshChecklistMode;
     relayUrl: string;
-    webappUrl?: string;
     publicRelayUrl?: string;
     initialDraft?: Partial<SshCredentialsDraft>;
     initialInstallRelayRuntime?: boolean;
@@ -163,15 +172,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
     onWizardBackChange?: (state: Readonly<{ hidden?: boolean; label?: React.ReactNode; onPress?: () => void }> | null) => void;
     onWizardSkipChange?: (state: Readonly<{ hidden?: boolean; label?: React.ReactNode; disabled?: boolean; onPress?: () => void }> | null) => void;
     onRequestAdvance?: () => void;
-    onCompleted?: (payload: Readonly<{
-        machineId: string | null;
-        relayRuntimeUrl: string | null;
-        relayAccessTarget: RelayAccessTaskTarget | null;
-        relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
-        runWithRelayAccessTarget?: <T>(run: (target: RelayAccessTaskTarget, startSpec?: (spec: SystemTaskSpec) => Promise<string>, admittedUpstreamUrl?: string | null) => Promise<T>) => Promise<T>;
-        mode: RemoteSshChecklistMode;
-    }>) => void;
-    onCancel?: () => void;
+    onCompleted?: (payload: RemoteSshCompletion) => void;
     /**
      * A host that draws the step's head (the Add a Home sheet) takes each phase's title and subtitle here, and the phases
      * draw none; null while the step is still on its first form (credentials), which the host's own head names.
@@ -331,7 +332,6 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
     } = useRemoteSshBootstrapTask({
         ...(props.runner ? { runner: props.runner } : {}),
         relayUrl: props.relayUrl,
-        webappUrl: props.webappUrl,
         publicRelayUrl: props.publicRelayUrl,
         serviceMode: props.mode === 'remoteRelayHost' ? 'none' : 'user',
         intent: props.mode === 'remoteRelayHost' ? 'personalHome.create' : 'machineSetup',

@@ -497,8 +497,8 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await screen.pressByTestIdAsync('onboarding-wizard-relay:remoteComputer');
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(controller.current?.stepId).toBe('host_relay_remote');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-remote-ssh-remote-host-picker')).not.toBeNull());
-    await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'onboarding-wizard-remote-ssh-remote-host-picker')!.props.onSelect(host.id); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-remote-host-picker')).not.toBeNull());
+    await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'onboarding-wizard-server-home.ssh-remote-host-picker')!.props.onSelect(host.id); });
     expect(controller.current?.primaryDisabled).toBe(false);
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(controller.current?.primaryDisabled).toBe(false);
@@ -511,7 +511,7 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await waitForHomeGovernance(() => expect(bridge.listeners.has(setupTaskId)).toBe(true));
     await act(async () => { bridge.listeners.get(setupTaskId)?.onResult({ protocolVersion: 1, taskId: setupTaskId, ok: true,
         data: { machineId: 'completed-machine', relayRuntime: { relayUrl: issued.serverUrl } } }); });
-    await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-remote-ssh-complete-checklist')).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-complete-checklist')).not.toBeNull());
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(issued.serverUrl));
     await act(async () => { controller.current?.goToStep('relay_access'); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('settings.server.relayAccess.choice:lan')).not.toBeNull());

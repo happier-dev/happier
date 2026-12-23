@@ -2,7 +2,7 @@ import type { CertificateAuthenticationFailure } from '@/auth/flows/executeHomeA
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform } from 'react-native';
 import { router } from 'expo-router';
 import { useRouter as useHomeRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -27,7 +27,7 @@ import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/select
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
-import { getServerProfileById, listServerProfiles, removeServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, listServerProfiles, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { canPickHomeCertificateForRepair } from '@/components/homes/add/homeCertificateRepairAction';
@@ -35,12 +35,12 @@ import { log } from '@/log';
 import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import type { ServerHomePane } from '@/components/homes/add/ServerHomePane';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canConnectHomeByAddress, resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { useFirstRunPersonalHome, useRequestPersonalHomeBootstrap } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
-import { isLocalishServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import type { EmailPasswordAuthStepRequest } from '@/components/account/auth/emailPassword/EmailPasswordAuthStep';
 import type { OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
@@ -746,31 +746,14 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         stepId,
     ]);
 
-    const handleRemoteRelayRuntimeCompletedChange = React.useCallback((payload: Readonly<{
-        machineId: string | null;
-        relayRuntimeUrl: string | null;
-        relayAccessTarget: RelayAccessTaskTarget | null;
-        runWithRelayAccessTarget?: RelayAccessControlOptions['runWithTarget'];
-        relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
-        mode: 'remoteMachine' | 'remoteRelayHost';
-    }>) => {
-        const relayUrl = payload.relayRuntimeUrl;
-        if (!relayUrl) {
-            return;
-        }
-
-        relayAccessRunnerRef.current = payload.runWithRelayAccessTarget;
-        relayAccessRemoteHostRef.current = payload.relayAccessRemoteHost;
-        setRelayAccessTarget(payload.relayAccessTarget);
+    const handleServerHomeReady = React.useCallback<React.ComponentProps<typeof ServerHomePane>['onHomeReady']>((serverUrl, completion) => {
+        relayAccessRunnerRef.current = completion.runWithRelayAccessTarget;
+        relayAccessRemoteHostRef.current = completion.relayAccessRemoteHost;
+        setRelayAccessTarget(completion.relayAccessTarget);
         setRelayAccessShareUrl(null);
         dispatch({
             type: 'wizard/setRelaySelection',
-            relaySelection: {
-                choiceId: 'remoteComputer',
-                serverUrl: relayUrl,
-                relayProfileId: null,
-                locked: false,
-            },
+            relaySelection: { choiceId: 'remoteComputer', serverUrl, relayProfileId: null, locked: false },
         });
     }, [dispatch]);
 
@@ -953,8 +936,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                     || isWebMixedContentBlocked(selectedRelayEndpointForReadiness)
                 )
             )
-        ))
-        || (stepId === 'host_relay_remote' && !normalizeServerUrl(String(state.context.relaySelection.serverUrl ?? '').trim()));
+        ));
 
     const handleWelcomeAdvance = React.useCallback(() => {
         const selection = state.context.relaySelection;
@@ -1144,33 +1126,10 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                     ? handleAdvance
                 : stepId === 'desktop_handoff'
                     ? handleOpenConnectHome
-                        : stepId === 'host_relay_local'
-                        ? startPersonalHome
                         : stepId === 'relay_access'
                             ? handleRelayAccessAdvance
                         : stepId === 'relay_access_prereqs'
                             ? handleRelayAccessAdvance
-                        : stepId === 'host_relay_remote'
-                            ? async () => {
-                                const relayUrlRaw = typeof state.context.relaySelection.serverUrl === 'string'
-                                    ? state.context.relaySelection.serverUrl.trim()
-                                    : '';
-                                const relayUrl = relayUrlRaw ? normalizeServerUrl(relayUrlRaw) : null;
-                                if (!relayUrl) {
-                                    await Modal.alert(t('common.error'), t('modals.invalidAuthUrl'));
-                                    return;
-                                }
-                                dispatch({
-                                    type: 'wizard/setRelaySelection',
-                                    relaySelection: {
-                                        choiceId: 'remoteComputer',
-                                        serverUrl: relayUrl,
-                                        relayProfileId: state.context.relaySelection.relayProfileId ?? null,
-                                        locked: false,
-                                    },
-                                });
-                                dispatch({ type: 'wizard/goToStep', stepId: 'relay_access' });
-                            }
                     : undefined;
 
     const onBack =
@@ -1303,7 +1262,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         relayAccessTarget: relayAccessTarget ?? defaultRelayAccessTarget,
         runWithRelayAccessTarget: relayAccessTarget ? relayAccessRunnerRef.current : undefined,
         relayAccessRemoteHost: relayAccessTarget ? relayAccessRemoteHostRef.current : undefined,
-        lastKnownSnapshotRelayUrl: lastKnownSnapshotRelayUrlRef.current || '',
         onRelayAccessShareUrlChange: handleRelayAccessShareUrlChange,
         onWizardPrimaryChange: handleWizardPrimaryChange,
         onWizardBackChange: handleWizardBackChange,
@@ -1346,9 +1304,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         onRestoreBackToAuth: handleBack,
         onRestoreNavigationLockChange: setRestoreNavigationLocked,
         onRelayAccessAdvance: handleRelayAccessAdvance,
-        onHostRelayRemoteAdvance: () => dispatch({ type: 'wizard/goToStep', stepId: 'relay_access' }),
-        onHostRelayRemoteCancel: () => dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' }, 'back'),
-        onRemoteRelayRuntimeCompleted: handleRemoteRelayRuntimeCompletedChange,
+        onServerHomeReady: handleServerHomeReady,
+        onServerHomeAdvance: () => dispatch({ type: 'wizard/goToStep', stepId: 'relay_access' }),
     });
 
     const resolvedOnBack = onBack ?? null;

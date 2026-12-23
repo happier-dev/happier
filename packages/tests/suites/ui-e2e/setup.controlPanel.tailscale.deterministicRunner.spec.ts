@@ -79,9 +79,9 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
     }
 
     async function continueLocalRelayChecklistUntil(page: Page, nextStepTestId: string) {
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local-checklist-row-installRelayRuntime')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local-checklist-row-startRelayRuntime')).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer')).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer-checklist-row-installRelayRuntime')).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer-checklist-row-startRelayRuntime')).toBeVisible({ timeout: 120_000 });
         const primary = page.getByTestId('onboarding-wizard-primary');
         const nextStep = page.getByTestId(nextStepTestId);
 
@@ -91,7 +91,7 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
             if (await nextStep.count() > 0) {
                 return;
             }
-            await expect(page.getByTestId('onboarding-wizard-relay-host-local')).toBeVisible({ timeout: 120_000 });
+            await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer')).toBeVisible({ timeout: 120_000 });
         }
 
         await expect(nextStep).toHaveCount(1, { timeout: 120_000 });
@@ -123,10 +123,10 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
 
         await openRelaySetupChooser(page);
 
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local-checklist-row-installRelayRuntime')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local-checklist-row-startRelayRuntime')).toBeVisible({ timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-relay-host-local-checklist-row-enableSecureAccess')).toHaveCount(0);
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer')).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer-checklist-row-installRelayRuntime')).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer-checklist-row-startRelayRuntime')).toBeVisible({ timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.thisComputer-checklist-row-enableSecureAccess')).toHaveCount(0);
 
         await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
         await page.getByTestId('onboarding-wizard-primary').click();
@@ -179,16 +179,16 @@ test.describe('ui e2e: tailscale secure access (deterministic runner)', () => {
 
         await openRelaySetupChooser(page, 'host_relay_remote');
 
-        await expect(page.getByTestId('onboarding-wizard-remote-ssh')).toHaveCount(1, { timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-remote-ssh-ssh-sshUsernameInput').fill('dev');
-        await page.getByTestId('onboarding-wizard-remote-ssh-ssh-sshHostInput').fill('remote.example.test');
+        await expect(page.getByTestId('onboarding-wizard-server-home.ssh')).toHaveCount(1, { timeout: 120_000 });
+        await page.getByTestId('onboarding-wizard-server-home.ssh-ssh-sshUsernameInput').fill('dev');
+        await page.getByTestId('onboarding-wizard-server-home.ssh-ssh-sshHostInput').fill('remote.example.test');
 
         await page.getByTestId('onboarding-wizard-primary').click();
-        await expect(page.getByTestId('onboarding-wizard-remote-ssh-plan')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-remote-ssh-plan-row-install_relay_runtime')).toHaveCount(1, { timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.ssh-plan')).toHaveCount(1, { timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.ssh-plan-row-install_relay_runtime')).toHaveCount(1, { timeout: 120_000 });
 
         await page.getByTestId('onboarding-wizard-primary').click();
-        await expect(page.getByTestId('onboarding-wizard-remote-ssh-complete-checklist')).toHaveCount(1, { timeout: 120_000 });
+        await expect(page.getByTestId('onboarding-wizard-server-home.ssh-complete-checklist')).toHaveCount(1, { timeout: 120_000 });
 
         await page.getByTestId('onboarding-wizard-primary').click();
         await expect(page.getByTestId('settings.server.relayAccess.choice:tailscaleServe')).toHaveCount(1, { timeout: 120_000 });

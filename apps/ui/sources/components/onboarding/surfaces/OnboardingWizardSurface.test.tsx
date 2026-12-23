@@ -2011,8 +2011,9 @@ describe('OnboardingWizardSurface', () => {
 
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         // A desktop shell offers "On this computer" only while a Personal Home admission is mounted.
+        const requestBootstrap = vi.fn();
         const screen = await renderScreen(
-            <PersonalHomeBootstrapRequestContext.Provider value={vi.fn()}>
+            <PersonalHomeBootstrapRequestContext.Provider value={requestBootstrap}>
                 <OnboardingWizardSurface layout="portrait" isDesktopShell initialStepId="relay_select" authEntryOptions={baseAuthOptions} />
             </PersonalHomeBootstrapRequestContext.Provider>,
         );
@@ -2028,8 +2029,12 @@ describe('OnboardingWizardSurface', () => {
         });
         await flushHookEffects({ cycles: 1, turns: 1 });
 
-        expect(screen.findByTestId('onboarding-wizard-relay-host-local')).toBeTruthy();
+        expect(screen.findByTestId('onboarding-wizard-server-home.thisComputer')).toBeTruthy();
         expect(screen.findAllByType(LocalRelayAccessControlSection as never)).toHaveLength(0);
+
+        // The first start's own bootstrap: it returns here, and the wizard asks about phone reach next.
+        await act(async () => { await screen.findByTestId('onboarding-wizard-primary')!.props.onPress?.(); });
+        expect(requestBootstrap).toHaveBeenCalledWith('first-run');
     });
 
     it('treats native as a handoff flow: enables "On your computer" and routes to the handoff step', async () => {

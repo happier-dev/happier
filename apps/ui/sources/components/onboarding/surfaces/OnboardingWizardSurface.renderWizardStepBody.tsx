@@ -18,6 +18,7 @@ import { RelayAccessPrerequisitesStep } from '@/components/onboarding/steps/rela
 import { SecretKeyLoginEmbedded } from '@/components/onboarding/restore/SecretKeyLoginEmbedded';
 import { WelcomeDecisionPanel } from '../preAuth/WelcomeDecisionPanel';
 import { HomeAddForm } from '@/components/homes/add/HomeAddForm';
+import { ServerHomePane } from '@/components/homes/add/ServerHomePane';
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
 import { EmailPasswordAuthStep, type EmailPasswordAuthStepRequest } from '@/components/account/auth/emailPassword/EmailPasswordAuthStep';
 import { CertificateAuthenticationProblem } from '@/components/account/auth/CertificateAuthenticationProblem';
@@ -34,7 +35,6 @@ import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accou
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import type { WelcomeAuthenticationMethod } from '../preAuth/composeWelcomeEntryModel';
 
-import type { RemoteSshChecklistMode } from '../checklists/remoteSsh/types';
 import type { WizardStepId } from '../state/wizardTypes';
 
 import type { OnboardingWizardSurfaceStyles } from './OnboardingWizardSurface.styles';
@@ -42,16 +42,6 @@ import type { OnboardingWizardSurfaceStyles } from './OnboardingWizardSurface.st
 const LazyLocalRelayAccessControlSection = retryableLazy(() =>
     import('@/components/settings/server/localControl/LocalRelayAccessControlSection').then((module) => ({
         default: module.LocalRelayAccessControlSection,
-    })),
-);
-const LazyRelayHostLocalChecklistStep = retryableLazy(() =>
-    import('../checklists/relayHostLocal/RelayHostLocalChecklistStep').then((module) => ({
-        default: module.RelayHostLocalChecklistStep,
-    })),
-);
-const LazyRemoteSshChecklistStep = retryableLazy(() =>
-    import('../checklists/remoteSsh/RemoteSshChecklistStep').then((module) => ({
-        default: module.RemoteSshChecklistStep,
     })),
 );
 const LazyWebDesktopRelayHostHandoffContent = retryableLazy(() =>
@@ -127,7 +117,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     relayAccessTarget: RelayAccessTaskTarget;
     runWithRelayAccessTarget?: RelayAccessControlOptions['runWithTarget'];
     relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
-    lastKnownSnapshotRelayUrl: string;
     onRelayAccessShareUrlChange: (shareUrl: string | null) => void;
 
     onWizardPrimaryChange: (next: WizardPrimaryOverride | null) => void;
@@ -173,17 +162,8 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     restoreTargetProfileId?: string;
 
     onRelayAccessAdvance: () => void;
-    onHostRelayRemoteAdvance: () => void;
-    onHostRelayRemoteCancel: () => void;
-
-    onRemoteRelayRuntimeCompleted: (payload: Readonly<{
-        machineId: string | null;
-        relayRuntimeUrl: string | null;
-        relayAccessTarget: RelayAccessTaskTarget | null;
-        relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
-        runWithRelayAccessTarget?: RelayAccessControlOptions['runWithTarget'];
-        mode: RemoteSshChecklistMode;
-    }>) => void;
+    onServerHomeReady: React.ComponentProps<typeof ServerHomePane>['onHomeReady'];
+    onServerHomeAdvance: () => void;
 }>): React.ReactNode {
     if (params.stepId === 'welcome') {
         return (
@@ -265,15 +245,19 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         );
     }
 
-    if (params.stepId === 'host_relay_local') {
+    if (params.stepId === 'host_relay_local' || params.stepId === 'host_relay_remote') {
+        // The add-a-Home owner sets it up; this step keeps the wizard's own controls and asks about phone reach next.
         return (
-            <React.Suspense fallback={null}>
-                <LazyRelayHostLocalChecklistStep
-                    testID={`${params.testIDPrefix}-relay-host-local`}
-                    onStart={params.onCreatePersonalHome}
-                    onWizardPrimaryChange={params.onWizardPrimaryChange}
-                />
-            </React.Suspense>
+            <ServerHomePane
+                testID={`${params.testIDPrefix}-server-home`}
+                where={params.stepId === 'host_relay_local' ? 'thisComputer' : 'ssh'}
+                firstRun
+                onHomeReady={params.onServerHomeReady}
+                onPrimaryChange={params.onWizardPrimaryChange}
+                onSetupBackChange={params.onWizardBackChange}
+                onSetupSkipChange={params.onWizardSkipChange}
+                onSetupAdvance={params.onServerHomeAdvance}
+            />
         );
     }
 
@@ -313,28 +297,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                 onWizardPrimaryChange={params.onWizardPrimaryChange}
                 onRequestAdvance={params.onRelayAccessAdvance}
             />
-        );
-    }
-
-    if (params.stepId === 'host_relay_remote') {
-        const relayUrl = params.relaySelectionServerUrl ?? '';
-        const fallbackRelayUrl = params.lastKnownSnapshotRelayUrl || '';
-        return (
-            <React.Suspense fallback={null}>
-                <LazyRemoteSshChecklistStep
-                    testID={`${params.testIDPrefix}-remote-ssh`}
-                    mode="remoteRelayHost"
-                    relayUrl={relayUrl || fallbackRelayUrl}
-                    webappUrl={relayUrl || fallbackRelayUrl || undefined}
-                    initialInstallRelayRuntime={true}
-                    onWizardPrimaryChange={params.onWizardPrimaryChange}
-                    onWizardBackChange={params.onWizardBackChange}
-                    onWizardSkipChange={params.onWizardSkipChange}
-                    onCompleted={params.onRemoteRelayRuntimeCompleted}
-                    onRequestAdvance={params.onHostRelayRemoteAdvance}
-                    onCancel={params.onHostRelayRemoteCancel}
-                />
-            </React.Suspense>
         );
     }
 

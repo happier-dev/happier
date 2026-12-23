@@ -8,7 +8,7 @@ import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalR
 import { OrganizationPolicyFieldNotice } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { useRequestPersonalHomeBootstrap } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 import { RelayHostLocalChecklistStep } from '@/components/onboarding/checklists/relayHostLocal/RelayHostLocalChecklistStep';
-import { RemoteSshChecklistStep } from '@/components/onboarding/checklists/remoteSsh/RemoteSshChecklistStep';
+import { RemoteSshChecklistStep, type RemoteSshCompletion } from '@/components/onboarding/checklists/remoteSsh/RemoteSshChecklistStep';
 import { HOMES_ADD_SETTINGS } from '@/components/settings/server/serverSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -46,7 +46,12 @@ export function useServerHomePlaces(): readonly ServerHomePlace[] {
  */
 export function ServerHomePane(props: Readonly<{
     testID: string;
-    onHomeReady: (address: string) => void;
+    /** An SSH Home answers: its address, and what its own set-up can still do on that machine (phone reach). */
+    onHomeReady: (address: string, completion: RemoteSshCompletion) => void;
+    /** First start: a Home made here returns to the wizard, which asks next how a phone should reach it. */
+    firstRun?: boolean;
+    /** A host that moves on by its own primary once an SSH set-up is done. */
+    onSetupAdvance?: () => void;
     /** The place, chosen by the host (the Add a Home sheet's row); absent, the pane offers both places it admits. */
     where?: ServerHomePlace;
     /** A host with its own footer draws the step's primary there; the pane then draws none. */
@@ -55,18 +60,20 @@ export function ServerHomePane(props: Readonly<{
     onSetupHeadingChange?: (heading: Readonly<{ title: string; subtitle: string }> | null) => void;
     /** A host's Back for an SSH set-up's later forms (its checks step back to the connection form). */
     onSetupBackChange?: (back: Readonly<{ hidden?: boolean; onPress?: () => void }> | null) => void;
+    onSetupSkipChange?: React.ComponentProps<typeof RemoteSshChecklistStep>['onWizardSkipChange'];
 }>) {
     const bootstrap = useRequestPersonalHomeBootstrap();
     const places = useServerHomePlaces();
     const canCreateHere = places.includes('thisComputer');
     const { executeValue, ready, requiresAction, runSignedOutDraft } = useLocalRuntimeActionExecution();
+    const { firstRun } = props;
     const startLocal = React.useCallback(async () => {
         if (!requiresAction && bootstrap) {
-            await runSignedOutDraft(async () => bootstrap());
+            await runSignedOutDraft(async () => bootstrap(firstRun ? 'first-run' : undefined));
             return;
         }
         await executeValue(PERSONAL_HOME_CREATE_ACTION_ID_V1, { method: 'this_computer' }, { confirmed: true });
-    }, [bootstrap, executeValue, requiresAction, runSignedOutDraft]);
+    }, [bootstrap, executeValue, firstRun, requiresAction, runSignedOutDraft]);
     const startSsh = React.useCallback<NonNullable<React.ComponentProps<typeof RemoteSshChecklistStep>['startPersonalHome']>>(async (
         input, personalHomeSshDraftSecrets,
     ) => {
@@ -116,18 +123,20 @@ export function ServerHomePane(props: Readonly<{
                         onStart={ready ? startLocal : null}
                         onWizardPrimaryChange={setPrimary}
                     />
-                ) : canCreateOverSsh ? (
+                ) : placed || canCreateOverSsh ? (
                     <RemoteSshChecklistStep
                         testID={`${props.testID}.ssh`}
                         mode="remoteRelayHost"
                         relayUrl={getActiveServerSnapshot().serverUrl ?? ''}
                         initialInstallRelayRuntime
-                        startPersonalHome={requiresAction ? startSsh : undefined}
+                        startPersonalHome={requiresAction && !firstRun ? startSsh : undefined}
                         onWizardPrimaryChange={setPrimary}
                         onHeadingChange={props.onSetupHeadingChange}
                         onWizardBackChange={props.onSetupBackChange}
+                        onWizardSkipChange={props.onSetupSkipChange}
+                        onRequestAdvance={props.onSetupAdvance}
                         onCompleted={(payload) => {
-                            if (payload.relayRuntimeUrl) onHomeReady(payload.relayRuntimeUrl);
+                            if (payload.relayRuntimeUrl) onHomeReady(payload.relayRuntimeUrl, payload);
                         }}
                     />
                 ) : null}
