@@ -141,8 +141,11 @@ const SessionCockpitTranscriptBottomClearanceReporterContext = React.createConte
  * after their last row; a Session's transcript and composer keep their place under the dock, so it never joins
  * the floating band above the bar.
  */
-const SessionCockpitPageFloatingCoverContext = React.createContext(0);
-const SessionCockpitPageFloatingCoverReporterContext = React.createContext<SessionCockpitFloatingBottomChromeReporter>(() => {});
+type PageFloatingCover = Readonly<{ cover: number; reach: number }>;
+type PageFloatingCoverReporter = (producer: string, value: PageFloatingCover) => void;
+const NO_PAGE_COVER: PageFloatingCover = Object.freeze({ cover: 0, reach: 0 });
+const SessionCockpitPageFloatingCoverContext = React.createContext<PageFloatingCover>(NO_PAGE_COVER);
+const SessionCockpitPageFloatingCoverReporterContext = React.createContext<PageFloatingCoverReporter>(() => {});
 /**
  * The composer band that floats **above** the bottom chrome, published separately from it.
  *
@@ -230,6 +233,25 @@ function useProducerBand(): Readonly<{ height: number; report: SessionCockpitFlo
     return { height, report };
 }
 
+/** The page's cover: what floating cards hide of its bottom, and how far up the frost over them reaches. */
+function usePageFloatingCoverBand(): Readonly<{ value: PageFloatingCover; report: PageFloatingCoverReporter }> {
+    const [byProducer, setByProducer] = React.useState<Readonly<Record<string, PageFloatingCover>>>({});
+    const report = React.useCallback<PageFloatingCoverReporter>((producer, value) => {
+        setByProducer((current) => {
+            const held = current[producer] ?? NO_PAGE_COVER;
+            if (held.cover === value.cover && held.reach === value.reach) return current;
+            const next = { ...current };
+            if (value.reach > 0) next[producer] = value;
+            else delete next[producer];
+            return next;
+        });
+    }, []);
+    const value = React.useMemo(() => Object.values(byProducer).reduce<PageFloatingCover>((tallest, entry) => ({
+        cover: Math.max(tallest.cover, entry.cover), reach: Math.max(tallest.reach, entry.reach),
+    }), NO_PAGE_COVER), [byProducer]);
+    return { value, report };
+}
+
 /** One producer's report into a band, withdrawn on suppression or unmount. */
 function useProducerBandReporter(report: SessionCockpitFloatingBottomChromeReporter, enabled: boolean): (height: number) => void {
     const producer = React.useId();
@@ -252,7 +274,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
     const [bottomChromeHeight, setBottomChromeHeightState] = React.useState(0);
     const floatingBottomChrome = useProducerBand();
     const transcriptBottomClearance = useProducerBand();
-    const pageFloatingCover = useProducerBand();
+    const pageFloatingCover = usePageFloatingCoverBand();
     const [composerChromeById, setComposerChromeById] = React.useState<Readonly<Record<string, SessionCockpitComposerChromeMeasurement>>>({});
     const [registrationStore] = React.useState(() => {
         let current: SessionCockpitChromeRegistration | null = null;
@@ -409,7 +431,7 @@ export function SessionCockpitChromeRegistryProvider(props: Readonly<{ children:
                         <SessionCockpitTranscriptBottomClearanceReporterContext.Provider value={transcriptBottomClearance.report}>
                         <SessionCockpitTranscriptBottomClearanceContext.Provider value={transcriptBottomClearance.height}>
                         <SessionCockpitPageFloatingCoverReporterContext.Provider value={pageFloatingCover.report}>
-                        <SessionCockpitPageFloatingCoverContext.Provider value={pageFloatingCover.height}>
+                        <SessionCockpitPageFloatingCoverContext.Provider value={pageFloatingCover.value}>
                         <SessionCockpitShellBarHeightContext.Provider value={bottomChromeHeight}>
                             <SessionCockpitComposerChromeReporterContext.Provider value={reportComposerChromeHeight}>
                                 <SessionCockpitComposerChromeHeightContext.Provider value={composerChromeHeight}>
@@ -543,14 +565,32 @@ export function useReportSessionCockpitTranscriptBottomClearance(enabled: boolea
     return useProducerBandReporter(React.useContext(SessionCockpitTranscriptBottomClearanceReporterContext), enabled);
 }
 
-/** How far a floating card covers the bottom of a scrolling page; only page scrollers reserve it. */
+/** How far a floating card covers the bottom of the page, for the bars a page keeps above it. */
 export function useSessionCockpitPageFloatingCover(): number {
-    return React.useContext(SessionCockpitPageFloatingCoverContext);
+    return React.useContext(SessionCockpitPageFloatingCoverContext).cover;
 }
 
-/** A card floating over pages reports what it covers from the page's bottom edge; withdrawn on suppression or unmount. */
-export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number) => void {
-    return useProducerBandReporter(React.useContext(SessionCockpitPageFloatingCoverReporterContext), enabled);
+/** How far up a floating card and the frost over it reach: a scrolling page keeps this room after its last row. */
+export function useSessionCockpitPageFloatingReach(): number {
+    return React.useContext(SessionCockpitPageFloatingCoverContext).reach;
+}
+
+/**
+ * A card floating over pages reports what it covers from the page's bottom edge, and how far its frost rises above
+ * that; withdrawn on suppression or unmount.
+ */
+export function useReportSessionCockpitPageFloatingCover(enabled: boolean): (height: number, frost?: number) => void {
+    const report = React.useContext(SessionCockpitPageFloatingCoverReporterContext);
+    const producer = React.useId();
+    React.useEffect(() => {
+        if (!enabled) report(producer, NO_PAGE_COVER);
+        return () => report(producer, NO_PAGE_COVER);
+    }, [enabled, producer, report]);
+    return React.useCallback((height: number, frost = 0) => {
+        if (!enabled) return;
+        const cover = roundedNonNegative(height);
+        report(producer, { cover, reach: cover === 0 ? 0 : cover + roundedNonNegative(frost) });
+    }, [enabled, producer, report]);
 }
 
 /**

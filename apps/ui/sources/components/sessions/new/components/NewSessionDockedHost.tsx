@@ -17,9 +17,8 @@ import { useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPaneElement } from './newSessionDockPane';
 import type { NewSessionDockMove } from './newSessionDockMove';
 import { NewSessionDockMoveFrame } from './NewSessionDockMoveFrame';
-import { DOCKED_BAND_RAMP_HEIGHT } from './dockedBandGeometry';
+import { dockedBandRampHeight, dockedBandRise } from './dockedBandGeometry';
 import { usePageBarShown } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
-import { SCRIM_RAMP_UNDERLAP } from '@/components/ui/overlays/progressiveScrimFalloff';
 import { useFloatingComposerEntrance } from './useFloatingComposerEntrance';
 import { requestRegisteredComposerBlur } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
@@ -195,7 +194,7 @@ export function DockedBackdrop(props: Readonly<{ shown: boolean; progress: Share
     const stage = useAtmosphereStageSnapshot().stage;
     const picture = useFloatingBackdropPicture(stage?.backdrop ?? null);
     const strength = useSetting('newSessionBackdropStrengthV1');
-    const rampHeight = usePageBarShown() ? props.cardTop + SCRIM_RAMP_UNDERLAP : DOCKED_BAND_RAMP_HEIGHT;
+    const rampHeight = dockedBandRampHeight(props.cardTop, usePageBarShown());
     return <ScrimBand testID="new-session-docked-band" shown={props.shown} progress={props.progress} picture={picture} strength={strength} reach={props.reach}
         seatTop={props.cardTop} rampHeight={rampHeight} />;
 }
@@ -344,13 +343,14 @@ const DockedComposer = React.memo(function DockedComposer({ shown }: Readonly<{ 
     const movable = Platform.OS === 'web' && !phone;
     const [lifted, setLifted] = React.useState(false);
     const moved = movable && (move !== null || lifted);
-    // The page under the open dock keeps room after its last row up to the dock's top, so nothing stays hidden
-    // under the card (Home's last row, a Settings page's end); a Session's transcript keeps its place.
+    // The page under the open dock keeps room after its last row up to the top of the dock's frost, so nothing stays
+    // hidden or blurred there (Home's last row, a Settings page's end); a Session's transcript keeps its place.
     const [dockHeight, setDockHeight] = React.useState(0);
+    const frostRise = dockedBandRise(cardTop, usePageBarShown());
     const reportPageCover = useReportSessionCockpitPageFloatingCover(shown);
     React.useEffect(() => {
-        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight);
-    }, [dockHeight, moved, reportPageCover, seatAbovePane]);
+        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise);
+    }, [dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
     const onDockLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.height;
         setDockHeight((previous) => Math.abs(previous - measured) < 0.5 ? previous : measured);

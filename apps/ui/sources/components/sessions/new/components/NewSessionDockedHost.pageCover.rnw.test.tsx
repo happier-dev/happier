@@ -228,3 +228,38 @@ it('keeps the frost of the open dock off the bottom bar the page shows above it'
     await page.close();
   }
 });
+
+it('lets the last row scroll clear of the dock and its frost, and holds that room while the page is scrolled into it', async () => {
+  const heights: Record<string, number> = { 'new-session-docked-host': DOCK_HEIGHT, 'home-page': 700 };
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return heights[this.dataset.testid ?? ''] ?? 0;
+  });
+  const page = await renderDockedPage(null);
+  const scroller = page.host.querySelector<HTMLElement>('[data-testid="home-page"]')!;
+  Object.defineProperty(scroller, 'scrollHeight', { value: 1_600 });
+  const scrollTo = async (top: number) => {
+    scroller.scrollTop = top;
+    // The web scroller reports the end of a scroll a moment after its last event.
+    await React.act(async () => {
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 200));
+    });
+  };
+  try {
+    const closed = bottomPadding(page.host);
+    await React.act(async () => page.host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    await vi.waitFor(() => expect(bottomPadding(page.host)).toBeGreaterThan(DOCK_HEIGHT));
+    const frost = -Number.parseFloat(page.host.querySelector<HTMLElement>('[data-testid="new-session-docked-band"]')!.style.top);
+    expect(bottomPadding(page.host) - closed).toBeGreaterThanOrEqual(DOCK_HEIGHT + frost);
+    // At the page's end, closing the card leaves the rows where they are; the room goes once the page is scrolled up.
+    const open = bottomPadding(page.host);
+    await scrollTo(900);
+    await React.act(async () => shell!.close());
+    expect(bottomPadding(page.host)).toBe(open);
+    await scrollTo(100);
+    expect(bottomPadding(page.host)).toBe(closed);
+  } finally {
+    await page.close();
+    offsetHeight.mockRestore();
+  }
+});

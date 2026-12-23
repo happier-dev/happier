@@ -31,7 +31,7 @@ import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resol
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollViewWheelScrollTo';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
-import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover, useSessionCockpitPageFloatingReach } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import { usePresentationNoticeDockExtent } from '@/components/sessions/presentation/presentationNotices';
 
@@ -79,6 +79,8 @@ export type PageScroller = Readonly<{
   contained: boolean;
   /** How far bottom chrome covers the page's bottom: the phone's floating tab bar, a docked card or notice (0 when none). */
   bottomChromeHeight: number;
+  /** The room after the last row: past that chrome and the frost over a docked card, held while the page is scrolled into it. */
+  bottomRoomHeight: number;
   handlers: Readonly<{
     onScroll: (event: ScrollEvent) => void;
     onLayout: (event: LayoutChangeEvent) => void;
@@ -91,6 +93,34 @@ export type PageScroller = Readonly<{
   /** Wraps the scroll owner: the page presentation, the popover scroll source and near-viewport activity. */
   provide: (scroller: React.ReactNode) => React.ReactElement;
 }>;
+
+/**
+ * The room a page keeps after its last row. It grows at once, and what stands on screen stays where it is; it shrinks
+ * only once the page isn't scrolled into the part that goes, so closing the card that needed it never makes the page jump.
+ */
+function useHeldBottomRoom(needed: number) {
+  const [height, setHeight] = React.useState(needed);
+  // The furthest offset the page allows with the held room, as its last scroll reported it.
+  const scrolled = React.useRef({ offset: 0, end: 0 });
+  const latest = React.useRef({ needed, height });
+  if (needed > height) setHeight(needed);
+  latest.current = { needed, height: Math.max(needed, height) };
+  const settle = React.useCallback(() => {
+    const { needed: target, height: held } = latest.current;
+    if (target >= held) return;
+    if (scrolled.current.offset > Math.max(0, scrolled.current.end - (held - target))) return;
+    setHeight(target);
+  }, []);
+  React.useLayoutEffect(settle, [needed, settle]);
+  return {
+    height: Math.max(needed, height),
+    // A synthetic event may carry only its offset.
+    onScroll: ({ contentOffset, contentSize, layoutMeasurement }: Pick<NativeScrollEvent, 'contentOffset'> & Partial<NativeScrollEvent>) => {
+      scrolled.current = { offset: contentOffset.y, end: (contentSize?.height ?? 0) - (layoutMeasurement?.height ?? 0) };
+      settle();
+    },
+  };
+}
 
 /**
  * The one owner of what a scrolling page is, whatever draws its scroll (`ItemList`'s ScrollView or
@@ -116,6 +146,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   // When the floating tab bar (and the docked Voice Island above it) overlays this screen, the page's bottom clears it. 0 when no bar is present.
   const chromeClearance = useSessionCockpitPageBottomClearance();
   const floatingCover = useSessionCockpitPageFloatingCover();
+  const floatingReach = useSessionCockpitPageFloatingReach();
   const contained = useContainedPageScope();
   const isWeb = Platform.OS === 'web';
 
@@ -132,9 +163,9 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   // A card floating over the page (the docked New session composer) or the docked notices cover its bottom from the
   // page's own edge, bar included, so a page clears whichever reaches higher. A navigation column, a dialog or a menu's list is never under it.
   const noticeDock = usePresentationNoticeDockExtent();
-  const bottomChromeHeight = presentation !== 'page' || onNavigationPlane || isInsideModalBoundary
-    ? chromeClearance
-    : Math.max(chromeClearance, floatingCover, noticeDock);
+  const underFloatingCards = presentation === 'page' && !onNavigationPlane && !isInsideModalBoundary;
+  const bottomChromeHeight = underFloatingCards ? Math.max(chromeClearance, floatingCover, noticeDock) : chromeClearance;
+  const bottomRoom = useHeldBottomRoom(underFloatingCards ? Math.max(bottomChromeHeight, floatingReach) : bottomChromeHeight);
   const ground = onNavigationPlane
     ? 'transparent'
     : materialRole === undefined
@@ -193,6 +224,7 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
         : input.scrollEventThrottle,
     onScroll: (event) => {
       tracker.onScroll(event);
+      if (!horizontal) bottomRoom.onScroll(event.nativeEvent);
       if (edgeFaded) edgeFades.onScroll(event);
       if (reportsPaneHeader)
         paneHeaderScroll.reportTopDistance(event.nativeEvent.contentOffset.y);
@@ -249,11 +281,12 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
         : null,
       // Whatever the page scrolls into view (a focused control, an opened review's footer) stops above the floating
       // bar, not under it: the browser's scroll snapping to focus honours this inset.
-      isWeb && bottomChromeHeight > 0 ? ({ scrollPaddingBottom: bottomChromeHeight } as ViewStyle) : null,
+      isWeb && bottomRoom.height > 0 ? ({ scrollPaddingBottom: bottomRoom.height } as ViewStyle) : null,
       edgeMask,
     ],
     contained,
     bottomChromeHeight,
+    bottomRoomHeight: bottomRoom.height,
     handlers,
     isolate,
     provide,
