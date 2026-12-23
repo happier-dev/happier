@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { SHEET_GRABBER_ZONE_PX } from '@/modal/components/card/sheetDragDismiss';
+import { HAPPIER_SPACE_STEPS } from '@happier-dev/plugin-ui/environment';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -177,7 +178,8 @@ describe('Popover phone presentation', () => {
             </Popover>,
         );
         // The frame stops at half the screen; the body's room is what the grabber above it leaves.
-        expect(renderedBounds?.maxHeight).toBe(viewport.height / 2 - SHEET_GRABBER_ZONE_PX);
+        // The sheet keeps room under its last control too, so a body's own footer stays in view.
+        expect(renderedBounds?.maxHeight).toBe(viewport.height / 2 - SHEET_GRABBER_ZONE_PX - HAPPIER_SPACE_STEPS.s12);
         expect(screen.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).maxHeight === viewport.height / 2).length)
             .toBeGreaterThan(0);
         expect(screen.findByTestId('modal-card-body-scroll')?.props.scrollEnabled).toBe(true);
@@ -198,7 +200,7 @@ describe('Popover phone presentation', () => {
         // Two short rows still open the full detent; its body room is what the grabber leaves of it.
         expect(screen.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).height === held).length)
             .toBeGreaterThan(0);
-        expect(renderedBounds?.maxHeight).toBe(held - SHEET_GRABBER_ZONE_PX);
+        expect(renderedBounds?.maxHeight).toBe(held - SHEET_GRABBER_ZONE_PX - HAPPIER_SPACE_STEPS.s12);
     });
 
     it('uses a form completion action as the single sheet header exit', async () => {

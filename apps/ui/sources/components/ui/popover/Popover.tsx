@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
 import { BackHandler, Keyboard, Platform, StyleSheet as RNStyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { usePopoverBoundary, usePopoverPaneRef } from './PopoverBoundary';
@@ -58,7 +59,7 @@ import { resolvePopoverSideMaxHeight } from './resolvePopoverHeightStyle';
 import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { BaseModal } from '@/modal/components/BaseModal';
-import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
+import { ModalCardFrame, resolveSheetEndInset } from '@/modal/components/card/ModalCardFrame';
 import { SHEET_GRABBER_ZONE_PX } from '@/modal/components/card/sheetDragDismiss';
 import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
 import { AnchoredPhonePushHost, createPhoneSheetPushStack, PhoneSheetPushBody, PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from './phoneSheetPush';
@@ -624,11 +625,12 @@ function PhonePopoverSheet(props: PopoverShellProps) {
     // A sheet about the screen keeps the upper half of that screen in view (the first-open Home look sheet).
     const aboutScreen = props.sheetBackdrop === 'none';
     const frameHeight = aboutScreen ? Math.round(windowHeight / 2) : Math.max(0, windowHeight - insets.top);
-    // The room under the sheet's grabber (it draws one: the sheet closes on its scrim), so a body sized to it fits.
+    const { theme } = useUnistyles();
+    // The room between the sheet's grabber (it draws one: the sheet closes on its scrim) and its foot, so a body sized to it fits.
     const heldHeight = props.sheetHeightFraction === undefined ? undefined
         : Math.min(frameHeight, Math.round(windowHeight * props.sheetHeightFraction));
     const maxHeight = Math.max(0, Math.min(props.maxHeightCap ?? windowHeight, heldHeight ?? frameHeight,
-        Math.max(0, windowHeight - insets.top - insets.bottom)) - SHEET_GRABBER_ZONE_PX);
+        Math.max(0, windowHeight - insets.top - insets.bottom)) - SHEET_GRABBER_ZONE_PX - resolveSheetEndInset(theme.space, props.sheetFooter != null));
     // Stable, so the retained body is not republished (and re-rendered) on every render of the sheet.
     const closeSheet = useEventCallback(() => props.onRequestClose?.());
     // Views pushed inside this sheet (a row's picker): the band then names the top one and leads with Back.

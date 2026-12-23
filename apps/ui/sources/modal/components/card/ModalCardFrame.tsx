@@ -613,8 +613,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 ) : null}
                 {sheet ? (
                     <SheetSafeAreaFoot inset={props.sheetBottomInset ?? 0}
-                        // A footer's own padding ends the sheet; a body's last control gets the same room below it.
-                        endInset={framed && props.footer != null ? 0 : theme.space.s12}
+                        endInset={framed ? resolveSheetEndInset(theme.space, props.footer != null) : theme.space.s12}
                         testID={props.testID ? `${props.testID}.safe-area-foot` : undefined} />
                 ) : null}
                 </SheetDragHandlersProvider>
@@ -630,6 +629,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         </Animated.View>
         </CorePluginUiPresentationScope>
     );
+}
+
+/** A footer's own padding ends the sheet; a body's last control gets the same room below it, which a body sized to its sheet leaves free. */
+export function resolveSheetEndInset(space: Readonly<{ s12: number }>, hasFooter: boolean): number {
+    return hasFooter ? 0 : space.s12;
 }
 
 /**
