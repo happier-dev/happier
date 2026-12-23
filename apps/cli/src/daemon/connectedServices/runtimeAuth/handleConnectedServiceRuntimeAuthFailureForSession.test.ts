@@ -3480,7 +3480,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
 
   it.each([
     'installs the credential', 'switches members', 'changes broker selection',
-    'exits', 'exits with original resume options', 'exits with a different durable pool',
+    'exits', 'exits with original resume options', 'exits with a different durable pool', 'exits with stale original pool options',
   ] as const)('settles runtime refresh when the runner %s while waiting', async (outcome) => {
     const switchCore = createConnectedServiceSessionAuthSwitchCore();
     const failingRevision = `csr_${'a'.repeat(22)}`;
@@ -3496,8 +3496,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     const childProcess: { exitCode: number | null; signalCode: NodeJS.Signals | null } = { exitCode: null, signalCode: null };
     let exited = false;
     const durablePoolChanged = outcome === 'exits with a different durable pool';
+    const staleOriginalPool = outcome === 'exits with stale original pool options';
     const originalResume = outcome === 'exits with original resume options';
-    const runnerExits = outcome === 'exits' || originalResume || durablePoolChanged;
+    const runnerExits = outcome === 'exits' || originalResume || durablePoolChanged || staleOriginalPool;
     const usesBroker = outcome === 'changes broker selection';
     const switchesWhileWaiting = outcome === 'switches members' || usesBroker;
     let markRefreshStarted!: () => void;
@@ -3567,7 +3568,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       childProcess: childProcess as TrackedSession['childProcess'],
       spawnOptions: {
         directory: '/tmp/project',
-        ...(originalResume ? {
+        ...(originalResume || staleOriginalPool ? {
           existingSessionId: 'sess_1',
           environmentVariables: { RESTORE_FROM_ORIGINAL: 'present' },
         } : {}),
@@ -3578,7 +3579,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
               source: 'connected',
               selection: 'group',
               profileId: 'primary',
-              groupId: 'main',
+              groupId: staleOriginalPool ? 'stale-pool' : 'main',
             },
           },
         },

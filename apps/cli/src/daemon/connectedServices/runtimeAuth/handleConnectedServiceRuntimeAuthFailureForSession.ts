@@ -1672,20 +1672,22 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
           retiredRunner = !findTrackedSession(input.getChildren(), input.sessionId);
           if (retiredRunner) {
             if (!resumed) return { status: 'session_not_found' } as const;
-            if (resumed !== tracked) {
-              const binding = parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(resumed))
+            const matchesRecoveryBinding = (runner: TrackedSession) => {
+              const binding = parseConnectedServiceBindingSelections(resolveTrackedConnectedServiceBindingsRaw(runner))
                 .find((candidate) => candidate.serviceId === attempt.serviceId);
-              const bindingMatchesRecovery = selection.kind === 'group'
+              return selection.kind === 'group'
                 ? binding?.kind === 'group' && binding.groupId === selection.groupId
                 : binding?.kind === 'profile' && binding.profileId === attempt.profileId;
-              if (!bindingMatchesRecovery) {
-                return {
-                  status: 'recovery_superseded', reason: 'source_tuple_mismatch',
-                  serviceId: attempt.serviceId, groupId: classification.groupId, profileId: attempt.profileId,
-                } as const;
-              }
+            };
+            if (resumed !== tracked && !matchesRecoveryBinding(resumed)) {
+              return {
+                status: 'recovery_superseded', reason: 'source_tuple_mismatch',
+                serviceId: attempt.serviceId, groupId: classification.groupId, profileId: attempt.profileId,
+              } as const;
             }
-            recoveryTracked = tracked.spawnOptions?.existingSessionId === input.sessionId ? tracked : resumed;
+            recoveryTracked = tracked.spawnOptions?.existingSessionId === input.sessionId && matchesRecoveryBinding(tracked)
+              ? tracked
+              : resumed;
           }
         }
 
