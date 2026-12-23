@@ -3,8 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { resolveRoleDefinitionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 
+import { useCrewEditor } from './useCrewEditor';
 import { CrewEditor } from './CrewEditor';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -77,6 +78,24 @@ it('creates once and retains an unacknowledged edit on the row when the stored r
     });
     expect(view.findByTestId('crew.row.lead.job')?.props.value).toBe('Cut the release');
     expect(view.findByTestId('crew.row.lead.failure')).toBeTruthy();
+});
+
+it('opens a newly created Team Crew with the name and access Home reports', async () => {
+    const crew = { name: 'Release', members: [] };
+    const owner = { kind: 'team' as const, teamId: 'release-team' };
+    const saved = { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const api = {
+        create: vi.fn(async () => ({ ok: true as const, value: saved })),
+        get: vi.fn(async () => ({ ok: true as const, value: { ...saved, crew, owner, ownerDisplayName: 'Release Team', access: 'view' as const } })),
+        update: vi.fn(),
+        remove: vi.fn(),
+    };
+    const created = vi.fn();
+    const editor = await renderHook(() => useCrewEditor({ crew, saved: null }, api, created, vi.fn()));
+
+    await act(async () => { await editor.getCurrent().create(owner); });
+    expect(editor.getCurrent().current.saved).toMatchObject({ ...saved, owner, ownerDisplayName: 'Release Team', access: 'view' });
+    expect(created).toHaveBeenCalledExactlyOnceWith(saved.crewId);
 });
 
 it('commits a keyboard move once and blocks a branch that would exceed the work-depth limit', async () => {

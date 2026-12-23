@@ -37,14 +37,10 @@ export const ApprovalProfilesSection = React.memo(function ApprovalProfilesSecti
     const machineNames = useApprovalProfileMachineNames(props.machineApprovalProfiles);
     const scope = useActiveServerAccountScope();
     const groups = React.useMemo(() => {
-        const names = new Map<string, string>();
-        for (const { owner, ownerDisplayName } of props.profileRows) {
-            if (owner?.kind === 'team' && ownerDisplayName) names.set(owner.teamId, ownerDisplayName);
-        }
         return groupArtifactsByOwner(props.profileRows, row => ({
             teamId: row.owner?.kind === 'team' ? row.owner.teamId : null,
-            yours: row.access === 'owner',
-        }), teamId => names.get(teamId) ?? null);
+            yours: row.access === 'owner', teamName: row.ownerDisplayName,
+        }));
     }, [props.profileRows]);
     const { owner, picker } = useArtifactOwnerFilter(groups, 'settings-actions:approval-profiles:ownerFilter');
     const shown = owner ? groups.filter(group => group.key === owner) : groups;

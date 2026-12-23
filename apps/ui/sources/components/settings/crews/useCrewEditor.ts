@@ -34,6 +34,7 @@ export function useCrewEditor(
     const [pending, setPending] = React.useState<Location | null>(null);
     const queue = React.useRef(Promise.resolve());
     const active = React.useRef(true);
+    const created = React.useRef(false);
     React.useEffect(() => {
         active.current = true;
         return () => { active.current = false; };
@@ -131,7 +132,7 @@ export function useCrewEditor(
 
     const create = useEventCallback((owner?: ArtifactTeamOwner) => enqueue('identity', async () => {
         const base = acknowledged.current;
-        if (base.saved) return;
+        if (base.saved || created.current) return;
         const candidate = CrewArtifactV1Schema.safeParse(base.crew);
         if (!candidate.success) {
             showRefusal('identity', { result: { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' } });
@@ -143,8 +144,21 @@ export function useCrewEditor(
             showRefusal('identity', { result });
             return;
         }
-        accept({ crew: candidate.data, saved: { ...result.value, ...(owner ? { owner, access: 'admin' } : { access: 'owner' }) } });
-        if (active.current) onCreated(result.value.crewId);
+        created.current = true;
+        const { crewId } = result.value;
+        try {
+            if (owner) {
+                const detail = await api.get(crewId);
+                if (detail.ok) {
+                    const { crew, ...saved } = detail.value;
+                    accept({ crew, saved });
+                }
+            } else {
+                accept({ crew: candidate.data, saved: { ...result.value, access: 'owner' } });
+            }
+        } finally {
+            if (active.current) onCreated(crewId);
+        }
     }));
 
     const prepareRow = useEventCallback((rowId: string, prepare: (row: CrewRowV1) => Promise<PreparedRow>) =>

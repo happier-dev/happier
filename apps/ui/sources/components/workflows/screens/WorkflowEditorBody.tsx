@@ -485,6 +485,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     onBackToRun?: () => void;
     /** Review context and portability disclosures inside this page's one scroll. */
     reviewNotice?: React.ReactNode;
+    createOwnerField?: React.ReactNode;
     /**
      * The Run this editor is debugging ("Debug in editor", Plan D `UD4`): the one Run whose status the canvas
      * shows and whose outputs the step overlay reads, and the occurrence a re-run starts from. Absent, those
@@ -2172,6 +2173,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 onFlowFolded={closeSettings} />
             {desktopCanvasFullBleed ? (
                 <View testID={`${testIDPrefix}-scroll`} style={styles.canvasPageShell}>
+                    {props.createOwnerField ? <View style={[styles.bodyColumn, maxWidthStyle]}>{props.createOwnerField}</View> : null}
                     {props.reviewNotice ? <View style={[styles.bodyColumn, maxWidthStyle]}>{props.reviewNotice}</View> : null}
                     {stepsPresentation}
                     <View ref={canvasStepAnchorRef} style={styles.canvasViewport}>
@@ -2192,6 +2194,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     {toolBand ? null : identity}
                     {/* The header measures the pane for Back's gutter; only the document is column-capped. */}
                     <View style={[styles.bodyColumn, maxWidthStyle]}>
+                        {props.createOwnerField}
                         {props.reviewNotice}
                         {toolBand ? null : pageTabsNode}
                         {stepsPresentation}

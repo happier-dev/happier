@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows';
 import { getBuiltinWorkflowCatalogV1, type BuiltinWorkflowCatalogEntryV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { workflowDefinitionPreviewReviewScopesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -160,6 +162,13 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         return rows;
     },
         [enabled, lifetime, split, accountWorkflows.sets, summaries, automationSummaries.summaries, hostedViewTitles, savedLibraryIncomplete, inventoryPending, language]);
+    const ownerGroups = React.useMemo(() => groupArtifactsByOwner(records.filter(row => 'definition' in row), row => ({
+        teamId: row.definition.owner?.kind === 'team' ? row.definition.owner.teamId : null,
+        teamName: row.definition.ownerDisplayName, yours: row.group === 'library',
+    })), [records, language]);
+    const { owner, picker: ownerFilter } = useArtifactOwnerFilter(ownerGroups, 'workflows.ownerFilter');
+    const ownerKeys = React.useMemo(() => owner ? new Set(ownerGroups.find(group => group.key === owner)?.items.map(row => row.key)) : null,
+        [owner, ownerGroups]);
     const libraryRows = React.useMemo(() => records.filter(row => row.group === 'library'), [records]);
     const libraryCount = libraryRows.length;
     const workflowSections = useWorkflowSections(activeFocus, lifetime, summaryIds);
@@ -208,6 +217,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         const visibleKeySet = new Set<string>();
         let unavailable = !binding.spacesReady || !binding.bound;
         for (const row of binding.bound ? rows : []) {
+            if (ownerKeys !== null && !ownerKeys.has(row.key)) continue;
             if (needle.length > 0 && !workflowLibraryRowTitle(row).toLocaleLowerCase().includes(needle)) continue;
             const result = match(workflowLibraryRowFilterFacts(row, summaries));
             if (result === 'match') visibleKeySet.add(row.key);
@@ -216,12 +226,12 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         const coverage = unavailable ? visibleKeySet.size ? 'partial' : 'unavailable' : sourceCoverage;
         const filterResult: EntityListFilterResultV1 = { matchedCount: visibleKeySet.size, coverage };
         return { visibleKeys: [...visibleKeySet], visibleKeySet, filterResult };
-    }, [enabled, binding.spacesReady, binding.bound, match, needle, rows, sourceCoverage, summaries]);
+    }, [enabled, binding.spacesReady, binding.bound, match, needle, ownerKeys, rows, sourceCoverage, summaries]);
     const filter = React.useCallback((row: WorkflowLibraryRow) => visibleKeySet.has(row.key), [visibleKeySet]);
     const isVisible = React.useCallback((key: string) => visibleKeySet.has(key), [visibleKeySet]);
     // Examples are not library rows (their catalog loads in its own section): the same view narrows them by their definition.
-    const isDefinitionVisible = React.useCallback((definition: Pick<WorkflowDefinitionV1, 'blocks'>) => binding.bound
-        && match(workflowDefinitionFilterFacts(definition)) === 'match', [binding.bound, match]);
+    const isDefinitionVisible = React.useCallback((definition: Pick<WorkflowDefinitionV1, 'blocks'>) => ownerKeys === null && binding.bound
+        && match(workflowDefinitionFilterFacts(definition)) === 'match', [binding.bound, match, ownerKeys]);
     const visibleLibraryRows = React.useMemo(() => enabled ? libraryRows.filter(row => visibleKeySet.has(row.key)) : EMPTY_RECORD_ROWS, [enabled, libraryRows, visibleKeySet]);
     const update = React.useCallback((patch: Readonly<{ filters?: Partial<WorkflowListFilterV1>; searchQuery?: string }>): boolean => {
         const nextFilters = patch.filters ? WorkflowListFilterPatchV1Schema.safeParse(patch.filters) : null;
@@ -268,6 +278,8 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         libraryRows,
         libraryCount,
         visibleLibraryRows,
+        ownerGroups,
+        ownerFilter,
         libraryCoverage: sourceCoverage,
         libraryIsEmpty,
         inventoryPending,
@@ -275,7 +287,7 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         accountWorkflows, activeFocus, automationSummaries, binding.activeSpace, binding.selectedSpace,
         binding.setFilters, binding.spaceSettingsScope, binding.spaces, binding.spacesEnabled, binding.spacesReady,
         filter, filterResult, filters, inventoryPending, isDefinitionVisible, isVisible, library, libraryCount, libraryIsEmpty,
-        libraryRows, lifetime, needle, offeredViews, projectsByWorkflow, reset, rows, searchQuery,
+        libraryRows, lifetime, needle, offeredViews, ownerFilter, ownerGroups, projectsByWorkflow, reset, rows, searchQuery,
         selectedSpaceId, setSearchQuery, setView, sourceCoverage, split, summaries, update,
         visibleKeys, visibleLibraryRows, workflowSections,
     ]);

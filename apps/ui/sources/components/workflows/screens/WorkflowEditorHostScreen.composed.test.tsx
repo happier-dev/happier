@@ -5162,34 +5162,28 @@ describe('WorkflowEditorHostScreen composition', () => {
         await screen.unmount();
     });
 
-    it('duplicates a Can-use workflow into an unsaved portable draft, without a write', async () => {
+    it('copies a Can-use Workflow once to the chosen owner and leaves the source and triggers alone', async () => {
         const definition = createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
         } });
+        const metadata = { title: 'Shared workflow', description: 'Portable purpose' };
         definitionActions.get.mockImplementationOnce(async ({ definitionId }) => ({ definitionId, access: 'view',
-            definition, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Shared workflow', description: 'Portable purpose' } }));
+            definition, revision: { headerVersion: 1, bodyVersion: 1 }, metadata }));
         const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
-        const duplicate = readBodyProps()?.menuActions?.find((action) => action.id === 'duplicate');
-        expect(duplicate).toBeDefined();
-        await act(async () => duplicate?.onSelect());
-        const route = routerSpy.push.mock.calls.at(-1)?.[0] as { pathname: string; params: { definitionDraftSeedId: string } };
-        expect(route.pathname).toBe('/workflows/new');
-        await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />);
-        expect(readBodyProps()?.draftStore.get()).toMatchObject({ name: t('workflows.copyName', { name: 'Shared workflow' }), blocks: definition.blocks, inputs: definition.inputs });
-        expect(readBodyProps()?.description).toBe('Portable purpose');
-        expect(readBodyProps()?.currentWorkflowRef).toBeNull();
-        expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
-        expect(readBodyProps()?.menuActions?.some((action) => action.id === 'discard')).toBe(true);
+        const copyTo = readBodyProps()?.menuActions?.find(action => action.id === 'copyTo');
+        expect(copyTo).toBeDefined();
+        await act(async () => copyTo?.onSelect());
         expect(definitionActions.create).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('artifact-copy-destination:yours');
+        definitionActions.create.mockImplementationOnce(async request => ({
+            definitionId: request.definitionId, access: 'owner', definition: WorkflowDefinitionV1Schema.parse(request.definition),
+            metadata: request.metadata, revision: { headerVersion: 1, bodyVersion: 1 },
+        }));
+        await screen.pressByTestIdAsync('artifact-copy-destination.copy');
+        expect(definitionActions.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ definition,
+            metadata: { ...metadata, title: t('workflows.copyName', { name: metadata.title }) } }));
         expect(definitionActions.update).not.toHaveBeenCalled();
         expect(editorAutomations.creates).toHaveLength(0);
-        definitionActions.create.mockImplementationOnce(async (request) => ({ definitionId: SAVED_TRIGGER_WORKFLOW_ID,
-            access: 'owner', definition: WorkflowDefinitionV1Schema.parse(request.definition), metadata: request.metadata,
-            revision: { headerVersion: 1, bodyVersion: 1 } }));
-        await saveDirectlyFromUi();
-        expect(definitionActions.create).toHaveBeenCalledWith(expect.objectContaining({ definition,
-            metadata: { title: t('workflows.copyName', { name: 'Shared workflow' }), description: 'Portable purpose' } }));
-        expect(definitionActions.update).not.toHaveBeenCalled();
         await screen.unmount();
     });
     it('shares labelled history across removal, example insertion and agent rename, preserving Save and clearing redo on edits', async () => {

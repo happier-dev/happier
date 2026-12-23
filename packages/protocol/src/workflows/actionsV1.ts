@@ -8,6 +8,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewNewRoundScopeV1Schema } from '../reviews/reviewNewRoundScopeV1.js';
+import { ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
 import { SessionManagedCreationV1Schema } from '../sessions/creation/sessionCreationCorrespondenceV1.js';
@@ -884,6 +885,7 @@ export const WorkflowRepositoryDefinitionSummaryV1Schema = lazyZodSchema(() => z
 ]));
 const WorkflowDefinitionLibraryHeaderV1Schema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowDefinitionArtifactHeaderV1Schema, {
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: zMini.optional(ArtifactCallerAccessV1Schema),
+  owner: ArtifactHttpReadV1Schema.shape.owner, ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
   /** Effective direct Team grants visible to the admitted caller; absent on older readers. */
   sharedTeamIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** Opened owner-private provenance, never attribution from the stored shared header. */

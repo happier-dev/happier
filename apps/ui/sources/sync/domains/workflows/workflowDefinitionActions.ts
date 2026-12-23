@@ -1,4 +1,4 @@
-import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionDeleteRequestV1Schema, WorkflowDefinitionDeleteResultV1Schema, WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowDefinitionUpdateRequestV1Schema, WorkflowDefinitionUpdateResultV1Schema, type WorkflowDefinitionCreateResultV1, type WorkflowDefinitionDeleteResultV1, type WorkflowDefinitionGetResultV1, type WorkflowDefinitionListResultV1, type WorkflowDefinitionUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionDeleteRequestV1Schema, WorkflowDefinitionDeleteResultV1Schema, WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowDefinitionUpdateRequestV1Schema, WorkflowDefinitionUpdateResultV1Schema, type WorkflowDefinitionCreateRequestV1, type WorkflowDefinitionCreateResultV1, type WorkflowDefinitionDeleteResultV1, type WorkflowDefinitionGetResultV1, type WorkflowDefinitionListResultV1, type WorkflowDefinitionUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema, type WorkflowArtifactRevisionV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -153,7 +153,8 @@ export async function createWorkflowDefinition(params: Readonly<{
     definition: unknown;
     metadata: WorkflowDefinitionMetadataV1;
     intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
-    schedule?: import('@happier-dev/protocol/workflows/actionsV1').WorkflowDefinitionCreateRequestV1['schedule'];
+    schedule?: WorkflowDefinitionCreateRequestV1['schedule'];
+    owner?: WorkflowDefinitionCreateRequestV1['owner'];
     context?: WorkflowActionCallerContext;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> & WorkflowActionOperation): Promise<WorkflowDefinitionCreateResultV1> {
@@ -163,6 +164,7 @@ export async function createWorkflowDefinition(params: Readonly<{
         metadata: params.metadata,
         ...(params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers }),
         ...(params.schedule === undefined ? {} : { schedule: params.schedule }),
+        ...(params.owner === undefined ? {} : { owner: params.owner }),
     });
     return callDefinitionAction({
         actionId: 'workflow.definition.create',

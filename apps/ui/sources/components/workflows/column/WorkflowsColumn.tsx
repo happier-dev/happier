@@ -48,6 +48,7 @@ import { WorkflowRunsViewMenu, WorkflowsViewLines, WorkflowsViewNewSection, Work
 
 import { WorkflowRunsColumnNavigation, WorkflowRunsColumnRows } from './WorkflowRunsColumnRows';
 import { useWorkflowRunCollection, useWorkflowRunCollectionHeader } from '../library/useWorkflowRunCollection';
+import type { WorkflowLibraryRecordRow } from '../library/workflowLibraryCollection';
 import type { WorkflowLibraryItem } from '../library/workflowLibraryCells';
 import { groupWorkflowRowsByProject } from '../library/workflowLibraryProjectGroups';
 import { WorkflowsPhonePage, type WorkflowsColumnView } from './WorkflowsPhonePage';
@@ -249,10 +250,10 @@ const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefin
         titleControl: header.titleControl,
         search,
         strip: header.strip,
-        conditionRow: header.conditionRow,
+        conditionRow: libraryView.ownerFilter ? <>{header.conditionRow}{libraryView.ownerFilter}</> : header.conditionRow,
         overlays: header.overlays,
         viewMenu,
-    }), [header, search, viewMenu]);
+    }), [header, libraryView.ownerFilter, search, viewMenu]);
     React.useLayoutEffect(() => {
         if (props.active) props.onChrome('definitions', chrome);
     }, [chrome, props.active, props.onChrome]);
@@ -411,12 +412,10 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
     const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
     const selectedDefinitionId = readOpenWorkflowDefinition(pathname);
     const homeUnavailable = useActiveHomeUnavailable();
-    const { library, isVisible, accountWorkflows, workflowSections } = props.libraryView;
+    const { library, isVisible, accountWorkflows, workflowSections, ownerGroups } = props.libraryView;
     // Sections the person made stand above the shipped groups (scene 8): a filed saved workflow is listed there only.
     const sectionOf = React.useCallback((row: WorkflowLibraryItem) => 'definition' in row
         ? workflowSections.assignmentFor(row.definition.definitionId) ?? null : null, [workflowSections]);
-    const visibleLibraryRows = React.useMemo(() => props.libraryView.visibleLibraryRows.filter(row => sectionOf(row) === null),
-        [props.libraryView.visibleLibraryRows, sectionOf]);
     // One Library (Q7): saved workflows and the Account's step-holding triggers, in the owner's one
     // order and count. An Account Workflow opens its settings popover where it stands.
     const accountEditor = useAccountWorkflowEditor({ read: accountWorkflows, titlesEnabled: false });
@@ -424,7 +423,8 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
     const openHref = useEventCallback((href: string) => { router.push(href as never); });
     // Shared and plugin workflows are rows of the same projection the page reads, so every row draws the same facts.
     const { rows } = props.libraryView;
-    const { split, rowsBySectionId } = React.useMemo(() => {
+    const { split, rowsBySectionId, visibleLibraryRows } = React.useMemo(() => {
+        const inLibrary: WorkflowLibraryRecordRow[] = [];
         const sharedWithYou: DefinitionLibraryRow[] = [];
         const fromPlugins: PluginLibraryRow[] = [];
         const bySection = new Map<string, DefinitionLibraryRow[]>();
@@ -434,7 +434,10 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                 fromPlugins.push(row);
                 continue;
             }
-            if (!('definition' in row)) continue;
+            if (!('definition' in row)) {
+                if (row.group === 'library') inLibrary.push(row);
+                continue;
+            }
             const assignedSectionId = sectionOf(row);
             if (assignedSectionId !== null) {
                 const list = bySection.get(assignedSectionId);
@@ -442,15 +445,22 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                 else list.push(row);
             } else if (row.group === 'sharedWithYou') {
                 sharedWithYou.push(row);
-            }
+            } else inLibrary.push(row);
         }
-        return { split: { sharedWithYou, fromPlugins }, rowsBySectionId: bySection };
+        return { split: { sharedWithYou, fromPlugins }, rowsBySectionId: bySection, visibleLibraryRows: inLibrary };
     }, [isVisible, rows, sectionOf]);
+    const sharedGroups = React.useMemo(() => {
+        const visible = new Set(split.sharedWithYou.map(row => row.key));
+        return ownerGroups.filter(group => group.key !== 'yours').flatMap(group => {
+            const members = group.items.filter(row => visible.has(row.key));
+            return members.length === 0 ? [] : [{ ...group, items: members }];
+        });
+    }, [ownerGroups, split.sharedWithYou]);
     const sectioned = React.useMemo(() => workflowSections.sections.flatMap(section => {
         const members = rowsBySectionId.get(section.address.sectionId);
         return members && members.length > 0 ? [{ key: section.address.sectionId, title: resolveSessionSectionDisplayTitle(section.display), rows: members }] : [];
     }), [rowsBySectionId, workflowSections.sections]);
-    const empty = visibleLibraryRows.length === 0 && sectioned.length === 0;
+    const empty = visibleLibraryRows.length === 0 && sectioned.length === 0 && split.sharedWithYou.length === 0;
     // Group by Project reads the page's one project axis over the rows the shipped groups would list (scene 8 D3).
     const projectGroups = React.useMemo(() => props.groupBy !== 'project' ? null
         : groupWorkflowRowsByProject<WorkflowLibraryItem>([...visibleLibraryRows, ...split.sharedWithYou, ...split.fromPlugins],
@@ -522,8 +532,9 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
             {accountEditor.popover}
             <ColumnBuiltins selectedDefinitionId={selectedDefinitionId} isVisible={isVisible} />
         </> : <>
-        <CollectionListGroupLabel testID="workflows-column:group:library" title={t('workflows.destination.sections.library')}
-            {...(visibleLibraryRows.length > 0 ? { count: visibleLibraryRows.length } : {})} first={sectioned.length === 0} />
+        {empty || visibleLibraryRows.length > 0 ? <CollectionListGroupLabel testID="workflows-column:group:library"
+            title={(ownerGroups.length > 1 ? ownerGroups.find(group => group.key === 'yours')?.title : undefined) ?? t('workflows.destination.sections.library')}
+            {...(visibleLibraryRows.length > 0 ? { count: visibleLibraryRows.length } : {})} first={sectioned.length === 0} /> : null}
         {libraryReadState}
         {empty && !firstLoad && !libraryFailed && !accountFailed ? <EmptyState testID="workflows-column:library:empty"
             layout="line" title={t('workflows.destination.libraryEmpty')} /> : null}
@@ -552,18 +563,18 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
                 <LazyAccountTriggersSection />
             </React.Suspense>
         ) : null}
-        {split.sharedWithYou.length > 0 ? <>
-            <CollectionListGroupLabel testID="workflows-column:group:sharedWithYou" title={t('workflows.destination.sections.sharedWithYou')}
-                count={split.sharedWithYou.length} />
-            {split.sharedWithYou.map((row, index) => <CollectionRowOrder key={row.key}
-                followed={index < split.sharedWithYou.length - 1}
-                precedesSelected={split.sharedWithYou[index + 1]?.key === selectedDefinitionId}>
+        {sharedGroups.map(group => <React.Fragment key={group.key}>
+            <CollectionListGroupLabel testID={`workflows-column:group:${group.key === 'shared' ? 'sharedWithYou' : group.key}`} title={group.title}
+                count={group.items.length} />
+            {group.items.map((row, index) => <CollectionRowOrder key={row.key}
+                followed={index < group.items.length - 1}
+                precedesSelected={group.items[index + 1]?.key === selectedDefinitionId}>
             <ColumnRowWindow id={row.key}
                 index={visibleLibraryRows.length + index} pinned={selectedDefinitionId === row.key}>
                 <ColumnDefinitionRow row={row} testIDPrefix="workflows-column:shared"
                     selected={selectedDefinitionId === row.key} href={row.openTarget.href} onOpen={openHref} />
             </ColumnRowWindow></CollectionRowOrder>)}
-        </> : null}
+        </React.Fragment>)}
         <ColumnBuiltins selectedDefinitionId={selectedDefinitionId} isVisible={isVisible} />
         {split.fromPlugins.length > 0 ? <>
             <CollectionListGroupLabel testID="workflows-column:group:fromPlugins" title={t('workflows.plugins.fromPlugins')}

@@ -23,7 +23,7 @@ export function saveRepositoryWorkflowEditorDefinition(params: Parameters<typeof
     return changed ? updateRepositoryWorkflow(update) : Promise.resolve(null);
 }
 export type PendingWorkflowDefinitionCreate = Readonly<{
-    input: Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'definition' | 'metadata' | 'intendedTriggers'>;
+    input: Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'definition' | 'metadata' | 'intendedTriggers' | 'owner'>;
     draft: WorkflowEditorDraft;
     description: string;
 }>;
@@ -48,6 +48,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     description: string;
     definition: WorkflowDefinitionV1;
     intendedTriggers?: readonly WorkflowIntendedTriggerV1[];
+    owner?: PendingWorkflowDefinitionCreate['input']['owner'];
     saved: WorkflowEditorSavedRevision | null;
     baseline: Readonly<{ draft: WorkflowEditorDraft | null; description: string }>;
     pendingCreate: PendingWorkflowDefinitionCreate | null;
@@ -72,7 +73,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     let saved = params.saved;
     let baseline = params.baseline;
     if (params.copying || saved === null || params.pendingCreate !== null) {
-        const retained = params.pendingCreate ?? { input: { definitionId: randomUUID(), definition, metadata, ...intended }, draft, description };
+        const retained = params.pendingCreate ?? { input: { definitionId: randomUUID(), definition, metadata, ...intended, ...(params.owner ? { owner: params.owner } : {}) }, draft, description };
         params.retainCreate(retained);
         const result = await createWorkflowDefinition({ ...retained.input, ...options });
         if (!params.isCurrent()) return null;

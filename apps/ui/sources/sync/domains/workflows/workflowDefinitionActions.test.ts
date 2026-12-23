@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ArtifactCreateHttpResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { buildMcpEventContributionLocalId } from '../../../../../cli/src/mcp/events/projectMcpEventsToAutomationCatalog';
@@ -61,6 +62,24 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
 describe('workflow definition Action client through Account Artifact storage', () => {
+    it('sends a Team destination on the ordinary Workflow create Action', async () => {
+        const owner = { kind: 'team', teamId: 'release-team' } as const;
+        home.answer(serverId, 'POST /v1/artifacts', { select: input => {
+            if (!input || typeof input !== 'object') throw new Error('Expected Artifact create data');
+            const fields: Record<string, unknown> = { ...input };
+            return { body: ArtifactCreateHttpResponseV1Schema.parse({
+                id: fields.id, header: fields.header, body: fields.body, dataEncryptionKey: fields.dataEncryptionKey,
+                owner: fields.owner, ownerDisplayName: 'Release Team', access: 'admin',
+                encryptionMode: 'plain', publicAudience: 'none', created: true,
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }) };
+        } });
+        await expect(createWorkflowDefinition({ definitionId, definition, metadata, owner }))
+            .resolves.toMatchObject({ definitionId, access: 'admin' });
+        const creates = home.requestsFor('/v1/artifacts').filter(request => request.method === 'POST');
+        expect(creates).toHaveLength(1);
+        expect(creates[0]?.input).toMatchObject({ id: definitionId, owner });
+    });
     it('saves and arms the reviewed Claude workflow without starting a Run or a Session', async () => {
         const automations = createWorkflowAutomationHttpBoundary();
         home.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-1', status: 'found',

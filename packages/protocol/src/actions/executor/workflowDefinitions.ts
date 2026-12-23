@@ -519,6 +519,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           const summary = triggerSummaries?.get(artifact.artifactId);
           const facts = {
             ownerAccountId: artifact.ownerAccountId, access: artifact.access,
+            ...(artifact.owner?.kind === 'team' ? { owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName } : {}),
             ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
             updatedAt: artifact.updatedAt,
             ...(artifact.provenance ? { savedBy: artifact.provenance.savedBy } : {}),

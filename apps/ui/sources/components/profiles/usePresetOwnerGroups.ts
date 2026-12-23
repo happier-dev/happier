@@ -14,20 +14,16 @@ export function usePresetOwnerGroups(groups: ProfileGroups, enabled: boolean) {
     const artifacts = useProfileCatalogSelection(enabled ? scope : null, selectArtifacts);
     const ownerGroups = React.useMemo(() => {
         if (!enabled) return [];
-        const teamNames = new Map<string, string>();
         return groupArtifactsByOwner(
             [...groups.favoriteProfiles.filter(profile => !profile.isBuiltIn), ...groups.customProfiles, ...groups.sharedProfiles],
             profile => {
                 const artifact = 'artifactId' in profile && typeof profile.artifactId === 'string'
                     ? artifacts?.get(profile.artifactId) : undefined;
                 if (artifact?.owner?.kind === 'team') {
-                    const { teamId } = artifact.owner;
-                    if (artifact.ownerDisplayName) teamNames.set(teamId, artifact.ownerDisplayName);
-                    return { teamId, yours: false };
+                    return { teamId: artifact.owner.teamId, teamName: artifact.ownerDisplayName, yours: false };
                 }
                 return { teamId: null, yours: !('shared' in profile && profile.shared === true) };
             },
-            id => teamNames.get(id) ?? null,
         );
     }, [artifacts, enabled, groups]);
     const filter = useArtifactOwnerFilter(ownerGroups, 'settings.profiles.ownerFilter');

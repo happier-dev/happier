@@ -214,12 +214,11 @@ export const SkillsListView = React.memo(function SkillsListView(
   });
   const matchesFilter = columnFilter.matches;
   const ownerGroups = React.useMemo(() => {
-    const names = new Map(library.items.flatMap(item =>
-      item.owner?.kind === 'team' && item.ownerDisplayName ? [[item.owner.teamId, item.ownerDisplayName] as const] : []));
     return groupArtifactsByOwner(library.items, item => ({
       teamId: item.owner?.kind === 'team' ? item.owner.teamId : null,
       yours: item.owner?.kind !== 'account' || item.owner.accountId === library.scope?.accountId,
-    }), id => names.get(id) ?? null);
+      teamName: item.ownerDisplayName,
+    }));
   }, [library.items, library.scope?.accountId]);
   const ownerFilter = useArtifactOwnerFilter(ownerGroups, 'skills.ownerFilter');
   const ownedIds = React.useMemo(() => ownerFilter.owner ? new Set(

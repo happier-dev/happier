@@ -10,9 +10,8 @@ export function useArtifactOwnerFilter<T>(groups: readonly ArtifactOwnerGroup<T>
     const selected = groups.length > 1 ? groups.find(group => group.key === selectedId) : undefined;
     const options = React.useMemo(() => [{ id: 'all', label: t('common.all') },
         ...groups.map(group => ({ id: group.key, label: group.title }))], [groups]);
-    return {
-        owner: selected?.key,
-        picker: groups.length > 1 ? <SelectionListFilterChip filter={{ id: 'owner', testID,
-            label: t('teams.role.owner'), selectedId: selected?.key ?? 'all', options, onChange: setSelectedId }} /> : null,
-    };
+    const picker = React.useMemo(() => groups.length > 1 ? <SelectionListFilterChip filter={{ id: 'owner', testID,
+        label: t('teams.role.owner'), selectedId: selected?.key ?? 'all', options, onChange: setSelectedId }} /> : null,
+    [groups.length, options, selected?.key, testID]);
+    return { owner: selected?.key, picker };
 }

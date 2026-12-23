@@ -128,17 +128,12 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
     const ownerGroups = React.useMemo(() => {
         if (kind !== 'doc') return EMPTY_OWNERS;
         const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-        const teamNames = new Map<string, string>();
-        for (const artifact of artifacts) {
-            if (artifact.owner?.kind === 'team' && artifact.ownerDisplayName)
-                teamNames.set(artifact.owner.teamId, artifact.ownerDisplayName);
-        }
         return groupArtifactsByOwner(collection.groups.flatMap(group => group.rows.map(row => ({ row, folder: group }))),
             ({ row }) => {
                 const artifact = byId.get(row.id);
                 return { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
-                    yours: readArtifactAccessCapabilities(artifact).isOwner };
-            }, teamId => teamNames.get(teamId) ?? null);
+                    teamName: artifact?.ownerDisplayName, yours: readArtifactAccessCapabilities(artifact).isOwner };
+            });
     }, [artifacts, collection.groups, kind]);
     const retry = React.useCallback(async () => {
         if (scope) await invalidatePromptLibraryCatalogProjection(scope);

@@ -13,6 +13,9 @@ import { Platform, ScrollView, View } from 'react-native';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { WorkflowEventValueContext } from '../editor/WorkflowEventValueContext';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -58,6 +61,7 @@ import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/do
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
+    createWorkflowDefinition,
     deleteWorkflowDefinition,
     getWorkflowDefinition,
     isWorkflowDefinitionConflictError,
@@ -68,7 +72,6 @@ import {
     buildWorkflowEditorDraftFromDefinition,
     projectWorkflowRunInputFields,
     validateWorkflowEditorDraft,
-    type WorkflowDraftValidation,
     readWorkflowApprovalProfileId,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE } from '../triggers/workflowTriggerStarts';
@@ -576,6 +579,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [contentScopeKey, setContentScopeKey] = React.useState<string | null>(
         props.source.kind === 'saved' ? null : accountScopeKey,
     );
+    const [createOwner, setCreateOwner] = React.useState<ArtifactTeamOwner>();
     const [saved, setSaved] = React.useState<SavedRevision | null>(null);
     const [storeCopyUpdate, setStoreCopyUpdate] = React.useState<StoreCopyUpdateCheckResult | null>(null);
     const [storeCopyUpdatePending, setStoreCopyUpdatePending] = React.useState(false);
@@ -858,6 +862,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSavePending(false);
         setCancelAutomationCheck(null);
         pendingDefinitionCreatesRef.current = { save: null, copy: null };
+        setCreateOwner(undefined);
         setDeletePending(false);
         deleteAbortRef.current?.abort();
         deleteAbortRef.current = null;
@@ -1591,7 +1596,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
                         pendingCreate: pendingDefinitionCreatesRef.current[createIntent],
                         retainCreate: (pending) => { pendingDefinitionCreatesRef.current[createIntent] = pending; },
-                        copying, upgradeLegacy: upgrading, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
+                        owner: createOwner, copying, upgradeLegacy: upgrading, accountLifetime: lifetime, ...(caller === undefined ? {} : { caller }),
                         ...(operation === undefined ? {} : { operation }), isCurrent,
                         trackUpdate: (update) => {
                             const pending = { update, isCurrent };
@@ -1769,7 +1774,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canUpgradeDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryFailed, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject]);
+    }, [accountLifetime, canEditDefinition, canUpgradeDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, unsavedSourceKey, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceKind, persistSnapshot, triggerRecoveryFailed, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, rememberedDefinitionId, rememberedProject]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -2691,33 +2696,38 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (nativeEditorRoute) router.setParams({ id: savedRouteId });
         else router.replace(createWorkflowDefinitionRoute(savedRouteId, props.accountLifetime?.scope.serverId) as never);
     }, [nativeEditorRoute, routeDraftDirty, router, savePending, savedRouteId, sourceKind, accountLifetime]);
-    const handleDuplicate = React.useCallback(() => {
-        const draft = draftStore.get();
-        if (!accessResolved || draft === null || savePending) return;
-        const definition = validateWorkflowEditorDraft(draft).normalizedDefinition;
-        if (definition === undefined) return;
+    const handleCopyTo: PageHeaderMenuAction['onSelect'] = React.useCallback((intent) => {
         const lifetime = accountLifetime;
-        if (!lifetime?.isCurrent()) return;
-        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
-            name: t('workflows.copyName', { name: draft.name }), description, definition,
-        }, props.accountLifetime);
-        router.push({ pathname: '/workflows/new', params: { definitionDraftSeedId,
-            ...(props.accountLifetime ? { serverId: props.accountLifetime.scope.serverId } : {}) } } as never);
-    }, [accountLifetime, accessResolved, description, draftStore, router, savePending]);
-    // Duplicate needs a valid normalized definition; consume WorkflowEditorBody's cached validation
-    // publication instead of re-running validateWorkflowEditorDraft on every keystroke.
-    const [draftDuplicable, setDraftDuplicable] = React.useState(false);
-    const handleValidationChange = React.useCallback((validation: WorkflowDraftValidation) => {
-        setDraftDuplicable(validation.normalizedDefinition !== undefined);
-    }, []);
+        if (saved === null || !accessResolved || savePending || !lifetime?.isCurrent()) return;
+        const sourceIsCurrent = captureSourceGeneration();
+        const isCurrent = () => lifetime.isCurrent() && sourceIsCurrent();
+        const copyIds = new Map<string | undefined, string>();
+        showArtifactCopyDestinationSheet({ scope: lifetime.scope, copy: async (owner) => {
+            if (!isCurrent()) return false;
+            const key = owner?.teamId;
+            const definitionId = copyIds.get(key) ?? randomUUID();
+            copyIds.set(key, definitionId);
+            try {
+                const copied = await createWorkflowDefinition({ definitionId, owner, definition: saved.definition,
+                    metadata: { ...saved.metadata, title: t('workflows.copyName', { name: saved.metadata.title }) },
+                    accountLifetime: lifetime });
+                if (!isCurrent()) return false;
+                router.push(createWorkflowDefinitionRoute(copied.definitionId, lifetime.scope.serverId) as never);
+                return true;
+            } catch (error) {
+                if (isCurrent()) void Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
+                return false;
+            }
+        } }, intent?.anchor);
+    }, [accountLifetime, accessResolved, captureSourceGeneration, router, saved, savePending]);
     const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
         const actions: PageHeaderMenuAction[] = [];
         if (saved !== null && activeAccountScope) actions.push({ id: 'mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'),
             testID: 'workflow-editor-menu-mention-in-composer',
             onSelect: async () => { await mention({ kind: 'workflow', scope: activeAccountScope, workflowId: saved.definitionId }, readShareName() || t('workflows.page.untitled')); } });
-        if (saved !== null && accessResolved) actions.push({ id: 'duplicate', title: t('common.duplicate'),
-            testID: 'workflow-editor-menu-duplicate', disabled: savePending || !draftDuplicable,
-            onSelect: handleDuplicate });
+        if (saved !== null && accessResolved) actions.push({ id: 'copyTo', title: t('artifacts.browser.actions.copyTo'),
+            testID: 'workflow-editor-menu-copy-to', opensChooser: true, disabled: savePending,
+            onSelect: handleCopyTo });
         if (saved !== null && currentStoreCopyUpdate !== null) {
             if (currentStoreCopyUpdate.state === 'update_available' || currentStoreCopyUpdate.state === 'needs_choice') {
                 if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdateKeepSeparate',
@@ -2797,8 +2807,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
         }
         return actions;
-    }, [accountLifetime, activeAccountScope, accessResolved, applyStoreCopyUpdate, canEditDefinition, compareStoreCopyUpdate, detailsPaneAvailable, draftDuplicable,
-        editWithAgent, handleCopyDocument, handleDelete, handleDuplicate, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
+    }, [accountLifetime, activeAccountScope, accessResolved, applyStoreCopyUpdate, canEditDefinition, compareStoreCopyUpdate, detailsPaneAvailable,
+        editWithAgent, handleCopyDocument, handleDelete, handleCopyTo, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
         currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyUpdatePending]);
 
     React.useEffect(() => {
@@ -3141,6 +3151,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <WorkflowEditorBody
                 triggerEvents={triggers.triggerEvents}
+                createOwnerField={sourceKind === 'new' && saved === null && activeAccountScope ? <ArtifactCreateOwnerField
+                    serverId={activeAccountScope.serverId} testID="workflow-editor:create-owner" owner={createOwner}
+                    onChange={setCreateOwner} disabled={savePending} /> : undefined}
                 approvals={approvals}
                 accountLifetime={props.accountLifetime}
                 draftStore={bodyDraftStore}
@@ -3277,7 +3290,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 } } : {})}
                 saveConflict={canEditDefinition ? saveConflict : null}
                 menuActions={menuActions}
-                {...(saved === null ? {} : { onValidationChange: handleValidationChange })}
                 {...(canEditDefinition ? { onSaveAsCopy: handleSaveAsCopy, onImportJson: handleImportJson } : {})}
                 onExportJson={handleExportJson}
             />

@@ -43,18 +43,15 @@ export function useRoleCollectionView(entries: readonly RoleCatalogEntry[], quer
         const builtIn: RoleCatalogEntry[] = [];
         const plugins: RoleCatalogEntry[] = [];
         const authored: RoleCatalogEntry[] = [];
-        const teamNames = new Map<string, string>();
         for (const entry of entries) {
             if (entry.source === 'built_in') builtIn.push(entry);
             else if (entry.source === 'plugin') plugins.push(entry);
-            else {
-                authored.push(entry);
-                if (entry.owner?.kind === 'team' && entry.ownerDisplayName) teamNames.set(entry.owner.teamId, entry.ownerDisplayName);
-            }
+            else authored.push(entry);
         }
         const ownerGroups = groupArtifactsByOwner(authored, entry => ({
             yours: entry.source === 'user', teamId: entry.owner?.kind === 'team' ? entry.owner.teamId : null,
-        }), teamId => teamNames.get(teamId) ?? null);
+            teamName: entry.ownerDisplayName,
+        }));
         return { ownerGroups, groups: [
             { id: 'built_in', title: t('roles.settings.groupBuiltIn'), entries: builtIn },
             ...ownerGroups.map(group => ({ id: group.key, title: group.title, entries: group.items })),

@@ -418,7 +418,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
             testID="skill.detail.instructions"
             skillId={skillId}
             skillMd={read.skillMd}
-            readOnly={!canEdit ? { note: hostOwnedNote(read.provenance) } : false}
+            readOnly={!canEdit ? { note: hostOwned ? hostOwnedNote(read.provenance) : t('crews.viewOnly') } : false}
             onSave={saveInstructions}
             onDirtyChange={detail.setHold}
             readTheirs={readTheirs}

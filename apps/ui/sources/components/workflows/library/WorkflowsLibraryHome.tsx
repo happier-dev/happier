@@ -227,11 +227,19 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const libraryLoading = !libraryFailed
         && (libraryView.inventoryPending || (needle.length === 0 && library.status !== 'loaded'));
     const projects = libraryView.projectsByWorkflow;
-    const { workflowSections } = libraryView;
+    const { workflowSections, ownerGroups } = libraryView;
     const folderServerId = workflowSections.sections[0]?.address.serverId ?? null;
     const folderProjects = useSessionFolderProjectDisplay(folderServerId, workflowSections.sections.some(folder => Boolean(folder.project)));
     const groups = React.useMemo(() => {
-        const source = display.groupBy === 'source' ? LIBRARY_GROUPS : workflowLibraryProjectAxis(projects);
+        const projectSource = display.groupBy === 'project' ? workflowLibraryProjectAxis(projects) : null;
+        const teamGroups = ownerGroups.filter(group => group.key.startsWith('team:'));
+        const teamGroupByRow = new Map(teamGroups.flatMap(group => group.items.map(row => [row.key, group.key] as const)));
+        const source = projectSource ?? {
+            axis: LIBRARY_GROUPS.axis.flatMap(group => group.key === 'library'
+                ? [{ ...group, title: ownerGroups.length > 1 ? ownerGroups.find(owner => owner.key === 'yours')?.title ?? group.title : group.title }, ...teamGroups]
+                : [group]),
+            groupOf: (row: LibraryRow) => teamGroupByRow.get(row.key) ?? LIBRARY_GROUPS.groupOf(row),
+        };
         const folderRows = folderServerId ? projectSessionFolderSelectionTargets(workflowSections.sections, folderServerId, {},
             { includeLocked: true, includeAllProjects: true }, folderProjects) : [];
         const sectionGroups = new Map(groupSessionFolderSelectionTargets(folderRows).flatMap(({ targets }) =>
@@ -255,7 +263,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             groupOf,
             ...(reserveLibrary ? { retainEmpty: true } : {}),
         };
-    }, [display.groupBy, folderProjects, folderServerId, libraryLoading, projects, rows, workflowSections]);
+    }, [display.groupBy, folderProjects, folderServerId, libraryLoading, ownerGroups, projects, rows, workflowSections]);
     const model = useHappierCollection<LibraryRow>({
         selection: 'multiple',
         items: rows,
@@ -532,6 +540,7 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
                 {/* Scene 8's one toolbar: the space and its search lead; filters, view and the one primary action end the line. */}
                 {phone || !spaceHeader ? null : props.search}
                 {phone && spaceHeader ? <View style={styles.spaceStripInline}>{spaceHeader.strip}</View> : <View style={styles.controlLineGrow} />}
+                {props.libraryView.ownerFilter}
                 {spaceHeader?.filterButton}
                 {/* Scene 8's one View menu: Group by, then "Columns" in the table or "Row details" for cards (Lines are for lists: the phone's sheet;
                     owner 2026-11-19), then New section. */}
