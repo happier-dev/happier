@@ -511,9 +511,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             displayLabel,
             recipient: { ...executionRunRecipient, label: displayLabel },
             ...(recipientRunIntent ? { runIntent: recipientRunIntent } : {}),
-            runTurnInFlight: targetRunTurnInFlight,
         }];
-    }, [executionRunRecipient, recipientRunIntent, recipientTitle, targetRunTurnInFlight]);
+    }, [executionRunRecipient, recipientRunIntent, recipientTitle]);
     const executionRunRecipientState = useSessionRecipientState({
         targets: executionRunParticipantTargets,
         autoRecipient: executionRunParticipantTargets[0]!.recipient,
@@ -1260,7 +1259,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     message={transcriptMessage}
                     showComposer={canShowSendComposer}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
-                    targetRunTurnInFlight={targetRunTurnInFlight}
                     composerInitialLocalId={props.retryInputLocalId}
                     browserContextState={browserContextRuntime?.composerContext.state ?? null}
                     composerPlaceholder={replyPlaceholder}
@@ -1289,7 +1287,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                                 pendingMessages={targetPending.messages}
                                 discardedMessages={targetPending.discarded}
                                 pendingRecipient={executionRunRecipient}
-                                targetRunTurnInFlight={targetRunTurnInFlight}
                                 messageWrapperTestIdPrefix="session-run-details-transcript-message"
                             />
                         </View>
@@ -1300,7 +1297,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             sessionId={props.sessionId}
                             serverId={pendingScopeServerId ?? null}
                             recipient={executionRunRecipient}
-                            targetRunTurnInFlight={targetRunTurnInFlight}
                             pendingMessages={targetPending.messages}
                             discardedMessages={targetPending.discarded}
                             canOpenFiles={interaction.canOpenFiles === true}
@@ -1331,7 +1327,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             expressionAttachmentDelivery={expressionAttachmentDelivery}
                             initialText={props.initialText}
                             executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
-                            targetRunTurnInFlight={executionRunRecipientState.executionRunTurnInFlight}
                             extraActionChips={props.sessionId === null ? [] : executionRunRoutingControls.extraActionChips}
                             initialLocalId={props.retryInputLocalId}
                             browserContextState={browserContextRuntime?.composerContext.state ?? null}
