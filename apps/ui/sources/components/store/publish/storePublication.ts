@@ -1,3 +1,7 @@
+import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
+import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
+import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import type {
   CommunityIndexPublishInputV1,
   RegistryItemPayloadV1,
@@ -17,7 +21,20 @@ import { storeGalleryMetadata, type StoreListingGallery } from './storeListingGa
 export type StorePublication = Readonly<{
   registryKind: 'designTemplate' | 'designSystem' | 'workflow' | 'asset' | 'theme' | Wave2CommunityArtifactKindV1;
   payload: RegistryItemPayloadV1 & Readonly<{ version: string }>;
-  removed?: readonly Readonly<{ label: string; detail: string }>[];
+  removed?: readonly Readonly<{ label: string; detail?: string }>[];
+  crew?: Readonly<{
+    /** The private Crew this copy was read from. */
+    crewId: string;
+    copy: PortableCrewV1;
+    roles: number;
+    presets: number;
+    rows: number;
+    authoredNeeds?: SetupNeedsV1;
+    needs?: SetupNeedsV1;
+    accountPurposes: readonly QualifiedConnectedAccountPurposeV1[];
+    mcpServerIds: readonly string[];
+    omissions: readonly PortableStartOmissionV1[];
+  }>;
 }>;
 
 export const STORE_PUBLISH_LICENCES = ['ccBy', 'cc0', 'mit', 'custom'] as const;

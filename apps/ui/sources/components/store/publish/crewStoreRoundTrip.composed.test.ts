@@ -1,20 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { PLUGIN_MANIFEST as STARTERS_MANIFEST } from '@happier-dev/plugins-bot-templates/manifest';
 import { listBundledBotTemplates, readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { freezeWave2StoreArtifactContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { openCrewStartDocumentsV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
+import {
+    PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema,
+    type ProfileRowV1,
+} from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
+import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import {
-    COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexPublishInputV1Schema,
-    HAPPIER_COMMUNITY_SOURCE_ID, REGISTRY_ITEMS_READ_ACTION_ID_V1, communityIndexListingUrlV1,
+    COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexPublishInputV1Schema, CommunityIndexRepublishInputV1Schema,
+    HAPPIER_COMMUNITY_SOURCE_ID, communityIndexListingUrlV1,
     type CommunityIndexPublishInputV1,
 } from '@happier-dev/protocol/registries';
 
+import { readCrewReferencedDocuments } from '@/components/settings/crews/readCrewReferencedDocuments';
 import { standardCleanup } from '@/dev/testkit';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -27,9 +43,10 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-const { publishCommunityListingToDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
-const { adoptStoreWave2Artifact } = await import('../community/adoptStoreItem');
-const { freezeArtifactForStore } = await import('./freezeArtifactForStore');
+const { publishCommunityListingToDestination, publishCommunityListingVersionToDestination, storePublishDestinationIndexUrl } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+const { adoptStoreWave2Artifact, prepareStoreCrewDraft } = await import('../community/adoptStoreItem');
+const { preparePortableCrewDraft } = await import('@/components/settings/crews/preparePortableCrewDraft');
+const { freezeArtifactForStore, recordArtifactPublishedAs } = await import('./freezeArtifactForStore');
 const { buildStorePublishInput } = await import('./storePublication');
 
 const publisher = 'crew-publisher';
@@ -37,7 +54,7 @@ const indexOrigin = 'https://api.happier.dev';
 const catalogUrl = `${indexOrigin}${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
 const recipient = 'crew-recipient';
 const dispositions: Array<() => void | Promise<void>> = [];
-const privateRole = { ...BUILT_IN_ROLES_V1.builder, name: 'Release coordinator', instructions: 'Read the release changelog.' };
+const privateRole = { ...BUILT_IN_ROLES_V1.builder, name: 'Release coordinator', instructions: roleInstructionsFromTextV1('Read the release changelog.') };
 
 afterEach(async () => {
     try {
@@ -50,9 +67,12 @@ async function setup() {
     const artifactStores = new Map([publisher, recipient].map(accountId =>
         [accountId, createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' })]));
     const catalog = createPromptLibraryCatalogBoundary();
+    const profileRows = new Map([publisher, recipient].map(id => [id, new Map<string, ProfileRowV1>()]));
     const published: CommunityIndexPublishInputV1[] = [];
     const publicRequests: Array<{ url: string; authorization: string | null }> = [];
     const recipientArtifactWrites: string[] = [];
+    const recipientPresetWrites: string[] = [];
+    let refuseCrewWrite: string | undefined;
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: indexOrigin, accountId: publisher, currentAccount: true }],
         async route(request) {
@@ -60,11 +80,57 @@ async function setup() {
                 && ((request.method === 'POST' && request.path === '/v1/artifacts')
                     || ['PATCH', 'PUT', 'DELETE'].includes(request.method))) {
                 recipientArtifactWrites.push(request.method);
+                if (refuseCrewWrite && request.method === 'POST' && request.body
+                    && typeof request.body === 'object' && Reflect.get(request.body, 'id') === refuseCrewWrite) {
+                    refuseCrewWrite = undefined;
+                    return Response.json({ error: 'artifact_storage_quota_exceeded' }, { status: 413 });
+                }
             }
-            if (request.method === 'POST' && request.path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`) {
-                const input = CommunityIndexPublishInputV1Schema.parse(request.body);
+            const listingsPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
+            const previous = published.find(value => request.path === `${listingsPath}/${value.slug}/versions`);
+            if (request.method === 'POST' && (request.path === listingsPath || previous)) {
+                const input = previous
+                    ? { ...previous, ...CommunityIndexRepublishInputV1Schema.parse(request.body) }
+                    : CommunityIndexPublishInputV1Schema.parse(request.body);
+                if (!previous && published.some(value => value.slug === input.slug)) {
+                    return Response.json({ error: 'slug_taken' }, { status: 409 });
+                }
+                if ('artifactKind' in input.payload) {
+                    expect(freezeWave2StoreArtifactContentV1(input.payload.kind, input.payload)).toEqual({
+                        header: input.payload.header, body: input.payload.body,
+                    });
+                }
                 published.push(input);
                 return Response.json({ slug: input.slug, version: input.version }, { status: 201 });
+            }
+            if (request.path === AUTHORING_MEMORY_ROUTE_V1 && request.method === 'GET') {
+                return Response.json(AuthoringMemoryListResponseV1Schema.parse({ rows: [] }));
+            }
+            const rows = profileRows.get(request.accountId ?? '');
+            if (rows && request.path === '/v1/account/entity-rows/profiles') {
+                return Response.json({ status: 'listed', rows: [...rows.values()], nextCursor: null,
+                    complete: true, diagnostics: [], referenceGuardRevision: rows.size || 'absent', transferControl: { status: 'absent' } });
+            }
+            if (rows && request.path === PROFILE_RECORD_READ_ROUTE_V1 && request.method === 'POST') {
+                const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(request.body);
+                const row = rows.get(id);
+                const read = row?.content ? { status: 'present', revision: row.revision, content: row.content } : { status: 'absent' };
+                return Response.json(includeTransferControl ? { row: read, transferControl: { status: 'absent' } } : read);
+            }
+            if (rows && request.path === PROFILE_RECORDS_ROUTE_V1 && request.method === 'POST') {
+                const mutation = ProfileRowMutationV1Schema.parse(request.body);
+                if (request.accountId === recipient) recipientPresetWrites.push(mutation.id);
+                const current = rows.get(mutation.id);
+                if (mutation.expectedRevision !== (current?.revision ?? 'absent')) {
+                    return Response.json({ status: 'conflict', revision: current?.revision ?? 'absent' });
+                }
+                const revision = (current?.revision ?? 0) + 1;
+                rows.set(mutation.id, { id: mutation.id, revision, content: mutation.content });
+                return Response.json({ status: 'updated', revision, cursor: revision, referenceGuardRevision: rows.size });
+            }
+            if (rows && request.path.endsWith('/profiles/transfer')) return Response.json({ status: 'absent' });
+            if (rows && request.path.endsWith('/profiles/reference-guard')) {
+                return Response.json({ status: 'ready', revision: rows.size || 'absent' });
             }
             const init = {
                 method: request.method, headers: request.headers,
@@ -85,27 +151,36 @@ async function setup() {
         return Response.json({
             fetchedAt: 1,
             summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind: publication.payload.kind, itemId: publication.slug,
-                version: publication.version, title: publication.title },
+                version: publication.version, title: publication.title, publisher: { name: publication.publisherByline } },
             payload: publication.payload,
         });
     });
     const scope = { serverId: served.homes.home!.id, accountId: publisher };
     const execute = scopedHomeActionExecutor(scope);
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-    async function publish(artifactId: string) {
+    async function publish(artifactId: string, listingTitle?: string) {
         const signal = new AbortController().signal;
         const frozen = await freezeArtifactForStore(scope, artifactId, signal);
         if (!frozen) throw new Error('Artifact could not be frozen by the Store projection');
         const input = buildStorePublishInput({
-            title: frozen.name, summary: 'Reusable release preparation', description: '', byline: 'Public publisher',
+            title: listingTitle ?? frozen.name, summary: 'Reusable release preparation', description: '', byline: 'Public publisher',
             tags: 'release', licence: 'cc0', customLicence: '',
         }, frozen.publication);
         if (!input) throw new Error('No publish input from the frozen projection');
-        const result = await publishCommunityListingToDestination({ kind: 'home', id: scope.serverId, label: 'Home', scope }, input, signal);
-        expect(result).toMatchObject({ ok: true, value: { slug: input.slug, version: input.version } });
-        expect(published).toHaveLength(1);
-        return { frozen, publicPayload: published[0]!.payload,
-            source: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: input.slug, version: input.version } };
+        const destination = { kind: 'home', id: scope.serverId, label: 'Home', scope } as const;
+        const result = frozen.publishedAs
+            ? await publishCommunityListingVersionToDestination(destination, frozen.publishedAs.listingId,
+                { version: input.version, payload: input.payload }, signal)
+            : await publishCommunityListingToDestination(destination, input, signal);
+        if (!result.ok) throw new Error(`Store publication refused: ${result.failure.code}`);
+        expect(result.value.version).toBe(input.version);
+        if (input.kind === 'crew') {
+            expect(await recordArtifactPublishedAs(scope, artifactId, {
+                listingId: result.value.slug, indexUrl: storePublishDestinationIndexUrl(destination),
+            }, signal)).toBe(true);
+        }
+        return { frozen, publicPayload: published.at(-1)!.payload,
+            source: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: result.value.slug, version: result.value.version } };
     }
     const invoke = (actionId: ActionId, input: unknown) => execute.confirmed(actionId, input, context);
     async function createRole() {
@@ -113,17 +188,14 @@ async function setup() {
         if (!outcome.ok) throw new Error(`roles.create refused: ${outcome.errorCode}`);
         return RoleActionOutputSchemasV1['roles.create'].parse(outcome.result).roleId;
     }
-    return { served, scope, publish, execute: invoke, artifactStores, createRole, publicRequests, recipientArtifactWrites };
+    return { served, scope, publish, execute: invoke, artifactStores, createRole, publicRequests, recipientArtifactWrites, recipientPresetWrites, refuseNextCrewWrite: (id: string) => { refuseCrewWrite = id; } };
 }
 
 function crewIdFromResult(outcome: ActionExecuteResult): string {
     if (!outcome.ok) {
-        console.info(`crews.create refused: ${outcome.errorCode}`);
         throw new Error(`crews.create refused: ${outcome.errorCode}`);
     }
-    const value = typeof outcome.result === 'object' && outcome.result !== null ? Reflect.get(outcome.result, 'crewId') : undefined;
-    if (typeof value !== 'string') throw new Error('crews.create omitted the Crew identity');
-    return value;
+    return CrewActionOutputSchemasV1['crews.create'].parse(outcome.result).crewId;
 }
 
 it('publishes a portable Board and copies it into an unrelated recipient Account', async () => {
@@ -183,7 +255,8 @@ it('copies a published Bot template from the Store in one step', async () => {
         const copy = await account.readArtifact(copyId, { fresh: true });
         if (!copy) throw new Error('The recipient could not reopen the copied Bot template');
         expect(artifactStores.get(recipient)?.list().map(row => row.id)).toEqual([copyId]);
-        expect(readBotTemplateArtifactV1({ header: copy.rawHeader, body: copy.body })).toMatchObject({
+        const copiedTemplate = readBotTemplateArtifactV1({ header: copy.rawHeader, body: copy.body });
+        expect(copiedTemplate).toMatchObject({
             state: 'released', release: { content: { identity: bundled.release.content.identity } },
         });
         expect(copy.rawHeader?.storeCopy).toMatchObject({ lineage: { source } });
@@ -192,12 +265,35 @@ it('copies a published Bot template from the Store in one step', async () => {
     } finally { account.dispose(); }
 });
 
-it.fails('publishes the Crew branches, private Role and Preset for another Account (Presets and Crews U3, U5, U12, F15)', async () => {
-    const { createRole, execute, publish, served, artifactStores, publicRequests, recipientArtifactWrites } = await setup();
+it('opens a bundled plugin starter as a draft and saves it through the recipient Actions', async () => {
+    const { scope, artifactStores, execute } = await setup();
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        const starter = STARTERS_MANIFEST.contributes?.crews?.find(entry => entry.id === 'release-review');
+        if (!starter) throw new Error('The bundled starter is missing from its plugin contribution');
+        const draft = preparePortableCrewDraft(starter.copy, scope);
+        expect(draft.roles.find(entry => entry.roleId === draft.crew.lead?.roleId)?.role.name).toBe('Release lead');
+        expect(artifactStores.get(publisher)?.list()).toEqual([]);
+        const crewId = crewIdFromResult(await draft.save({ ...draft.crew, name: 'Our release reviews' }));
+        expect(await execute('crews.get', { crewId })).toMatchObject({
+            ok: true, result: { crew: { name: 'Our release reviews', members: [{ label: 'Check the notes' }] } },
+        });
+        expect(await execute('roles.get', { roleId: draft.crew.lead?.roleId })).toMatchObject({
+            ok: true, result: { role: { name: 'Release lead' } },
+        });
+    } finally { account.dispose(); }
+});
+
+it('publishes the Crew branches, private Role and Preset for another Account (Presets and Crews U3, U5, U12, F15)', async () => {
+    const fixture = await setup();
+    const { createRole, execute, publish, served, artifactStores, publicRequests, recipientArtifactWrites,
+        recipientPresetWrites, refuseNextCrewWrite } = fixture;
     const roleId = await createRole();
     const lead = { rowId: 'lead', as: 'session', roleId, job: 'Coordinate the release' };
+    const branchNeed = { key: 'verification', name: 'Verification service', serviceId: 'verification',
+        requirement: 'required', purpose: 'Verify the metadata', skipConsequence: 'The result stays unverified' };
     const referenceId = crewIdFromResult(await execute('crews.create' as ActionId, { crew: {
-        name: 'Release checks', lead, members: [{ rowId: 'check', as: 'subagent', label: 'Check the release', job: 'Review the changelog' }],
+        name: 'Release checks', lead, needs: { connectedAccounts: [branchNeed], software: [], mcpServers: [] }, members: [{ rowId: 'check', as: 'subagent', label: 'Check the release', job: 'Review the changelog' }],
     } }));
     const presetId = randomUUID();
     const now = Date.now();
@@ -205,14 +301,61 @@ it.fails('publishes the Crew branches, private Role and Preset for another Accou
     const homeId = 'private-release-home';
     const machineId = 'private-release-machine';
     const path = '/home/author/private-release';
-    expect(await execute('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+    const privateEnvironment = 'author-environment-value';
+    const rawEnvironment = 'author-unmarked-environment-value';
+    const toolDirectory = '/home/author/private-review-notes';
+    const configuration = {
+        mode: { value: null, updatedAtMs: 0 },
+        model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 },
+        options: {},
+        allowedTools: ['Glob', `Read(${toolDirectory})`],
+        unlistedTools: 'ask',
+    };
+    const privateConnection = 'author-provider-source';
+    const privateModel = 'author-only-model';
+    const privateGroup = 'author-account-group';
+    const privateMcpServer = 'author-selected-mcp';
+    const excludedMcpServer = 'author-excluded-mcp';
+    const configuredAgentId = 'author-agent-definition';
+    const personalTarget = buildBackendTargetKeyV2({ kind: 'backend', backendId: configuredAgentId, configuredBackendId: configuredAgentId });
+    const purpose = { consumer: { pluginId: 'happier.test.release', localId: 'release' }, purpose: 'release' };
+    const needs = { software: [], mcpServers: [], connectedAccounts: [{
+        key: 'release', name: 'Release service', serviceId: 'release', requirement: 'required',
+        purpose: 'Read release history', skipConsequence: 'Cannot verify the release',
+    }] };
+    expect(await execute('launch_profiles.create', { expectedRevision: 'absent', profile: {
         v: 3, id: presetId, name: presetName, createdAt: now, updatedAt: now,
         startsAs: { kind: 'role', roleId },
+        extraEnvironmentVariables: [
+            { name: 'RELEASE_TOKEN', value: privateEnvironment },
+            { name: 'RELEASE_PROFILE', value: rawEnvironment },
+        ],
+        configuration,
+        preferredModelSelection: { v: 1, updatedAt: now, ref: {
+            agentTargetKey: 'codex', providerConnectionId: privateConnection, modelId: privateModel,
+        } },
+        connectedAccounts: [{ purpose, choice: { account: 'personal', target: {
+            kind: 'group', groupId: privateGroup, service: { pluginId: 'happier.test.release', localId: 'release' },
+        } } }],
+        toolCalls: 'hidden',
+        capabilitySelection: { mcp: {
+            forceIncludeServerIds: [privateMcpServer, excludedMcpServer],
+            forceExcludeServerIds: [excludedMcpServer],
+        } },
         placement: { fixed: { serverId: homeId, machineId }, directoryIntent: { kind: 'path', path } },
     } })).toMatchObject({ ok: true, result: { status: 'updated', id: presetId } });
+    const privatePreset = await execute('launch_profiles.read', { id: presetId });
+    expect(privatePreset, JSON.stringify(privatePreset)).toMatchObject({ ok: true });
+    if (!privatePreset.ok) return;
+    expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(privatePreset.result)).toMatchObject({
+        status: 'present', profile: {
+            configuration, extraEnvironmentVariables: expect.arrayContaining([expect.objectContaining({ name: 'RELEASE_PROFILE', value: rawEnvironment })]),
+        },
+    });
     const crewId = crewIdFromResult(await execute('crews.create' as ActionId, { crew: {
         name: 'Publish the release',
-        lead,
+        lead: { ...lead, setup: { kind: 'preset', presetId, presetName } }, needs,
         members: [{
             rowId: 'delegate', as: 'session', label: 'Verification lead', job: 'Start the checks',
             setup: { kind: 'crew', crewId: referenceId, crewName: 'Release checks' },
@@ -221,22 +364,157 @@ it.fails('publishes the Crew branches, private Role and Preset for another Accou
             setup: { kind: 'preset', presetId, presetName },
         }, {
             rowId: 'check-notes', parentRowId: 'review', as: 'subagent', label: 'Check notes', job: 'Review the generated notes',
+        }, {
+            rowId: 'verify-setup', as: 'session', label: 'Verify the setup', job: 'Check the setup',
+            setup: { kind: 'custom', setup: { preferredAgentTargetKey: personalTarget } },
         }],
     } }));
-    const { publicPayload, source } = await publish(crewId);
+    const { frozen, publicPayload, source } = await publish(crewId);
+    expect(frozen.publication.removed?.map(item => item.label)).toHaveLength(6);
+    const copiedNeeds = { ...needs, connectedAccounts: [...needs.connectedAccounts, branchNeed] };
+    expect(frozen.publication.crew).toMatchObject({ roles: 1, presets: 1, rows: 6, needs: copiedNeeds });
+    expect(new Set(frozen.publication.crew?.omissions)).toEqual(new Set(['placement', 'model', 'environment', 'accounts', 'agent', 'tools']));
     expect(publicPayload.kind).toBe('crew');
+    if (publicPayload.kind !== 'crew') throw new Error('Missing Crew publication');
     const bytes = JSON.stringify(publicPayload);
-    for (const privateValue of [roleId, referenceId, crewId, presetId, homeId, machineId, path]) {
+    for (const privateValue of [roleId, referenceId, crewId, presetId, homeId, machineId, path,
+        privateEnvironment, rawEnvironment, toolDirectory, privateConnection, privateModel, privateGroup, configuredAgentId,
+        privateMcpServer, excludedMcpServer]) {
         expect(bytes).not.toContain(privateValue);
     }
     expect(bytes).toContain('Read the release changelog.');
     expect(bytes).toContain('Review the changelog');
     expect(bytes).toContain('Review the generated notes');
+    expect(JSON.parse(publicPayload.body)).toMatchObject({ presets: [
+        { configuration: { allowedTools: ['Glob'], unlistedTools: 'ask' } },
+    ] });
+    const withBoundPermission = JSON.parse(publicPayload.body);
+    withBoundPermission.presets[0].configuration.allowedTools.push(`Read(${toolDirectory})`);
+    expect(freezeWave2StoreArtifactContentV1('crew', {
+        header: publicPayload.header, body: JSON.stringify(withBoundPermission),
+    })).toBeNull();
+    const changed = JSON.parse(publicPayload.body);
+    changed.presets[0].placement = { fixed: { serverId: homeId, machineId }, directoryIntent: { kind: 'path', path } };
+    expect(freezeWave2StoreArtifactContentV1('crew', { header: publicPayload.header, body: JSON.stringify(changed) })).toBeNull();
+
+    const opened = await execute('crews.get', { crewId });
+    if (!opened.ok) throw new Error(opened.errorCode);
+    const original = CrewActionOutputSchemasV1['crews.get'].parse(opened.result);
+    expect(await readCrewReferencedDocuments(fixture.scope, original.crew)).toEqual([
+        { artifactId: roleId, kind: 'role.v1', title: 'Release coordinator' },
+        { presetId, kind: 'launch-profile.v1', title: presetName },
+        { artifactId: referenceId, kind: 'crew.v1', title: 'Release checks' },
+    ]);
+    expect(frozen.publication.crew?.accountPurposes).toEqual([purpose]);
+    expect(frozen.publication.crew).toMatchObject({ mcpServerIds: [privateMcpServer] });
+    expect(frozen.publication.crew?.authoredNeeds).toEqual(needs);
+    const chosenNeeds = { ...needs, connectedAccounts: [] };
+    const laterNeeds = { ...chosenNeeds, connectedAccounts: [branchNeed] };
+    expect(await execute('crews.update', { crewId, expectedRevision: original.revision,
+        crew: { ...original.crew, needs: chosenNeeds, description: 'Includes the new release checklist' },
+    })).toMatchObject({ ok: true });
+    const later = await publish(crewId, frozen.name);
+    expect(later.frozen.publication.crew).toMatchObject({ authoredNeeds: chosenNeeds, needs: laterNeeds });
+    expect(later.source.itemId).toBe(source.itemId);
+    expect(later.source.version).not.toBe(source.version);
     await served.switchAccount('home', recipient);
-    const recipientExecute = scopedHomeActionExecutor({ serverId: served.homes.home!.id, accountId: recipient });
-    expect(await recipientExecute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind: 'crew', ...source },
-        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true, result: { item: { payload: publicPayload } } });
-    expect(publicRequests).toHaveLength(1);
-    expect(artifactStores.get(recipient)?.list()).toEqual([]);
-    expect(recipientArtifactWrites).toEqual([]);
+    const scope = { serverId: served.homes.home!.id, accountId: recipient };
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const recipientExecute = scopedHomeActionExecutor(scope);
+    try {
+        const abandoned = await prepareStoreCrewDraft(source, account.accountLifetime);
+        expect(abandoned.crew.needs).toEqual(copiedNeeds);
+        expect(abandoned.storeCopy).toMatchObject({ title: frozen.name, publisherName: 'Public publisher', lineage: { source } });
+        const previewedPreset = abandoned.crew.members.find(row => row.setup?.kind === 'preset')?.setup;
+        expect(previewedPreset?.kind).toBe('preset');
+        expect(abandoned.presets.find(preset => previewedPreset?.kind === 'preset' && preset.id === previewedPreset.presetId)?.name)
+            .toBe(previewedPreset?.kind === 'preset' ? previewedPreset.presetName : undefined);
+        expect(abandoned.crew.description).toBeUndefined();
+        expect(artifactStores.get(recipient)?.list()).toEqual([]);
+        expect(recipientArtifactWrites).toEqual([]);
+        expect(recipientPresetWrites).toEqual([]);
+
+        const draft = await prepareStoreCrewDraft(source, account.accountLifetime);
+        refuseNextCrewWrite(draft.crewId);
+        const refused = await draft.save(draft.crew);
+        expect(refused.ok).toBe(false);
+        const rolesBeforeRetry = artifactStores.get(recipient)?.list().map(row => row.id);
+        expect(rolesBeforeRetry).toEqual([draft.crew.lead?.roleId]);
+        const copyId = crewIdFromResult(await draft.save({ ...draft.crew, name: 'Our release' }));
+        expect(artifactStores.get(recipient)?.list().map(row => row.id)).toEqual([draft.crew.lead?.roleId, copyId]);
+        expect(recipientPresetWrites).toEqual(draft.presets.map(preset => preset.id));
+        const context = { surface: 'ui', authority: 'present_user' } as const;
+        const copy = await recipientExecute('crews.get', { crewId: copyId }, context);
+        expect(copy).toMatchObject({ ok: true, result: { crew: { name: 'Our release', needs: copiedNeeds },
+            storeCopy: { title: frozen.name, publisherName: 'Public publisher', lineage: { source } } } });
+        if (!copy.ok) throw new Error(copy.errorCode);
+        const installed = CrewActionOutputSchemasV1['crews.get'].parse(copy.result);
+        expect(await readCrewReferencedDocuments(scope, installed.crew)).toEqual([
+            { artifactId: draft.crew.lead?.roleId, kind: 'role.v1', title: 'Release coordinator' },
+            { presetId: draft.presets[0]?.id, kind: 'launch-profile.v1', title: presetName },
+        ]);
+        const saved = await account.readArtifact(copyId, { fresh: true });
+        expect(saved?.rawHeader?.storeCopy).toMatchObject({ lineage: { source } });
+        const reviewer = draft.crew.members.find(row => row.label === 'Release reviewer');
+        expect(reviewer?.setup?.kind).toBe('preset');
+        if (reviewer?.setup?.kind !== 'preset') throw new Error('Missing copied review preset');
+        const profile = await recipientExecute('launch_profiles.read', { id: reviewer.setup.presetId }, context);
+        expect(profile.ok).toBe(true);
+        if (!profile.ok) throw new Error(profile.errorCode);
+        expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(profile.result)).toMatchObject({
+            status: 'present', profile: {
+                startsAs: { kind: 'role', roleId: draft.crew.lead?.roleId }, toolCalls: 'hidden',
+                extraEnvironmentVariables: [], connectedAccounts: [{ purpose, choice: { account: 'own' } }],
+            },
+        });
+        const invalidDocument = { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        const documents = await openCrewStartDocumentsV1({ kind: 'session', crewId: copyId }, {
+            roles: {},
+            async openCrew(crewId) {
+                const result = await recipientExecute('crews.get', { crewId }, context);
+                return result.ok ? { ok: true, ...CrewActionOutputSchemasV1['crews.get'].parse(result.result) } : result;
+            },
+            async openRole(roleId) {
+                const result = await recipientExecute('roles.get', { roleId }, context);
+                if (!result.ok) return result;
+                const opened = RoleActionOutputSchemasV1['roles.get'].parse(result.result);
+                return { ok: true, role: { ...opened.role, roleId: opened.roleId } };
+            },
+            async openPreset(id) {
+                const result = await recipientExecute('launch_profiles.read', { id }, context);
+                if (!result.ok) return result;
+                const opened = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(result.result);
+                if (opened.status !== 'present' || !isLaunchProfileV2(opened.profile)) return invalidDocument;
+                return { ok: true, preset: opened.profile };
+            },
+        });
+        if (!documents.ok) throw new Error(documents.errorCode);
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const key = buildBackendTargetKeyV2(agentTarget);
+        const service = { pluginId: 'happier.test.release', localId: 'release' };
+        const recipientBinding = { kind: 'group', service, groupId: 'recipient-release-group' } as const;
+        const birth = projectSessionSpawnStartV1({
+            agentTarget, directory: { kind: 'managed' }, executionTarget: { serverId: scope.serverId, machineId: 'recipient-machine' },
+        }, {
+            documents: { preset: documents.rowPreset, row: documents.row, role: documents.role, crewId: copyId },
+            routingFor: candidate => candidate === key ? { target: agentTarget, key } : undefined,
+            managed: {},
+            setupConnectedServiceFacts: { purposes: [{ purpose, service, target: recipientBinding, teamResource: null }] },
+        });
+        expect(birth).toMatchObject({ ok: true, input: { connectedServices: { v: 2, bindingsByServiceId: {
+            [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId: recipientBinding.groupId },
+        } } } });
+        expect(JSON.stringify(birth)).not.toContain(privateGroup);
+        const update = await prepareStoreCrewDraft(later.source, account.accountLifetime);
+        expect(update.crew).toMatchObject({ description: 'Includes the new release checklist', needs: laterNeeds });
+        const updateCopyId = crewIdFromResult(await update.save({ ...update.crew, name: 'Our release, updated' }));
+        expect(updateCopyId).not.toBe(copyId);
+        const installedUpdate = await recipientExecute('crews.get', { crewId: updateCopyId }, context);
+        expect(installedUpdate).toMatchObject({ ok: true, result: { crew: {
+            needs: laterNeeds, lead: { setup: { kind: 'preset', presetName: `${presetName} (2)` } },
+        }, storeCopy: { lineage: { source: later.source } } } });
+        expect(publicRequests).toEqual([source, source, later.source].map(pointer => ({
+            url: communityIndexListingUrlV1(catalogUrl, pointer.itemId, pointer.version), authorization: null,
+        })));
+    } finally { account.dispose(); }
 });

@@ -1104,22 +1104,22 @@ describe('DocumentShareSheet', () => {
         host.attachedWorkflows = [row('own', workflow, 'owner', 'owner'), row('duplicate', workflow, 'owner', 'owner'),
             row('someone-else', other, 'another', 'owner'), row('cannot-share', other, 'owner', 'view')];
         const hook = await renderHook(({ opened }) => useDocumentShareController({ artifactId: 'profile-1', kind: 'approval-profile.v1',
-            scope: { serverId: host.serverId, accountId: 'owner' }, reviewLinkedWorkflows: opened }), { initialProps: { opened: false } });
+            scope: { serverId: host.serverId, accountId: 'owner' }, reviewLinked: opened }), { initialProps: { opened: false } });
         await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
         expect(host.automationQueries).toEqual([]);
         await hook.rerender({ opened: true });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().linkedWorkflows?.status).toBe('ready'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().linked?.status).toBe('ready'));
         expect(host.automationQueries).toEqual([expect.objectContaining({ subject: {
             kind: 'approvalProfile', serverId: host.serverId, profileId: 'profile-1',
         } })]);
-        expect(hook.getCurrent().linkedWorkflows?.rows.map(row => row.ref)).toEqual([workflow]);
-        expect(hook.getCurrent().linkedWorkflows?.audience).toEqual([]);
+        expect(hook.getCurrent().linked?.rows.map(row => row.ref)).toEqual([workflow]);
+        expect(hook.getCurrent().linked?.audience).toEqual([]);
         const principal = { kind: 'team' as const, teamId: 'studio' };
         await act(async () => hook.getCurrent().actions.addPrincipal(principal));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().linkedWorkflows?.audience,
+        await waitForHomeGovernance(() => expect(hook.getCurrent().linked?.audience,
             JSON.stringify({ issue: hook.getCurrent().issue, grants: hook.getCurrent().model.grants, requests: host.requests })).toEqual([principal]));
-        await act(async () => hook.getCurrent().linkedWorkflows?.dismiss());
-        expect(hook.getCurrent().linkedWorkflows?.audience).toEqual([]);
+        await act(async () => hook.getCurrent().linked?.dismiss());
+        expect(hook.getCurrent().linked?.audience).toEqual([]);
         expect(host.requests.filter(request => request.method !== 'GET')).toEqual([
             { method: 'PUT', body: { artifactId: 'profile-1', principal, accessLevel: 'view' } },
         ]);

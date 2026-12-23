@@ -1,4 +1,7 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readCrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { projectPortableCrewV1, readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import { readCrewPublicationSources } from './readCrewPublicationSources';
 import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import {
@@ -139,6 +142,7 @@ export async function freezeArtifactForStore(
     const body = artifact.body;
     const version = String(artifact.bodyVersion);
     let removed: StorePublication['removed'];
+    let crewFacts: StorePublication['crew'];
     let payload: StorePublication['payload'] | null;
     if (registryKind === 'workflow') {
       payload = await freezeWorkflow(account, artifact, version, signal);
@@ -194,11 +198,21 @@ export async function freezeArtifactForStore(
           candidate = { artifactId, header: projectBotTemplateArtifactHeaderV1(released), body: JSON.stringify(released) };
         }
       }
+      if (registryKind === 'crew') {
+        const crew = readCrewArtifactV1(candidate);
+        if (!crew) return null;
+        const { copy, removed: omissions, mcpServerIds } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
+        candidate = { ...candidate, body: JSON.stringify(copy) };
+        crewFacts = { crewId: artifactId, copy, omissions, authoredNeeds: crew.needs, accountPurposes: readPortableCrewAccountPurposesV1(copy), mcpServerIds,
+          roles: copy.roles.length, presets: copy.presets.length,
+          rows: copy.crew.members.length + Number(!!copy.crew.lead),
+          ...(copy.crew.needs ? { needs: copy.crew.needs } : {}) };
+      }
       const portable = freezeWave2StoreArtifactContentV1(registryKind, candidate);
       if (portable) {
         const { removed: omitted, ...content } = portable;
         payload = { kind: registryKind, version, artifactKind: header.kind, ...content };
-        removed = omitted?.map(field => ({ label: portableSetupOmissionLabel(field) }));
+        removed = (crewFacts?.omissions ?? omitted)?.map(field => ({ label: portableSetupOmissionLabel(field) }));
       } else {
         payload = null;
       }
@@ -209,7 +223,8 @@ export async function freezeArtifactForStore(
     const publishedAs = readArtifactPublishedAs(header);
     return payload ? {
       name: artifact.title ?? '',
-      publication: { registryKind, payload, ...(registryKind === 'asset' || removed ? { removed: removed ?? [] } : {}) },
+      publication: { registryKind, payload, ...(registryKind === 'asset' || removed ? { removed: removed ?? [] } : {}),
+        ...(crewFacts ? { crew: crewFacts } : {}) },
       ...(publishedAs ? { publishedAs } : {}),
     } : null;
   } finally { account.dispose(); }

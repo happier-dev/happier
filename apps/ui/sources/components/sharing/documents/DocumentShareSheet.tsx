@@ -19,7 +19,7 @@ import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './Documen
 import { Switch } from '@/components/ui/forms/Switch';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
 import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from './ReviewedDocumentShareSheet';
-import { useLinkedWorkflowShareOffer } from './useLinkedWorkflowShareOffer';
+import { useLinkedDocumentShareOffer } from './useLinkedDocumentShareOffer';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
@@ -54,8 +54,8 @@ export type DocumentShareSheetProps = Readonly<{
 const DEFAULT_TEST_ID = 'document-share-editor';
 function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ scope: ServerAccountScope }>): React.ReactElement {
     const controller = useDocumentShareController({ artifactId: props.artifactId, kind: props.kind, scope: props.scope,
-        reviewLinkedWorkflows: props.kind === 'approval-profile.v1' });
-    const linkedWorkflows = useLinkedWorkflowShareOffer({ scope: props.scope, linked: controller.linkedWorkflows,
+        reviewLinked: true });
+    const linkedDocuments = useLinkedDocumentShareOffer({ scope: props.scope, kind: props.kind, linked: controller.linked,
         grants: controller.model.grants });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
@@ -153,7 +153,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grants: controller.grants,
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
-        ...(linkedWorkflows.offer ? { linkedWorkflows: linkedWorkflows.offer } : {}),
+        ...(linkedDocuments.offer ? { linkedDocuments: linkedDocuments.offer } : {}),
         ...(props.linkPath ? { linkPath: props.linkPath } : {}),
         ...(props.onSendCopy ? { sendCopy: props.onSendCopy } : {}),
         loading: controller.loading,
@@ -226,7 +226,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         } } : {}),
     };
     return <>
-        {linkedWorkflows.run}
+        {linkedDocuments.run}
         <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
             presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID}
             {...(props.publishHeaderActions ? { publishHeaderActions: props.publishHeaderActions } : {})} />

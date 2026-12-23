@@ -14,7 +14,9 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { PortableCrewContents } from '@/components/settings/crews/PortableCrewContents';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -56,6 +58,7 @@ import {
   type StorePublishDraft,
   type StorePublishLicence,
 } from './storePublication';
+import { StorePublishCrewNeeds } from './StorePublishCrewNeeds';
 
 export type StorePublishSheetProps = CustomModalInjectedProps &
   Readonly<{
@@ -147,6 +150,9 @@ export function StorePublishSheet(
   const selectedDestination = props.publishedAs
     ? storePublishDestinationForListing(destinations, props.publishedAs)
     : selectedDestinationId === null ? destinations[0] : destinations.find(item => item.id === selectedDestinationId);
+  // A Crew's author can still write what it works best with, which freezes its copy again.
+  const [publication, setPublication] = React.useState(props.publication);
+  const [settled, setSettled] = React.useState(true);
   const [consent, setConsent] = React.useState(false);
   const [phase, setPhase] = React.useState<Phase>({
     kind: 'draft',
@@ -189,7 +195,7 @@ export function StorePublishSheet(
     setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
   }, []);
   const byline = existingListing?.publisherByline ?? publicByline ?? draft.byline.trim();
-  const { setChrome, onClose, publishedAs, onPublished, publication } = props;
+  const { setChrome, onClose, publishedAs, onPublished } = props;
 
   const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
   const [galleryCapture, setGalleryCapture] = React.useState<'preparing' | 'done' | { reason: StoreFrozenDesignGalleryFailure }>('preparing');
@@ -238,7 +244,7 @@ export function StorePublishSheet(
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
   const listingTarget = usePublishedListingTarget(published ? { ...phase, listingKind: publication.registryKind } : null);
-  const canPublish = phase.kind === 'draft' && consent && (existingListing !== undefined || input !== null);
+  const canPublish = phase.kind === 'draft' && settled && consent && (existingListing !== undefined || input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
   const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
@@ -348,7 +354,12 @@ export function StorePublishSheet(
     coverUri: cover ? storeGalleryImageUri(cover) : undefined,
   }} />;
 
-  const { payload } = props.publication;
+  const { payload } = publication;
+  const { crew } = publication;
+  const crewCopy = crew?.copy;
+  const crewNeeds = crew ? <ListPresentationProvider value="page" pageInsets="contained">
+    <StorePublishCrewNeeds scope={props.scope} crew={crew} onRevised={setPublication} onSettled={setSettled} />
+  </ListPresentationProvider> : null;
   const content = isStoreArtifactPayload(payload) || isStoreExactDocumentPayload(payload) || payload.kind === 'asset' ? (
     <View style={styles.section} testID="store.publish.content">
       {payload.kind === 'designTemplate' ? null : <View style={styles.asideHead}>
@@ -415,6 +426,7 @@ export function StorePublishSheet(
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
+        {publishedAs && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
         {!publishedAs ? <View style={styles.form}>
           {!publishedAs && destinations.length > 1 ? (
             <HappierField
@@ -496,7 +508,7 @@ export function StorePublishSheet(
             <MarkdownCodeEditorField
               value={draft.description}
               onChange={(value) => update('description', value)}
-              resetKey={`store-publish:${props.publication.registryKind}:${props.name}`}
+              resetKey={`store-publish:${publication.registryKind}:${props.name}`}
               language="markdown"
               readOnly={disabled}
               testID="store.publish.description"
@@ -514,6 +526,7 @@ export function StorePublishSheet(
                 : t('capabilities.store.community.publish.imageCaptureFailed')}
             </Text>
           ) : null}
+          {crewNeeds}
           <HappierField
             label={t('capabilities.store.community.publish.tagsLabel')}
             hint={t('capabilities.store.community.publish.tagsHint')}
@@ -571,22 +584,28 @@ export function StorePublishSheet(
           {/* The card fills its parent; here it keeps its own height instead of the column's. */}
           <View>{preview}</View>
           <HappierMetadata theme={pluginTheme} entries={facts} />
+          {crewCopy ? <View testID="store.publish.included" style={styles.section}>
+            <Text variant="label" emphasis="semiBold">{t('crews.included')}</Text>
+            <ListPresentationProvider value="page" pageInsets="contained">
+              <PortableCrewContents copy={crewCopy} scope={props.scope} hints={false} testID="store.publish.crew" />
+            </ListPresentationProvider>
+          </View> : null}
           {content}
-          {props.publication.removed ? <View style={styles.removed}>
+          {publication.removed ? <View style={styles.removed}>
             <View style={styles.asideHead}>
               <Text variant="label" emphasis="semiBold">{t('capabilities.store.community.publish.removedTitle')}</Text>
               <Text variant="meta" style={styles.quiet}>
                 {t('capabilities.store.community.publish.removedHint')}
               </Text>
             </View>
-            {props.publication.removed.length === 0 ? (
+            {publication.removed.length === 0 ? (
               <Text variant="meta" style={styles.quiet}>
                 {t('capabilities.store.community.publish.removedNothing')}
               </Text>
             ) : (
-              props.publication.removed.map((item) => (
+              publication.removed.map((item) => (
                 <Text key={item.label} variant="meta" style={styles.quiet}>
-                  {`${item.label} · ${item.detail}`}
+                  {item.detail ? `${item.label} · ${item.detail}` : item.label}
                 </Text>
               ))
             )}
