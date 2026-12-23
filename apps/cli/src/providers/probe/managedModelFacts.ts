@@ -13,7 +13,7 @@ export function projectManagedProviderModelFacts(
     if (!model.connectedAccountPurposes?.length) return model;
     const declared = facts.read(model.id, new Set(model.connectedAccountPurposes.map(qualifiedPurposeKey)));
     if (!declared) return model;
-    const options = new Map(declared.modelOptions?.map(option => [option.id, option]));
+    const options = new Map<string, NonNullable<ProviderCatalogProbeModelV1['modelOptions']>[number]>(declared.modelOptions?.map(option => [option.id, option]));
     for (const option of model.modelOptions ?? []) options.set(option.id, option);
     return {
       ...model,

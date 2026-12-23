@@ -24,7 +24,7 @@ import {
     type ManagedServiceEndpointProjectionInputV1,
     type ManagedServiceEndpointProjectionV1,
 } from './managedServiceEndpointProjection';
-import type { AgentProviderBindingMaterializationV1, PluginAgentContributionV2, PluginHostAccessRequestV2, PluginSourceCustodyV1 } from '@happier-dev/protocol';
+import type { AgentProviderBindingMaterializationV1, ParsedPluginAgentContributionV2, PluginHostAccessRequestV2, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 
 import type {
@@ -848,11 +848,11 @@ export async function createRunnerManagedServiceInvocationOwner(input: Readonly<
     authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
     retainedAgent: AgentExecutionRunRunnerBindingV1;
     developmentOccurrenceId?: string;
-    admittedBundledDevelopmentAgent?: PluginAgentContributionV2;
+    admittedBundledDevelopmentAgent?: ParsedPluginAgentContributionV2;
 }>): Promise<Readonly<{
     owners: RunnerLocalPluginInvocationServiceOwners;
     verifiedAgentDeclaration: Readonly<{
-        definition: PluginAgentContributionV2;
+        definition: ParsedPluginAgentContributionV2;
         provenance: 'first_party' | 'external';
     }>;
     hostAccessRequests: readonly Readonly<{

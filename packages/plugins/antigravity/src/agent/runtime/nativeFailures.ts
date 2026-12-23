@@ -2,8 +2,8 @@ import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts
 import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 type FailureReason = 'authentication_required' | 'usage_limit' | 'plan' | 'capacity';
-type Classification = Pick<AgentConnectedAccountRuntimeFailureClassificationV1, 'kind' | 'limitCategory'> &
-  Readonly<{ quotaScope: Parameters<typeof buildAgentProviderLimitDiagnostic>[0]['quotaScope'] }>;
+type Classification = Required<Pick<AgentConnectedAccountRuntimeFailureClassificationV1, 'kind' | 'limitCategory'> &
+  Pick<Parameters<typeof buildAgentProviderLimitDiagnostic>[0], 'quotaScope'>>;
 
 /** Allow HTTPS links to Google Accounts, the host used by agy's verification URL. */
 function readGoogleAccountLink(value: unknown): string | null {

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createNativeAgentCliAuthSpec } from '../../projection/registry/agentCliMetadata';
 
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { PluginAgentContributionV2 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
+import type { ParsedPluginAgentContributionV2 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import type {
     AgentExternalSessionsContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -101,7 +101,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     binding: unknown;
     developmentOccurrenceId?: string;
     developmentRunnerSnapshotIdentity?: string;
-    admittedBundledDevelopmentAgent?: PluginAgentContributionV2;
+    admittedBundledDevelopmentAgent?: ParsedPluginAgentContributionV2;
     resolveBundledPluginRoot?: typeof resolveRetainedBundledPluginRoot;
     onPreparationComplete?: (preparation: RetainedAgentRuntimePreparation) => void;
 }>): Promise<RetainedAgentRuntimeLeaf> {
@@ -411,7 +411,7 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
         binding: unknown;
         developmentOccurrenceId?: string;
         developmentRunnerSnapshotIdentity?: string;
-        admittedBundledDevelopmentAgent?: PluginAgentContributionV2;
+        admittedBundledDevelopmentAgent?: ParsedPluginAgentContributionV2;
         resolveBundledPluginRoot?: typeof resolveRetainedBundledPluginRoot;
     }>,
 ): Promise<Readonly<{
@@ -422,7 +422,7 @@ export async function verifyRunnerAgentBindingAgainstGeneration(
     assertStillAvailable(): Promise<void>;
     manifest: CanonicalPluginManifest;
     manifestAuthority: 'external' | 'bundled_first_party';
-    declaredAgent: PluginAgentContributionV2;
+    declaredAgent: ParsedPluginAgentContributionV2;
 } & (
     | Readonly<{
         bindingKind: 'plugin_factory_v1';
