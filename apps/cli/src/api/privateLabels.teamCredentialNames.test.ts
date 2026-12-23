@@ -1,8 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
-import { resolveMachineAgentTeamCredentialDemandV1 } from '../teams/credentials/teamCredentialModelCatalogV1.js';
-import { NO_TEAM_CAPABILITIES_V1 } from '../teams/capabilities.js';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 
 const TEAM = { id: 'team-1', name: 'Team', description: null, logo: null,
   archivedAt: null, recovery: null, viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1,
@@ -37,14 +36,14 @@ const resource = (id: string, service: { pluginId: string; localId: string }, av
   descriptor: { id: `${id}-model`, name: `${id} model` }, application: APPLICATION, sourceRevision: 'source-1', availability }],
 });
 
-import { prepareTeamCredentialSources } from '../actions/specs/teamCredentialApproval.js';
-import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '../crypto/privateLabelV1.js';
-import type { PrivateLabelReadV1 } from '../crypto/privateLabelV1.js';
-import { resolveTeamCredentialModelOptionsV1 } from './teamCredentialModelOptions.js';
+import { prepareTeamCredentialSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { resolveTeamCredentialModelOptionsV1 } from '@happier-dev/protocol/inputs/teamCredentialModelOptions';
 
 import tweetnacl from 'tweetnacl';
-import { encodeBase64 } from '../crypto/base64.js';
-import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 const dataKey = new Uint8Array(32).fill(7);
 function encryptedName(id: string): PrivateLabelReadV1 {
   return projectPrivateLabelForRecipientV1({ stored: sealPrivateLabelV1({ mode: 'e2ee',
@@ -52,7 +51,7 @@ function encryptedName(id: string): PrivateLabelReadV1 {
     dataKey, recipients: [{ accountId: 'viewer', envelope: { encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey, recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey, randomBytes: length => new Uint8Array(length).fill(5) })), recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'a'.repeat(64)}` } }], randomBytes: length => new Uint8Array(length).fill(3) }), recipientAccountId: 'viewer' });
 }
 // A keyholding host delegates to the actual cipher owner; HTTP and daemon RPC are the only faked boundaries.
-import { createCliPrivateLabelActionOpener } from '../../../../apps/cli/src/api/privateLabels.js';
+import { createCliPrivateLabelActionOpener } from './privateLabels';
 const privateLabelOpen = createCliPrivateLabelActionOpener({ type: 'dataKey', machineKey: new Uint8Array(32).fill(9),
   publicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey });
 const ctx = { surface: 'ui', authority: 'present_user', serverId: 'home' } as const;
