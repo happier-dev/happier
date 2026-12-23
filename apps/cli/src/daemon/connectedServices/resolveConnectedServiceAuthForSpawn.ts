@@ -32,6 +32,7 @@ import {
 import { createConnectedServiceGroupMutationCurrentnessValidator } from './credentials/createConnectedServiceGroupMutationCurrentnessValidator';
 import {
   collectBlockingConnectedServicesMaterializationDiagnostics,
+  isAuthoritativeGroupTargetSupersededMaterializationDiagnostic,
   type ConnectedServicesMaterializationDiagnostic,
   type ConnectedServicesMaterializeResult,
 } from './materialize/providerMaterializerTypes';
@@ -927,7 +928,7 @@ async function maybeSwitchGroupAfterSpawnMaterializationFailure(params: Readonly
   nowMs: number;
 }>): Promise<boolean> {
   const diagnostic = params.error.diagnostics.find((candidate) => {
-    if (!candidate.serviceId) return false;
+    if (!candidate.serviceId || !candidate.credentialRefreshFailure) return false;
     return params.groupSelections.has(candidate.serviceId);
   });
   const serviceId = diagnostic?.serviceId;
@@ -1342,6 +1343,12 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
   const { selections, recordsByServiceId, credentialRevisionsByServiceId, groupSelections, forceSpawnPreflightOauthRefresh } = admitted;
   const nowMs = params.nowMs ?? Date.now;
   const maxMaterializationAttempts = resolveMaxSpawnMaterializationAttempts(groupSelections);
+  const validateGroupMutationCurrentness = createConnectedServiceGroupMutationCurrentnessValidator({
+    api: params.api,
+    credentials: params.credentials,
+  });
+  // A changed selection may be retried once without spending a member-fallback attempt.
+  let retriedSupersededSelection = false;
   for (let attempt = 0; attempt < maxMaterializationAttempts; attempt += 1) {
     const selectionsByServiceId = buildSelectionsByServiceIdForSpawn({
       selections,
@@ -1354,6 +1361,8 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
       groupSelections,
     });
 
+    type CurrentnessRefusal = Extract<Awaited<ReturnType<typeof validateGroupMutationCurrentness>>, { current: false }>;
+    const currentnessRefusals = new Map<ConnectedServiceId, CurrentnessRefusal>();
     try {
       const materialized = await materializeAndVerifyConnectedServiceAuthForSpawn({
         agentId: params.agentId,
@@ -1379,10 +1388,11 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
         sessionStateMode: params.sessionStateMode,
         signal: params.signal,
         onCleanup: params.onCleanup,
-        validateGroupMutationCurrentness: createConnectedServiceGroupMutationCurrentnessValidator({
-          api: params.api,
-          credentials: params.credentials,
-        }),
+        validateGroupMutationCurrentness: async input => {
+          const result = await validateGroupMutationCurrentness(input);
+          if (!result.current) currentnessRefusals.set(input.serviceId, result);
+          return result;
+        },
       });
       if (materialized === null) {
         if (params.sessionStateMode === 'existing') {
@@ -1397,6 +1407,30 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
       };
     } catch (error) {
       if (!(error instanceof ConnectedServiceSpawnMaterializationError)) throw error;
+      const superseded = error.diagnostics.find(isAuthoritativeGroupTargetSupersededMaterializationDiagnostic);
+      if (superseded?.serviceId) {
+        const serviceId = superseded.serviceId;
+        const refusal = currentnessRefusals.get(serviceId);
+        const group = groupSelections.get(serviceId);
+        if (!retriedSupersededSelection && group && refusal?.authoritativeTarget && 'resolvedCredential' in refusal) {
+          const target = refusal.authoritativeTarget;
+          if (target.profileId !== group.activeProfileId) {
+            await assertCredentialHealthAllowsSpawn({ api: params.api, credentialBindings: [{ serviceId, profileId: target.profileId }] });
+          }
+          groupSelections.set(serviceId, { ...group, activeProfileId: target.profileId, generation: target.generation });
+          recordsByServiceId.set(serviceId, refusal.resolvedCredential.record);
+          credentialRevisionsByServiceId.set(serviceId, target.credentialRevision);
+          retriedSupersededSelection = true;
+          attempt -= 1;
+          continue;
+        }
+        throw new ConnectedServiceSpawnMaterializationError({
+          agentId: error.agentId,
+          diagnostics: error.diagnostics.map(diagnostic => diagnostic === superseded && refusal
+            ? { ...diagnostic, reason: refusal.reason }
+            : diagnostic),
+        });
+      }
       if (attempt >= maxMaterializationAttempts - 1) throw error;
       const switched = await maybeSwitchGroupAfterSpawnMaterializationFailure({
         error,
