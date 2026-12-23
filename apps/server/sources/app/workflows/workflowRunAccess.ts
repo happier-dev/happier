@@ -701,6 +701,7 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
     (tx: Tx, rows: readonly (RunKeyFacts & { id: string })[]) => Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
     const authorityByFacts = new Map<string, Promise<{ access: WorkflowRunAccess; audience: Set<string> }>>();
     const accountsById = new Map<string, RecipientReadinessRow & { seq: number }>();
+    const recipientAdmissionsById = new Map<string, AccountResourceRecipientAdmission>();
     return async (tx, rows) => {
         if (rows.length === 0) return new Map();
         const rowKeys: string[] = new Array(rows.length);
@@ -806,6 +807,9 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
         const unreadRecipientIds = recipientIds.filter(id => !accountsById.has(id));
         const accounts = await readRecipientReadinessAccountsInTx(tx, unreadRecipientIds);
         for (const account of accounts) accountsById.set(account.id, account);
+        for (const [id, admission] of await readAccountResourceRecipientAdmissionsInTx(tx, unreadRecipientIds)) {
+            recipientAdmissionsById.set(id, admission);
+        }
         const currentnessByRunId = new Map(admitted.map(({ row, access }) => [row.id,
             projectOwnerAccountCurrentness(accountsById.get(access.ownerAccountId), row.detachedOwnerCurrentness)]));
         // Plain-mode Runs never store WorkflowRunDataKeyEnvelope rows; skip the query when all owners are plain.
@@ -823,15 +827,12 @@ export function createWorkflowRunKeyProjectionReader(actorAccountId: string, rec
             values.push(envelope);
             envelopesByRunId.set(envelope.runId, values);
         }
-        const currentRecipientIds = recipientIds;
-        const currentRecipients = currentRecipientIds.length
-            ? await readAccountResourceRecipientAdmissionsInTx(tx, currentRecipientIds) : undefined;
         return new Map(admitted.map(({ row, access, audience }) => [row.id, projectKeys(
             { actorAccountId, runId: row.id }, access, currentnessByRunId.get(row.id)!,
             [...audience].flatMap(id => {
                 const account = accountsById.get(id);
                 return account ? [account] : [];
-            }), envelopesByRunId.get(row.id) ?? [], currentRecipients,
+            }), envelopesByRunId.get(row.id) ?? [], recipientAdmissionsById,
         )]));
     };
 }
