@@ -34,11 +34,3 @@ export function resolveExecutionRunRoleV1(input: Readonly<{
   if (!resolved.ok) throw Object.assign(new Error(resolved.refusal.code), { code: resolved.refusal.code });
   return resolved.selection;
 }
-
-/** The role owner resolves text; review runtime only places its resolved prefix. */
-export function resolveReviewRunReviewerInstructions(input: Readonly<{
-  accountRoleOverrides?: AccountRoleOverridesReadV1;
-  sessionMetadata?: unknown;
-}>): string {
-  return resolveExecutionRunRoleV1({ ...input, roleId: 'reviewer' })!.instructions;
-}

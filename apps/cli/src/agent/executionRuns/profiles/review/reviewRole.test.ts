@@ -1,7 +1,7 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 import { resolveRoleSelectionV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol';
-import { resolveReviewRunReviewerInstructions, resolveExecutionRunRoleV1 } from './reviewRole';
+import { resolveExecutionRunRoleV1 } from './reviewRole';
 
 describe('review Run Reviewer role', () => {
   it('uses the typed current catalog and refuses unavailable override authority', () => {
@@ -18,7 +18,7 @@ describe('review Run Reviewer role', () => {
     if (!role.ok) throw new Error('Scout fixture must resolve');
     expect(resolveExecutionRunRoleV1({ roleId: 'scout', resolvedRole: role.selection,
       accountRoleOverrides: { status: 'ready', overrides: { scout: { roleId: 'scout', instructionsOverride: roleInstructionsFromTextV1('Later instructions') } } },
-    })?.instructions).toBe('Accepted instructions');
+    })?.instructions).toEqual(roleInstructionsFromTextV1('Accepted instructions'));
     expect(() => resolveExecutionRunRoleV1({ roleId: 'reviewer', resolvedRole: role.selection }))
       .toThrow(expect.objectContaining({ code: 'role_target_unavailable' }));
   });
@@ -33,13 +33,15 @@ describe('review Run Reviewer role', () => {
     })).toThrow(expect.objectContaining({ code: 'role_target_unavailable' }));
   });
   it('consumes canonical account and Session overrides instead of copying built-in text', () => {
-    expect(resolveReviewRunReviewerInstructions({
+    expect(resolveExecutionRunRoleV1({
+      roleId: 'reviewer',
       accountRoleOverrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: roleInstructionsFromTextV1('Account review instructions.') } } },
-    })).toBe('Account review instructions.');
-    expect(resolveReviewRunReviewerInstructions({
+    })?.instructions).toEqual(roleInstructionsFromTextV1('Account review instructions.'));
+    expect(resolveExecutionRunRoleV1({
+      roleId: 'reviewer',
       accountRoleOverrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: roleInstructionsFromTextV1('Account review instructions.') } } },
       sessionMetadata: { work: { sessionRolesV1: { overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: roleInstructionsFromTextV1('Session review instructions.') } }, sessionRoles: {}, notes: '' } } },
-    })).toBe('Session review instructions.');
+    })?.instructions).toEqual(roleInstructionsFromTextV1('Session review instructions.'));
   });
 
   it('uses the complete inherited Reviewer snapshot without reading the lead Account settings', () => {
@@ -51,6 +53,6 @@ describe('review Run Reviewer role', () => {
     const sessionRolesV1 = snapshotSessionRolesAtSpawnV1({
       leadSessionId: 'cross-owner-lead', roles: { reviewer: resolved.selection },
     });
-    expect(resolveReviewRunReviewerInstructions({ sessionMetadata: { work: { sessionRolesV1 } } })).toBe('Inherited evidence requirements.');
+    expect(resolveExecutionRunRoleV1({ roleId: 'reviewer', sessionMetadata: { work: { sessionRolesV1 } } })?.instructions).toEqual(roleInstructionsFromTextV1('Inherited evidence requirements.'));
   });
 });

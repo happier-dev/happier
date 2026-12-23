@@ -19,6 +19,7 @@ import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/libra
 import { PromptBundleBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
 import { decodeBase64 } from '@/encryption/base64';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { readBoardArtifactRoute } from '@/components/boards/boardsRoutes';
@@ -249,7 +250,14 @@ function decodeSkillBase64(contentBase64: string): string {
 function readClippedEnvelopeText(kind: string, stored: string): string | undefined {
     switch (kind) {
         case 'prompt_doc.v2': return readClippedEnvelopeStrings(stored, 'markdown')[0];
-        case 'role.v1': return readClippedEnvelopeStrings(stored, 'instructions')[0];
+        case 'role.v1': {
+            const retained = readClippedEnvelopeStrings(stored, 'instructions')[0];
+            if (retained !== undefined) return retained;
+            // Keep the search inside the instructions array, including a final clipped string.
+            const entries = /"instructions":\[((?:[^"\]]|"(?:[^"\\]|\\.)*(?:"|\\?$))*)/s.exec(stored)?.[1];
+            return entries === undefined ? undefined
+                : readRoleInlineInstructionsV1(readClippedEnvelopeStrings(entries, 'text').flatMap(roleInstructionsFromTextV1));
+        }
         case 'memory_doc.v1': return readFactLines(readClippedEnvelopeStrings(stored, 'text'));
         case 'prompt_bundle.v2': {
             const entry = stored.indexOf('"path":"SKILL.md"');
@@ -276,7 +284,7 @@ function readEnvelopeText(kind: string, stored: string): string | undefined {
         }
         case 'role.v1': {
             const parsed = createStoredReadSchema(RoleArtifactV1Schema).safeParse(content);
-            return parsed.success ? parsed.data.instructions : undefined;
+            return parsed.success ? readRoleInlineInstructionsV1(parsed.data.instructions) : undefined;
         }
         case 'memory_doc.v1': {
             const parsed = MemoryDocBodyV1StoredSchema.safeParse(content);

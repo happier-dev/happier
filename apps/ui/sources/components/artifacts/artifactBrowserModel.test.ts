@@ -459,6 +459,10 @@ describe('artifactBrowserModel', () => {
         const role = deriveArtifactExcerptV1(JSON.stringify({ name: 'Reviewer', instructions, runsAs: { kind: 'session' } }));
         const rolePreview = readArtifactPreview(artifact('role', { kind: 'role.v1', excerpt: role }));
         expect(rolePreview.kind === 'markdown' && rolePreview.text.startsWith('Find regressions.\nword')).toBe(true);
+        const roleWithInstructionList = deriveArtifactExcerptV1(JSON.stringify({ name: 'Reviewer',
+            instructions: [{ kind: 'inline', id: 'review-brief', text: instructions, scope: 'session' }], runsAs: { kind: 'session' } }));
+        const currentRolePreview = readArtifactPreview(artifact('role-list', { kind: 'role.v1', excerpt: roleWithInstructionList }));
+        expect(currentRolePreview.kind === 'markdown' && currentRolePreview.text.startsWith('Find regressions.\nword')).toBe(true);
         // A clip can land inside an escape: the partial escape is dropped, never printed or thrown on.
         for (const tail of ['\\', '\\u00', '\\n'.slice(0, 1)])
             expect(readArtifactPreview(artifact('escape', { kind: 'prompt_doc.v2', excerpt: `{"v":1,"markdown":"Plan${tail}` })))
@@ -481,8 +485,14 @@ describe('artifactBrowserModel', () => {
         const prompt = JSON.stringify({ v: 1, markdown: '# Review\nCheck the changed contract.', createdAtMs: 1, updatedAtMs: 2 });
         const role = JSON.stringify({ name: 'Reviewer', instructions: 'Find reachable regressions.', runsAs: { kind: 'session' },
             workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+        const instructions = [{ kind: 'inline', id: 'regressions', text: 'Find reachable regressions.', scope: 'session' },
+            { kind: 'reference', id: 'guide', ref: { kind: 'doc', artifactId: 'shared-guide' }, enabled: true, scope: 'user_prompt' },
+            { kind: 'inline', id: 'evidence', text: 'Include supporting evidence.', scope: 'session' }];
+        const currentRole = JSON.stringify({ name: 'Reviewer', instructions, runsAs: { kind: 'session' },
+            workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
         for (const [kind, body, text] of [['prompt_doc.v2', prompt, '# Review\nCheck the changed contract.'],
-            ['role.v1', role, 'Find reachable regressions.']] as const) {
+            ['role.v1', role, 'Find reachable regressions.'],
+            ['role.v1', currentRole, 'Find reachable regressions.\nInclude supporting evidence.']] as const) {
             const header = { kind, excerpt: 'stale envelope' };
             expect(readArtifactPreview(artifact(kind, header, { body }))).toEqual({ kind: 'markdown', text });
             expect(readArtifactPreview(artifact(kind, { kind, excerpt: body }))).toEqual({ kind: 'markdown', text });
