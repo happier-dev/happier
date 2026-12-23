@@ -10,14 +10,17 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun';
-import { createMuseMspProcessFixture, MUSE_MSP_PLAYBACK_SCRIPT,
+import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
+import { createMuseMspProcessFixture, writeMuseMspPlaybackCli,
   readMuseMspProcessAudit, waitForMuseMspProcessAudit } from './testkit/mspProcess.js';
 
+// Starts the real plugin host and native processes.
+vi.setConfig({ testTimeout: 60_000 });
 it.each([
   { kind: 'question', scenario: 'question-single-choice' },
   { kind: 'approval', scenario: 'approval-abort' },
@@ -40,20 +43,16 @@ it.each([
     await mkdir(bin);
     await mkdir(home);
     const native = await createMuseMspProcessFixture({ scenario, auditPath, decisionAckPath });
-    const executable = await native.resolveExecutable();
     // The genuine executable lookup has only this shim in PATH. Its absolute
     // interpreter never falls through to an installed Muse or an owner Account.
-    await writeFile(join(bin, 'muse'), `#!${process.execPath}
-if (process.argv.includes('--version')) { console.log('muse 1.4.14'); } else {
-${MUSE_MSP_PLAYBACK_SCRIPT}
-}
-`, { mode: 0o755 });
+    await writeMuseMspPlaybackCli(join(bin, 'muse'), native);
     await withAdmittedSessionRun({
       runtimePluginIds: ['happier.agent.muse'],
       parentRuntime: true,
+      observeSessionUsageEmit() {},
       parentCapabilitySelection: { mcp: { v: 1, managedServersEnabled: false, happierToolsEnabled: false,
         forceIncludeServerIds: [], forceExcludeServerIds: [] } },
-      nativeToolEnvironment: { ...executable.env, PATH: bin, MUSE_INSTALL_DIR: bin,
+      nativeToolEnvironment: { PATH: bin, MUSE_INSTALL_DIR: bin,
         HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'),
         XDG_CACHE_HOME: join(home, 'cache'), CODEX_HOME: join(home, 'codex') },
       async run(fixture) {
@@ -81,11 +80,16 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
         } catch (cause) {
           throw new Error(`Actual daemon boundary: ${JSON.stringify(fixture.daemonObservations)}`, { cause });
         }
+        // Home delivers a Run read to the Session that hosts the Run.
+        const readRun = async () => ExecutionRunGetResponseSchema.parse(await fixture.session.rpcHandlerManager.handleRequest({
+          method: `${fixture.session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`, params: { runId }, callerAuthority: 'present_user',
+          authorization: { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId: fixture.session.sessionId,
+            actor: { kind: 'accountUser', accountId: 'alice', relationship: 'owner' } },
+        }, undefined, 'authenticated_home_socket'));
         // START admits asynchronous provisioning. Observe its existing public
         // lifecycle too, so failed provisioning cannot wait for absent stdio.
         const observeRun = async () => {
-          const observed = ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
-            SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, { verifiedPeerAuthority: 'present_user' }));
+          const observed = await readRun();
           if (observed.run.status !== 'running') {
             const nativeAudit = await readMuseMspProcessAudit(auditPath).then(audit => ({
               methods: audit.methods, initializeCount: audit.initializeCount,
@@ -123,15 +127,13 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
           if (!requestId) throw new Error('Expected the real parent pending question occurrence');
           const pending = fixture.session.getAgentStateSnapshot()?.requests?.[requestId];
           if (kind === 'question') {
-            const observed = ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
-              SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, { verifiedPeerAuthority: 'present_user' }));
-            expect(observed.run.attention).toBeUndefined();
+            const observed = await readRun();
+            expect(observed.run.attention).toMatchObject({ kind: 'user_action_required', requestIds: [requestId] });
           }
           if (kind === 'approval') {
             phase = 'run_permission_attention';
             await vi.waitFor(async () => {
-              const observed = ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
-                SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, { verifiedPeerAuthority: 'present_user' }));
+              const observed = await readRun();
               expect(observed.run.attention).toMatchObject({ kind: 'permission_required', requestIds: [requestId],
                 requests: [{ requestId, createdAt: pending?.createdAt, nativeChoices: pending?.nativeChoices }] });
             });
@@ -176,7 +178,8 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
           phase = 'native_answer';
           expect(await application).toBeUndefined();
           expect(await readMuseMspProcessAudit(auditPath)).toMatchObject({ decisionCount: 1, released: true });
-          expect(fixture.session.getAgentStateSnapshot()?.requests?.[requestId]).toBeUndefined();
+          // The Session records the settled card right after it returns the answer.
+          await vi.waitFor(() => expect(fixture.session.getAgentStateSnapshot()?.requests?.[requestId!]).toBeUndefined());
           expect(fixture.session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({
             decision: kind === 'question' ? 'approved' : 'abort',
             ...(kind === 'question' ? { answeredBy: { kind: 'person', accountId: 'alice' }, structuredAnswersV1: { color: ['Blue'] } } : {
@@ -212,15 +215,16 @@ it.each([
   await mkdir(bin);
   const auditPath = join(scratch, 'audit.json');
   const native = await createMuseMspProcessFixture({ scenario, auditPath });
-  const executable = await native.resolveExecutable();
-  await writeFile(join(bin, 'muse'), `#!${process.execPath}
-if (process.argv.includes('--version')) { console.log('muse 1.4.14'); } else {
-${MUSE_MSP_PLAYBACK_SCRIPT}
-}
-`, { mode: 0o755 });
-  for (const [key, value] of Object.entries({ ...executable.env, PATH: bin, MUSE_INSTALL_DIR: bin })) vi.stubEnv(key, value);
+  await writeMuseMspPlaybackCli(join(bin, 'muse'), native);
+  for (const [key, value] of Object.entries({ PATH: bin, MUSE_INSTALL_DIR: bin })) vi.stubEnv(key, value);
   vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
   const installed = await createInstalledProjectAgentLaunchFixture({ prepareProject: false, preserveLaunchEnvironment: true,
+    // Run defaults read the requester's saved purposes; none are saved here.
+    async readAdditionalHttpResponse(url) {
+      return new URL(url).pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`
+        ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } }
+        : undefined;
+    },
     accountActionCredentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester', session: 'native-approval' })).toString('base64url')}.signature`, encryption: null },
     agentIsolationEnabled: false, agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) } });
   const h = installed.f;

@@ -386,6 +386,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return message;
     },
   }) : undefined;
+  const sessionMethodHosts = new Map<string, import('socket.io').Socket>();
   socketHome = new SocketIoServer(home.server, { path: '/v1/updates/' });
   socketHome.use((socket, next) => next(socket.handshake.auth.token === token
     || (options?.replayTranscript && socket.handshake.auth.token === options.replayTranscript.guestToken)
@@ -397,11 +398,22 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         if (registration && typeof registration === 'object' && 'method' in registration
           && typeof registration.method === 'string'
           && registration.method.startsWith('admitted-session:')) {
+          sessionMethodHosts.set(registration.method, socket);
           socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: registration.method });
         }
         return;
       }
       const callback = args.at(-1);
+      const call = args[0] as { method?: string; params?: unknown; authorization?: object } | undefined;
+      const host = event === SOCKET_RPC_EVENTS.CALL && options?.parentRuntime ? sessionMethodHosts.get(call?.method ?? '') : undefined;
+      if (host && typeof callback === 'function') {
+        // Home hands a Session call to the process hosting that Session, with the caller it authenticated.
+        const result: unknown = await host.emitWithAck(SOCKET_RPC_EVENTS.REQUEST, { method: call!.method, params: call!.params,
+          callerAuthority: 'present_user', ...(call!.authorization ? { authorization: { ...call!.authorization,
+            actor: { kind: 'accountUser', accountId: accountId, relationship: 'owner' } } } : {}) });
+        callback({ ok: true, result });
+        return;
+      }
       if (event === 'usage-event' && options?.observeSessionUsageEmit) {
         options.observeSessionUsageEmit(args[0]);
         if (typeof callback === 'function') callback({ success: true });

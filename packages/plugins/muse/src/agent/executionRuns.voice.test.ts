@@ -1,13 +1,15 @@
 import { expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
-import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun';
-import { createMuseMspProcessFixture, MUSE_MSP_PLAYBACK_SCRIPT,
+import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
+import { createMuseMspProcessFixture, writeMuseMspPlaybackCli,
   readMuseMspProcessAudit, waitForMuseMspProcessAudit } from './testkit/mspProcess.js';
 
+// Starts the real plugin host and native processes.
+vi.setConfig({ testTimeout: 60_000 });
 it('keeps the post-approval reply in Voice turn_final when native reminder children follow it', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-voice-reply-'));
   const lifetime = new AbortController();
@@ -18,19 +20,14 @@ it('keeps the post-approval reply in Voice turn_final when native reminder child
     await mkdir(home);
     const auditPath = join(scratch, 'audit.json');
     const native = await createMuseMspProcessFixture({ scenario: 'approval-allow-once', auditPath });
-    const executable = await native.resolveExecutable();
     // Only the external Muse process is substituted. Its captured order is
     // approval -> native tool result -> DONE -> reminder children -> terminal.
-    await writeFile(join(bin, 'muse'), `#!${process.execPath}
-if (process.argv.includes('--version')) { console.log('muse 1.4.14'); } else {
-${MUSE_MSP_PLAYBACK_SCRIPT}
-}
-`, { mode: 0o755 });
+    await writeMuseMspPlaybackCli(join(bin, 'muse'), native);
     await withAdmittedSessionRun({
-      directOwner: true, parentRuntime: true, runtimePluginIds: ['happier.agent.muse'],
+      directOwner: true, parentRuntime: true, observeSessionUsageEmit() {}, runtimePluginIds: ['happier.agent.muse'],
       parentCapabilitySelection: { mcp: { v: 1, managedServersEnabled: false, happierToolsEnabled: false,
         forceIncludeServerIds: [], forceExcludeServerIds: [] } },
-      nativeToolEnvironment: { ...executable.env, PATH: bin, MUSE_INSTALL_DIR: bin,
+      nativeToolEnvironment: { PATH: bin, MUSE_INSTALL_DIR: bin,
         HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'),
         XDG_CACHE_HOME: join(home, 'cache'), CODEX_HOME: join(home, 'codex') },
       async run(fixture) {

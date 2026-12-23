@@ -100,6 +100,18 @@ export async function createMuseMspProcessFixture(options?: Readonly<{
     };
 }
 
+/** A stand-in `muse` for launches that look it up on PATH. It carries its own playback settings,
+ * because a launched Agent receives only the environment its host admitted. */
+export async function writeMuseMspPlaybackCli(path: string, native: Awaited<ReturnType<typeof createMuseMspProcessFixture>>): Promise<void> {
+    const { env } = await native.resolveExecutable();
+    await writeFile(path, `#!${process.execPath}
+if (process.argv.includes('--version')) { console.log('muse 1.4.14'); } else {
+Object.assign(process.env, ${JSON.stringify(env)});
+${MUSE_MSP_PLAYBACK_SCRIPT}
+}
+`, { mode: 0o755 });
+}
+
 /** Exact sanitized Muse 1.4.14 capture from
  * .project/research/2026-11-09-muse-code/fixtures/login-smoke.json.
  * Playback performs no model calls or credential reads. */
