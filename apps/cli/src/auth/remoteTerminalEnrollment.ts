@@ -233,7 +233,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       // Home repeats an interrupted bootstrap. A guest that already saved this sign-in keeps it, with its renewal credential.
       const completion = stored && sameAccountSignIn(stored.token, token)
         ? { machineId, encryptionType: 'tokenOnly' as const }
-        : await registerAndPersistTerminalEnrollmentCredential({ token, opened: { type: 'tokenOnly' },
+        : await registerAndPersistTerminalEnrollmentCredential({ token, opened: { type: 'tokenOnly', authenticated: true },
           runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment, pairingMachineId: machineId,
           machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata,
           homeRetry, assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });

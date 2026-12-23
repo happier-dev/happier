@@ -108,7 +108,7 @@ export function resolveManagedMachineWakeStateV1(machine: ManagedMachineV1, enro
 }
 
 type RetentionEffectV1 = Extract<RetentionV1, { effect: unknown }>['effect'];
-type NativeIntentsV1 = RetentionCapabilitiesV1['supportedIntents'];
+type NativeIntentsV1 = readonly RetentionCapabilitiesV1['supportedIntents'][number][];
 
 /**
  * The native intent that carries out a retention effect. Stop means "parked, not billed": the

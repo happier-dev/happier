@@ -1385,7 +1385,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(retryEnrollment).toMatchObject({ enrolledMachineId: machineId, alreadyEnrolled: true,
                 nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, privateProvisionTrust: { accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk }, token: expect.any(String) } });
             const exactPacket = retryEnrollment.nativeRegistration;
-            if (!exactPacket || !firstEnrollment.nativeRegistration) throw new Error('Expected the native sign-in packet');
+            if (exactPacket?.kind !== 'hosted' || firstEnrollment.nativeRegistration?.kind !== 'hosted') throw new Error('Expected the native sign-in packet');
             expect(Object.keys(exactPacket).sort()).toEqual(['installationBinding', 'kind', 'privateProvisionTrust', 'token']);
             expect(exactPacket.installationBinding).toEqual(firstEnrollment.nativeRegistration.installationBinding);
             expect(await db.automationRunAssignment.count({ where: { runId: queued.run.id } })).toBe(0);

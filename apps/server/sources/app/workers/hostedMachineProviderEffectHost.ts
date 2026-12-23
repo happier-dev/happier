@@ -70,7 +70,8 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
     machineProvisioners?: readonly Readonly<{ id: string; launchSchema?: MachineProvisionerContributionV1['launchSchema']; actions?: Readonly<{ acquire: string; options?: string; bootstrap?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
-        reconciliation?: Readonly<{ action: string }>; retention?: MachineProvisionerContributionV1['retention'];
+        reconciliation?: Readonly<{ action: string }>; retention?: Readonly<{
+            supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][] }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 

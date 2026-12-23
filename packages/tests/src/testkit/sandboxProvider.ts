@@ -56,7 +56,7 @@ export async function startSandboxProviderStandIn(scratch: string) {
     const env = { HOME: guest.home, HAPPIER_HOME_DIR: join(guest.home, '.happier'), LANG: 'C.UTF-8',
       PATH: `${guest.bin}:${process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
       TSX_TSCONFIG_PATH: join(root, 'apps/cli/tsconfig.json'),
-      HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(), HAPPIER_NO_BROWSER_OPEN: '1', ...envs };
+      HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(), HAPPIER_NO_BROWSER_OPEN: '1', ...envs } as NodeJS.ProcessEnv;
     return new Promise<{ exitCode: number; stdout: Buffer; stderr: Buffer }>((resolve, reject) => {
       execFile(command, args, { cwd: guest.home, env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') return reject(error);
