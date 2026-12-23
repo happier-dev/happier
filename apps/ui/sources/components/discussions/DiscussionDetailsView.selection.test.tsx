@@ -236,6 +236,13 @@ const snapshot = {
         unreadCount: 1,
         unreadMentionCount: 0,
         recentAuthorAccountIds: ['alice'],
+        // The Home names the people of a Discussion in its summary; the roster is read only on demand.
+        participantAccounts: [SessionMessageAccountActorV1Schema.parse({
+          v: 1,
+          accountId: 'mention-private-456',
+          profile: { name: 'Bob', firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
+          accessibility: 'current',
+        })],
         archivedAt: null as number | null,
         capabilities: {
           postMessages: true,
@@ -2428,9 +2435,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(pane.closeDetails).not.toHaveBeenCalled();
     expect(routerReplace).not.toHaveBeenCalled();
     expect(focusComposer).not.toHaveBeenCalled();
-    expect(
-      screen.findByTestId('transcript-selection-toolbar-count')?.props.children,
-    ).toBe('1 message selected');
+    expect(screen.getTextContent()).toContain('1 message selected');
     const announcements = screen.root.findAll(
       (node) =>
         typeof node.type === 'string' &&
@@ -2451,7 +2456,7 @@ describe('DiscussionDetailsView selection', () => {
     getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
     await press(screen, 'session-discussion-selection-handoff-retry');
 
-    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob');
     expect(pane.closeDetails).toHaveBeenCalledTimes(1);
     expect(focusComposer).toHaveBeenCalledTimes(1);
     expect(routerReplace).not.toHaveBeenCalled();
@@ -2592,7 +2597,7 @@ describe('DiscussionDetailsView selection', () => {
     const { serverId, scope, owner, served, mountComposer } = await prepareSelectionDraftHome();
     mountComposer();
     const expectCommittedDraft = () => {
-      expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+      expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob');
       const draft = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-a' });
       expect(readSessionDiscussionSelectionSourceFromDraft(draft?.document)).toEqual({
         kind: 'discussion', serverId, discussionId: 'discussion-a', messageIds: ['message-a'],
@@ -2645,9 +2650,9 @@ describe('DiscussionDetailsView selection', () => {
 
     await selectMessage(screen, 'message-a');
     await chooseMenuItem('send');
-    await act(async () => { await vi.waitFor(() => expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member')); });
+    await act(async () => { await vi.waitFor(() => expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob')); });
 
-    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Bob');
     expect(routerReplace).toHaveBeenCalledWith(
       `/session/session%2Fa?serverId=${encodeURIComponent(serverId)}`,
     );

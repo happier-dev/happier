@@ -804,14 +804,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [discussionAnchor, discussionId, router]);
     // A suggested edit is decided through the Doc Actions on this Discussion's own Home.
     const proposalClient = React.useMemo(() => createArtifactActionsClient(props.scope), [props.scope]);
+    const participantsReadable = !drafting && props.active && thread?.status !== 'revoked';
     const participantManagement = useDiscussionParticipantManagement({ accountLifetime: props.accountLifetime,
         discussionId, repository, summary: discussion,
-        enabled: !drafting && props.active && thread?.status !== 'revoked' });
+        enabled: participantsReadable });
     const refreshRoster = participantManagement.refresh;
     const participantProfiles = useDiscussionParticipantProfiles({ scope: props.scope, accountLifetime: props.accountLifetime,
         roster: participantManagement.roster,
         participantAccounts: discussion?.participantAccounts,
-        enabled: !drafting && props.active && thread?.status !== 'revoked' });
+        enabled: participantsReadable });
     const summaryParticipants = React.useMemo(() => ({
         accountIds: [...new Set([...(discussion?.ownerAccountId ? [discussion.ownerAccountId] : []),
             ...(discussion?.participantAccounts ?? []).filter(actor => actor.accessibility === 'current').map(actor => actor.accountId)])],
@@ -1025,6 +1026,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
     }, [participantAccounts, props.scope]);
+    // A draft addressed to someone reads the roster at open, so the composer shows who it goes to before it is sent.
+    const addressedDraft = participantsReadable && draft.recipients.length > 0;
+    const { watchRoster } = participantManagement;
+    React.useEffect(() => addressedDraft ? watchRoster() : undefined, [addressedDraft, watchRoster]);
     const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster, label: recipientLabel, icon: recipientIcon });
     const initialSummaryRef = React.useRef(props.initialSummary);
     initialSummaryRef.current = props.initialSummary;
@@ -1750,6 +1755,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 columnMaxWidthPx={threadColumn.maxWidth}
                 title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
                 // Who is in it and who can read it (lab T2-A header line); live presence leads it.
+                // The way back to the source needs no roster, which this page reads only on demand.
                 meta={roster ? (() => {
                     const facts = summarizeDiscussionRoster(roster);
                     return [
@@ -1757,7 +1763,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                         ...(anchorFact ? [anchorFact] : []),
                         { key: 'audience', text: facts.inherited ? t('session.collaboration.discussion.participants.teamCanRead') : t('session.collaboration.discussion.participants.invitedOnly'), icon: facts.inherited ? 'users' as const : 'lock' as const },
                     ];
-                })() : undefined}
+                })() : anchorFact ? [anchorFact] : undefined}
                 // With the rail, Save as pattern (from Details) hangs from the header's actions instead of a ⋯ menu.
                 actions={headerActions}
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
