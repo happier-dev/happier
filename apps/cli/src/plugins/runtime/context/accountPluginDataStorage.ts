@@ -1262,9 +1262,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (promote) await claimCollectionWriters(manifest, credentials, operationSignal, undefined, diagnosticClaimAttemptId);
                 else return retireStages;
             } catch (error) {
-                // Publication retries resume transient failures with the exact staged revisions. A
-                // rejected development occurrence loses its stage when the candidate is discarded.
-                if (!promote || !isPluginError(error) || error.retryable !== true) await retireStages();
+                // Publication retries resume with the exact staged revisions. A write during the
+                // change removes only its own row's copy, so the other copies stay good for the next
+                // attempt. A rejected development occurrence loses its stage when the candidate is discarded.
+                const resumable = promote && isPluginError(error) && (error.retryable === true
+                    || error.code === 'plugin_intent_writable_collections_not_ready'
+                    || error.code === 'collection_candidate_preparation_source_changed');
+                if (!resumable) await retireStages();
                 throw error;
             }
         };
