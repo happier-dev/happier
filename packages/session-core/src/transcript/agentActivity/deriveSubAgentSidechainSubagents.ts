@@ -95,7 +95,10 @@ export function deriveSubAgentSidechainSubagents(params: Readonly<{
         const model = readSubAgentResultModel(toolMessage);
         const status = deriveSubAgentStatus(toolMessage);
         const control = toolId && status === 'running'
-            ? NativeSubagentControlCapabilitiesV1Schema.safeParse(readSubAgentToolResultRecord(toolMessage.tool.input)?.nativeChildControl)
+            ? NativeSubagentControlCapabilitiesV1Schema.safeParse(
+                readSubAgentToolResultRecord(toolMessage.tool.result)?.nativeChildControl
+                    ?? readSubAgentToolResultRecord(toolMessage.tool.input)?.nativeChildControl,
+            )
             : null;
         const stopToolId = control?.success && control.data.stop ? (control.data.toolId ?? toolId) : null;
         subagents.set(id, { message: toolMessage, subagent: {

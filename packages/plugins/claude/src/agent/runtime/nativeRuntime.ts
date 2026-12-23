@@ -152,6 +152,7 @@ export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readon
   codeModeActive?: boolean;
   conversationRollback?: AgentSessionRuntime['conversationRollback'];
   compact?: AgentSessionRuntime['compact'];
+  controlNativeSubagent?: AgentSessionRuntime['controlNativeSubagent'];
   refreshSkills?: AgentSessionRuntime['refreshSkills'];
   prepareTerminalPresentation?: AgentSessionRuntime['prepareTerminalPresentation'];
   observeTerminalExecution?: AgentSessionRuntime['observeTerminalExecution'];
@@ -857,6 +858,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     nativeGoalControlsSupported: typeof operations.setGoal === 'function' && typeof operations.clearGoal === 'function',
     ...(operations.conversationRollback ? { conversationRollback: operations.conversationRollback } : {}),
     ...(operations.compact ? { compact: operations.compact } : {}),
+    ...(operations.controlNativeSubagent ? { controlNativeSubagent: operations.controlNativeSubagent } : {}),
     ...(request.skills ? { skillsDelivered: true } : {}),
     ...(operations.refreshSkills ? {
       refreshSkills: async (...args: Parameters<NonNullable<AgentSessionRuntime['refreshSkills']>>) => {

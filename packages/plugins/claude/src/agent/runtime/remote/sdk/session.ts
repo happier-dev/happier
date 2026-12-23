@@ -16,6 +16,7 @@ import {
     type SessionContextUsageSnapshotV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isGenericSubagentToolName } from '@happier-dev/plugin-sdk/sessions/subagents';
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2';
 import { AgentInputImageUnavailableError, readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeMcpUsageWitness, type ClaudeMcpNativeInventory } from './mcpUsage.js';
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
@@ -774,11 +775,16 @@ function mapSdkToolResultRuntimeEvents(params: Readonly<{
     turnId: string | null;
     toolNameByCallId?: ReadonlyMap<string, string>;
     emittedAtMs?: number;
+    canStopChild?: (toolUseId: string) => boolean;
 }>): ProviderEventMessage[] {
     const result = isRecord(params.resultMessage) ? params.resultMessage : null;
     const sidechainId = readSdkSidechainId(params.message) ?? readClaudeProviderIdentityValue(result?.sidechainId);
     return extractToolResultBlocksFromSdkMessage(params.resultMessage).map(block => {
         const toolName = params.toolNameByCallId?.get(block.toolUseId);
+        const output = isRecord(block.output) && isAsyncSubAgentLaunchToolResult(block.output)
+            && params.canStopChild?.(block.toolUseId)
+            ? { ...block.output, nativeChildControl: { stop: true } }
+            : block.output;
         return ClaudeProviderEventSchema.parse({
             sessionId: params.sessionId,
             emittedAtMs: params.emittedAtMs ?? Date.now(),
@@ -786,7 +792,7 @@ function mapSdkToolResultRuntimeEvents(params: Readonly<{
             ...(sidechainId ? { sidechainId } : {}),
             ...(params.turnId && !isReplayClaudeAgentSdkMessage(params.message) ? { turnId: params.turnId } : {}),
             toolCallId: block.toolUseId,
-            output: block.output,
+            output,
             ...(block.isError === undefined ? {} : { isError: block.isError }),
             ...(toolName ? { toolName } : {}),
         });
@@ -799,6 +805,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
     turnId: string | null;
     toolNameByCallId: Map<string, string>;
     taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
+    canStopChild: (toolUseId: string) => boolean;
 }>): Readonly<{
     events: ProviderEventMessage[];
     projectedTaskResult: boolean;
@@ -829,6 +836,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
         ...(historicalProviderSessionId && taskProjection?.message
             ? { emittedAtMs: readClaudeJsonlRowTimestampMs(taskProjection.message) ?? undefined } : {}),
         toolNameByCallId: params.toolNameByCallId,
+        canStopChild: params.canStopChild,
     });
     if (historicalProviderSessionId && toolResults.length > 0) {
         return { events, projectedTaskResult: true, historical: { providerSessionId: historicalProviderSessionId, events: toolResults } };
@@ -892,6 +900,7 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     setGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['setGoal'];
     clearGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['clearGoal'];
     compact: NonNullable<AgentSessionRuntime['compact']>;
+    controlNativeSubagent: NonNullable<AgentSessionRuntime['controlNativeSubagent']>;
     conversationRollback?: AgentSessionConversationRollbackControl;
     isTurnInFlight(): boolean;
     canSteerPrompt(): boolean;
@@ -2304,6 +2313,9 @@ export function createClaudeAgentSdkTurnOperations(
                         turnId: readForegroundTurnId(),
                         toolNameByCallId,
                         taskNotificationProjector,
+                        canStopChild: toolUseId => !isReplayClaudeAgentSdkMessage(message)
+                            && providerSessionId !== null
+                            && providerActivityLedger.resolveNativeChild(providerSessionId, toolUseId, turnQuery) !== null,
                     })
                     : null;
                 if (nextProviderFailure?.failureCause?.phase !== 'authentication'
@@ -3202,6 +3214,21 @@ export function createClaudeAgentSdkTurnOperations(
             return sessionContext
                 ? respondToClaudePermission({ ctx: sessionContext, provider: 'claude', requestId, approved })
                 : { delivered: false, reason: 'no_active_session' };
+        },
+        async controlNativeSubagent(request, options) {
+            if (request.command.kind !== 'stop') return { status: 'unsupported' };
+            const signal = options?.signal;
+            signal?.throwIfAborted();
+            if (runtimeDisposed) return { status: 'unavailable' };
+            const child = providerSessionId ? providerActivityLedger.resolveNativeChild(providerSessionId, request.toolId) : null;
+            if (!(child?.ownerScope instanceof ClaudeSdkQuery)) return { status: 'not_running' };
+            try {
+                await child.ownerScope.stopTask(child.taskId, signal);
+                return { status: 'requested' };
+            } catch {
+                signal?.throwIfAborted();
+                return { status: 'rejected' };
+            }
         },
         async cancelProviderTurn(expectedTurnId?: string) {
             if (expectedTurnId !== undefined && currentTurnId !== expectedTurnId) return false;

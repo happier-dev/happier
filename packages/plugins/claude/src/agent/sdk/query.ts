@@ -599,8 +599,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         await this.requestControl({ subtype: 'apply_flag_settings', settings }, undefined, signal);
     }
 
-    async stopTask(taskId: string): Promise<void> {
-        await this.requestControl({ subtype: 'stop_task', task_id: taskId });
+    async stopTask(taskId: string, signal?: AbortSignal): Promise<void> {
+        await this.requestControl({ subtype: 'stop_task', task_id: taskId }, undefined, signal);
     }
 
     async reloadSkills(options?: Readonly<{ signal?: AbortSignal }>): Promise<void> {

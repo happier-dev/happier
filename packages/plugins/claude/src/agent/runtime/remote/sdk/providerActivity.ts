@@ -14,6 +14,7 @@ export type ClaudeProviderTaskActivity =
     confirmsActivity?: false;
     /** The Agent that owns this task, from the typed SDK `task_started` row. */
     parentTaskId?: string;
+    childToolUseId?: string;
   }>)
   | (ClaudeProviderTaskIdentity & Readonly<{
     type: 'progress';
@@ -228,7 +229,12 @@ function readStrictClaudeProviderTaskActivity(
     if (row.task_type !== 'local_workflow' && row.task_type !== 'local_bash'
       && !(row.task_type === 'local_agent' && row.is_backgrounded === true)) return null;
     const parentTaskId = normalizeClaudeAgentSdkProviderTaskId(row.parent_task_id);
-    return { type: 'started', admission: 'launch', sessionId, taskId, ...withParent(parentTaskId ?? undefined) };
+    const childToolUseId = row.task_type === 'local_agent' ? readClaudeProviderIdentityValue(row.tool_use_id) : null;
+    return {
+      type: 'started', admission: 'launch', sessionId, taskId,
+      ...withParent(parentTaskId ?? undefined),
+      ...(childToolUseId ? { childToolUseId } : {}),
+    };
   }
   if (row.subtype === 'task_progress') return { type: 'progress', sessionId, taskId, source: 'system-task-progress' };
   if (row.subtype === 'task_notification') {
@@ -331,6 +337,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
     ownerScope?: object;
     requiresOwnerConfirmation?: true;
     parentTaskId?: string;
+    childToolUseId?: string;
     /**
      * Claude reports an Agent `completed` each time it stops, including when it stops to wait on
      * background children it still owns; it wakes when they settle. Such an Agent is not active,
@@ -488,6 +495,18 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
       const entry = entries.get(keyOf(identity));
       return entry?.phase === 'active' ? entry.ownerScope : undefined;
     },
+    resolveNativeChild(sessionId: string, toolUseId: string, ownerScope?: object): LedgerEntry | null {
+      let match: LedgerEntry | null = null;
+      for (const entry of entries.values()) {
+        if (entry.sessionId !== sessionId || entry.childToolUseId !== toolUseId || entry.phase !== 'active'
+          || !entry.observed || !entry.ownerScope || (ownerScope && entry.ownerScope !== ownerScope)) continue;
+        const owner = ownerObservations.get(entry.ownerScope);
+        if (owner?.kind !== 'query' || !owner.observed) continue;
+        if (match) return null;
+        match = entry;
+      }
+      return match;
+    },
     apply(activity: ClaudeProviderTaskActivity, ownerScope?: object): boolean {
       if (ownerScope === undefined && observationPhase === 'stopped') return false;
       if (ownerScope !== undefined) {
@@ -565,14 +584,18 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
           && current.ownerScope !== ownerScope && activity.admission !== 'resume' && activity.admission !== 'known-resume') return false;
         // Hook and typed launches race; only the typed row carries the owning Agent.
         const parentLink = withParent(current?.parentTaskId ?? activity.parentTaskId);
+        const childLink = activity.childToolUseId && ownerScope ? { childToolUseId: activity.childToolUseId } : {};
         if (current?.phase === 'active' && current.observed) {
           const confirmsOwner = ownerScope !== undefined && (current.ownerScope === undefined
             || activity.admission === 'resume' || activity.admission === 'known-resume');
           if (!confirmsOwner || current.ownerScope === ownerScope) {
-            if (parentLink.parentTaskId !== current.parentTaskId) entries.set(key, { ...current, ...parentLink });
+            if (parentLink.parentTaskId !== current.parentTaskId || (childLink.childToolUseId && current.ownerScope === ownerScope)) {
+              entries.set(key, { ...current, ...parentLink, ...(current.ownerScope === ownerScope ? childLink : {}) });
+            }
             return false;
           }
-          entries.set(key, { ...current, ...parentLink, ownerScope });
+          const { childToolUseId: _previousChild, ...reowned } = current;
+          entries.set(key, { ...reowned, ...parentLink, ...childLink, ownerScope });
           return true;
         }
         if (current?.phase === 'terminal_before_confirmation' && activity.admission !== 'resume' && activity.admission !== 'known-resume') {
@@ -588,6 +611,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
           backgroundConfirmed: true,
           ...(ownerScope ? { ownerScope } : current?.ownerScope ? { ownerScope: current.ownerScope } : {}),
           ...parentLink,
+          ...childLink,
         });
       }
       notifyIfChanged(previous);

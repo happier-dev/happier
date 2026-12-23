@@ -39,6 +39,7 @@ import {
   computeClaudeSubscriptionAccessTokenFingerprint,
 } from '../../../auth/services/cloud/refreshBridge.js';
 import { createSessionProviderInputOutcomeNormalizer } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
+import { deriveSubAgentSidechainSubagents } from '../../../../../../../session-core/src/transcript/agentActivity/deriveSubAgentSidechainSubagents.js';
 import { createNativeAgentSessionPublications } from '../../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications.js';
 import type { AgentState } from '../../../../../../../../apps/cli/src/api/types.js';
 import { readAgentSessionCapabilities } from '../../../../../../../../apps/cli/src/plugins/projection/registry/agentContributionDefinition.js';
@@ -972,6 +973,84 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       subscription.dispose();
       await session.dispose();
     }
+  });
+
+  it('offers Stop for a running background Agent and stops only the selected native task', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'claude-child-stop',
+      permissionMode: 'default', publishTranscriptMessages: true,
+    });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'claude-child-stop', cwd: '/tmp/claude-project',
+    }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const nativeSessionId = 'claude-native-child-stop';
+    const stop = (toolId: string) => session.controlNativeSubagent?.({ toolId, command: { kind: 'stop' } });
+    try {
+      await operations.sendProviderTurnPrompt('start two workers');
+      await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
+      await exec.emit({ type: 'system', subtype: 'init', session_id: nativeSessionId });
+      for (const [taskId, toolId, taskType] of [
+        ['task-one', 'tool-one', 'local_agent'], ['task-two', 'tool-two', 'local_agent'],
+        ['task-shell', 'tool-shell', 'local_bash'],
+      ]) {
+        await exec.emit({ type: 'assistant', uuid: toolId, session_id: nativeSessionId, message: {
+          role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: taskType === 'local_agent' ? 'Agent' : 'Bash',
+            input: { run_in_background: true } }],
+        } });
+        await exec.emit({ type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: toolId,
+          task_type: taskType, is_backgrounded: true, session_id: nativeSessionId });
+        const acknowledgement = taskType === 'local_agent'
+          ? claudeAsyncAgentLaunchAck({ taskId, toolUseId: toolId, uuid: taskId })
+          : { type: 'user', uuid: taskId, message: { role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: toolId, content: 'Background command started' }] } };
+        await exec.emit({ ...acknowledgement, session_id: nativeSessionId });
+      }
+      const stopToolId = await vi.waitFor(() => {
+        const toolRows = events.flatMap(event => {
+          if (event.kind !== 'tool-call') return [];
+          const result = events.find(candidate => candidate.kind === 'tool-result' && candidate.toolCallId === event.toolCallId);
+          if (result?.kind !== 'tool-result') return [];
+          return [{
+            kind: 'tool-call' as const, id: event.toolCallId, localId: null, createdAt: 1, children: [],
+            tool: { id: event.toolCallId, name: event.toolName, state: 'completed' as const, input: event.input,
+              createdAt: 1, startedAt: 1, completedAt: 2, description: null, result: JSON.stringify(result.output) },
+          }];
+        });
+        expect(toolRows).toHaveLength(3);
+        const children = deriveSubAgentSidechainSubagents({ messages: toolRows });
+        expect(children.map(child => ({ status: child.status, canStop: child.capabilities.canStop, toolId: child.transcript?.nativeControlToolId })))
+          .toEqual([
+            { status: 'running', canStop: true, toolId: 'tool-one' },
+            { status: 'running', canStop: true, toolId: 'tool-two' },
+          ]);
+        return children[0]!.transcript!.nativeControlToolId!;
+      });
+      expect(await stop('tool-shell')).toEqual({ status: 'not_running' });
+      const stopping = stop(stopToolId);
+      const readControl = () => exec.written.filter(record => record !== null && typeof record === 'object'
+        && Reflect.get(record, 'type') === 'control_request'
+        && ['stop_task', 'interrupt'].includes(Reflect.get(record, 'request')?.subtype));
+      const requestId = await vi.waitFor(() => {
+        const requests = readControl();
+        expect(requests).toEqual([expect.objectContaining({ request: { subtype: 'stop_task', task_id: 'task-one' } })]);
+        return Reflect.get(requests[0] as object, 'request_id');
+      });
+      await exec.emit({ type: 'control_response', response: { subtype: 'success', request_id: requestId } });
+      expect(await stopping).toEqual({ status: 'requested' });
+      await exec.emit({ type: 'system', subtype: 'task_notification', task_id: 'task-one', status: 'stopped',
+        uuid: 'first-stopped', session_id: nativeSessionId, summary: 'Stopped' });
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'runtime-activity-snapshot').at(-1))
+        .toMatchObject({ state: 'active', activeCount: 2 }));
+      expect(await stop('tool-one')).toEqual({ status: 'not_running' });
+      expect(readControl()).toHaveLength(1);
+    } finally { subscription.dispose(); await session.dispose(); }
   });
 
   it('issue506 retains explicit SDK child custody when a root notification settles a nested Agent', async () => {
