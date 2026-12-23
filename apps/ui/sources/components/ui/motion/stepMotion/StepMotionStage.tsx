@@ -589,11 +589,14 @@ function createStepMotionStage(
         document.addEventListener('click', click, true);
         document.addEventListener('keydown', key, true);
         document.addEventListener('beforeinput', settle, true);
-        // A window opened hidden can have no size until it is shown. Getting its first size moves nothing on screen.
-        let sized = window.innerWidth > 0 && window.innerHeight > 0;
+        // A window opened hidden has no size until it is shown, and WebKitGTK reports that size after the build has
+        // already read it. Only a size that changes under the build moves anything on screen.
+        let { innerWidth, innerHeight } = window;
         const resize = () => {
-            if (sized) settle();
-            sized = window.innerWidth > 0 && window.innerHeight > 0;
+            const unsized = innerWidth === 0 || innerHeight === 0;
+            if (window.innerWidth === innerWidth && window.innerHeight === innerHeight) return;
+            ({ innerWidth, innerHeight } = window);
+            if (!unsized) settle();
         };
         window.addEventListener('resize', resize, { passive: true });
         return () => {

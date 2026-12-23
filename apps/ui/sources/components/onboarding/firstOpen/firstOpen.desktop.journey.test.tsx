@@ -79,8 +79,8 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
     const giveWindowSize = (width: number, height: number) => {
         vi.stubGlobal('innerWidth', width);
         vi.stubGlobal('innerHeight', height);
-        window.dispatchEvent(new Event('resize'));
     };
+    const reportWindowSize = () => window.dispatchEvent(new Event('resize'));
     giveWindowSize(0, 0);
     try {
         await act(async () => root.render(
@@ -102,10 +102,13 @@ it.each(['before', 'after'] as const)('plays and swaps once when main admits %s 
                 .toEqual(['prepared', 'drawn', 'ready']);
         }, { timeout: 10_000 });
         expect(box.textContent).not.toContain('Set up Happier');
+        // The size is readable before its resize event arrives, and the build starts in between.
+        if (admission === 'after') giveWindowSize(frame.width, frame.height);
         await act(async () => emit('first_open:start', {
             ...placement, epoch: performance.timeOrigin + performance.now(), welcome,
         }));
-        await act(async () => giveWindowSize(frame.width, frame.height));
+        giveWindowSize(frame.width, frame.height);
+        await act(async () => reportWindowSize());
         expect(openingCalls()).not.toContain('desktop_first_open_overlay_unavailable');
         expect(box.textContent).toContain('Set up Happier');
         expect(box.textContent).toContain('Compact Welcome');
