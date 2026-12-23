@@ -1217,7 +1217,9 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(preparedCommands).toEqual([
       {
         actionId: 'machines.command.run',
-        input: { command: 'happier-workflow-code:check-mcp' },
+        // The Ask carries what the person has to read before allowing it.
+        input: { command: 'happier-workflow-code:check-mcp',
+          stdin: { runId: expect.any(String), step: 'check-mcp', code: expect.stringContaining('list_issues') } },
         approvalProfileId: 'profile-strict',
       },
     ]);

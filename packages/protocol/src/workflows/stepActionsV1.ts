@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { PreNormalizedActionSpec } from '../actions/actionSpecs.js';
+import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { WorkflowDiscussionRoundProjectInputV1Schema, WorkflowDiscussionRoundProjectResultV1Schema } from './workflowDiscussionRoundV1.js';
 import {
   CommandSuccessExitCodesV1Schema,
@@ -30,6 +31,26 @@ export const WorkflowMachineCommandInputV1Schema = lazyZodSchema(() => z.strictO
     z.string().check(z.refine((value) => !value.includes('\0'), 'Environment values cannot contain NUL')))),
   successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
 }));
+/** What a person reads before a Workflow's Code step runs. */
+const WorkflowCodeStepReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: z.string().check(z.minLength(1)), step: z.string(), code: z.string(),
+}));
+const WORKFLOW_CODE_STEP_COMMAND_PREFIX = 'happier-workflow-code:';
+
+/** A Code step asks as a command. No shell ever runs this command: it names the step, and its input is what the person reads. */
+export function createWorkflowCodeStepCommandInputV1(input: Readonly<{ blockId: string }> & z.infer<typeof WorkflowCodeStepReviewV1Schema>) {
+  const { blockId, ...review } = input;
+  return { command: `${WORKFLOW_CODE_STEP_COMMAND_PREFIX}${blockId}`, stdin: review };
+}
+
+/** Only an exact step name counts, so a command a shell would run always reads as that command. */
+function readWorkflowCodeStepCommandInputV1(input: unknown): unknown {
+  const parsed = WorkflowMachineCommandInputV1Schema.safeParse(input);
+  if (!parsed.success || !parsed.data.command.startsWith(WORKFLOW_CODE_STEP_COMMAND_PREFIX)
+    || !WorkflowBlockIdProtocolSchema.safeParse(parsed.data.command.slice(WORKFLOW_CODE_STEP_COMMAND_PREFIX.length)).success) return input;
+  const review = WorkflowCodeStepReviewV1Schema.safeParse(parsed.data.stdin);
+  return review.success ? { workflow: review.data.runId, step: review.data.step, code: review.data.code } : input;
+}
 /** Authored shell syntax is never resolved from event/input/result data. */
 export function isWorkflowActionLiteralFieldV1(actionId: string, field: string): boolean {
   return actionId === 'machines.command.run' && field === 'command'
@@ -46,6 +67,12 @@ export const WorkflowEffectActionOutputSchemasV1 = {
   'webhooks.call': WorkflowWebhookOutputV1Schema,
   'machines.command.run': WorkflowMachineCommandOutputV1Schema,
 } as const;
+
+const MACHINE_COMMAND_FIELD = { path: 'command', title: 'Command', widget: 'textarea' } as const;
+const MACHINE_COMMAND_INPUT_FIELDS = [
+  { path: 'stdin', title: 'JSON input', widget: 'json' },
+  { path: 'env', title: 'Environment', widget: 'json' },
+] as const;
 
 export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
   {
@@ -88,9 +115,18 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkflowMachineCommandInputV1Schema, outputSchema: WorkflowMachineCommandOutputV1Schema,
     inputHints: { description: 'Run a command in the selected Machine’s Project workspace and read its output and exit status.', fields: [
-      { path: 'command', title: 'Command', widget: 'textarea', required: true },
-      { path: 'stdin', title: 'JSON input', widget: 'json' },
-      { path: 'env', title: 'Environment', widget: 'json' },
+      { ...MACHINE_COMMAND_FIELD, required: true }, ...MACHINE_COMMAND_INPUT_FIELDS,
     ] },
+    approvalPresentation: {
+      projectInput: readWorkflowCodeStepCommandInputV1,
+      inputHints: { fields: [
+        { path: 'workflow', title: 'Workflow', widget: 'text' },
+        { path: 'step', title: 'Step', widget: 'text' },
+        { path: 'code', title: 'Code', widget: 'textarea' },
+        MACHINE_COMMAND_FIELD, ...MACHINE_COMMAND_INPUT_FIELDS,
+      ] },
+      codeInputPaths: ['code'],
+      referenceForField: (path, value) => path === 'workflow' && typeof value === 'string' ? { kind: 'workflowRun', id: value } : undefined,
+    },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];

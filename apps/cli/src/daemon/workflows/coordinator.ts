@@ -15,7 +15,7 @@ import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversati
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { logger } from '@/ui/logger';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowCodeLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
-import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
@@ -39,7 +39,7 @@ import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/wo
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { createWorkflowCodeStepCommandInputV1, getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { PAID_AUTOMATIC_WORK_REQUIRES_PERSON, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { runWorkflowCodeStep, type RunWorkflowCodeStepParams, type WorkflowCodeStepPlacement } from '@/codeMode/runWorkflowCodeStep';
@@ -2818,7 +2818,8 @@ async function executeCodeBlock(
       }
       await awaitCodeApproval(pendingPreSpawnApproval.data, pendingApprovalRequestId);
     } else {
-      const codeApprovalInput = { command: `happier-workflow-code:${block.id}` };
+      const codeApprovalInput = createWorkflowCodeStepCommandInputV1({ blockId: block.id, runId: context.runId,
+        step: workflowBlockReferenceLabel(block), code: block.code });
       const prepared = await context.holds.track(() =>
         context.deps.action!.executor.prepare(
           'machines.command.run',

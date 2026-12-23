@@ -8,6 +8,22 @@ function visible(rows: readonly ApprovalActionFieldRow[]) {
 }
 
 describe('Action arguments read by meaning', () => {
+  it('shows what a Workflow Code step will run, and never lets a real command borrow that reading', () => {
+    const stdin = { runId: 'run-1', step: 'Count the issues', code: 'const issues = await tools.list();\nreturn issues.length;' };
+    const read = (command: string) => describeApprovalActionFields({ actionId: 'machines.command.run', actionArgs: { command, stdin } });
+    const { rows, unrepresentable } = read('happier-workflow-code:code-1');
+    expect(unrepresentable).toBeNull();
+    expect(visible(rows)).toMatchObject([
+      { path: 'workflow', title: 'Workflow', reference: { kind: 'workflowRun', id: 'run-1' } },
+      { path: 'step', title: 'Step', value: stdin.step },
+      { path: 'code', title: 'Code', value: stdin.code, valueFormat: 'code' },
+    ]);
+    // A shell would run this one: it reads as the command it is.
+    const command = 'happier-workflow-code:code-1; rm -rf .';
+    expect(visible(read(command).rows)).toContainEqual(expect.objectContaining({ path: 'command', value: command }));
+    expect(visible(read(command).rows).map(row => row.path)).not.toContain('code');
+  });
+
   it('makes update-clear visible while leaving ordinary Markdown review verbatim', () => {
     for (const markdown of ['', ' \n ']) {
       const cleared = describeApprovalActionFields({ actionId: 'prompt_doc.update', actionArgs: { artifactId: 'document', title: 'Document', markdown } });
