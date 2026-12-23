@@ -1040,8 +1040,11 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, gen
     const after = readView(tree);
     const reverse = removedImportTargets({ sources, before, after, warn, observe });
     const roots = reverseImportCandidates({ repo, after, terms: reverse.terms, observe });
-    for (const [key, finding] of after.findings(roots, { reverse: { ...reverse, before, warn } }))
-      faults.keys.set(key, finding);
+    const broken = after.findings(roots, { reverse: { ...reverse, before, warn } });
+    for (const [key, finding] of broken) faults.keys.set(key, finding);
+    // Rendering drops a removed module from generated importers. It cannot repair an authored one.
+    const importers = [...broken.keys()].map(key => key.split('\0', 1)[0]);
+    if (registeredOutput && importers.every(registeredOutput.owns)) for (const path of importers) generatedImports.add(path);
   }
   const packageRoots = new Set(paths.filter(({ path, status }) => status !== 'A' && posix.basename(path) === 'package.json')
     .map(({ path }) => posix.dirname(path)));

@@ -17,7 +17,6 @@ import { acquireCommitPreparation, commitGateLockPath, withCommitLock, withCommi
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
 const lockModule = new URL('./commitWriterLock.mjs', import.meta.url);
-const wrapper = fileURLToPath(new URL('../../.project/scripts/p03/cw-head/commit-partial.sh', import.meta.url));
 
 function runPublisher(repo, candidate, ref = 'refs/heads/main', env = process.env) {
   return spawnSync(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref], { cwd: repo, env, encoding: 'utf8' });
@@ -187,6 +186,53 @@ test('source-first publication renders a newly authored Protocol package alias n
   assert.equal(git('rev-parse', proofRef), firstProof);
   assert.equal(git('rev-parse', 'HEAD'), source.commit);
   assert.ok(notices.some(entry => entry.includes(consumer) && entry.includes('@happier-dev/protocol/new-alias')), notices.join('\n'));
+});
+
+test('source-first publication renders the generated table that still imports a deleted module', async t => {
+  allowFixtureCapture(t);
+  const table = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+  const removed = 'packages/protocol/src/removed.ts';
+  const reader = 'packages/protocol/src/reader.ts';
+  const { repo, git, base } = fixture(t, {
+    'packages/protocol/package.json': JSON.stringify({ name: '@happier-dev/protocol', exports: { './*': { 'happier-source': './src/*.ts' } } }),
+    'packages/protocol/export-aliases.json': '{}',
+    'packages/protocol/src/kept.ts': 'export const kept = 1;',
+    [removed]: 'export const removed = 1;',
+    [reader]: "export { removed } from './removed.js';",
+    [table]: "export const modules = { kept: () => import('../../kept.js'), removed: () => import('../../removed.js') };\n",
+    'packages/protocol/scripts/generate-exports.mjs': `
+      import { existsSync, writeFileSync } from 'node:fs';
+      const names = ['kept', 'removed'].filter(name => existsSync('packages/protocol/src/' + name + '.ts'));
+      writeFileSync(${JSON.stringify(table)}, 'export const modules = { '
+        + names.map(name => name + ": () => import('../../" + name + ".js')").join(', ') + ' };\\n');
+    `,
+    'packages/protocol/scripts/hostProvidedModules.mjs': `
+      export const HOST_PROVIDED_SUBPATHS_FILE = 'src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts';
+      export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+      export const HOST_PROVIDED_MODULE_LOADERS_FILE = 'src/plugins/ui/hostProvidedProtocolModuleLoaders.generated.ts';
+    `,
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+  });
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  const deletion = (...paths) => {
+    git('read-tree', base);
+    git('rm', '-q', '--cached', '--', ...paths);
+    return git('commit-tree', git('write-tree'), '-p', base, '-m', 'fix: remove a module\n\nLane: FIXTURE');
+  };
+
+  // An authored reader still needs the module, so rendering the table cannot make this packet valid.
+  const refused = await finalizeFrozenCommit({ repo, candidate: deletion(removed), ref });
+  assert.equal(refused.gate?.check, 'local import closure', JSON.stringify(refused));
+  assert.ok(refused.gate.findings.some(finding => finding.includes(reader)), JSON.stringify(refused));
+  assert.equal(git('rev-parse', ref), base);
+
+  const result = await finalizeFrozenCommit({ repo, candidate: deletion(removed, reader), ref });
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('diff', '--name-only', base, ref), [table, reader, removed].join('\n'));
+  assert.equal(git('show', ref + ':' + table), "export const modules = { kept: () => import('../../kept.js') };");
 });
 
 test('source-first publication assigns only Protocol package exports to the rolling owner', async t => {
@@ -1570,7 +1616,7 @@ function committedToolingFixture(t, files = {}) {
   const { repo, git } = fixture(t);
   const wrapperPath = '.project/scripts/p03/cw-head/commit-partial.sh';
   const source = fileURLToPath(new URL('../..', import.meta.url));
-  const archive = execFileSync('git', ['archive', 'HEAD', wrapperPath, 'scripts/workspaces',
+  const archive = execFileSync('git', ['archive', 'HEAD', 'scripts/workspaces',
     'scripts/board', 'scripts/git', 'scripts/plugins', 'scripts/testing/lib', 'apps/stack/scripts/utils', 'apps/stack/scripts/perf/entry-graphs.mjs',
     'apps/ui/scripts', 'apps/cli/scripts', 'packages/cli-common',
     'apps/stack/scripts', 'apps/server/scripts', 'packages/tests/src/testkit', 'scripts/testing'],
@@ -1579,13 +1625,21 @@ function committedToolingFixture(t, files = {}) {
   // The fixture's published tooling is the version under test.
   const actionInputs = 'scripts/workspaces/actionDtoCommitInputs.mjs';
   const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
-  for (const path of [gatePath, wrapperPath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
+  for (const path of [gatePath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
     'scripts/workspaces/commitProducerClosure.mjs',
     'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs', 'scripts/workspaces/commitCheckoutHunks.mjs',
     'scripts/workspaces/commitCheckoutHolds.mjs']) {
     const file = join(source, path);
     if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
   }
+  // Git no longer tracks the positional shell entry. It only forwards its arguments.
+  mkdirSync(dirname(join(repo, wrapperPath)), { recursive: true });
+  writeFileSync(join(repo, wrapperPath), `#!/usr/bin/env bash
+set -euo pipefail
+trap '' PIPE
+root=$(cd -- "$(dirname "$(readlink -f "$0")")/../../../.." && pwd -P)
+exec node "$root/scripts/git/commitFromPrivateIndex.mjs" --partial "$@"
+`);
   for (const [path, content] of Object.entries(files)) {
     const target = join(repo, path);
     if (content === null) rmSync(target, { force: true });
@@ -2701,7 +2755,7 @@ exec "$FIXTURE_GIT" "$@"
   assert.equal(git('diff', '--cached', '--name-only'), '');
 });
 
-test('the shell writer rejects board files in patches and whole-file entries', t => {
+test('the partial writer rejects board files in patches and whole-file entries', t => {
   const { repo, git, base, commit } = fixture(t);
   const name = '.project/fixture.md';
   const candidate = commit(name, 'board coordination\n');
@@ -2710,7 +2764,7 @@ test('the shell writer rejects board files in patches and whole-file entries', t
   writeFileSync(join(repo, 'message'), 'fix: board fixture\n');
   writeFileSync(join(repo, 'whole-files'), name + '\n');
   for (const args of [['-', 'packet'], ['whole-files']]) {
-    const result = spawnSync('bash', [wrapper, 'message', ...args], { cwd: repo, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [privateIndex, '--partial', 'message', ...args], { cwd: repo, encoding: 'utf8' });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stderr, /Never stage \.project paths/);
     assert.equal(git('rev-parse', 'HEAD'), base);
@@ -2741,7 +2795,7 @@ test('the authorized partial writer reconciles exact dependency preimages and pr
   const staged = git('ls-files', '--stage', '--', stagedOnly);
   writeFileSync(join(repo, stagedOnly), stagedOnlyBytes);
 
-  const result = spawnSync('bash', [wrapper, 'message', '-', 'packet'], {
+  const result = spawnSync(process.execPath, [privateIndex, '--partial', 'message', '-', 'packet'], {
     cwd: repo,
     encoding: 'utf8',
     env: { ...process.env, P03_CP_EXACT_PREIMAGE: '1', P03_COMMIT_KICK: 'true' },
