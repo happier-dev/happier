@@ -27,7 +27,8 @@ import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionAppro
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
   externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { AccountProfileResponseSchema, AccountSettingsSchema, projectSessionAccessCapabilitiesV1, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol';
+import { AccountProfileResponseSchema, AccountSettingsSchema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -53,7 +54,9 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { executeAdmittedClientActionChild } from '@/session/actions/admittedClientActionChildren';
@@ -874,8 +877,9 @@ describe('daemon Session Account authority', () => {
         ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
       ...startDeps,
     });
+    // Home owns the Machine reach rule; the Session host reads it and carries it with the work.
     const withPolicy = (context?: Parameters<typeof executor.execute>[2]) => ({ ...context,
-      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ machineReach }) });
+      machineDriveReach: MachineReachV1Schema.parse(machineReach) });
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('alice-daemon-token'),
       serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token', machineId: 'alice-machine',
       prepareExternalActionAuthorization: async ({ sessionActionOrigin, admittedSessionBirth }) => {
@@ -1122,6 +1126,7 @@ describe('daemon Session Account authority', () => {
           publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return { status: 200, data: rows.get(id) };
       }
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => rows.get(id) ?? null);
       if (path.startsWith('/v1/artifacts/')) {
         const id = path.split('/').at(-1)!;
         const row = rows.get(id);
@@ -1184,6 +1189,11 @@ describe('daemon Session Account authority', () => {
       const parsed = new URL(String(url));
       if (parsed.hostname === '127.0.0.1' && parsed.port === '31003') {
         const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
+        if (request.operation.kind === 'agent_start.policy.read') {
+          // A runner reads the Agent policy from its daemon before it changes a Machine.
+          return Response.json({ ok: true, result: { kind: 'agent_start.policy',
+            policy: projectRequesterAgentStartPolicyV1(settings) } });
+        }
         if (request.operation.kind !== 'action.execute') throw new Error('Expected Action execution request');
         const outcome = await execute(request.operation, { sessionId, isCurrent: async () => true });
         return Response.json({ ok: true, result: { kind: 'action.execution',
@@ -1238,6 +1248,27 @@ describe('daemon Session Account authority', () => {
       expect(prepareExternalActionAuthorization).not.toHaveBeenCalled();
       expect(apply).not.toHaveBeenCalled();
 
+      expect(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+        createCliApprovalsArtifactStore({ credentials }).approvalsUpdate({ artifactId, serverId: null,
+          request: approveWithoutAutomationChecks(stored) }))).toEqual({ ok: true });
+      const rpc = new RpcHandlerManager({ scopePrefix: source.machineId, localMachineId: source.machineId,
+        encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ ok: true }) });
+      registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: daemonExecutor });
+      const replay = await rpc.handleRequest({
+        method: `${source.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
+        params: { artifactId }, callerAuthority: 'present_user',
+      });
+      expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: {
+        kind: 'plugins_install', outcome: 'applied',
+      } } } });
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(await rpc.handleRequest({
+        method: `${source.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
+        params: { artifactId }, callerAuthority: 'present_user',
+      }))
+        .toMatchObject({ ok: true, result: { status: 'executed' } });
+
+      // One review of a plugin source is open at a time, so the expired one is saved after the first ended.
       const staleRequest = ApprovalRequestV2Schema.parse({
         ...stored,
         createdAtMs: stored.createdAtMs + 1,
@@ -1258,13 +1289,6 @@ describe('daemon Session Account authority', () => {
       const staleApproved = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
         staleStore.approvalsGet({ artifactId: staleArtifact.artifactId, serverId: null }));
       expect(staleApproved).toMatchObject({ status: 'approved' });
-
-      expect(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-        createCliApprovalsArtifactStore({ credentials }).approvalsUpdate({ artifactId, serverId: null,
-          request: approveWithoutAutomationChecks(stored) }))).toEqual({ ok: true });
-      const rpc = new RpcHandlerManager({ scopePrefix: source.machineId, localMachineId: source.machineId,
-        encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ ok: true }) });
-      registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: daemonExecutor });
       const staleReplay = await rpc.handleRequest({
         method: `${source.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
         params: { artifactId: staleArtifact.artifactId }, callerAuthority: 'present_user',
@@ -1272,23 +1296,8 @@ describe('daemon Session Account authority', () => {
       expect(staleReplay, JSON.stringify(staleReplay)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
         ok: false, errorCode: 'plugin_change_expired',
       } } });
-      expect(apply).not.toHaveBeenCalled();
-
-      const replay = await rpc.handleRequest({
-        method: `${source.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
-        params: { artifactId }, callerAuthority: 'present_user',
-      });
-      expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: {
-        kind: 'plugins_install', outcome: 'applied',
-      } } } });
       expect(apply).toHaveBeenCalledTimes(1);
-      expect(await rpc.handleRequest({
-        method: `${source.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
-        params: { artifactId }, callerAuthority: 'present_user',
-      }))
-        .toMatchObject({ ok: true, result: { status: 'executed' } });
-      expect(apply).toHaveBeenCalledTimes(1);
-      expect([...resultPublications]).toEqual([`approval-result:${staleArtifact.artifactId}`, `approval-result:${artifactId}`]);
+      expect([...resultPublications]).toEqual([`approval-result:${artifactId}`, `approval-result:${staleArtifact.artifactId}`]);
     } finally {
       await mcpClient.close();
       await runtime.mcp.close();
@@ -1545,6 +1554,7 @@ describe('daemon Session Account authority', () => {
           publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
       }
+      if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => rows.get(id) ?? null);
       if (path.startsWith('/v1/artifacts/')) {
         const row = rows.get(path.split('/').at(-1)!)!;
         expect(Reflect.get(body, 'expectedHeaderVersion')).toBe(row.headerVersion);
@@ -1870,7 +1880,7 @@ describe('daemon Session Account authority', () => {
       expect([...resultPublications]).toEqual([`approval-result:${artifactId}`]);
       const retained = await runWithServerHttpBaseUrl(serverHttpBaseUrl,
         () => store.approvalsGet({ artifactId, serverId: null }));
-      expect(retained).toMatchObject({ status: 'executed', actionArgs: open.actionArgs,
+      expect(retained).toMatchObject({ status: 'executed', actionArgs: null,
         executionOriginV1: originalAuthority, execution: { ok: true } });
       expect(rows.size).toBe(1);
       return;
@@ -1894,6 +1904,16 @@ describe('daemon Session Account authority', () => {
     if (kind === 'unsigned-foreign-home') currentHomeId = 'srv_foreign-home';
     const replay = await rpc.handleRequest({ method: `${source.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`,
       params: { artifactId }, callerAuthority: 'present_user' });
+    if (kind === 'unsigned-retired') {
+      // The Session that asked has ended, so its Ask ends too, without running anything.
+      const refused = { status: 'failed', execution: { ok: false, effectAttempted: false,
+        errorCode: 'approval_stale', details: { reason: 'session_changed' } } };
+      expect(replay).toMatchObject({ ok: true, result: refused });
+      expect(mutations).toEqual([]);
+      expect(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.approvalsGet({ artifactId, serverId: null })))
+        .toMatchObject(refused);
+      return;
+    }
     if (unsigned && kind !== 'unsigned-visual' && kind !== 'unsigned-server-error') {
       expect(replay).toMatchObject({ ok: false, errorCode: 'approval_stale' });
       expect(mutations).toEqual([]);
@@ -2199,9 +2219,17 @@ describe('daemon Session Account authority', () => {
     const target = { kind: 'machine' as const, machineId: 'source-machine' };
     const handoff: Operation = { ...operation, actionId: 'session.handoff',
       input: { sessionId: 'bob-session', targetMachineId: 'target-machine', targetPath: '/target' } };
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
-      data: { session: ownedSessionRecord() } });
-    const network = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      // Home names the destination Machine of the handoff.
+      if (path === '/v1/machines/target-machine') return { status: 200, data: { machine: MachinePublishedRowV1Schema.parse({
+        id: 'target-machine', kind: 'persistent', managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null,
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }) } };
+      return { status: 200, data: { session: ownedSessionRecord() } };
+    });
+    const network = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       expect(request.envelope.handoffAdmission).toEqual({ sessionId: 'bob-session',
         sourceMachineId: 'source-machine', targetMachineId: 'target-machine' });
@@ -2230,10 +2258,16 @@ describe('daemon Session Account authority', () => {
             externalActionOrigin: { homeId: 'srv_home', actionId: handoff.actionId, requestId: handoff.requestId,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin },
           } }) });
-        return minted.ok ? { authorization: minted.authorization, target } : null;
+        // The installed Session preparer attaches the requester's Home reads after minting.
+        const authorization = minted.ok ? await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization,
+          serverId: 'bob-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://bob-home.test',
+          target, installationId: 'source-installation', privateKey: keys.secretKey }) : null;
+        return authorization ? { authorization, target } : null;
       },
       createExecutor: () => createActionExecutor({
-        ...createCliActionDeps({ token: 'bob-session-token', sessionId: '', mode: 'plain', ctx: null }),
+        ...createCliActionDeps({ token: 'bob-session-token', credentials: { token: 'bob-session-token', encryption: null },
+          serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
+        actionAutomations: createEmptyActionAutomationPort('bob'),
         // Machine RPC delivery is the genuine effect boundary.
         sessionHandoffStart: async () => ({ ok: false, errorCode: 'handoff_owner_reached', error: 'handoff_owner_reached' }),
       }),
@@ -2322,7 +2356,8 @@ describe('daemon Session Account authority', () => {
         return authorization ? { authorization, target, verifyMachineAdmissionCurrent: async () => true } : null;
       } },
       createExecutor: () => createActionExecutor({
-        ...createCliActionDeps({ token: automationToken, serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
+        ...createCliActionDeps({ token: automationToken, credentials: { token: automationToken, encryption: null },
+          serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
         notificationsNotifyMe: async (_input, context) => {
           deliveredOrigins = [context.sessionActionOrigin?.sourceTurnId,
             context.externalActionExecutionAuthorization?.binding.sessionActionOrigin?.sourceTurnId];
@@ -2413,7 +2448,10 @@ describe('daemon Session Account authority', () => {
         })),
       }),
     });
-    await execute({ ...operation, actionId: 'ui.current_context.command.invoke', input: { commandId: 'period-today' } },
+    // A screen Action reaches the App only for a message its own person sent, so the turn names the requester.
+    await execute({ ...operation, actionId: 'ui.current_context.command.invoke', input: { commandId: 'period-today' },
+      witness: { ...operation.witness, actionRequestAttributionV1: { requestRef: operation.witness.inputId,
+        requester: { serverId: 'alice-home', accountId: 'bob' }, persona: { serverId: 'alice-home', sessionId: 'bob-session' }, origin: null } } },
       { sessionId: 'bob-session', isCurrent: async () => true });
     expect(leafProofs).toEqual([{ rootActionId: 'teams.credentials.usage.query', accountId: 'bob',
       caller: operation.witness.agentStartCaller }]);
