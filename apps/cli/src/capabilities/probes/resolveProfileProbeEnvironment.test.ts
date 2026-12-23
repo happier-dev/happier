@@ -96,7 +96,7 @@ describe('resolveProfileProbeEnvironment', () => {
       };
       const profileRecord = ProfileRecordV1Schema.parse({ v: 1, id: 'work', enabled: true,
         promptStack: [], secretBindings: { PROFILE_KEY: ref },
-        definition: { kind: 'inline', profile: { v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
+        definition: { kind: 'inline', profile: { v: 3, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
           extraEnvironmentVariables: [{ name: 'PROFILE_MODE', value: 'profile-mode' }, { name: 'PROFILE_ALIAS', value: '${PROFILE_KEY}' }],
           envVarRequirements: [{ name: 'PROFILE_KEY', kind: 'secret', required: true }],
         } },
@@ -256,7 +256,7 @@ describe('resolveProfileProbeEnvironment', () => {
         control: { revision: 1, record: { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } },
         referenceGuardRevision: 4, diagnostics: [], records: [{ revision: 4,
         record: { v: 1 as const, id: 'work', enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
-          definition: { kind: 'inline' as const, profile: { v: 2 as const, id: 'work', name: 'Work',
+          definition: { kind: 'inline' as const, profile: { v: 3 as const, id: 'work', name: 'Work',
             extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'destination' }],
             defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
             createdAt: 1, updatedAt: 1 } } } }] },

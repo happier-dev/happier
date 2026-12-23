@@ -3,7 +3,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
 import type { StoredCredentials } from '@/persistence';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
-import { readForegroundProfileRequiredSecretNamesMissingBinding, resolveEffectiveLaunchProfileSecretBindings, resolveForegroundProfileSavedSecretEnvironment } from '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
+import { captureLaunchProfileSecretBindings, readForegroundProfileRequiredSecretNamesMissingBinding, resolveForegroundProfileSavedSecretEnvironment } from '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
@@ -11,7 +11,6 @@ import {
   expandProfileEnvOverlay,
 } from '@/settings/profiles/buildProfileEnvOverlay';
 import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
-import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 
 export type ProfileProbeEnvironment = Readonly<{
   cacheKey: string;
@@ -47,11 +46,10 @@ export async function prepareProfileProbeEnvironment(params: Readonly<{
   if (!profile || profile.enabled === false) {
     throw new Error(`Profile "${profileId}" is unavailable for this preflight probe`);
   }
+  const admittedPreset = captureLaunchProfileSecretBindings({ profile, accountSettings,
+    secretReferenceOverlay: params.secretReferenceOverlay });
   const requiredSecretRequirementNamesMissingBinding = new Set(
-    readForegroundProfileRequiredSecretNamesMissingBinding({
-      profile, accountSettings: accountSettings,
-      secretReferenceOverlay: params.secretReferenceOverlay,
-    }),
+    readForegroundProfileRequiredSecretNamesMissingBinding(admittedPreset),
   );
   const overlay = await buildProfileEnvOverlay({
     agentId: params.agentId,
@@ -61,9 +59,7 @@ export async function prepareProfileProbeEnvironment(params: Readonly<{
     reservedEnvironmentVariableNames: new Set(),
     requiredSecretRequirementNamesMissingBinding,
   });
-  const bindings = resolveEffectiveLaunchProfileSecretBindings({ profile, accountSettings: accountSettings,
-    secretReferenceOverlay: params.secretReferenceOverlay });
-  const references = Object.entries(bindings).filter(([name]) => !overlay.foregroundSatisfiedSecretRequirementNames.includes(name))
+  const references = Object.entries(admittedPreset.bindings).filter(([name]) => !overlay.foregroundSatisfiedSecretRequirementNames.includes(name))
     .map(([, binding]) => binding);
   const materialize = async (signal?: AbortSignal): Promise<ProfileProbeEnvironment> => {
     const acquisitionSignal = params.signal && signal ? AbortSignal.any([params.signal, signal]) : params.signal ?? signal;
@@ -74,11 +70,8 @@ export async function prepareProfileProbeEnvironment(params: Readonly<{
       machineAdmission: params.machineAdmission,
     }) : null;
     const savedSecretEnvironment = resolveForegroundProfileSavedSecretEnvironment({
-      profile,
-      accountSettings: accountSettings,
-      settingsSecretsReadKeys: deriveSettingsSecretsReadKeysForCredentials(credentials),
+      admitted: admittedPreset,
       foregroundSatisfiedSecretRequirementNames: overlay.foregroundSatisfiedSecretRequirementNames,
-      secretReferenceOverlay: params.secretReferenceOverlay,
       savedSecretMaterializer: admitted?.materializer ?? null,
     });
     const expandedOverlay = expandProfileEnvOverlay({
