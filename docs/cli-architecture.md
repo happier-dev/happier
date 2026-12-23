@@ -1460,11 +1460,12 @@ resume admission checks the selected project’s journal after any import.
 Conversation launches require a writable journal. Readiness probes use
 disposable state.
 
-Restoring a native conversation for an execution run uses the same full daemon
-control authority as session resume. Fresh run materialization and release use
-the dedicated run capability. If an older daemon declines the resume request,
-the caller can use its original materialization flow without importing a
-conversation.
+Supplying an execution run’s prior materialization root or native conversation ID
+requires the same full daemon control authority as session resume. When restore
+authorization is declined, the run fails before launching the provider. Fresh
+run materialization and release use the dedicated run capability. Each activation
+owns a new materialization key. A release received during its initial allocation
+reclaims that unopened home, while normal release preserves a resumable journal.
 
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does

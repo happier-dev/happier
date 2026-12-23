@@ -6957,6 +6957,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         sessionDirectory: params.sessionDirectory ?? null,
         connectedServicesBindingsRaw: params.connectedServicesBindingsRaw,
         materializationKey: params.materializationKey,
+        requireFreshMaterializationRoot: params.requireFreshMaterializationRoot,
         ...(params.previousMaterializedRoot ? { previousMaterializedRoot: params.previousMaterializedRoot } : {}),
         ...(params.vendorResumeId ? { vendorResumeId: params.vendorResumeId } : {}),
         activeServerDir: configuration.activeServerDir,

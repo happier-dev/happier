@@ -1106,6 +1106,7 @@ function resolveMaxSpawnMaterializationAttempts(
 async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly<{
   agentId: CatalogAgentId;
   materializationPurpose?: 'probe';
+  requireFreshMaterializationRoot?: boolean;
   materializationKey: string;
   connectedServiceMaterializationIdentityV1: ConnectedServiceMaterializationIdentityV1 | null;
   activeServerDir: string;
@@ -1139,6 +1140,7 @@ async function materializeAndVerifyConnectedServiceAuthForSpawn(params: Readonly
   const materialized = await materializeConnectedServicesForSpawn({
     agentId: params.agentId,
     materializationPurpose: params.materializationPurpose,
+    requireFreshMaterializationRoot: params.requireFreshMaterializationRoot,
     materializationKey: params.materializationKey,
     connectedServiceMaterializationIdentityV1: params.connectedServiceMaterializationIdentityV1,
     activeServerDir: params.activeServerDir,
@@ -1296,6 +1298,7 @@ export type ConnectedServiceSpawnAdmission = NonNullable<Awaited<ReturnType<type
 
 export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServiceSpawnAdmissionInput & Readonly<{
   materializationPurpose?: 'probe';
+  requireFreshMaterializationRoot?: boolean;
   admittedAuth?: ConnectedServiceSpawnAdmission;
   sessionDirectory?: string | null;
   materializationKey: string;
@@ -1358,6 +1361,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: ConnectedServi
       const materialized = await materializeAndVerifyConnectedServiceAuthForSpawn({
         agentId: params.agentId,
         materializationPurpose: params.materializationPurpose,
+        requireFreshMaterializationRoot: params.requireFreshMaterializationRoot,
         materializationKey: params.materializationKey,
         connectedServiceMaterializationIdentityV1: params.connectedServiceMaterializationIdentityV1 ?? null,
         activeServerDir: params.activeServerDir,

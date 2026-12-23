@@ -167,11 +167,14 @@ describe('control server execution-run connected-services routes (A2 auth pins)'
     }
   });
 
-  it('requires full daemon control authorization to restore a native conversation', async () => {
-    const resumePayload = { ...MATERIALIZE_PAYLOAD, retentionPolicy: 'resumable', vendorResumeId: 'native-session' };
+  it.each([
+    { vendorResumeId: 'native-session' },
+    { previousMaterializedRoot: '/test/previous-run' },
+  ])('requires full daemon control authorization for retained state %j', async (selector) => {
+    const resumePayload = { ...MATERIALIZE_PAYLOAD, retentionPolicy: 'resumable', ...selector };
     const app = buildApp({
-      handleExecutionRunConnectedServiceMaterialize: async ({ vendorResumeId }: typeof resumePayload) => ({
-        env: { CODEX_HOME: vendorResumeId === resumePayload.vendorResumeId ? '/run/home' : '' },
+      handleExecutionRunConnectedServiceMaterialize: async () => ({
+        env: { CODEX_HOME: '/run/home' },
         proof: MATERIALIZATION_PROOF,
       }),
     });

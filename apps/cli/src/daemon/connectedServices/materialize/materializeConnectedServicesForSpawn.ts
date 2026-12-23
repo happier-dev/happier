@@ -363,6 +363,7 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
   candidatePersistedSessionFile?: string | null;
   sessionStateMode?: 'existing';
   materializationPurpose?: 'probe';
+  requireFreshMaterializationRoot?: boolean;
   signal?: AbortSignal;
   onCleanup?: (cleanup: () => Promise<void>) => void;
   validateGroupMutationCurrentness?: ConnectedServicesProviderMaterializerInput['validateGroupMutationCurrentness'];
@@ -384,6 +385,9 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
   });
   const result = await runSerializedMaterializationForRoot(rootDir, async () => {
   params.signal?.throwIfAborted();
+  if (params.requireFreshMaterializationRoot && await statIfPresent(rootDir)) {
+    throw new Error('Execution-run materialization root is already allocated');
+  }
   const previousMaterializedRoot = await resolveConnectedServicePreviousStateRoot({
     previousRoot: params.previousMaterializedRoot ?? rootDir,
     managedRoots: [params.baseDir, join(params.activeServerDir, 'daemon', 'connected-services', 'homes')],

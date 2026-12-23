@@ -84,7 +84,6 @@ type DaemonPostAuthScope = 'daemon-control' | 'connected-service-broker-refresh'
 
 type DaemonPostOptions = DaemonControlRequestOptions & {
   authScope?: DaemonPostAuthScope;
-  onHttpStatus?: (status: number) => void;
 };
 
 const DEFAULT_DAEMON_HTTP_TIMEOUT_MS = 10_000;
@@ -307,7 +306,6 @@ async function daemonPost(path: string, body?: any, options: DaemonPostOptions =
       ...(signal ? { signal } : {}),
     });
     
-    options.onHttpStatus?.(response.status);
     const rawBody = await response.text();
     let parsedBody: unknown = null;
     if (rawBody.trim().length > 0) {
@@ -648,23 +646,11 @@ export async function materializeDaemonConnectedServicesForExecutionRun(
   body: Readonly<ExecutionRunConnectedServiceMaterializeRequestWire>,
   options: DaemonControlRequestOptions = {},
 ): Promise<ExecutionRunConnectedServiceMaterializeResponseWire> {
-  const requiresControlAuth = executionRunMaterializationRequiresControlAuth(body);
-  let httpStatus: number | undefined;
-  const requestOptions = { timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(), ...options };
-  let result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, body, {
-    ...requestOptions,
-    authScope: requiresControlAuth ? 'daemon-control' : 'connected-service-run-materialize',
-    onHttpStatus: (status) => { httpStatus = status; },
+  const result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, body, {
+    timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(),
+    ...options,
+    authScope: executionRunMaterializationRequiresControlAuth(body) ? 'daemon-control' : 'connected-service-run-materialize',
   });
-  if (requiresControlAuth && httpStatus === 401 && !options.signal?.aborted) {
-    // Older daemons accept only the run scope here. Only the original materialization may be retried.
-    const { vendorResumeId: _vendorResumeId, ...legacyBody } = body;
-    logger.warn('[CONTROL CLIENT] Daemon rejected run resume authorization; retrying materialization without conversation import');
-    result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, legacyBody, {
-      ...requestOptions,
-      authScope: 'connected-service-run-materialize',
-    });
-  }
   if (result?.error) {
     throw new Error(String(result.error));
   }

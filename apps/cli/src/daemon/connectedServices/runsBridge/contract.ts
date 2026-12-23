@@ -17,7 +17,7 @@ export const ExecutionRunConnectedServiceMaterializeRequestSchema = lazySchema((
   runId: z.string().min(1),
   agentId: z.string().min(1),
   pid: z.number().int().positive(),
-  materializationKey: z.string().min(1),
+  materializationKey: z.string().trim().min(1),
   connectedServicesBindingsRaw: z.unknown(),
   sessionDirectory: z.string().nullable().optional(),
   previousMaterializedRoot: z.string().min(1).optional(),
@@ -30,15 +30,15 @@ export type ExecutionRunConnectedServiceMaterializeRequestWire =
   z.infer<typeof ExecutionRunConnectedServiceMaterializeRequestSchema>;
 
 export function executionRunMaterializationRequiresControlAuth(
-  request: Pick<ExecutionRunConnectedServiceMaterializeRequestWire, 'vendorResumeId'>,
+  request: Pick<ExecutionRunConnectedServiceMaterializeRequestWire, 'vendorResumeId' | 'previousMaterializedRoot'>,
 ): boolean {
-  return request.vendorResumeId !== undefined;
+  return request.vendorResumeId !== undefined || request.previousMaterializedRoot !== undefined;
 }
 
 export const ExecutionRunConnectedServiceMaterializationProofV1Schema = lazySchema(() => z.object({
   v: z.literal(1),
   agentId: z.string().min(1),
-  materializationKey: z.string().min(1),
+  materializationKey: z.string().trim().min(1),
   connectedServicesBindings: ConnectedServiceBindingsV1Schema,
 }).strict());
 
@@ -110,7 +110,7 @@ export const EXECUTION_RUN_CONNECTED_SERVICE_RELEASE_PATH =
 export const ExecutionRunConnectedServiceReleaseRequestSchema = lazySchema(() => z.object({
   runId: z.string().min(1),
   pid: z.number().int().positive(),
-  materializationKey: z.string().min(1),
+  materializationKey: z.string().trim().min(1),
 }));
 
 export type ExecutionRunConnectedServiceReleaseRequestWire =

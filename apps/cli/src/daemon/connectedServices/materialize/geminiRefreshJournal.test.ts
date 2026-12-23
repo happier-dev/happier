@@ -18,7 +18,7 @@ const credentialsPath = join('.gemini', 'oauth_creds.json');
 
 type MaterializeOptions = Partial<Pick<Parameters<typeof materializeConnectedServicesForSpawn>[0],
   'vendorResumeId' | 'previousMaterializedRoot' | 'validatePromotedMaterialization'
-  | 'connectedServiceMaterializationIdentityV1' | 'materializationKey'>>;
+  | 'connectedServiceMaterializationIdentityV1' | 'materializationKey' | 'requireFreshMaterializationRoot'>>;
 
 function materializeGemini(root: string, accessToken: string, options: MaterializeOptions = {}) {
   const record = buildConnectedServiceCredentialRecord({
@@ -85,10 +85,11 @@ it('retains a resumable execution run journal and imports it into the next run h
     } };
     const bridge = createExecutionRunConnectedServicesBridge({
       runtimeRegistry: registry,
-      resolveAuthForSpawn: async ({ materializationKey, previousMaterializedRoot, vendorResumeId }) => {
+      resolveAuthForSpawn: async ({ materializationKey, previousMaterializedRoot, vendorResumeId, requireFreshMaterializationRoot }) => {
         const materialized = await materializeGemini(root, materializationKey, {
           connectedServiceMaterializationIdentityV1: null,
           materializationKey,
+          requireFreshMaterializationRoot,
           previousMaterializedRoot,
           vendorResumeId,
         });
@@ -102,10 +103,18 @@ it('retains a resumable execution run journal and imports it into the next run h
     const initial = await bridge.materialize(request);
     const firstChat = await writeChat(root, initial.env.GEMINI_CLI_HOME!);
 
+    await expect(bridge.materialize(request)).rejects.toMatchObject({
+      code: 'execution_run_connected_service_materialization_failed',
+    });
     await expect(bridge.release({ ...request, pid: 4000 })).resolves.toEqual({ released: false });
     expect(registry.listRefreshTargets().map(target => target.pid)).toEqual([4242]);
     await expect(bridge.release(request)).resolves.toEqual({ released: true });
     expect(registry.listRefreshTargets()).toEqual([]);
+    await expect(readFile(firstChat, 'utf8')).resolves.toBe(chatContents);
+
+    await expect(bridge.materialize(request)).rejects.toMatchObject({
+      code: 'execution_run_connected_service_materialization_failed',
+    });
     await expect(readFile(firstChat, 'utf8')).resolves.toBe(chatContents);
 
     const resumed = await bridge.materialize({ ...request, runId: 'execution_run:two', materializationKey: 'execution_run:two',

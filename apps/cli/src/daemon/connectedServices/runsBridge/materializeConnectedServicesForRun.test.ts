@@ -367,7 +367,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     // was still resolving. Release must serialize behind the in-flight materialize so the late success
     // (root + registered target) is reclaimed instead of leaking.
     const registry = new ConnectedServiceRuntimeRegistry();
-    const cleanupOnExit = vi.fn();
+    const cleanupMaterializationRoot = vi.fn();
     let resolveMaterialization!: () => void;
     const materializationGate = new Promise<void>((resolve) => {
       resolveMaterialization = resolve;
@@ -375,12 +375,15 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     const bridge = createExecutionRunConnectedServicesBridge({
       resolveAuthForSpawn: (async () => {
         await materializationGate;
-        return buildResolved(cleanupOnExit);
+        return { ...buildResolved(), cleanupMaterializationRoot };
       }) as unknown as ResolveConnectedServiceAuthForRun,
       runtimeRegistry: registry,
     });
 
-    const materializePromise = bridge.materialize(buildRequest());
+    const materializePromise = bridge.materialize(buildRequest({ retentionPolicy: 'resumable' }));
+    const duplicate = expect(bridge.materialize(buildRequest())).rejects.toMatchObject({
+      code: 'execution_run_connected_service_materialization_failed',
+    });
     const releasePromise = bridge.release({ runId: 'run_codex_1', pid: 4242, materializationKey: RUN_KEY });
 
     // Let the release call arrive while the materialization is still pending, then finish it.
@@ -388,8 +391,9 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     resolveMaterialization();
 
     const [, released] = await Promise.all([materializePromise, releasePromise]);
+    await duplicate;
     expect(released.released).toBe(true);
-    expect(cleanupOnExit).toHaveBeenCalledTimes(1);
+    expect(cleanupMaterializationRoot).toHaveBeenCalledTimes(1);
     expect(registry.listRefreshTargets()).toEqual([]);
   });
 
