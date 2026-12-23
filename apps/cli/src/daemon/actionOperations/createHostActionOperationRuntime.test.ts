@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentDomainIdInUseFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { deploymentDomainIdInUseV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -51,6 +52,10 @@ import { createDeploymentChildExecutionProofV1, computeExternalActionRequestEnve
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionSpawnNewActionResultV1Schema as preObservationSpawnResult } from '../../../../../packages/protocol/src/sessions/creation/testFixtures/sessionSpawnResultBeforeCommitObservation';
 import { ActionOperationGetV1ResponseSchema as predecessorOperationGet } from './testFixtures/predecessorActionOperationV1';
+
+// Looking for an installed Agent CLI is an operating-system boundary. An unregistered probe leaves the launch to decide.
+const codexProbeNotRegistered = async () => ({ items: [],
+  unavailable: [{ agentId: 'codex', reason: 'probe_failed' as const, errorCode: 'unknown-capability' }] });
 
 describe('finite host operation custody', () => {
   it.each(['agent', 'mcp'] as const)('returns the typed Spawn settlement to the %s caller', async surface => {
@@ -520,18 +525,35 @@ describe('finite host operation custody', () => {
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       runActionOperation: runtime.runActionOperation,
       prepareDeploymentTeardown: async () => { throw new Error('Retry must continue the retained admitted input'); } });
-    expect(await executor.execute('deployments.teardown', {
+    const retry = () => executor.execute('deployments.teardown', {
       serverId: input.serverId, environmentId: input.environmentId, targetLinkId: input.targetLinkId,
       requestKey: input.requestKey, reason: input.reason,
-    }, { surface: 'ui', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner', actionRequestId: 'retry-transport' }))
-      .toMatchObject({ ok: true, result: { state: 'succeeded', environmentRemoved: true } });
-    expect(await invoke({ ...input, contentHeaderVersion: 8, contentBodyVersion: 8 }))
+    }, { surface: 'ui', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner', actionRequestId: 'retry-transport' });
+    expect(await retry())
       .toMatchObject({ ok: true, result: { state: 'succeeded', environmentRemoved: true } });
     expect(operationIds).toEqual(['original-teardown-operation', 'original-teardown-operation']);
     expect(await runtime.handlers.getV2({ operationId: 'original-teardown-operation' }))
       .toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { state: 'succeeded' } } });
-    expect(await invoke()).toMatchObject({ ok: true, result: { state: 'succeeded' } });
+    // The accepted retry is the operation's request from here on; repeating it replays its result.
+    expect(await retry()).toMatchObject({ ok: true, result: { state: 'succeeded', environmentRemoved: true } });
     expect(operationIds).toHaveLength(2);
+  });
+
+  it('replays a settled teardown whose receipt head has since advanced', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner' });
+    const input: DeploymentTeardownInputV1 = { serverId: 'home', environmentId: 'environment', targetLinkId: 'target',
+      expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'advanced-head', reason: 'manual',
+      contentArtifactId: 'original-receipt', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    let executions = 0;
+    const invoke = (value: DeploymentTeardownInputV1) => runtime.runActionOperation({ actionId: 'deployments.teardown', input: value,
+      context: { actionRequestId: crypto.randomUUID() }, execute: async () => {
+        executions++;
+        return { ok: true, result: { ok: true, state: 'succeeded' } };
+      } });
+    const settled = await invoke(input);
+    expect(settled).toMatchObject({ ok: true });
+    expect(await invoke({ ...input, contentHeaderVersion: 8, contentBodyVersion: 8 })).toEqual(settled);
+    expect(executions).toBe(1);
   });
 
   it('continues a partial Compose adoption under the same request key across transport retries', async () => {
@@ -840,7 +862,7 @@ describe('finite host operation custody', () => {
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'deployment-root', binding: {
       accountId: 'bob', custodianAccountId: 'controller-owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-install',
-      actionId: 'deployments.deploy', requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43),
+      actionId: 'deployments.deploy', deploymentChildRoot: true, requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId: 'controller' },
     } });
     const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.deploy',
@@ -893,7 +915,7 @@ describe('finite host operation custody', () => {
       const params = { operationId: 'archive-1', waitForTerminal: true };
       const before = network.mock.calls.length;
       const response = await rpc.handleRequest({ method: `holder:${method}`, params, machineAdmission: context.machineAdmission,
-        callerAuthority: 'present_user', callerInputAuthorization: root,
+        callerAuthority: 'account_automation', callerInputAuthorization: root,
         workspaceSyncSourceExecution: { ...readContext.workspaceSyncSourceExecution, method: `holder:${method}`, params },
       });
       expect(response, JSON.stringify({ admissionPredicates, homeRequests: network.mock.calls.length - before })).toMatchObject({ kind: 'found' });
@@ -945,7 +967,8 @@ describe('finite host operation custody', () => {
       },
     });
     const invoke = (request: typeof input, actionRequestId: string) => executor.execute('deployments.deploy', request,
-      { surface: 'ui', authority: 'present_user', actionRequestId });
+      { surface: 'ui', serverId: 'home', authority: 'present_user', actionRequestId,
+        presentUserConfirmation: { actionId: 'deployments.deploy' } });
     const first = await invoke(input, 'transport-1');
     expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { deploymentId: 'receipt-a' } });
     expect(await invoke(input, 'transport-2')).toEqual(first);
@@ -1153,8 +1176,10 @@ describe('finite host operation custody', () => {
     } finally { acknowledge(); finish(); }
   });
   // Open's native registrar owns observation across direct and relay calls;
-  // its composed settlement keeper exercises this same outer adapter.
-  it.each(listActionSpecs().filter(spec => spec.operation && spec.id !== 'projects.open' && spec.id !== 'localServices.launcher.start').map(spec => spec.id))(
+  // its composed settlement keeper exercises this same outer adapter. Finite
+  // Project work opens its operation in its own owner after placement review.
+  it.each(listActionSpecs().filter(spec => spec.operation && spec.id !== 'projects.open' && spec.id !== 'localServices.launcher.start'
+    && !isProjectFiniteActionIdV1(spec.id)).map(spec => spec.id))(
     'supplies the incumbent runner acceptance to the admitted %s effect', async actionId => {
       const runtime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
         generateOperationId: () => 'replayed-operation' });
@@ -1578,10 +1603,11 @@ describe('finite host operation custody', () => {
       return { status: 200, data: { session: committed, created: true } };
     });
     try {
-      const executor = createActionExecutor(createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+      const executor = createActionExecutor({ ...createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
         sessionId: 'cli-global', mode: 'plain', ctx: null, rawSession: {}, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
         sessionSpawnDirectTargetTransport: { machineId: 'guest',
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
           prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
           spawnedSession: { spawn: async request => {
             expect(committed).not.toBeNull();
@@ -1590,11 +1616,11 @@ describe('finite host operation custody', () => {
             nativeStarts++;
             return { type: 'success', sessionId: 'backing-session' };
           }, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
-        } }));
+        } }), machinesAgentsList: codexProbeNotRegistered });
       const invoke = (value = input) => runtime.observeExecution({ actionId: 'session.spawn_new', input: value,
         actionRequestId: input.creationKey, execute: context => executor.execute('session.spawn_new', value,
           { ...context, surface: 'cli', authority: 'present_user', serverId: 'home', presentUserConfirmation: { actionId: 'session.spawn_new' } }) });
-      expect(await invoke()).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true,
+      expect(await invoke()).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: true,
         launchError: { message: 'Unexpected status from /v1/sessions: 503' } } });
       expect(committed).toBeNull();
       expect(nativeStarts).toBe(0);
@@ -1609,7 +1635,8 @@ describe('finite host operation custody', () => {
       expect(creationTags).toHaveLength(2);
       expect(new Set(creationTags).size).toBe(1);
       expect(nativeStarts).toBe(1);
-      expect(await invoke()).toEqual(completed);
+      // The replay returns the settled receipt; policy notices belong to the call that ran the policy.
+      expect(await invoke()).toEqual({ ok: true, result: completed.ok ? completed.result : undefined });
       expect(creationTags).toHaveLength(2);
       expect(nativeStarts).toBe(1);
       expect(runtime.store.get({ accountId: 'owner', machineId: 'guest' }, 'discussion-birth-operation-1')).toEqual(firstReceipt);
@@ -1646,10 +1673,11 @@ describe('finite host operation custody', () => {
       throw new Error(`Unexpected ordinary birth HTTP request ${url}`);
     });
     try {
-      const executor = createActionExecutor(createCliActionDeps({ token: 'token', credentials,
+      const executor = createActionExecutor({ ...createCliActionDeps({ token: 'token', credentials,
         sessionId: 'cli-global', mode: 'plain', ctx: null, rawSession: {}, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
         sessionSpawnDirectTargetTransport: { machineId: 'guest',
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
           prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
           spawnedSession: { spawn: request => coalescer.run(computeDaemonSpawnRequestKey(request), async () => {
             nativeAdmissions.push({ tag: request.sessionCreationTag, nonce: request.spawnNonce });
@@ -1667,18 +1695,20 @@ describe('finite host operation custody', () => {
             return { type: 'success', sessionId: committed.id, sessionCreationOutcome: {
               disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
           }), resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
-        } }));
+        } }), machinesAgentsList: codexProbeNotRegistered });
       const invoke = () => runtime.observeExecution({ actionId: 'session.spawn_new', input, actionRequestId: input.creationKey,
         execute: context => executor.execute('session.spawn_new', input, { ...context, surface: 'cli', authority: 'present_user',
           serverId: 'home', presentUserConfirmation: { actionId: 'session.spawn_new' } }) });
-      expect(await invoke()).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true } });
+      expect(await invoke()).toMatchObject({ ok: false, errorCode: 'spawn_failed',
+        details: { type: 'error', code: 'spawn_failed', retryable: true } });
       expect(nativeStarts).toBe(0);
       const completed = await invoke();
       expect(completed).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'ordinary-session' } });
       expect(nativeAdmissions).toHaveLength(2);
       expect(nativeAdmissions[0]?.nonce).toBeTruthy();
       expect(nativeAdmissions[1]).toEqual(nativeAdmissions[0]);
-      expect(await invoke()).toEqual(completed);
+      // The replay returns the settled receipt; policy notices belong to the call that ran the policy.
+      expect(await invoke()).toEqual({ ok: true, result: completed.ok ? completed.result : undefined });
       expect(nativeAdmissions).toHaveLength(2);
       expect(nativeStarts).toBe(1);
     } finally {
@@ -1699,7 +1729,7 @@ describe('finite host operation custody', () => {
     const normalize = async (now: number, modelId = 'gpt-6-luna', effort = 'low') =>
       (await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: null, modelId,
         configOptions: { reasoning_effort: effort }, initialInput: { text: 'Reply once' } }, {
-        activeServerId: 'home', defaultAgentId: 'codex', readSettings: async () => ({ machineId: 'guest' }),
+        activeServerId: 'home', defaultAgentId: 'codex', readSettings: async () => ({}), readMachineIdForHome: async () => 'guest',
         readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values(),
         now: () => now,
       })).input;
@@ -1787,14 +1817,12 @@ describe('finite host operation custody', () => {
           verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
             privateKey: keys.secretKey, daemonToken: 'daemon', serverHttpBaseUrl: 'https://home.invalid' }) }),
       });
-      const spec = getActionSpec('projects.script.run');
+      const spec = getActionSpec('machines.reachability.inspect');
       registerActionSpecRpcHandlers({ rpcHandlerManager: rpc, actionSpecs: [spec],
         actionExecutor: createActionExecutor(createCliActionDeps({ token: '', sessionId: '', mode: 'plain', ctx: null })),
         observeExecution: runtime.observeExecution });
-      await rpc.handleRequest({ method: `worker:${spec.bindings!.rpcMethod}`, params: {
-        workspace: { serverId: 'home', machineId: 'worker', workspaceId: 'workspace', rootPath: '/project' },
-        selection: { kind: 'named', name: 'build' },
-      }, machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'worker',
+      await rpc.handleRequest({ method: `worker:${spec.bindings!.rpcMethod}`,
+        params: { machineId: 'worker' }, machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'worker',
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } });
       expect(runtime.store.get({ accountId: 'guest', machineId: 'worker' }, 'transported-operation'))
         .toMatchObject({ scope: { accountId: 'guest', machineId: 'worker' } });
