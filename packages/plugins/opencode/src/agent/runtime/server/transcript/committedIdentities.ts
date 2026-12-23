@@ -48,6 +48,11 @@ export const openCodeTranscriptIdentityCodec = Object.freeze({
       authored.add(fact.sourceMessageId);
       unmappedUsers -= 1;
     }
+    // A saved row can only stand for a native message nobody accounts for yet; without one it is still
+    // on its way to the Agent, or was cut off there, and nothing can be shown twice.
+    const unknown = (role: 'user' | 'assistant') => facts.some((fact) => fact.role === role && !committed.has(fact.sourceMessageId));
+    if (!unknown('user')) unmappedUsers = 0;
+    if (!unknown('assistant')) unmappedAgents = 0;
     return { committedSourceMessageIds: [...committed], hostAuthoredUserMessageIds: [...authored],
       coverage: { complete: baseline.complete && unmappedUsers === 0 && unmappedAgents === 0, unmappedUsers, unmappedAgents } };
   },
