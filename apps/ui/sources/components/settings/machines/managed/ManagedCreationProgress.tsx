@@ -39,7 +39,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
     /** D53: Setup recovers on this same enrolled machine. */
-    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean }>;
+    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean; failure?: React.ReactNode }>;
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
@@ -191,6 +191,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                         testID="managed-machine.setup-retry" onPress={retrySetup}
                         loading={setupActionPending === 'retry'} disabled={setupActionsDisabled === true && setupActionPending !== 'retry'} /> : null}
                 </View> : undefined} />
+            {props.setupRecovery?.failure ? <SectionContentRow>{props.setupRecovery.failure}</SectionContentRow> : null}
         </ItemGroup> : null}
         {operationCard ? <ItemGroup>
             {/* The task waits on the user here: its own question replaces the stage, with its answer beside it. */}

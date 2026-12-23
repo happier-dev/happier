@@ -73,6 +73,7 @@ import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } fro
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { describeKeepCosts, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
@@ -195,7 +196,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [error, setError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; ofSetup?: boolean }> | null>(null);
+    const error = failure?.diagnostic ?? null;
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, ofSetup?: boolean) =>
+        setFailure(diagnostic === null ? null : { diagnostic, reason, ofSetup }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
         observation: ManagedMachineFullV1['observation'];
@@ -451,7 +455,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         };
         const fail = (code: string, failure?: Pick<ActionExecuteFailure, 'details' | 'requestId' | 'failureCause'>) => {
             if (!binding.isCurrent() || interest.signal.aborted) return;
-            setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause));
+            setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
+                resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
+                    t('common.requestFailed'), { closedCodesOnly: true }) ?? undefined,
+                actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip');
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -812,11 +819,16 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         onReset: resetPolicy };
     const keepChannel = useLiveValueChannel(keep);
     const installationOperation = currentManagedCreationOperation(machine, operation);
+    // A Setup failure answers beside the row that was pressed; the others close the page.
+    const failureCard = error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
+        ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
+            ? t('managedController.moveIncomplete') : failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
+        testID="managed-machine.control-error" /> : null;
     // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
     const setupRecovery = canPresentCreationRecovery && machine.enrolledMachineId ? {
-        pending: setupActionPending, disabled: !canRecoverCreation,
+        pending: setupActionPending, disabled: !canRecoverCreation, failure: failure?.ofSetup ? failureCard : undefined,
         ...(machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
             homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
@@ -1080,10 +1092,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ? t('managedMachines.detail.cancelDescriptionBound') : t('managedMachines.detail.cancelDescription')}
             confirm={{ label: t('managedMachines.actions.cancelCreation'), testID: 'managed-machine.cancel', disabled: !canRecoverCreation,
                 loading: pending === 'machines.managed.cancel', onPress: cancelCreation }} /> : null}
-        {error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
-            ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
-                ? t('managedController.moveIncomplete') : t('common.requestFailed')} diagnosticCode={error}
-            testID="managed-machine.control-error" /> : null}
+        {failure?.ofSetup && setupRecovery ? null : failureCard}
     </ManagedReceiptColumns>;
 }
 

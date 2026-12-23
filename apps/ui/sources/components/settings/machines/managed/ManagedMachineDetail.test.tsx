@@ -5028,7 +5028,7 @@ describe('managed Machine detail', () => {
         const checking = await renderScreen(<ManagedCreationProgress machine={stopped} handlers={{ checkNow: () => {} }} checking />);
         expect(check(checking)?.props.loading).toBe(true);
     });
-    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
+    it.each(['approval', 'retired', 'plan-failed', 'effects-changed', 'interrupted', 'lost-controller-history', 'still-running', 'installation-replaced', 'runtime-unavailable'] as const)('prepares a retained setup retry from exact preset revision and current source references before Apply (%s)', async outcome => {
         const target = await upsertAndActivateServer({ serverUrl: `https://retained-setup-${outcome}.test`, scope: 'tab' });
         const homeId = `srv_retained_setup_${outcome}`;
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -5133,7 +5133,13 @@ describe('managed Machine detail', () => {
                             },
                         }) : current } });
                 }
-                if (actionId === 'machines.setup.apply') applies.push(request.input);
+                if (actionId === 'machines.setup.apply') {
+                    applies.push(request.input);
+                    if (outcome === 'runtime-unavailable') return Response.json({ v: 1, requestId: request.requestId, actionId,
+                        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                            failureCause: { phase: 'workflow.run.start', errorClass: 'Error',
+                                errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', httpStatus: null } } });
+                }
                 return Response.json({ v: 1, requestId: request.requestId, actionId, execution: { ok: true,
                     result: actionId === 'machines.managed.get' ? machine : actionId === 'machines.managed.list' ? { machines: [machine] }
                         : { kind: 'approval_request_created', artifactId: 'retained-setup-review', actionId } } });
@@ -5189,6 +5195,18 @@ describe('managed Machine detail', () => {
                 expect(applies).toEqual([expected]);
                 expect(plans).toEqual([{ homeId, machineId: machine.enrolledMachineId },
                     { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects' }]);
+            } else if (outcome === 'runtime-unavailable') {
+                await waitForHomeGovernance(async () => {
+                    await flushHookEffects();
+                    expect(applies).toEqual([expected]);
+                    // The reason answers beside the row that was pressed, before the page's other sections.
+                    const words = screen.getTextContent();
+                    const reason = words.indexOf(t('settingsProviders.errors.pluginRuntimeUnavailableDescription'));
+                    expect(reason).toBeGreaterThan(-1);
+                    expect(reason).toBeLessThan(words.indexOf(t('managedMachines.config.managedFrom')));
+                    expect(screen.findByTestId('managed-machine.setup-skip')).not.toBeNull();
+                    expect(retryButton().map(node => node.props.disabled)).toEqual([false]);
+                });
             } else {
                 expect(applies).toEqual([]);
                 if (outcome === 'plan-failed') await waitForHomeGovernance(async () => {

@@ -440,6 +440,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'unreachable' || (code == null && record.kind === 'unreachable')) return t('errors.networkError');
     if (code === 'invalid_encrypted_envelope' || code === 'plugin_action_input_schema_invalid') return t('common.requestFailed');
     if (code === 'plugin_action_unavailable') return t('ui.pluginUi.actionUnavailable');
+    if (code === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE') return t('settingsProviders.errors.pluginRuntimeUnavailableDescription');
     if (code === 'preset_limit_reached') return t('machinePresets.limitWaits');
     if (code === 'pool_no_available_machine') return t('machinePresets.poolNoMachine');
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
