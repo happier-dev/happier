@@ -3,7 +3,7 @@ import type { ActionExecutorContext, ApprovalExecutionOriginV1 } from '@happier-
 import { projectWorkflowRequesterScopeTargets } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
@@ -555,6 +555,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
   if (!requester) return null;
   let { credentials } = requester;
+  let currentRole: MachineAccessRoleV1;
   // A Run claim fixes the occurrence's authority. The requester can still restrict
   // the installation from opening their retained Account custody for a new use.
   try {
@@ -571,6 +572,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
       || access.data.access.effectiveAccessClass !== 'full'
       || (stored.stored.machineAdmission && access.data.custodian.accountId !== stored.stored.machineAdmission.custodianAccountId)) return null;
+    currentRole = access.data.access.role;
     // A Full Machine route authorizes the Run's placement. Only the matching
     // installed credential and retained Account proof can supply own content keys.
     if (access.data.custodian.accountId === stored.value.attribution.accountId && requester.accountEncryptionMode === 'e2ee') {
@@ -585,7 +587,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     if (parseActionExecuteFailure(error)) throw error;
     return null;
   }
-  return { credentials, attribution: stored.value.attribution,
+  return { credentials, attribution: stored.value.attribution, currentRole,
     ...(stored.stored.machineAdmission ? { machineAdmission: {
       actorAccountId: stored.value.attribution.accountId, ...stored.stored.machineAdmission } } : {}),
     release: holdExecutionScope(input, stored.value, stored.stored.retireWhenIdle) };
@@ -643,7 +645,8 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   if (!retained) return null;
   const { role, encryptionMode } = retained.machineAdmission ?? {};
   if (!retained.machineAdmission || !role || !encryptionMode) { await retained.release(); return null; }
-  const machineAdmission = { ...retained.machineAdmission, role, encryptionMode,
+  // Allowing an Ask is new admission, so the role Home names now counts. The Run's own steps keep the claimed one.
+  const machineAdmission = { ...retained.machineAdmission, role: retained.currentRole, encryptionMode,
     machineId: retained.attribution.machineId, installationId: retained.attribution.installationId };
   // Origin currentness verified the exact admission. Replay follows its local cancellation signal.
   const verifyMachineAdmissionCurrent = async (signal?: AbortSignal) => !input.signal?.aborted && !signal?.aborted;

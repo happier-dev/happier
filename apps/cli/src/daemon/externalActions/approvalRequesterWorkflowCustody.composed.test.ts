@@ -39,6 +39,9 @@ import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionE
 import { isHostRequesterUnrestrictedOwner, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { acquireWorkflowApprovalRequester, retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createMachineRebootAction } from '@/daemon/lifecycle/machineReboot';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -349,7 +352,13 @@ it.each([
   });
 });
 
-it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask with its own Run requester custody, never the installed Account', async principalKind => {
+it.each([
+  { principalKind: 'session', savedRole: 'use', roleNow: 'use' },
+  { principalKind: 'host', savedRole: 'use', roleNow: 'use' },
+  { principalKind: 'host', savedRole: 'manage', roleNow: 'manage' },
+  // A schedule keeps the role it was saved with. Allowing its Ask later is new admission, so today's role decides.
+  { principalKind: 'host', savedRole: 'manage', roleNow: 'use' },
+] as const)('replays a guest $principalKind-principal Workflow Ask with its own Run requester custody, saved as $savedRole and now $roleNow', async ({ principalKind, savedRole, roleNow }) => {
   await withConfiguredDaemonTestHome({ prefix: 'workflow-approval-guest-replay-' }, async () => {
     const app = fastify();
     const endpoint = 'http://workflow-approval-guest-replay.test';
@@ -364,7 +373,7 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
     // HTTP is the only boundary: the Run's retained custody belongs to the guest.
     registerAccountHomeHttp(app, { accountId: identities.requester.accountId, serverId: homeId });
     app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
-      machineId, custodianAccountId: identities.installed.accountId, effectiveAccessClass: 'full' }));
+      machineId, custodianAccountId: identities.installed.accountId, role: roleNow, effectiveAccessClass: 'full' }));
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
       if (url.origin !== endpoint) throw new Error('Unexpected Home');
@@ -385,7 +394,7 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
       await app.ready();
       const claimed = { scopeId: runId, credentials: identities.requester.credentials, attribution, happyHomeDir: configuration.happyHomeDir,
         homeServerIdentityId: homeId, fromRunClaim: true as const,
-        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: 'use' as const } };
+        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: savedRole } };
       // Custody without the claim's encryption mode is no longer available; the mode is never guessed.
       await retainWorkflowRequesterCredentials(claimed);
       expect(await acquire(identities.requester.accountId)).toBeNull();
@@ -396,7 +405,7 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
 
       replay = await acquire(identities.atHop.accountId);
       expect(replay?.context).toMatchObject({ executionRunWorkflowRunId: runId, actionRequestId: 'guest-request',
-        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: 'use', machineId,
+        machineAdmission: { actorAccountId: identities.requester.accountId, custodianAccountId: identities.installed.accountId, role: roleNow, machineId,
           installationId: installation.installationId },
         requesterWorkAttributionV1: attribution });
       expect(replay?.context.requesterSessionBootstrap).toBeDefined();
@@ -414,6 +423,22 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
         hostExecutionTarget: { machineId, installationId: installation.installationId } });
       expect(identity).toMatchObject({ kind: 'isolated', requester: { accountId: identities.requester.accountId }, separationRequired: true });
       expect(isHostRequesterUnrestrictedOwner(identity)).toBe(false);
+      // The Machine's own restart takes the replay's admission: only somebody who can manage it today gets that far.
+      const target = { serverId: configuration.activeServerId, machineId, installationId: installation.installationId,
+        custodianAccountId: identities.installed.accountId };
+      // A daemon that is already finishing up answers an admitted restart without restarting anything.
+      const admissionDrain = createDaemonAdmissionDrain();
+      admissionDrain.beginTemporaryDrain();
+      const unused = () => { throw new Error('The restart itself is outside this case'); };
+      const reboot = createMachineRebootAction({
+        routes: { target: () => target, readServiceFacts: unused, admissionDrain, get inventory() { return unused(); },
+          get nativeAdmission() { return unused(); }, get vitals() { return unused(); } },
+        operations: createHostActionOperationRuntime({ machineId, serverId: target.serverId, custodyBinding: target,
+          resolveAccountId: async () => identities.requester.accountId }),
+        captureElevation: unused });
+      await expect(reboot({ input: { serverId: target.serverId, machineId, expectedInstallationId: target.installationId },
+        context: { ...replay.context, authority: 'account_automation' } }))
+        .resolves.toEqual(roleNow === 'manage' ? { kind: 'unavailable', reason: 'daemon_draining' } : { ok: false, errorCode: 'plan_changed', error: 'plan_changed' });
       // A Run started by this approval keeps the guest's access after the approval ends, and gives it up when it ends.
       const requester = replay.context.requesterSessionBootstrap;
       const endRun = requester.retain?.();
@@ -451,7 +476,7 @@ it.each([
         material: encryption, payload: {}, randomBytes: nacl.randomBytes }) } });
     app.get('/v1/features', async () => features);
     app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
-      machineId, custodianAccountId: 'owner', effectiveAccessClass: 'full' }));
+      machineId, custodianAccountId: 'owner', role: opens ? 'manage' : 'use', effectiveAccessClass: 'full' }));
     const key = await createResourceDataKey({ credentials: requester.credentials, mode: 'e2ee', purpose: 'session', suite: 'self' });
     if (key.mode !== 'e2ee') throw new Error('Expected a sealed Session key');
     const fields = buildSessionMetadataEnvelopeFields({ credentials: requester.credentials, writePolicy,
