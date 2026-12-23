@@ -2,8 +2,8 @@ import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTI
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
-import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
-import { evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
+import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
 import { isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
@@ -501,6 +501,8 @@ export function readTriggeredQuestionCreatedAt(
 function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean {
   const input = readRecord(args.input);
   const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
+  // A trigger edit chooses through its own field, reported as `changesProfile`; this one only echoes what was shown.
+  const { [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: echoedProfile, ...patch } = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(input.patch) : {};
   const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
     && (value !== (args.context?.approvalProfileId ?? null)
       // Accepting an inherited id clears tighten-only just as choosing another id does.
@@ -510,7 +512,8 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   return args.context?.approvalProfileChange === true || runProfileControl
     || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
     || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
-    || args.spec.sideEffectClass !== 'read' && !PROFILE_DECIDED_ELSEWHERE.has(args.actionId) && choosesApprovalProfile(args.input, differsFromInherited);
+    || args.spec.sideEffectClass !== 'read' && !PROFILE_DECIDED_ELSEWHERE.has(args.actionId) && (differsFromInherited(echoedProfile)
+      || choosesApprovalProfileV1(args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? patch : args.input, differsFromInherited));
 }
 
 /** Their profile fields choose nothing here: another owner decides each of them. */
@@ -524,16 +527,6 @@ const PROFILE_DECIDED_ELSEWHERE: ReadonlySet<ActionSettingsActionId> = new Set<A
   // These carry another Action, which is asked about itself.
   'approval.request.create', 'action.invoke', 'ui.current_context.command.invoke',
 ]);
-
-/** Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers. */
-function choosesApprovalProfile(value: unknown, differsFromInherited: (profileId: unknown) => boolean): boolean {
-  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfile(entry, differsFromInherited));
-  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return false;
-  return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected ? differsFromInherited(entry)
-    // Without this field outside work runs restricted, so the Agent's own profile, or none, loosens it too.
-    : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.outsideStart ? entry !== undefined && !isExternalRestrictedApprovalProfileIdV1(entry as string | null)
-    : choosesApprovalProfile(entry, differsFromInherited));
-}
 
 /**
  * A permission-changing request from an Agent or unresolved surface needs a person, and no

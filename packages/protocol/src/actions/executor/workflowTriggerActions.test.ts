@@ -1108,6 +1108,27 @@ describe('profile subject mutation admission', () => {
         : f.rows.get(row.id)?.triggers.length).toBe(actionId === 'workflow.trigger.update' ? false : 0);
     });
 
+  it('reports a saved trigger whose change lets outside events run under another choice than the restricted default', async () => {
+    const f = fixture();
+    const pullRequest = { repository: 'acme/app', number: 42 };
+    const pull = { kind: 'prComment' as const, pullRequest };
+    const { enabled: _enabled, ...schedule } = trigger;
+    const changes = async (choice: Record<string, unknown>, patch: Record<string, unknown>) => {
+      const saved = await f.actions.add({ workflow, project, trigger, ...choice } as Parameters<typeof f.actions.add>[0]);
+      const row = f.rows.get(saved.set.automationId)!;
+      const prepared = await f.actions.prepareMutation({ actionId: 'workflow.trigger.update', context: { surface: 'agent', approvalProfileId: 'custom:own' },
+        input: { automationId: row.id, triggerId: saved.triggerId!, expectedRevision: row.templateVersion, patch } } as Parameters<typeof f.actions.prepareMutation>[0]);
+      return prepared.workflowTriggerMutationAdmission?.changesProfile;
+    };
+    // The schedule's saved choice was harmless; a pull request comment would now start work with it.
+    expect(await changes({ approvalProfileId: 'custom:own' }, { trigger: pull })).toBe(true);
+    expect(await changes({ approvalProfileId: null }, { trigger: pull })).toBe(true);
+    expect(await changes({ approvalProfileId: 'builtin:external_restricted' }, { trigger: pull })).toBe(false);
+    expect(await changes({}, { trigger: pull })).toBe(false);
+    expect(await changes({ approvalProfileId: 'custom:own' }, { trigger: schedule })).toBe(false);
+    expect(await changes({ approvalProfileId: 'custom:own' }, { enabled: false })).toBe(false);
+  });
+
   it.each(['workflow.trigger.add', 'workflow.trigger.update'] as const)(
     'asks when %s introduces a profile subject and keeps ordinary schedule edits available', async actionId => {
       const f = fixture();

@@ -18,6 +18,7 @@ import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { isActionAllowedByProfileDefaultV1, type ApprovalProfileActionDefaultV1 } from './actionReadOnlyProfile.js';
 
 import {
+  APPROVAL_PROFILE_CHOICE_FIELDS_V1,
   ApprovalProfileIdV1Schema,
   EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
   READ_ONLY_APPROVAL_PROFILE_ID,
@@ -29,7 +30,8 @@ import {
 } from './approvalProfileIdV1.js';
 import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
-import type { AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
+import { AutomationTriggerKindSchema, type AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
+import { readRecord } from '../inputs/inputRecords.js';
 export {
   ApprovalProfileIdV1ProtocolSchema,
   ApprovalProfileIdV1Schema,
@@ -120,6 +122,31 @@ export function resolveWorkflowTriggerSourceKindV1(triggerKind: AutomationTrigge
     case 'runLifecycle':
     case 'sessionLifecycle': return 'interactive';
   }
+}
+
+/**
+ * Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers.
+ * Work an outside event starts runs restricted unless a person chose otherwise, so there any other choice counts,
+ * the Agent's own profile and none included.
+ */
+export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (profileId: unknown) => boolean, outsideStart = false): boolean {
+  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfileV1(entry, differsFromInherited, outsideStart));
+  if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return false;
+  const outside = outsideStart || 'trigger' in value && isOutsideTriggerV1(value.trigger);
+  return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected && !outside ? differsFromInherited(entry)
+    : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected || key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.outsideStart
+      ? (entry === null || typeof entry === 'string') && !isExternalRestrictedApprovalProfileIdV1(entry)
+      : choosesApprovalProfileV1(entry, differsFromInherited, outside));
+}
+
+export function isOutsideTriggerV1(trigger: unknown): boolean {
+  const kind = AutomationTriggerKindSchema.safeParse(readRecord(trigger).kind);
+  return kind.success && isOutsideStartSourceKindV1(resolveWorkflowTriggerSourceKindV1(kind.data));
+}
+
+/** Whether a saved trigger's change lets an outside event start work under anything but the restricted default. */
+export function loosensOutsideStartV1(trigger: unknown, choices: unknown): boolean {
+  return isOutsideTriggerV1(trigger) && choosesApprovalProfileV1(choices, () => false, true);
 }
 
 export function resolveAutomationRunSourceKindV1(cause: AutomationRunCause | undefined): SessionOriginSourceKindV1 {

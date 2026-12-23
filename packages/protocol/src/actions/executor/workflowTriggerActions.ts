@@ -28,7 +28,7 @@ import { isKeepGoingTriggerTargetV1, readTriggerTargetV1, type TriggerTargetV1 }
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
-import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { isOutsideTriggerV1, loosensOutsideStartV1, resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisibilityV1.js';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '../../workflows/workflowInvocationIdentityV1.js';
@@ -1335,6 +1335,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return trigger.sourceInstanceId !== retained.sourceInstanceId || !sameStrictJsonValue(trigger.sourceConfig, retained.sourceConfig);
   }
 
+  /** The caller sees neither: an outside trigger's Workflow is replaced, or a trigger with a saved choice starts reacting to outside events. */
+  async function loosensSavedOutsideStart(row: AutomationDefinitionDetail, { triggerId, patch }: WorkflowTriggerUpdateRequestV1): Promise<boolean> {
+    const edited = row.triggers.filter(candidate => triggerId === undefined || candidate.id === triggerId);
+    if (patch.target !== undefined && edited.some(candidate => loosensOutsideStartV1(patch.trigger ?? candidate, patch.target))) return true;
+    if (!isOutsideTriggerV1(patch.trigger) || edited.every(isOutsideTriggerV1)) return false;
+    const saved = AutomationStoredWorkflowDefinitionV2Schema.parse(await deps.openContext(row));
+    return loosensOutsideStartV1(patch.trigger, { inlineDefinition: patch.target === undefined ? saved.inlineDefinition : undefined,
+      ...(saved.approvalProfileChosen ? { approvalProfileId: saved.approvalProfileId } : {}) });
+  }
+
   const actions = {
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
       readDefinition: findRetained,
@@ -1363,6 +1373,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const next = update?.patch.trigger;
       const reviewsFolderWatch = update && row.templateVersion === update.expectedRevision
         && await requiresFolderWatchReview(row, update);
+      const loosensOutsideStart = update && await loosensSavedOutsideStart(row, update);
       const runId = args.context.actionCaller?.kind === 'workflowRun' || args.context.actionCaller?.kind === 'automationRun'
         ? args.context.actionCaller.runId : undefined;
       const firing = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && input.triggerId !== undefined
@@ -1374,7 +1385,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return { workflowTriggerMutationAdmission: { actionId: args.actionId, row,
         ...(reviewsFolderWatch ? { reviewsFolderWatch: true as const } : {}),
         ...(exactFiringCleanup === undefined ? {} : { exactFiringCleanup }), changesProfile: incumbentProfile
-        || update?.patch.approvalProfileChoice !== undefined
+        || update?.patch.approvalProfileChoice !== undefined || loosensOutsideStart === true
         || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile' } };
     },
     readActorConsent: async (input: Parameters<WorkflowTriggerActions['readActorConsent']>[0], caller: Caller): ReturnType<WorkflowTriggerActions['readActorConsent']> => {

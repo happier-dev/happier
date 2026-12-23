@@ -114,6 +114,24 @@ describe('profile and admitted target inputs at the approval router', () => {
   });
 
   it.each([
+    ['adds a trigger', 'workflow.trigger.add', set => set],
+    ['starts a Session with a trigger', 'session.spawn_new', set => ({ initialTriggers: [set] })],
+    ['saves a Role with an automation', 'roles.update', set => ({ role: { automations: [set] } })],
+  ] as const satisfies readonly (readonly [string, ActionId, (set: Record<string, unknown>) => unknown])[])('asks a person before outside events run under anything but the restricted default when an Agent %s', (_name, carrierId, input) => {
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
+    const asks = (kind: string, choice: Record<string, unknown>, profile: string | undefined = own) => resolveActionApprovalRouting({ actionId: carrierId,
+      spec: getActionSpec(carrierId), settings, input: input({ trigger: { kind }, ...choice }), context: { ...context, approvalProfileId: profile } }).required;
+    for (const kind of ['prComment', 'ciFailed', 'pluginEvent']) {
+      expect([asks(kind, { approvalProfileId: own }), asks(kind, { approvalProfileId: null }, undefined),
+        asks(kind, { target: { definition: { defaults: { approvalProfileId: own } } } }), asks(kind, { target: { definition: block(own) } })], kind).toEqual([true, true, true, true]);
+      expect([asks(kind, {}), asks(kind, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })], kind).toEqual([false, false]);
+    }
+    for (const kind of ['schedule', 'sessionLifecycle']) {
+      expect([asks(kind, { approvalProfileId: own }), asks(kind, { target: { definition: block(own) } }), asks(kind, { approvalProfileId: 'looser-profile' })], kind).toEqual([false, false, true]);
+    }
+  });
+
+  it.each([
     ['no profile at all', 'session.spawn_new', { executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/work' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'worker' } } }, { approvalProfileId: null }, { approvalProfileId: own }],
     ['a Project default', 'projects.sources.update', { serverId: 'home', sourceId: 'source', expectedRevision: 1 },
