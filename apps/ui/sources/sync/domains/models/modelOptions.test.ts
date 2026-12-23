@@ -9,6 +9,7 @@ import {
     hasDynamicModelListForSession,
     supportsFreeformModelSelectionForSession,
     isModelSelectableForSession,
+    readObservedSessionModelOption,
     resolveCanonicalNativeModelSelectionRef,
     resolveSessionModelLabel,
 } from './modelOptions';
@@ -677,6 +678,21 @@ describe('resolveCanonicalNativeModelSelectionRef', () => {
             providerConnectionId: 'pc_openai',
         };
         expect(resolveCanonicalNativeModelSelectionRef(options, providerBound)).toBe(providerBound);
+    });
+});
+
+describe('readObservedSessionModelOption', () => {
+    it('gives the running model the same settings whether or not the Agent offers a list', () => {
+        const model = { id: 'running', name: 'Running', modelOptions: [
+            { id: 'fast', name: 'Fast', type: 'boolean', currentValue: true },
+        ] };
+        const catalog = { v: 1 as const, agentId: 'codex', updatedAt: 1, currentModelId: 'running' };
+        const offered = getModelOptionsForSession('codex', withMetadata({ sessionModelsV1: { ...catalog, availableModels: [model] } }));
+        const observed = readObservedSessionModelOption('codex',
+            withMetadata({ sessionModelsV1: { ...catalog, availableModels: [], currentModel: model } }), 'running');
+
+        expect(observed?.modelOptions).toEqual([{ id: 'fast', name: 'Fast', type: 'boolean', currentValue: 'true' }]);
+        expect(observed?.modelOptions).toEqual(offered.find(option => option.value === 'running')?.modelOptions);
     });
 });
 

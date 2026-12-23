@@ -199,7 +199,14 @@ export function readObservedSessionModelOption(
     const state = readSessionModelsState(metadata);
     if (!isSessionModelCatalogForAgent(state, agentType) || state.currentModelId !== modelId) return null;
     const model = findCurrentSessionModel(state);
-    return model ? projectModelOption(model) : null;
+    return model ? projectModelOption(readSessionCatalogModel(model)) : null;
+}
+
+/** A Session's saved catalog keeps the vendor's own option values; the controls compare them as normalized ids. */
+function readSessionCatalogModel(
+    model: NonNullable<ReturnType<typeof readSessionModelsState>>['availableModels'][number],
+): PreflightModelList['availableModels'][number] {
+    return { ...model, modelOptions: normalizeAcpConfigOptionsArray(model.modelOptions) ?? undefined };
 }
 
 export function getModelOptionsForPreflightModelList(list: PreflightModelList): readonly ModelOption[] {
@@ -245,10 +252,7 @@ function resolveSessionModelList(
     );
     if (preflight && !sessionListIsNewer) return preflight;
     return sessionList ? {
-        availableModels: sessionList.availableModels.map((model) => ({
-            ...model,
-            modelOptions: normalizeAcpConfigOptionsArray(model.modelOptions) ?? undefined,
-        })),
+        availableModels: sessionList.availableModels.map(readSessionCatalogModel),
         supportsFreeform: getAgentModelConfig(agentType)?.supportsFreeform === true,
     } : null;
 }
