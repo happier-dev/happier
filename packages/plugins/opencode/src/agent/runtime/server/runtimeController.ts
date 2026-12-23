@@ -90,7 +90,8 @@ function readOpenCodeProviderErrorMessage(error: unknown): string {
 }
 
 function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
-  return error instanceof OpenCodeServerHttpError
+  // OpenCode can persist the input before a server error interrupts the response.
+  return (error instanceof OpenCodeServerHttpError && error.status >= 400 && error.status < 500)
     || error instanceof OpenCodeMcpRegistrationError
     || error instanceof OpenCodeSkillIdentityError
     || error instanceof OpenCodeServerUnsupportedOperationError;

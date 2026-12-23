@@ -102,7 +102,10 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   }
 });
 
-it('takes the next message in the same Session after a prompt response is lost', () => withOpenCodeEngine(async engine => {
+it.each([
+  ['the connection closes without a response', 'dropNextPromptResponse'],
+  ['the server responds with HTTP 500', 'failNextPromptWithServerError'],
+] as const)('reports uncertain delivery and takes the next message in the same Session when %s', (_failure, simulateFailure) => withOpenCodeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'First message');
   try {
@@ -110,7 +113,7 @@ it('takes the next message in the same Session after a prompt response is lost',
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
 
-    vendor.dropNextPromptResponse();
+    vendor[simulateFailure]();
     await conversation.send('An uncertain message');
     expect(await conversation.outcome()).toEqual({
       status: 'failed',
