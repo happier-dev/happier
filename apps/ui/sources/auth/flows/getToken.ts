@@ -1,5 +1,6 @@
 import { authChallenge, authChallengeProofV3 } from './challenge';
 import { createAuthenticationFailure, createHomeIdentityMismatchFailure, createKeySignInUnavailableFailure } from './authenticationFailure';
+import { discoverAccountProofSuite } from './discoverAccountProofSuite';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 import { encodeBase64 } from '@/encryption/base64';
 import { deriveContentPublicKey } from '@/sync/encryption/encryption';
@@ -176,9 +177,9 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         throw createKeySignInUnavailableFailure(message);
     }
 
-    const prepareBody = async (proofSuite: KeyChallengeProofSuite, reuseIssuedChallenge = true): Promise<KeyChallengeAuthRequest> => {
+    const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeAuthRequest> => {
         if (supportsKeyChallengeV2 && readyServerFeaturesSnapshot) {
-            let issuedChallenge = reuseIssuedChallenge ? params.issuedChallenge : undefined;
+            let issuedChallenge = params.issuedChallenge;
             if (!issuedChallenge) {
                 const issueResponse = await params.request(authPaths.challenge, {
                     method: 'POST',
@@ -278,26 +279,18 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
     }, { includeAuth: false });
-    let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
-    let response = await redeem(await prepareBody(suite));
-    const requireProofRefusal = async (refused: Pick<Response, 'status' | 'json'>): Promise<void> => {
-        const failure: unknown = await refused.json().catch(() => null);
-        if (!(typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature')) {
-            throw createAuthenticationFailure(refused.status, failure, params.credentialTarget);
-        }
+    const redeemProof = async (proofSuite: KeyChallengeProofSuite) => await redeem(await prepareBody(proofSuite));
+    const isProofRefusal = async (answer: Response): Promise<boolean> => {
+        if (answer.status !== 401) return false;
+        const failure: unknown = await answer.json().catch(() => null);
+        if (typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature') return true;
+        // The body is read; name its cause here.
+        throw createAuthenticationFailure(answer.status, failure, params.credentialTarget);
     };
-    if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
-        await requireProofRefusal(response);
-        suite = 'ed25519';
-        response = await redeem(await prepareBody(suite, false));
-        // Any device holding this key can enroll the Account's stronger proof between these two, and the Home then
-        // refuses both. A known Account tries the stronger proof once more; a typed key stops here.
-        if (params.expectedAccountId && response.status === 401) {
-            await requireProofRefusal(response);
-            suite = 'ml-dsa-65';
-            response = await redeem(await prepareBody(suite, false));
-        }
-    }
+    const requestedSuite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
+    const { result: response, suite } = supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge
+        ? await discoverAccountProofSuite({ redeem: redeemProof, isProofRefusal, knownAccountKey: params.expectedAccountId !== undefined })
+        : { result: await redeemProof(requestedSuite), suite: requestedSuite };
     if (!response.ok) {
         await throwAuthenticationFailure(response, params.credentialTarget);
     }
