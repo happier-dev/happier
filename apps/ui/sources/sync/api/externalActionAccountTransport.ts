@@ -78,6 +78,7 @@ import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cl
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -1051,6 +1052,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const picked = readRestrictedSpawnConnectedServiceSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices });
                 if (!picked) return failure('invalid_parameters');
                 const persistence = picked.length > 0 ? createUiConnectedAccountCredentialPersistence(account, params.signal) : null;
+                // The app lists a bundled plugin before it loads its declaration, which says what a sign-in may lend.
+                if (picked.length > 0) {
+                    const availability = readPluginAccountAvailability(account.accountLifetime.scope);
+                    await Promise.all([...new Set(picked.map(({ credential }) => credential.service.pluginId))]
+                        .map(pluginId => availability.ensureCurrentAccountExecution(pluginId)));
+                }
                 const declarations = picked.length > 0 ? readUiAccountConnectedServiceDeclarations(account.accountLifetime) : [];
                 for (const { credential } of picked) {
                     const material = persistence && await readQualifiedConnectedAccountCredentialMaterial({

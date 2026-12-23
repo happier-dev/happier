@@ -73,6 +73,12 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { confirm: disclosureConsent } }).module;
 });
+// The app's packaged plugin inventory; a case can put one plugin in it as a fresh page load has it.
+const packagedPlugins = vi.hoisted(() => ({ cold: undefined as unknown }));
+vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
+    get BUNDLED_PLUGIN_UI_APP_DECLARATIONS() { return packagedPlugins.cold ? [packagedPlugins.cold] : []; },
+    BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [], BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_PACKAGED_RESOURCES: [],
+}));
 // Only authenticated HTTP and device credential IO leave this process.
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -762,8 +768,9 @@ describe('captured Account Action response decoding', () => {
             `/v1/actions/${decide[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
     });
 
-    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
+        const ownAccount = caller === 'own connected account';
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
@@ -819,7 +826,7 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
-                ...(teamPick ? { sessionCredentialGrants: true as const } : {}),
+                ...(teamPick || ownAccount ? { sessionCredentialGrants: true as const } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
@@ -897,6 +904,16 @@ describe('captured Account Action response decoding', () => {
                 if (caller === 'lost Team pick reply') return { status: 502, body: { error: 'bad_gateway' } };
                 return { body: { ok: true, grants: [] } };
             }
+            if (ownAccount) {
+                if (grantRequest.operation !== 'set') throw new Error('Expected the sealed connected account');
+                expect(grantRequest.grants.map(grant => grant.credential)).toEqual([{ kind: 'connectedService', service, accountId: 'own-account' }]);
+                // The Machine gets the access token and never the refresh token.
+                await expect(openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant: grantRequest.grants[0]!,
+                    machineId, installationId, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({
+                    kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCredentialRevision,
+                    payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownExpiry } } });
+                return { body: { ok: true, grants: [] } };
+            }
             if (!teamPick) {
                 expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
                 return { body: { ok: true, grants: [] } };
@@ -910,6 +927,35 @@ describe('captured Account Action response decoding', () => {
                 .resolves.toEqual({ kind: 'teamCredential', payload });
             return { body: { ok: true, grants: [] } };
         } });
+        // The person's own Codex sign-in, picked right after a page load: the app has listed the plugin and not opened it yet.
+        const ownCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const ownExpiry = String(Date.now() + 3_600_000);
+        if (ownAccount) {
+            const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/codex/src/manifest');
+            const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+            const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+            const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+            const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability, ensureBundledPluginUiDeclarationsLoaded } =
+                await import('@/sync/domains/plugins/availability/projection');
+            const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Codex',
+                packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest) };
+            packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
+            onTestFinished(() => { packagedPlugins.cold = undefined; });
+            await ensureBundledPluginUiDeclarationsLoaded();
+            const { scope } = captured.accountLifetime;
+            replacePluginAccountAvailabilityProjection({ scope,
+                snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+            expect(readPluginAccountAvailability(scope).readCurrentAccountExecution(service.pluginId))
+                .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
+            homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
+                ref: { service, accountId: 'own-account' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+                credentialRevision: ownCredentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] },
+                content: await createUiConnectedAccountContent(captured).seal('credential', 'e2ee', { v: 1, values: {
+                    accessToken: 'own-access', refreshToken: 'own-refresh', expiresAtMs: ownExpiry } }),
+            } });
+        }
         const cancellation = new AbortController();
         const retiresAccount = caller === 'Account retirement';
         const cancelsCaller = caller === 'caller cancellation';
@@ -933,6 +979,8 @@ describe('captured Account Action response decoding', () => {
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     ...(teamPick ? { connectedServices, teamCredentialBindings } : {}),
+                    ...(ownAccount ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                        source: 'connected', selection: 'profile', profileId: 'own-account' } } } } : {}),
                 })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
             if (caller === 'refused Team pick') {
                 const refusal = await result;
