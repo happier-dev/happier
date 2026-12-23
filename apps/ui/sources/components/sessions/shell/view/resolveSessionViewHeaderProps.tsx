@@ -281,14 +281,10 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const machinePower = voiceConversation ? null : input.machinePower ?? null;
     const machineName = machinePower?.machineName;
     const controllerName = cloudUi ? machineName ?? ownerMetadata?.host : undefined;
-    const subtitleParts = [
+    const placeParts = [
         cloudUi ? locationSubtitle : placeSubtitle,
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
-    const subtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;
-    const subtitleEllipsizeMode = subtitle
-        ? voiceConversation ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
-        : undefined;
     const avatarId = getSessionAvatarId(session);
     const { botFace, botActivity, isConnected } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
     const externalRuntime = input.externalSessionRuntime;
@@ -296,16 +292,22 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const cloudAcceptsInputInVendor = externalRuntime?.externalAgent.state === 'waiting'
         || (session.lastRuntimeIssue?.agentTurnId === session.latestTurnId
             && session.lastRuntimeIssue?.failureCause?.providerErrorCode === 'approval_context_unavailable');
-    const subtitleState = !cloud ? machinePower?.word || undefined
+    const runState = !cloud ? machinePower?.word || undefined
         : cloudAcceptsInputInVendor ? cloud.waiting
             : cloudOffline ? cloud.paused(Boolean(session.latestTurnId && session.latestTurnStatus === 'in_progress'))
                 : undefined;
+    // A Session its Home can read says so whole; the place and the run state give way to it.
+    const plainHomeState = session.runtimePlacement?.kind === 'home' && session.encryptionMode === 'plain'
+        ? t('settingsAccount.notEndToEndEncrypted') : undefined;
+    const subtitleState = plainHomeState ?? runState;
+    const subtitle = (plainHomeState && runState ? [...placeParts, runState] : placeParts).join(' · ') || undefined;
+    const subtitleEllipsizeMode = subtitle
+        ? voiceConversation || cloudUi ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
+        : undefined;
     const liveStatusSource: SessionViewHeaderLiveStatusSource = { session, managedWakeProjection: input.managedWakeProjection };
     const agentId = readSessionPresentationAgentId(session);
     const flavor = agentId;
-    const resolvedStorageBadge = session.runtimePlacement?.kind === 'home' && session.encryptionMode === 'plain'
-        ? t('settingsAccount.notEndToEndEncrypted')
-        : externalSessionIdentity.agentId !== null ? externalSessionIdentity.storageLabel : null;
+    const resolvedStorageBadge = !plainHomeState && externalSessionIdentity.agentId !== null ? externalSessionIdentity.storageLabel : null;
     const resolvedProviderBadge = externalSessionIdentity.identityLabel;
 
     if (input.blockedSurface === 'content_blocked') {

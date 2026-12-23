@@ -131,6 +131,23 @@ describe('SessionPaneHeader', () => {
         return renderScreen(<SessionPaneHeader title="Title" {...props} />);
     }
 
+    it('drops the place rather than cutting it to a letter beside the state it gives way to', async () => {
+        const { SessionPaneHeader } = await import('./SessionPaneHeader');
+        const screen = await renderScreen(
+            <SessionPaneHeader title="New chat" subtitle="Cursor Cloud" subtitleState="Not end-to-end encrypted" />);
+        const layout = async (testID: string, width: number) => act(async () => {
+            screen.findHostByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
+        });
+        await layout('session-header-subtitle-state', 138);
+        await layout('session-header-title-row', 154);
+        expect(screen.findByTestId('session-header-subtitle')).toBeNull();
+        expect(screen.getTextContent()).toContain('Not end-to-end encrypted');
+        expect(screen.getTextContent()).not.toContain('·');
+        await layout('session-header-title-row', 600);
+        expect(screen.findByTestId('session-header-subtitle')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Cursor Cloud · Not end-to-end encrypted');
+    });
+
     it('leads with the identity the person chose, and nothing when the chosen mark cannot resolve', async () => {
         let screen = await renderWithIdentity('avatar');
         expect(screen.root.findAllByType('Avatar' as never)).toHaveLength(1);

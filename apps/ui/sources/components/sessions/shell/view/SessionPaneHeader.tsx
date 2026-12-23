@@ -43,7 +43,7 @@ export type SessionPaneHeaderProps = Readonly<{
     subtitle?: string;
     /** `head` keeps a path's end (the folder that tells sessions apart) when it truncates. */
     subtitleEllipsizeMode?: 'head' | 'tail';
-    /** The created machine's power word ("Asleep"); stays whole after the subtitle, which truncates first. */
+    /** The created machine's power word ("Asleep") or the Session's plain storage; stays whole after the subtitle, which truncates first. */
     subtitleState?: string;
     badges?: ReadonlyArray<string>;
     avatarId?: string;
@@ -127,8 +127,8 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                 ? <SessionBotFaceMark {...props.editBotFace} facts={props.botFace} size={HEADER_BAND_IDENTITY_MARK_PX} mood={props.botActivity} motion="interaction" />
                 : <SessionBotFace facts={props.botFace} size={HEADER_BAND_IDENTITY_MARK_PX} mood={props.botActivity} motion="interaction" />)
                 : props.avatarId ? <Avatar id={props.avatarId} size={HEADER_BAND_IDENTITY_MARK_PX} monochrome={!isConnected} flavor={props.flavor} /> : null;
-    // The header's fold is judged on its own measured row: the title column's width (the title row spans it)
-    // and the Task chips' whole width, each committed only when a layout changes it.
+    // The header's fold is judged on its own measured row: the title column's width (the title row spans it),
+    // which also says whether the place fits beside its state, and the Task chips' whole width, each committed only when a layout changes it.
     const [columnPx, setColumnPx] = React.useState<number | null>(null);
     const [taskChipsPx, setTaskChipsPx] = React.useState<number | null>(null);
     const reportColumn = React.useCallback((width: number) => setColumnPx((current) => current === width ? current : width), []);
@@ -158,7 +158,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                 <SessionHeaderTitle title={props.title}
                     onBeginRename={beginRename}
                     triggerRef={editing.titleTriggerRef} lineageBelow={props.lineage != null}
-                    onRowWidth={props.taskSession ? reportColumn : undefined} />
+                    onRowWidth={props.taskSession || (props.subtitle && props.subtitleState) ? reportColumn : undefined} />
             )}
         </PullTarget>
     );
@@ -182,7 +182,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                 <SessionScreenTestIdView dataSet={themeSurfaceDataSet('chat-header', 'facts', 'default')}
                     style={[styles.metadataRow, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'facts' } : undefined)]} sessionScreenTestId="session-header-metadata">
                     {props.subtitle || props.subtitleState ? (
-                        <SessionHeaderSubtitle text={props.subtitle} mode={props.subtitleEllipsizeMode ?? 'tail'} state={props.subtitleState} />
+                        <SessionHeaderSubtitle text={props.subtitle} mode={props.subtitleEllipsizeMode ?? 'tail'} state={props.subtitleState} roomPx={columnPx} />
                     ) : null}
                     {props.sandbox}
                     {props.lineage}
@@ -289,12 +289,16 @@ function SessionHeaderRoleSlot(props: Readonly<{ children: React.ReactNode }>) {
     );
 }
 
+/** The separator and about four letters with their ellipsis: less than this names no place. */
+const SUBTITLE_PLACE_MIN_PX = HEADER_BAND_SUBTITLE_TEXT.lineHeight * 3;
+
 /**
  * Folder · machine, or a path. A path keeps its end when it truncates: native ellipsizes at the head;
  * the web, which has no head ellipsis, sets the line right to left while the text itself stays left to
  * right, so overflow is cut at the start without reordering the path.
  */
-function SessionHeaderSubtitle(props: Readonly<{ text?: string; mode: 'head' | 'tail'; state?: string }>) {
+function SessionHeaderSubtitle(props: Readonly<{ text?: string; mode: 'head' | 'tail'; state?: string; roomPx: number | null }>) {
+    const [statePx, setStatePx] = React.useState(0);
     const webHead = props.mode === 'head' && Platform.OS === 'web';
     const place = props.text ? (
         <Text testID="session-header-subtitle" numberOfLines={1} ellipsizeMode={webHead ? undefined : props.mode}
@@ -303,12 +307,15 @@ function SessionHeaderSubtitle(props: Readonly<{ text?: string; mode: 'head' | '
         </Text>
     ) : null;
     if (!props.state) return place;
-    // The machine's state word is what the line is for when it is said; the place gives way to it.
+    // The state is what the line is for when it is said; the place gives way to it, and leaves rather than read as one letter.
+    const placeShown = place !== null && (props.roomPx === null || statePx === 0 || props.roomPx - statePx >= SUBTITLE_PLACE_MIN_PX);
     return (
         <View style={styles.subtitleWithState}>
-            {place}
-            <Text testID="session-header-subtitle-state" numberOfLines={1} style={[styles.subtitle, styles.subtitleState]}>
-                {props.text ? `\u00A0·\u00A0${props.state}` : props.state}
+            {placeShown ? place : null}
+            {placeShown ? <Text style={[styles.subtitle, styles.subtitleState]}>{'\u00A0·\u00A0'}</Text> : null}
+            <Text testID="session-header-subtitle-state" numberOfLines={1} style={[styles.subtitle, placeShown ? styles.subtitleState : null]}
+                onLayout={place ? (event: LayoutChangeEvent) => setStatePx(Math.round(event.nativeEvent.layout.width)) : undefined}>
+                {props.state}
             </Text>
         </View>
     );

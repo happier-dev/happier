@@ -73,8 +73,8 @@ describe('resolveSessionViewHeaderProps external Agent status', () => {
   it('marks a plain Home Session in the header', () => {
     const base = input();
     const session = { ...base.session, runtimePlacement: { kind: 'home' as const }, encryptionMode: 'plain' as const };
-    expect(resolveSessionViewHeaderProps({ ...base, session }).badges).toContain(t('settingsAccount.notEndToEndEncrypted'));
-    expect(resolveSessionViewHeaderProps({ ...base, session: { ...session, encryptionMode: 'e2ee' } }).badges)
+    expect(resolveSessionViewHeaderProps({ ...base, session }).subtitleState).toBe(t('settingsAccount.notEndToEndEncrypted'));
+    expect(resolveSessionViewHeaderProps({ ...base, session: { ...session, encryptionMode: 'e2ee' } }).subtitleState ?? '')
       .not.toContain(t('settingsAccount.notEndToEndEncrypted'));
   });
   it('keeps Cloud navigation visible offline and distinguishes an accepted turn from a created thread', async () => {
@@ -115,6 +115,12 @@ describe('resolveSessionViewHeaderProps external Agent status', () => {
       ...session, latestTurnId: 'accepted-turn', latestTurnStatus: 'in_progress',
     } });
     expect(accepted.subtitleState).toBe('Still running in Codex Cloud · Live updates paused');
+    // The Home can read this one: that alone stays whole, and the run state may be cut with the place.
+    const plain = resolveSessionViewHeaderProps({ ...offline, session: {
+      ...session, runtimePlacement: { kind: 'home' as const }, encryptionMode: 'plain' as const,
+    } });
+    expect(plain.subtitleState).toBe(t('settingsAccount.notEndToEndEncrypted'));
+    expect(plain.subtitle).toBe('Codex Cloud · MacBook Pro · Live updates paused · Check Codex for status');
   });
 
   it('shows an observed external Agent state and says nothing when there is no current evidence', async () => {
