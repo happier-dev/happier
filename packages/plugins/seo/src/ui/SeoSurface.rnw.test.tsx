@@ -5,6 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef } from '@happier-dev/seo-protocol/v1';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import {
   renderSurface as renderSeoSurface,
@@ -1748,16 +1749,19 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment', ...(goal ? { conversionGoalEvent: goal } : {}) }] });
       if (localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
-      if (call.action === 'deployments.environments.analytics.query')
+      if (call.action === 'deployments.environments.analytics.query') {
+        const { attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse((call.input as { input: unknown }).input);
         return json({
           ok: true, result: { rows: [
             { channel: 'ai_referrals', entries: 17 },
             { channel: 'social_referrals', entries: 5 },
-          ], ...(goal ? { attribution: {
+          ], ...(attribution ? { attribution: {
             since: 0, until: 1, observedEntries: 5,
-            posts: [{ postKey: publicationKey, siteClicks: 3, cohortLandings: 2, goals: [{ event: goal, count: 0 }] }],
+            posts: [{ postKey: publicationKey, siteClicks: 3, cohortLandings: 2,
+              goals: attribution.goalEvents.map(event => ({ event, count: 0 })) }],
           } } : {}) },
         });
+      }
       return boundary.executeAction(call);
     });
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, openSurface }, { siteId: SITES[0]!.id });
@@ -1774,7 +1778,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       input: { operation: 'referralChannels', input: {
         serverId: SITES[0]!.serverId, environmentId: 'referral-environment',
         since: expect.any(Number), until: expect.any(Number),
-        ...(goal ? { attribution: { goalEvents: [goal] } } : {}),
+        attribution: { goalEvents: goal ? [goal] : [] },
       } },
     })]]);
     expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
@@ -1782,7 +1786,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(openSurface).not.toHaveBeenCalled();
     if (!goal) {
       expect(mounted.text()).toContain('Choose a goal');
-      expect(mounted.byTestId('seo-referral-posts')?.textContent).not.toContain('Open post');
+      const posts = mounted.byTestId('seo-referral-posts')?.textContent;
+      expect(posts).toContain('3 visits');
+      expect(posts).not.toContain('—');
+      await mounted.pressByName('Open post');
+      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
     } else {
       expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
       await mounted.pressByName('Open post');

@@ -35,7 +35,8 @@ export type SeoReferralPost = Readonly<{
   title: string;
   when: string | null;
   visits: SeoMeasure;
-  signups: SeoMeasure;
+  /** Null while the site has no goal event to count. */
+  signups: SeoMeasure | null;
 }>;
 
 export type SeoReferralsProps = Readonly<{
@@ -159,7 +160,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
           </Row>
         ) : null}
         {props.openPostError ? <Text tone="danger" variant="meta" value={props.openPostError} /> : null}
-        {props.posts === null && (!props.onChooseGoal || props.goalEvent) ? (
+        {props.posts === null ? (
           <Text variant="meta" tone="secondary" value="Visits by post appear once Social shares its publication links with Analytics." />
         ) : props.posts?.length === 0 ? (
           <Text
@@ -177,7 +178,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
                   ? [
                       post.when,
                       `${measureText(post.visits)} visits`,
-                      `${measureText(post.signups)} ${conversionLabel.toLowerCase()}`,
+                      post.signups && `${measureText(post.signups)} ${conversionLabel.toLowerCase()}`,
                     ]
                       .filter(Boolean)
                       .join(' · ')

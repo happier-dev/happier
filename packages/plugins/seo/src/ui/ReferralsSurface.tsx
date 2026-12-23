@@ -86,7 +86,7 @@ export function SeoSiteReferrals(
                 environmentId,
                 since,
                 until,
-                ...(goalEvent ? { attribution: { goalEvents: [goalEvent] } } : {}),
+                attribution: { goalEvents: goalEvent ? [goalEvent] : [] },
               },
             },
             { signal },
@@ -94,13 +94,15 @@ export function SeoSiteReferrals(
           const { rows, attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.parse(result);
           const ai = rows.find(row => row.channel === 'ai_referrals')?.entries ?? 0;
           const social = rows.find(row => row.channel === 'social_referrals')?.entries ?? 0;
-          const posts: SeoReferralPost[] | null = goalEvent && attribution
+          const posts: SeoReferralPost[] | null = attribution
             ? attribution.posts.map(post => ({
                 targetKey: post.postKey,
                 title: 'Social post',
                 when: null,
                 visits: measured(post.siteClicks, 'analytics'),
-                signups: measured(post.goals.find(goal => goal.event === goalEvent)?.count ?? null, 'analytics'),
+                signups: goalEvent
+                  ? measured(post.goals.find(goal => goal.event === goalEvent)?.count ?? null, 'analytics')
+                  : null,
               })) : null;
           return { ai, social, posts, hasMorePosts: attribution?.hasMorePosts === true };
         }
@@ -178,8 +180,8 @@ export function SeoSiteReferrals(
   return (
     <SeoReferrals
       columns={columns}
-      posts={goalEvent && channels.kind === 'ready' ? channels.value.posts : null}
-      hasMorePosts={goalEvent !== null && channels.kind === 'ready' && channels.value.hasMorePosts}
+      posts={channels.kind === 'ready' ? channels.value.posts : null}
+      hasMorePosts={channels.kind === 'ready' && channels.value.hasMorePosts}
       socialAvailable={socialAvailable}
       openPostError={openPostError}
       analyticsMissing={

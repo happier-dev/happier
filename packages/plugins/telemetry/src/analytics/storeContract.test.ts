@@ -304,6 +304,10 @@ function storeContract(open: () => Promise<StoreFixture>) {
                 { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
             ] },
         });
+        expect((await store.queryReferralChannels({ ...window(), attribution: { goalEvents: [] } })).attribution?.posts).toEqual([
+            { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [] },
+            { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [] },
+        ]);
         await store.ingest(partition, [
             { id: 'outside-selection', at: start + 5, name: '$pageview', actorId: 'visitor-x',
                 properties: { happier_post: 'target-unselected' } },

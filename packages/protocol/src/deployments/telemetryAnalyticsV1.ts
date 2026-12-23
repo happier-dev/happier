@@ -64,7 +64,8 @@ const webVitalsInput = {
 };
 const referralAttribution = z.strictObject({
     postKeys: z.optional(z.array(boundedText(128)).check(z.minLength(1))),
-    goalEvents: z.array(conversionGoalEvent).check(z.minLength(1)),
+    /** Empty reads each post's visits alone. */
+    goalEvents: z.array(conversionGoalEvent),
 }).check(z.refine(({ postKeys, goalEvents }) =>
     maximumAttributionPosts(goalEvents) >= (postKeys ? new Set(postKeys).size : 1)));
 const referralChannelsInput = z.strictObject({ ...address, ...time, attribution: z.optional(referralAttribution) });
