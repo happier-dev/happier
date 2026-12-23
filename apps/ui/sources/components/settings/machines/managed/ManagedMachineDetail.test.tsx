@@ -5292,6 +5292,29 @@ describe('managed Machine detail', () => {
         expect(titles).not.toContain(t('managedMachines.detail.happierTag'));
         expect(titles).not.toContain(t('managedMachines.detail.nativeIdentity'));
     });
+    it('keeps a stopped Setup with an unfinished installation to one action and one fold for everything else', async () => {
+        const code = 'bootstrap.native_status_unreadable';
+        const machine: ManagedMachineFullV1 = { id: 'stopped-setup', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Stopped', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' }, enrolledMachineId: 'guest',
+            resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            machineSetup: { setup: { scripts: [{ body: 'true' }] }, state: 'failed' },
+            observation: { observedAt: 9, availability: 'present', power: 'running', storage: 'retained', reason: code },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as unknown as ManagedMachineFullV1;
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} handlers={{ checkNow: vi.fn(), reinstall: vi.fn() }}
+            setupRecovery={{ retry: vi.fn(), skip: vi.fn() }}
+            operation={null} />);
+        const buttons = () => screen.tree.findAllByType(RoundButton).map(node => node.props.title);
+        expect(screen.findByTestId('managed-machine.setup')).not.toBeNull();
+        expect(screen.findByTestId('managed-machine.installation-retry')).not.toBeNull();
+        expect(buttons()).not.toContain(t('managedMachines.creation.retrySetup'));
+        expect(buttons()).not.toContain(t('managedMachines.inspect.checkNow'));
+        expect(screen.getTextContent().split(t('approvals.technicalDetails'))).toHaveLength(2);
+        expect(screen.getTextContent()).not.toContain(code);
+        await screen.pressByTestIdAsync('managed-machine.setup-more.header');
+        expect(screen.getTextContent()).toContain(code);
+    });
     it.each([false, true])('presents a rejected acquisition as nothing created with its actual diagnostic (absence observed: %s)', async absenceObserved => {
         const code = 'native_trial_auto_stop_required';
         const machine: ManagedMachineFullV1 = { id: 'rejected-allocation', homeId: 'home', custodianAccountId: 'owner',
