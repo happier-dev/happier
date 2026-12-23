@@ -137,3 +137,15 @@ test('server release builds and loads one native Iroh leaf on each supported tar
   );
   assert.doesNotMatch(workflow, /--targets[^\n]*musl/u);
 });
+
+test('Linux releases load the packaged addon on the oldest supported C library', async () => {
+  // The build host is newer, so its own load check stays green for an addon older systems refuse.
+  for (const file of ['release.yml', 'release-build-server.yml']) {
+    const workflow = await read(`.github/workflows/${file}`);
+    assert.match(
+      workflow,
+      /\n +"\$PACKAGED_IROH_SMOKE"\n +if \[ "\$RUNNER_OS" = Linux \]; then\n(?: +#.*\n)* +docker run --rm -v "\$PACKAGED_PAYLOAD_PATH:\$PACKAGED_PAYLOAD_PATH:ro" ubuntu:22\.04@sha256:[0-9a-f]{64} "\$PACKAGED_IROH_SMOKE"\n +fi\n/u,
+      file,
+    );
+  }
+});

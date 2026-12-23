@@ -1146,6 +1146,10 @@ jobs:
           PACKAGED_IROH_SMOKE="${PACKAGED_PAYLOAD_PATH}/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}"
           cp "${GITHUB_WORKSPACE}/dist/iroh-native-compiled-smoke${IROH_COMPILED_SMOKE_SUFFIX}" "$PACKAGED_IROH_SMOKE"
           "$PACKAGED_IROH_SMOKE"
+          if [ "$RUNNER_OS" = Linux ]; then
+            # glibc 2.35. The build host is newer and also loads what Debian 12 and Ubuntu 22.04 refuse.
+            docker run --rm -v "$PACKAGED_PAYLOAD_PATH:$PACKAGED_PAYLOAD_PATH:ro" ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f "$PACKAGED_IROH_SMOKE"
+          fi
           PACKAGED_WRAPPER_PATH="$(find "${EXTRACT_DIR}" -type f -name "$WRAPPER_NAME" -print)"
           CUSTODY_NAME="happier-process-custody"
           if [ "${RUNNER_OS}" = "Windows" ]; then CUSTODY_NAME="${CUSTODY_NAME}.exe"; fi
