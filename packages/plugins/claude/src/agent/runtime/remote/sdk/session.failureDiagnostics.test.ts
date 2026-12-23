@@ -207,7 +207,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             operations.beginProviderTurn('allowance-turn');
             await operations.sendProviderTurnPrompt('prompt');
             const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
-            // Recorded native sequences: anthropics/claude-code#57096 and paperclipai/paperclip#9730.
+            // Recorded native sequences: anthropics/claude-code#57096 and a second public report of the same frames.
             await exec.emit({ type: 'rate_limit_event', rate_limit_info: {
                 status: 'rejected', rateLimitType: 'five_hour', resetsAt,
                 overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false,

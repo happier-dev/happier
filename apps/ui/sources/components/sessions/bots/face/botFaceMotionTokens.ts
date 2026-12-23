@@ -50,7 +50,7 @@ export const botFaceMotionTokens = {
     failed: { shakeMs: 700, shakeYaw: 0.22, pitch: 0.1, lookSlow: 2 },
     done: { lookSlow: 1.4 },
     gesture: { everyMs: [14_000, 40_000], firstWithinMs: [6000, 28_000] },
-    /** One drawing per 0.05 rad of turn; roll in 0.04 rad (it follows yaw at rest, so finer steps only add drawings). The clock steps moving faces at 30 Hz (MonoCode's pulse). */
+    /** One drawing per 0.05 rad of turn; roll in 0.04 rad (it follows yaw at rest, so finer steps only add drawings). The clock steps moving faces at 30 Hz. */
     turnStep: 0.05, rollStep: 0.04, tickMs: 33,
   },
   /**
