@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -6,7 +6,7 @@ import { acquireUsageSourcesPlacement, type UsageSourcesControllerOptions, type 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema, type UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
-import type { UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageSourceInventoryScopeSchema, type UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -81,9 +81,11 @@ export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | nu
     const mounted = useMountedActionExecution(lifetime?.scope);
     const execute = executor?.execute;
     const executeUi = mounted.execute;
+    const scopeKey = JSON.stringify(input);
+    const scope = useMemo(() => UsageSourceInventoryScopeSchema.parse(JSON.parse(scopeKey)), [scopeKey]);
     const ready = executor !== undefined || mounted.ready;
     const [settled, setSettled] = useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime; input: UsageSourceInventoryScope; result: ImportCoverage;
+        lifetime: ServerAccountScopeLifetime; scopeKey: string; result: ImportCoverage;
     }> | null>(null);
 
     useEffect(() => {
@@ -97,13 +99,13 @@ export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | nu
             const actionId = USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1;
             try {
                 const result = await (execute
-                    ? execute(actionId, input, { surface: 'ui', signal })
-                    : executeUi(actionId, input, { signal }));
+                    ? execute(actionId, scope, { surface: 'ui', signal })
+                    : executeUi(actionId, scope, { signal }));
                 if (signal.aborted || !lifetime.isCurrent()) return;
                 const parsed = result.ok ? UsageNativeImportCoverageResultSchema.safeParse(result.result) : null;
-                setSettled({ lifetime, input, result: parsed?.success ? parsed.data : 'unavailable' });
+                setSettled({ lifetime, scopeKey, result: parsed?.success ? parsed.data : 'unavailable' });
             } catch {
-                if (!signal.aborted && lifetime.isCurrent()) setSettled({ lifetime, input, result: 'unavailable' });
+                if (!signal.aborted && lifetime.isCurrent()) setSettled({ lifetime, scopeKey, result: 'unavailable' });
             }
         };
         const unwatch = subscribeHomeAccountChange(event => {
@@ -111,7 +113,7 @@ export function useOfflineUsageImports(lifetime: ServerAccountScopeLifetime | nu
         }, { serverIds: [lifetime.scope.serverId] });
         void refresh();
         return () => { read?.abort(); unwatch(); retirement.dispose(); };
-    }, [presented, lifetime, input, execute, executeUi, ready]);
+    }, [presented, lifetime, scopeKey, scope, execute, executeUi, ready]);
 
-    return lifetime?.isCurrent() && settled?.lifetime === lifetime && settled.input === input ? settled.result : null;
+    return lifetime?.isCurrent() && settled?.lifetime === lifetime && settled.scopeKey === scopeKey ? settled.result : null;
 }

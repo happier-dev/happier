@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/protocol/usage/usageSources';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -1013,9 +1013,10 @@ describe('Usage Sources body', () => {
     const executor = createActionExecutor({ homeDomainAction, usageSourceAction } as ActionExecutorDeps);
     const disconnected = [{ id: 'mac', name: 'MacBook Pro', online: false },
       ...Array.from({ length: 520 }, (_, index) => ({ id: `off-${index}`, name: 'Offline', online: false }))];
-    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime}
+    const view = (agents: string[]) => <UsageSourcesMachines lifetime={lifetime}
       serverId="home" executor={executor} testID="offline-imports"
-      input={{ agents: ['claude'], machines: [], sources: [] }} machines={disconnected} />);
+      input={{ agents, machines: [], sources: [] }} machines={disconnected} />;
+    const screen = await renderScreen(view(['claude']));
     // The read holds its rows' room, so the cards below stay put when the records land (USAGE-DESIGN-326 D14).
     expect(screen.findByTestId('offline-imports.importsLoading')).toBeTruthy();
     releaseCoverage();
@@ -1023,6 +1024,13 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('offline-imports.importsLoading')).toBeFalsy();
     expect(screen.getTextContent()).toContain('MacBook Pro');
     expect(homeDomainAction).toHaveBeenCalledTimes(1);
+    await screen.update(view(['claude']));
+    await flushHookEffects({ cycles: 10 });
+    expect.soft(homeDomainAction, 'one initial Account read and zero reads for equal inventory scope').toHaveBeenCalledTimes(1);
+    expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 4,000 Mar 2 – Dec 3');
+    const beforeChangedScope = homeDomainAction.mock.calls.length;
+    await screen.update(view([]));
+    await vi.waitFor(() => expect(homeDomainAction).toHaveBeenCalledTimes(beforeChangedScope + 1));
     expect(usageSourceAction).not.toHaveBeenCalled();
   });
 

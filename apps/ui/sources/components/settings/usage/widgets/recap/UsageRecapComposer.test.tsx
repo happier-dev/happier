@@ -384,15 +384,14 @@ describe('recap composer through authorized query and composition', () => {
     expect(source().props.activeTabId).toBe('whole_usage');
     expect(requests.slice(during).every(request => executionOf(request) === undefined)).toBe(true);
   });
-  it.each(['style', 'format'] as const)('admits %s changes through the same composition Action instead of altering an authorized preview locally', async choice => {
+  it('admits a source change through the composition Action before showing different facts', async () => {
     const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
     storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
       v: 1, actions: { 'usage.recap.private.compose': { enabled: false } },
     }) } }));
     await act(async () => {
-      if (choice === 'style') screen.findAllByType(SelectionTiles)[0]!.props.onChange('sigil');
-      else screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-format')!.props.onSelectTab('story');
+      screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-source')!.props.onSelectTab('happier_only');
     });
     await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).some(node => node.props.kind === 'error')).toBe(true));
     expect(screen.findByTestId('usage-recap-composer.card')).toBeNull();
@@ -480,7 +479,28 @@ describe('recap composer through authorized query and composition', () => {
     expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull();
   });
 
-  it('keeps the last preview and style tiles while a format switch composes, never blanking them', async () => {
+  it('does not read accounting to change the presentation of a ready private preview', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    const beforeOpen = Date.now();
+    clock.mockReturnValue(beforeOpen);
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
+    const reads = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch').length;
+    const ready = () => screen.findByTestId('usage-recap-composer.save')?.props.accessibilityState.disabled === false;
+    await vi.waitFor(() => expect(ready()).toBe(true));
+    expect(reads()).toBe(1);
+    const opened = reads();
+    clock.mockReturnValue(beforeOpen + 1_000);
+    await act(async () => { screen.findAllByType(SelectionTiles)[0]!.props.onChange('sigil'); });
+    await vi.waitFor(() => expect(ready()).toBe(true));
+    expect.soft(reads() - opened, 'accounting reads per style selection').toBe(0);
+    const styled = reads();
+    clock.mockReturnValue(beforeOpen + 2_000);
+    await act(async () => { choice(screen, 'usage-recap-format').props.onSelectTab('story'); });
+    await vi.waitFor(() => expect(ready()).toBe(true));
+    expect(reads() - styled, 'accounting reads per format selection').toBe(0);
+  });
+
+  it('keeps the last preview and style tiles while a source switch composes, never blanking them', async () => {
     let hold: ReturnType<typeof createDeferred<Response>> | null = null;
     const { screen } = await mount(request => {
       if (request.path !== '/v2/usage/query') return undefined;
@@ -490,9 +510,9 @@ describe('recap composer through authorized query and composition', () => {
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
     hold = createDeferred<Response>();
     await act(async () => {
-      screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-format')!.props.onSelectTab('story');
+      screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-source')!.props.onSelectTab('happier_only');
     });
-    // Still composing the story: the square card and every style tile stay on screen.
+    // The existing card and style tiles stay on screen until the new source settles.
     expect({ ready: screen.findByTestId('usage-recap-composer.card') !== null,
       failure: screen.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode) }).toEqual({ ready: true, failure: [] });
     expect(screen.findAllByType(SelectionTiles)[0]!.props.options.every((option: { preview?: unknown }) => option.preview !== undefined)).toBe(true);
@@ -528,7 +548,7 @@ function ownerRead(state: 'published' | 'draft') {
     appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, updatedAtMs: 1, publishedAtMs: state === 'published' ? 1 : null, restriction: null } };
 }
 /** The Home's real embed formatter is the server's; this boundary answers with a recognisable snippet per selection. */
-function publicHome(published: boolean, requests: string[]) {
+function publicHome(published: boolean, requests: string[], currentPage = () => PAGE) {
   return (request: Parameters<Parameters<typeof serveAccountHomes>[0]['route']>[0]) => {
     requests.push(`${request.method} ${request.path}${request.url.search}`);
     if (request.path === '/v2/usage/query') return Response.json(accounting);
@@ -537,7 +557,8 @@ function publicHome(published: boolean, requests: string[]) {
     const q = request.url.searchParams;
     if (!published) return Response.json({ kind: 'unavailable', reason: 'not_published' });
     if (q.get('metric') === 'merged-prs') return Response.json({ kind: 'unavailable', reason: 'field_hidden' });
-    const image = q.get('kind') === 'badge' ? `${PAGE}/badge/${q.get('metric')}.svg` : `${PAGE}/card.svg`;
+    const page = currentPage();
+    const image = q.get('kind') === 'badge' ? `${page}/badge/${q.get('metric')}.svg` : `${page}/card.svg`;
     return Response.json({ kind: 'ready', url: `${image}?theme=${q.get('theme')}`,
       snippet: `${q.get('syntax')}|${q.get('kind')}|${q.get('metric') ?? '-'}|${q.get('theme')}`, accessibleLabel: '@ada · Recap Home' });
   };
@@ -650,9 +671,16 @@ describe('recap composer public outputs', () => {
     // Light and dark README previews draw the Home's own badge images, never a local look-alike.
     expect(screen.findByTestId('usage-recap-share.preview-light')!.props.source).toMatchObject({ uri: `${PAGE}/badge/tokens.svg?theme=light` });
     expect(screen.findByTestId('usage-recap-share.preview-dark')!.props.source).toMatchObject({ uri: `${PAGE}/badge/tokens.svg?theme=dark` });
+    const embeds = () => requests.filter(line => line.includes('/v1/account/public-profile/embed?')).length;
+    const opened = embeds();
+    expect(opened).toBe(3);
     await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('html'); });
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('html|badge|tokens|auto'));
+    expect.soft(embeds() - opened, 'embed reads per syntax selection').toBe(1);
+    const formatted = embeds();
     await act(async () => { choice(screen, 'usage-recap-share-theme').props.onSelectTab('dark'); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('html|badge|tokens|dark'));
+    expect.soft(embeds() - formatted, 'embed reads per theme selection').toBe(1);
     const beforeUrl = requests.length;
     await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('url'); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('url|badge|tokens|dark'));
@@ -677,6 +705,22 @@ describe('recap composer public outputs', () => {
     await act(async () => { outputTabs(screen)!.props.onSelectTab('image'); });
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
     expect(screen.findAllByType(SelectionTiles)[0]!.props.value).toBe('sigil');
+  });
+
+  it('refreshes both Badge previews if the published profile moves during formatting', async () => {
+    const requests: string[] = [];
+    let page = PAGE;
+    const { screen } = await mount(publicHome(true, requests, () => page), undefined, undefined,
+      { publicProfiles: true, initialOutput: 'badge' });
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('markdown|badge|tokens|auto'));
+    expect(screen.findByTestId('usage-recap-share.preview-light')?.props.source).toMatchObject({ uri: `${page}/badge/tokens.svg?theme=light` });
+    const before = requests.length;
+    page = `${new URL(PAGE).origin}/@ada-new`;
+    await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('html'); });
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('html|badge|tokens|auto'));
+    expect.soft(screen.findByTestId('usage-recap-share.preview-light')?.props.source).toMatchObject({ uri: `${page}/badge/tokens.svg?theme=light` });
+    expect.soft(screen.findByTestId('usage-recap-share.preview-dark')?.props.source).toMatchObject({ uri: `${page}/badge/tokens.svg?theme=dark` });
+    expect(requests.slice(before).filter(row => row.includes('/v1/account/public-profile/embed?'))).toHaveLength(3);
   });
 
   it('never claims a refused copy and keeps the link selectable to copy by hand', async () => {

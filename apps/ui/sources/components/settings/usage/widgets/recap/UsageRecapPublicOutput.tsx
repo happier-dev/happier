@@ -38,6 +38,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 import { darkTheme, lightTheme } from '@/theme';
 import { RecapComposerFrame } from './RecapComposerFrame';
@@ -410,12 +411,18 @@ function ProfileLinkOutput(
   );
 }
 
+type EmbedPreview = Readonly<{
+  execute: Execution['execute'];
+  output: 'badge' | 'card';
+  metric: Metric;
+  snippet: Ready;
+  light: string;
+  dark: string;
+}>;
+
 type EmbedState =
-  | Readonly<{
-      kind: 'loading';
-      shown?: Readonly<{ snippet: Ready; light: string; dark: string }>;
-    }>
-  | Readonly<{ kind: 'ready'; snippet: Ready; light: string; dark: string }>
+  | Readonly<{ kind: 'loading'; shown?: EmbedPreview }>
+  | (Readonly<{ kind: 'ready' }> & EmbedPreview)
   | Readonly<{ kind: 'unavailable'; reason: Unavailable }>
   | Readonly<{ kind: 'failed'; code: string }>;
 
@@ -423,6 +430,12 @@ class EmbedReadError extends Error {
   constructor(readonly code: string, readonly outcome?: ActionExecuteResult) {
     super(code);
   }
+}
+
+function embedImageAddress(href: string): string {
+  const url = new URL(href);
+  url.searchParams.delete('theme');
+  return url.href;
 }
 
 function EmbedOutput(
@@ -444,6 +457,8 @@ function EmbedOutput(
   const executionRef = React.useRef(props.execution);
   executionRef.current = props.execution;
   const { kind } = props;
+  const shown = state.kind === 'ready' ? state : state.kind === 'loading' ? state.shown : undefined;
+  const readShown = useEventCallback(() => shown);
   const refresh = React.useCallback(async (origin = props.invocation.current, commandSignal?: AbortSignal): Promise<CurrentUiContextVoiceInvocationOutcome> => {
     const execution = executionRef.current;
     if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
@@ -468,22 +483,29 @@ function EmbedOutput(
       return parsed.data;
     };
     try {
+      // Theme and syntax reuse the shown preview URLs while the Home still resolves the same image.
+      const previous = readShown();
+      const shownOutput = previous?.execute === execute && previous.output === kind && previous.metric === metric ? previous : null;
       const snippetRead = read({ theme: embedTheme, syntax });
-      const [snippet, light, dark] = await Promise.all([
-        snippetRead,
-        embedTheme === 'light' && syntax === 'url' ? snippetRead : read({ theme: 'light', syntax: 'url' }),
-        embedTheme === 'dark' && syntax === 'url' ? snippetRead : read({ theme: 'dark', syntax: 'url' }),
-      ]);
+      const readImage = (imageTheme: 'light' | 'dark') => (embedTheme === imageTheme && syntax === 'url'
+        ? snippetRead : read({ theme: imageTheme, syntax: 'url' })).then(result => result.kind === 'ready' ? result.url : result);
+      const readPreviews = () => Promise.all([readImage('light'), readImage('dark')]);
+      const previewRead = shownOutput ? snippetRead.then(snippet => (
+        snippet.kind === 'unavailable' || embedImageAddress(snippet.url) === embedImageAddress(shownOutput.snippet.url)
+          ? [shownOutput.light, shownOutput.dark] as const
+          : readPreviews()
+      )) : readPreviews();
+      const [snippet, [light, dark]] = await Promise.all([snippetRead, previewRead]);
       if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
       if (cancellation.signal.aborted) return { ok: false as const, code: 'cancelled', errorCode: 'cancelled' };
-      if (snippet.kind === 'unavailable' || light.kind === 'unavailable' || dark.kind === 'unavailable') {
-        const reason = snippet.kind === 'unavailable' ? snippet.reason : light.kind === 'unavailable' ? light.reason :
-          dark.kind === 'unavailable' ? dark.reason : undefined;
+      if (snippet.kind === 'unavailable' || typeof light !== 'string' || typeof dark !== 'string') {
+        const reason = snippet.kind === 'unavailable' ? snippet.reason : typeof light !== 'string' ? light.reason :
+          typeof dark !== 'string' ? dark.reason : undefined;
         if (reason === undefined) throw new EmbedReadError('public_profile_embed_result_invalid');
         setState({ kind: 'unavailable', reason });
         return { ok: true as const, result: { status: 'unavailable', reason } };
       }
-      setState({ kind: 'ready', snippet, light: light.url, dark: dark.url });
+      setState({ kind: 'ready', execute, output: kind, metric, snippet, light, dark });
       return { ok: true as const, result: { status: 'refreshed' } };
     } catch (error) {
       if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };
@@ -497,7 +519,7 @@ function EmbedOutput(
       cancellation.dispose();
       if (activeRead.current === controller) activeRead.current = null;
     }
-  }, [execute, kind, metric, embedTheme, syntax, props.invocation]);
+  }, [execute, kind, metric, embedTheme, syntax, props.invocation, readShown]);
   React.useEffect(() => {
     if (!ready) return;
     void refresh();
@@ -521,12 +543,6 @@ function EmbedOutput(
       invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => refresh(invocation, context.signal) }] : []),
   ], { foregroundOverlay: true, contextKey: kind });
 
-  const shown =
-    state.kind === 'ready'
-      ? state
-      : state.kind === 'loading'
-        ? (state.shown ?? null)
-        : null;
   const copyable = state.kind === 'ready' ? state.snippet.snippet : null;
   const { notice, copying, copy } = useCopyText(props.execution, copyable);
   if (state.kind === 'unavailable' && state.reason === 'not_published') {

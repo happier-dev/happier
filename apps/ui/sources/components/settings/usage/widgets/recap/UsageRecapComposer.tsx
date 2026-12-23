@@ -1,6 +1,7 @@
 import { USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
@@ -269,7 +270,9 @@ function UsageRecapImageOutput(
   const selectedFields = React.useMemo(() => USAGE_RECAP_FIELDS.filter(field => fields.includes(field)), [fieldsKey]);
   React.useEffect(() => () => deliveryController.current?.abort(), [style, format, selectedFields, period, sourceSelection, imageSource, compositionQuery, props.serverId]);
 
-  // Selection changes and explicit Retry use the same admitted compose operation.
+  const readPresentation = useEventCallback(() => ({ style, format }));
+
+  // Changes to the requested facts and explicit Retry use the same admitted compose operation.
   const compose = React.useCallback(async (
     origin = props.invocation.current,
     commandSignal?: AbortSignal,
@@ -291,6 +294,7 @@ function UsageRecapImageOutput(
         return failure('action_account_scope_changed');
       }
       const operation = { signal: cancellation.signal };
+      const { style, format } = readPresentation();
       const query = fromProfile ? null : UsageQuerySchema.parse({
         ...compositionQuery,
         granularity: getUsagePeriodDefinition(period).granularity,
@@ -330,7 +334,7 @@ function UsageRecapImageOutput(
       cancellation.dispose();
       if (composeController.current === controller) composeController.current = null;
     }
-  }, [style, format, period, sourceSelection, fromProfile, selectedFields, compositionQuery, props.invocation]);
+  }, [readPresentation, period, sourceSelection, fromProfile, selectedFields, compositionQuery, props.invocation]);
 
   React.useEffect(() => {
     void compose();
@@ -347,11 +351,9 @@ function UsageRecapImageOutput(
   const composed =
     state.kind === 'ready' ? state.result : null;
   const shown = composed ?? (state.kind === 'composing' ? state.shown ?? null : null);
-  const model = React.useMemo(
-    () => (shown ? buildUsageStatCardModel(shown) : null),
-    [shown],
-  );
-  // The stage holds the card it shows: the kept card keeps its own proportions until the new one lands.
+  const admittedModel = React.useMemo(() => shown ? buildUsageStatCardModel(shown) : null, [shown]);
+  const model = React.useMemo(() => admittedModel ? { ...admittedModel, style, format } : null,
+    [admittedModel, style, format]);
   const size = USAGE_STAT_CARD_SIZES[model?.format ?? format];
   // The card takes the stage it is given (lab s2card C: the left two-thirds), at true proportions.
   const [stageWidth, setStageWidth] = React.useState<number | null>(null);
@@ -446,10 +448,10 @@ function UsageRecapImageOutput(
   const commands = useCurrentUiContextLocalCommands([
     ...USAGE_STAT_CARD_STYLES.map(id => ({ key: `style:${id}`,
       title: `${t('usage.board.recap.styleLabel')}: ${t(`usage.board.recap.style_${id}`)}`,
-      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setStyle(id); } })),
+      invoke: () => { setStyle(id); } })),
     ...USAGE_RECAP_FORMATS.map(id => ({ key: `format:${id}`,
       title: t(`usage.board.recap.format_${id === 'link-preview' ? 'linkPreview' : id}`),
-      invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; setFormat(id); } })),
+      invoke: () => { setFormat(id); } })),
     ...(props.setImageSource ? RECAP_IMAGE_SOURCES.map(id => ({ key: `imageSource:${id}`,
       title: `${t('publicIdentity.share.imageFrom')}: ${t(`publicIdentity.share.imageFrom_${id}`)}`,
       invoke: (_input: unknown, _context: unknown, invocation: CurrentUiContextCommandInvocation) => { props.invocation.current = invocation; props.setImageSource?.(id); } })) : []),
@@ -476,14 +478,14 @@ function UsageRecapImageOutput(
         id,
         title: t(`usage.board.recap.style_${id}`),
         testID: `usage-recap-style-${id}`,
-        preview: model ? (
+        preview: admittedModel ? (
           <StylePreview
-            model={{ ...model, style: id, format: 'square' }}
+            model={{ ...admittedModel, style: id, format: 'square' }}
             tone={tone}
           />
         ) : undefined,
       })),
-    [model, tone],
+    [admittedModel, tone],
   );
 
   const formats = (
