@@ -186,7 +186,7 @@ it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
     { id: 'session-choice', label: 'Native session', decision: 'approved_for_session', scope: 'session',
       response: { approved: true, decision: 'approved_for_session' } }] };
   const decide = (mode: string, offered: NativePermissionChoicesV1) => fixture(mode, [tool]).handler
-    .getImmediateDecision('listed', tool, input, { nativeChoices: offered, source: 'native_tool_approval_once' });
+    .getImmediateDecision('listed', tool, input, { nativeChoices: offered });
   expect(decide('yolo', nativeChoices)).toEqual(once);
   expect(decide('yolo', lasting)).toEqual(once);
   expect(decide('default', nativeChoices)).toBeNull();
@@ -199,7 +199,7 @@ it.each([
   ['Bash', { command: 'git push' }, undefined],
 ] as const)('answers %s %j in an Auto Run the same whether or not the Run lists it', (tool, input, decision) => {
   const decide = (allowedTools?: string[]) => fixture('safe-yolo', allowedTools).handler
-    .getImmediateDecision('auto', tool, input, { nativeChoices, source: 'native_tool_approval_once' });
+    .getImmediateDecision('auto', tool, input, { nativeChoices });
   expect(decide([tool])?.decision).toBe(decision);
   expect(decide()?.decision).toBe(decision);
 });
