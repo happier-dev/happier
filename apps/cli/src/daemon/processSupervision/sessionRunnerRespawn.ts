@@ -174,6 +174,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   logWarn: (message: string) => void;
 }>): SessionRunnerRespawnManager {
   const stopRequestedBySessionId = new Map<string, StopRequest>();
+  const failedReplacements = new WeakSet<TrackedSession>();
   type PendingRespawn = { timer: NodeJS.Timeout; previousPid: number; replacement?: TrackedSession };
   const stateBySessionId = new Map<
     string,
@@ -261,6 +262,10 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
   ) => {
     const state = stateBySessionId.get(sessionId);
     if (!state) return;
+
+    // Spawn failure and the staged exit can report the same replacement.
+    const replacement = state.pending?.replacement;
+    if (replacement) failedReplacements.add(replacement);
 
     const decision = decideRestartForCycle(sessionId, state.controller, event);
     if (decision.type === 'no_restart') {
@@ -436,7 +441,7 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       };
     },
     handleUnexpectedExit: (trackedSession: TrackedSession, exit: DaemonChildExit, options) => {
-      if (trackedSession.startedBy !== 'daemon') return;
+      if (trackedSession.startedBy !== 'daemon' || failedReplacements.has(trackedSession)) return;
       const sessionId = normalizeSessionId(trackedSession.happySessionId);
       if (!sessionId) return;
       const forceRestart = options?.forceRestart === true;

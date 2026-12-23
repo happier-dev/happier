@@ -809,7 +809,10 @@ describe('createSessionRunnerRespawnManager', () => {
     },
   );
 
-  it('keeps the original planned restart when its own replacement exits before startup', async () => {
+  it.each([
+    SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
+    SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+  ])('keeps the original planned restart when its failed replacement also exits (%s)', async (errorCode) => {
     vi.useFakeTimers();
     const onRespawnTerminal = vi.fn();
     const onRespawnSuccess = vi.fn();
@@ -821,7 +824,7 @@ describe('createSessionRunnerRespawnManager', () => {
     const spawnSession = vi.fn()
       .mockImplementationOnce(async (_options, admission: import('./sessionRunnerRespawn').SessionRunnerRespawnAdmission) => {
         admission.trackReplacement(failedReplacement);
-        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK };
+        return { type: 'error', errorCode };
       })
       .mockResolvedValueOnce({ type: 'success', pid: 333 });
     const manager = createSessionRunnerRespawnManager({
