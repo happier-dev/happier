@@ -1,19 +1,17 @@
 import type { Prisma } from '@prisma/client';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
-    admitMachineMaintenanceJobV1,
     DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
     evaluateMaintenanceWindowV1,
     MachineMaintenancePolicyV1Schema,
-    type MachineMaintenanceAdmissionV1,
     type MachineMaintenanceFailureV1,
     type MachineMaintenanceGrantsV1,
-    type MachineMaintenanceJobKindV1,
     type MachineMaintenancePolicyV1,
     type MaintenanceWindowEvaluationV1,
     type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import type { Tx } from '@/storage/inTx';
 
@@ -98,6 +96,7 @@ export async function setMachineMaintenancePolicyInTx(
         where: { id: input.machineId },
         select: {
             id: true,
+            accountId: true,
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -122,6 +121,8 @@ export async function setMachineMaintenancePolicyInTx(
         data: { maintenancePolicyV1: policy as Prisma.InputJsonValue },
         select: { id: true },
     });
+    // The Machine's own daemon carries the policy out; its change row tells it to read it again.
+    await markAccountChanged(tx, { accountId: machine.accountId, kind: 'machine', entityId: machine.id });
     return {
         ok: true,
         machineId: machine.id,
@@ -129,104 +130,7 @@ export async function setMachineMaintenancePolicyInTx(
     };
 }
 
-export type MachineMaintenanceServerAdmissionResultV1 =
-    | Readonly<{
-        ok: true;
-        machineId: string;
-        installationId: string | null;
-        policy: MachineMaintenancePolicyV1;
-        admission: MachineMaintenanceAdmissionV1;
-    }>
-    | Readonly<{ ok: false; error: 'machine_unavailable' }>;
-
-/**
- * Shared server-side maintenance admission owner consumed by Managed Server repair
- * and Deployments. Delegates occurrence/window evaluation to the canonical protocol helper.
- */
-export async function admitMachineMaintenanceForMachineInTx(
-    tx: Tx,
-    input: Readonly<{
-        machineId: string;
-        job: MachineMaintenanceJobKindV1;
-        atMs: number;
-        consumedOccurrenceStartDates?: readonly string[];
-    }>,
-): Promise<MachineMaintenanceServerAdmissionResultV1> {
-    const machine = await tx.machine.findUnique({
-        where: { id: input.machineId },
-        select: {
-            id: true,
-            installationId: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-            maintenancePolicyV1: true,
-        },
-    });
-    if (!machine || machine.revokedAt !== null || machine.replacedByMachineId !== null) {
-        return { ok: false, error: 'machine_unavailable' };
-    }
-    const { policy } = evaluateStoredMachineMaintenanceWindow(machine.maintenancePolicyV1, input.atMs);
-    const admission = admitMachineMaintenanceJobV1({
-        policy,
-        job: input.job,
-        atMs: input.atMs,
-        ...(input.consumedOccurrenceStartDates ? { consumedOccurrenceStartDates: input.consumedOccurrenceStartDates } : {}),
-    });
-    return {
-        ok: true,
-        machineId: machine.id,
-        installationId: machine.installationId,
-        policy,
-        admission,
-    };
-}
-
-const CONSUMED_OCCURRENCE_KEY_PREFIX = 'machine.maintenance.consumed.v1:';
-const consumedOccurrencePrefix = (accountId: string) => `${CONSUMED_OCCURRENCE_KEY_PREFIX}${accountId}:`;
-const consumedOccurrenceKey = (accountId: string, machineId: string) => `${consumedOccurrencePrefix(accountId)}${machineId}`;
-
-export function consumedMaintenanceOccurrenceKey(accountId: string, machineId: string): string {
-    return consumedOccurrenceKey(accountId, machineId);
-}
-
-/** Reads the persisted maintenance window occurrence start dates already consumed for a Machine. */
-export async function readConsumedMaintenanceOccurrencesInTx(
-    tx: Tx,
-    input: Readonly<{ accountId: string; machineId: string }>,
-): Promise<readonly string[]> {
-    const row = await tx.simpleCache.findUnique({
-        where: { key: consumedOccurrenceKey(input.accountId, input.machineId) },
-        select: { value: true },
-    });
-    if (!row) return [];
-    try {
-        const parsed: unknown = JSON.parse(row.value);
-        return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : [];
-    } catch {
-        return [];
-    }
-}
-
-/** Records a consumed maintenance window occurrence start date so the same occurrence cannot fire twice. */
-export async function recordConsumedMaintenanceOccurrenceInTx(
-    tx: Tx,
-    input: Readonly<{ accountId: string; machineId: string; occurrenceStartDate: string }>,
-): Promise<void> {
-    const existing = await readConsumedMaintenanceOccurrencesInTx(tx, input);
-    if (existing.includes(input.occurrenceStartDate)) return;
-    const next = [...existing, input.occurrenceStartDate].slice(-32);
-    const key = consumedOccurrenceKey(input.accountId, input.machineId);
-    const value = JSON.stringify(next);
-    await tx.simpleCache.upsert({
-        where: { key },
-        create: { key, value },
-        update: { value },
-    });
-}
-
-/**
- * Clears persisted maintenance policies and consumed occurrence markers for all Machines owned by an Account during erasure.
- */
+/** Clears persisted maintenance policies for all Machines owned by an Account during erasure. */
 export async function eraseMachineMaintenancePoliciesForAccountInTx(
     tx: Tx,
     accountId: string,
@@ -234,8 +138,5 @@ export async function eraseMachineMaintenancePoliciesForAccountInTx(
     await tx.machine.updateMany({
         where: { accountId },
         data: { maintenancePolicyV1: getActivePrismaRuntime().DbNull },
-    });
-    await tx.simpleCache.deleteMany({
-        where: { key: { startsWith: consumedOccurrencePrefix(accountId) } },
     });
 }

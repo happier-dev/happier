@@ -193,6 +193,10 @@ Choose **1 h**, **24 h** or **7 d** of history. The machine retains seven days l
 
 **Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner.
 
+On the machine's **Security** tab, **Maintenance window** sets the days, start, end and time zone in which the machine may look after itself. For **Security updates**, **Happier updates** and **Reboots**, choose **Automatic**, **Ask** or **Off**. Only **Automatic** runs without you, and only inside the window: security updates first, then a restart if the system asks for one, then Happier itself. Each runs once per window and waits while sessions or other work are running. Security updates and restarts need Happier to have administrator access without a password. You get one notification when an update fails. An authorized agent can read and change these choices too.
+
+When your Home looks after a server, it also turns on **Tell me when &lt;machine&gt; goes offline** for it, so you hear about a server that doesn't come back.
+
 **Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
 
 ### Processes

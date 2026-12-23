@@ -42,7 +42,6 @@ import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQ
 import { computeContentPublicKeyFingerprint, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { machineRecoveryNoticeRequestKey } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
-import { consumedMaintenanceOccurrenceKey } from "./machineMaintenancePolicy";
 import { admitRegisteredPersistentMachineInTx, managedServerEnrollmentKey } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { readInstallationReplacementPublicationAccountIdsInTx, resolveMachineContentPublicKeyFingerprintForStorage } from "./installationIdentityUpdate";
@@ -539,7 +538,6 @@ export async function revokeMachineInTx(
                         in: [
                             machineRecoveryNoticeRequestKey(params.accountId, params.machineId),
                             managedServerEnrollmentKey(params.accountId, params.machineId),
-                            consumedMaintenanceOccurrenceKey(params.accountId, params.machineId),
                         ],
                     },
                 },

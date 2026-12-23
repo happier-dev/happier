@@ -457,35 +457,33 @@ const LA_WHO = {
   machines: {
     label: 'Your machines',
     line: 'Checks run from vps-ams while it’s online',
-    foot: 'vps-ams runs this upkeep while it’s online. Each change is recorded in shop-prod’s activity log.',
+    foot: 'shop-prod does this upkeep itself inside its window, and waits while an agent is working.',
   },
   cloud: {
     label: 'Happier Cloud',
     line: 'Watches shop-prod from outside, around the clock',
-    foot: 'Happier Cloud runs this upkeep while your laptop is closed. Each change is recorded in shop-prod’s activity log.',
+    foot: 'shop-prod does this upkeep itself inside its window. If it doesn’t come back, Happier Cloud tells you.',
   },
 };
 const LA_MODES = [['auto', 'Automatic'], ['ask', 'Ask first'], ['off', 'Off']];
 const LA_JOBS = [
-  ['daemon', 'Happier daemon updates', 'auto'],
-  ['restart', 'Supported service restarts', 'auto'],
-  ['security', 'Security updates', 'ask'],
-  ['disk', 'Disk cleanup', 'auto'],
-  ['reboot', 'Reboot', 'ask', true],
+  ['security', 'Security updates', 'auto'],
+  ['daemon', 'Happier updates', 'auto'],
+  ['reboot', 'Restarts', 'ask'],
 ];
-const laRadios = (name, opts, on, locked) =>
+const laRadios = (name, opts, on) =>
   `<span class="ed-seg sla__seg" role="radiogroup" aria-label="${name}">${opts
     .map(([id, label]) => {
       const sel = id === on;
-      return `<button type="button" role="radio" data-v="${id}" aria-checked="${sel}" tabindex="${sel ? 0 : -1}"${locked && !sel ? ' disabled' : ''}>${label}</button>`;
+      return `<button type="button" role="radio" data-v="${id}" aria-checked="${sel}" tabindex="${sel ? 0 : -1}">${label}</button>`;
     })
     .join('')}</span>`;
 const lookAfterHTML = `<div class="sla">
   <div class="sla__text" data-quiet>
     <p>Enroll any Linux server you already own over SSH or create one in your Hetzner or DigitalOcean account. From the server’s overview, choose whether your own machines watch it or Happier Cloud looks after it while your laptop is closed. Your server stays in your own provider account; Happier Cloud saves you from keeping a second machine online to watch it.</p>
     <ul class="ed-spot__pts">
-      <li><strong>Routine upkeep under your rules.</strong> Set per-job rules for Happier daemon updates, supported service restarts, security updates, and disk cleanup. Reboots always ask for your approval.</li>
-      <li><strong>Power and recovery visibility.</strong> See whether Happier has provider power access for a server before you rely on it, and inspect every maintenance change in the server’s activity log.</li>
+      <li><strong>Routine upkeep under your rules.</strong> Pick a window, such as Sunday from 3 to 5, and choose per job whether security updates, Happier updates and restarts run by themselves, ask first or stay off. Nothing runs while an agent is working.</li>
+      <li><strong>Power and recovery visibility.</strong> See whether Happier has provider power access for a server before you rely on it. You get one notification when a server stays offline or an update fails.</li>
       <li><strong>Agent diagnosis on failure.</strong> When a service stops or a health check fails, open Investigate with the server’s redacted logs and deployment history attached, or let an armed Workflow start the diagnosis Session for you.</li>
     </ul>
     <p class="sla__links"><a class="ed-quiet" href="/features/always-on#where">See how Always-On works <span class="arrow" aria-hidden="true">→</span></a><a class="ed-quiet" href="/plans">Compare Cloud plans <span class="arrow" aria-hidden="true">→</span></a></p>
@@ -502,8 +500,8 @@ const lookAfterHTML = `<div class="sla">
     <dl class="sla__facts"><div><dt>Provider power access</dt><dd><i class="sla__dot" aria-hidden="true"></i>Yes, through Hetzner</dd></div></dl>
     <p class="sla__k sla__k--rules">Upkeep rules</p>
     <ul class="sla__jobs">${LA_JOBS.map(
-      ([id, label, on, locked]) =>
-        `<li class="sla__job${locked ? ' is-locked' : ''}"><span class="sla__jt"><b>${label}</b>${locked ? `<small>${SV_SVG.lock}Always asks for your approval</small>` : ''}</span>${laRadios(label, LA_MODES, on, locked)}</li>`,
+      ([id, label, on]) =>
+        `<li class="sla__job"><span class="sla__jt"><b>${label}</b></span>${laRadios(label, LA_MODES, on)}</li>`,
     ).join('')}</ul>
     <p class="sla__foot ed-reserve"><span data-sla-foot>${LA_WHO.machines.foot}</span>${reserveHTML(Object.values(LA_WHO).map((w) => w.foot))}</p>
   </div>
@@ -869,7 +867,7 @@ export default {
       id: 'look-after',
       eyebrow: 'LOOKED AFTER',
       title: 'Look after your servers',
-      lede: 'Enrolled SSH remote hosts and managed servers keep maintenance separate from cloud compute provisioning: set a maintenance policy and window, approve manual repairs with a recorded receipt, and choose when an agent steps in to diagnose a failure.',
+      lede: 'Enrolled SSH remote hosts and managed servers keep maintenance separate from cloud compute provisioning: set a maintenance window and what may run in it, and choose when an agent steps in to diagnose a failure.',
       html: lookAfterHTML,
       mount: mountLookAfter,
     },

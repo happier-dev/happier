@@ -110,6 +110,8 @@ export function createMachineSetupUpdatesAction(params: Readonly<{
   homeId: string;
   installation: MachineSetupInstallation;
   ownerRemainder?: OwnerRemainderPort;
+  /** This daemon acts on the Machine's own "Automatically" choice, so no person's Action request exists to present. */
+  standingGrant?: true;
 }>): (request: Readonly<{
   input: MachineSetupUpdatesApplyInputV1;
   context: RpcActionExecutorContext;
@@ -120,7 +122,7 @@ export function createMachineSetupUpdatesAction(params: Readonly<{
     const lifetime = signal ?? context.signal ?? new AbortController().signal;
     if (input.machineId !== params.machineId || input.homeId !== params.homeId) return fail('target_mismatch');
     if (lifetime.aborted) return fail('cancelled');
-    if (!context.externalActionExecutionAuthorization) return fail('admission_unavailable');
+    if (!context.externalActionExecutionAuthorization && !params.standingGrant) return fail('admission_unavailable');
     const admission = context.machineAdmission;
     if (admission && (admission.machineId !== params.machineId || admission.installationId !== params.installation.installationId
       || !context.verifyMachineAdmissionCurrent)) return fail('machine_admission_changed');

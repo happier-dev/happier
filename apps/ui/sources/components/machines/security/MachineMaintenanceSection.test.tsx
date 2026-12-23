@@ -62,6 +62,8 @@ await loadSyncSingletonForTests();
 const { MachineMaintenanceSection } = await import('./MachineMaintenanceSection');
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { Item } = await import('@/components/ui/lists/Item');
+const { LocalTimeField, WeekdaysField } = await import('@/components/ui/dateTime/LocalScheduleFields');
+const { ScheduleTimeZoneField } = await import('@/components/workflows/triggers/ScheduleTimeZoneField');
 
 const MACHINE_ID = 'shop-prod';
 const prefix = 'machine-security-maintenance';
@@ -278,6 +280,39 @@ describe('MachineMaintenanceSection', () => {
       },
       grants: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants,
     });
+  });
+
+  it('saves edited days, times and time zone as one change', async () => {
+    storedPolicy = { v: 1, grants: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants,
+      window: { v: 1, schedule: { kind: 'daily', startTime: '02:00', endTime: '04:00', timeZone: 'UTC' } } };
+    const screen = await renderScreen(
+      <MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />,
+    );
+    const press = async (testID: string) => {
+      await vi.waitFor(() => expect(screen.findByTestId(testID)).toBeTruthy(), { timeout: 5000 });
+      await screen.pressByTestIdAsync(testID);
+    };
+    await press(`${prefix}:window-schedule`);
+    const field = (Type: React.ElementType, testID: string) => {
+      const found = findTestInstanceByTypeWithProps(screen, Type, { testID });
+      if (!found) throw new Error(`missing ${testID}`);
+      return found;
+    };
+    await React.act(async () => field(WeekdaysField, `${prefix}:window-editor-days`).props.onChange(['sat', 'sun']));
+    await React.act(async () => field(LocalTimeField, `${prefix}:window-editor-start`).props.onChange('23:30'));
+    await React.act(async () => field(LocalTimeField, `${prefix}:window-editor-end`).props.onChange('23:30'));
+    await React.act(async () => field(ScheduleTimeZoneField, `${prefix}:window-editor-time-zone`).props.onChange('Europe/Paris'));
+    // A window that ends when it starts is no window: nothing is saved and the end time says so.
+    await press(`${prefix}:window-editor-save`);
+    expect(setCalls).toHaveLength(0);
+    expect(field(LocalTimeField, `${prefix}:window-editor-end`).props.invalid).toBe(true);
+    await React.act(async () => field(LocalTimeField, `${prefix}:window-editor-end`).props.onChange('01:15'));
+    await press(`${prefix}:window-editor-save`);
+    await vi.waitFor(() => expect(setCalls).toEqual([{ machineId: MACHINE_ID, grants: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1.grants,
+      window: { v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sat', 'sun'], startTime: '23:30', endTime: '01:15', timeZone: 'Europe/Paris' } },
+    }]), { timeout: 5000 });
+    await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen, Item, { testID: `${prefix}:window-schedule` })?.props.subtitle)
+      .toContain('23:30–01:15 (Europe/Paris)'), { timeout: 5000 });
   });
 
   it('renders loaded policy read-only when canManage is false', async () => {

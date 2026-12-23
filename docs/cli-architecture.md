@@ -4975,6 +4975,18 @@ drift even when their version and architecture columns are empty. Installed
 rows still require both fields; malformed observations remain unavailable.
 The shared setup interpreter, not enrollment, owns the resulting installation.
 
+### Automatic maintenance (0.3 development)
+
+The Home stores one maintenance policy per Machine (`machineMaintenancePolicy.ts`): a window and
+three grants. It decides and runs nothing. The Machine's daemon owns the decision and the work in
+`daemon/lifecycle/machineMaintenance.ts`, called by the existing heartbeat. It reads the policy once
+per connection and again after its Machine row changes, evaluates it with
+`admitMachineMaintenanceJobV1`, and waits while `readMachineMaintenanceAdmission` reports work. It
+then calls the existing owners in this order: the security-updates Action, `machines.reboot`,
+and the `cli.update.v1` task. Attempts live in memory. After a restart, the boot time and the
+recorded update outcome tell which jobs this window already had. A failed update sends one
+`notify_me` notification; a server that stays away is reported by the Machine offline alert.
+
 ### Machine reboot admission and recovery (0.3 development)
 
 `machines.reboot` is the sole reboot effect, bound to the reviewed Home,

@@ -76,6 +76,8 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   releaseExitedForegroundOwners?: () => Promise<void>;
   /** Refresh demanded mount and power facts that lack portable change events. */
   observePlatformFacts?: () => Promise<void>;
+  /** Carries out this Machine's automatic maintenance choices inside their window. */
+  runMachineMaintenance?: () => Promise<void>;
   /**
    * Retires state owned by runners that ended (managed-service projections, execution-run markers).
    * The daemon runs it on every runner exit edge; the heartbeat runs it once at startup for runners
@@ -233,6 +235,9 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
     });
     void params.observePlatformFacts?.().catch(error => {
       logger.warn('[DAEMON RUN] Platform fact observation failed', { error });
+    });
+    void params.runMachineMaintenance?.().catch(error => {
+      logger.warn('[DAEMON RUN] Machine maintenance failed', { error });
     });
     if (heartbeatRunning) {
       return;

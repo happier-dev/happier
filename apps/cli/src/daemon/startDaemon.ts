@@ -22,7 +22,7 @@ import { combineRecordingStorageOwners, type RecordingStorageOwner } from './rec
 import { randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import { createDaemonMcpRequestAuthForTest } from './connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -68,6 +68,11 @@ import { WARM_SESSION_HOST_IDLE_RSS_BYTES } from '@happier-dev/protocol/machines
 import { createLeftBehindActuator, readLeftBehindRestoration } from './guard/actuators/leftBehind';
 import { createIdleTerminalPolicy } from './guard/idleTerminalPolicy';
 import { createGuardNotifications } from './guard/notifications';
+import { createMachineMaintenance } from './lifecycle/machineMaintenance';
+import { systemTasksCapability } from '@/capabilities/registry/toolSystemTasks';
+import { runRemoteCliUpdateTask } from '@happier-dev/protocol/system/tasks/spec';
+import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
+import { maybeRefreshCliUpdateCacheInBackground } from '@/cli/runtime/update/autoUpdateNotice';
 import { createSessionMemoryCeiling, type SessionMemoryCeilingReadTarget } from './platform/linux/sessionMemoryCeiling';
 import { waitForChangeOrDeadline } from './lifecycle/waitForChangeOrDeadline';
 import { processRef } from './processes/view/processRef';
@@ -5424,6 +5429,26 @@ export async function startDaemon(
     // Reattached Sessions may still hold the previous daemon's catalog.
     publishSessionPluginCatalogInvalidation(pluginRegistryProjectionInvalidation.readRevision());
 
+    const maintenanceInstallation = readInstallationIdentityIfExistsSync();
+    const machineMaintenance = createMachineMaintenance({
+      getMachine: () => apiMachineForSessions, target: machineResourceTarget, homeId: resolveBoundHomeServerIdentityId,
+      installation: maintenanceInstallation, ownerRemainder, inventory: managedActivity,
+      bootedAt: () => machineVitals?.host()?.bootedAt,
+      reboot: async request => apiMachineForSessions?.executeMachineRebootAction(request),
+      happier: {
+        readFacts: readCliUpdateFactsForThisCli,
+        refreshFacts: () => maybeRefreshCliUpdateCacheInBackground({ homeDir: configuration.happyHomeDir,
+          cliRootDir: projectPath(), env: process.env, publicReleaseRing: configuration.publicReleaseRing }),
+        startUpdate: () => runRemoteCliUpdateTask(async request => ({ supported: true, response: await systemTasksCapability.invoke!(request) })),
+      },
+      notifyUpdateFailed: failure => {
+        const opened = apiMachineForSessions?.getMachineMetadataSnapshot();
+        const metadata = opened?.status === 'ready' ? opened.metadata : null;
+        return guardNotifications.notifyUpdateFailed({ ...failure, computerName: metadata?.displayName ?? metadata?.host ?? hostname() });
+      },
+      signal: homeTransportCancellation.signal,
+    });
+
     // Observes runners whose exit the daemon cannot see and restarts onto a newer installed CLI.
     const restartOnStaleVersionAndHeartbeat = startDaemonHeartbeatLoop({
       trackedSessionsByKey,
@@ -5437,6 +5462,7 @@ export async function startDaemon(
       onTrackedSessionHealthy,
       releaseExitedForegroundOwners,
       observePlatformFacts: storageVitals.refreshDemanded,
+      runMachineMaintenance: machineMaintenance.tick,
       retireEndedRunnerOwnedState,
       fileState,
       currentCliVersion: configuration.currentCliVersion,

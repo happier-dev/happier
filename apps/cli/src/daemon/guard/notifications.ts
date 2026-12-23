@@ -22,6 +22,7 @@ type GuardNotificationInput = Readonly<{
 export function createGuardNotifications(input: GuardNotificationInput): Readonly<{
   notifyEpisode: GuardRuntimeInput['notifyEpisode'];
   notifyWarning: IdleTerminalPolicyInput['notifyWarning'];
+  notifyUpdateFailed(failure: Readonly<{ computerName: string; what: 'security' | 'happier'; reason: string }>): Promise<void>;
 }> {
   const dispatch = async (event: Parameters<typeof dispatchActivityNotificationAsync>[0]['event'], signal?: AbortSignal) => {
     const snapshot = getActiveAccountSettingsSnapshot();
@@ -53,6 +54,13 @@ export function createGuardNotifications(input: GuardNotificationInput): Readonl
         throw new Error('guard_notification_account_unavailable');
       await dispatch({ topic: 'guard_stop_warning', machineId: target.machineId,
         terminalId: terminal.terminalId, terminalKey: terminal.terminalKey, stopAt, idleMs, rule: 'idle_terminals' }, signal);
+    },
+    notifyUpdateFailed: async ({ computerName, what, reason }) => {
+      await dispatch({ topic: 'notify_me', title: `Update failed on ${computerName}`,
+        message: what === 'happier' ? `Happier could not update itself: ${reason}`
+          : reason === 'not_preauthorized'
+            ? 'Security updates need the administrator password. Let Happier act as administrator on this computer, or install them yourself.'
+            : `Security updates could not be installed (${reason}). Open this computer in Happier to try again.` });
     },
   };
 }

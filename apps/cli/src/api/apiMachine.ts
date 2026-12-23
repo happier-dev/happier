@@ -369,6 +369,7 @@ import {
     type SessionSyncPendingInputServerContractResult,
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { MACHINE_HEARTBEAT_INTERVAL_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { MachineMaintenanceGetResultV1Schema, type MachineMaintenancePolicyV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { createTransientSessionMediaReadAllowance } from '@/session/media/readAllowance';
 import type { DevicesRoleMachineRoutes } from '@/daemon/roles/devices/types';
 import type { ConnectedAccountDaemonRuntime } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
@@ -6487,6 +6488,21 @@ export class ApiMachineClient {
         return readOpenedMachineMetadataSnapshot(this.machine, this.machineContentReady);
     }
 
+    private maintenancePolicy: Promise<MachineMaintenancePolicyV1> | null = null;
+
+    /** The Home's maintenance choices for this Machine, read again only after this Machine's row changed or a reconnect. */
+    readMachineMaintenancePolicy(signal: AbortSignal): Promise<MachineMaintenancePolicyV1> {
+        if (this.maintenancePolicy) return this.maintenancePolicy;
+        const reading = axios.post<unknown>(`${this.readMachineRuntimeServerHttpBaseUrl()}/v1/machines/maintenance/get`,
+            { machineId: this.machine.id }, {
+                headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${this.token}` },
+                timeout: configuration.sessionControlHttpTimeoutMs, signal,
+            }).then(response => MachineMaintenanceGetResultV1Schema.parse(response.data).policy);
+        this.maintenancePolicy = reading;
+        reading.catch(() => { if (this.maintenancePolicy === reading) this.maintenancePolicy = null; });
+        return reading;
+    }
+
     readProjectFinitePolicy(machineId: string): Promise<MachineFinitePolicyGetResultV1> {
         return machineId === this.machine.id
             ? getMachineFinitePolicyV1(this.captureMachineMetadataFieldPort())
@@ -8194,6 +8210,7 @@ export class ApiMachineClient {
                 const pluginAccountCollectionInvalidations = readPluginAccountCollectionWatchInvalidations(changes);
 
                 const ownMachineChanges = changes.filter(c => c.kind === 'machine' && c.entityId === this.machine.id);
+                if (ownMachineChanges.length > 0) this.maintenancePolicy = null;
                 const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
                     && asRecord(change.hint)?.pqEnrollmentAvailable === true);
                 const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
@@ -8695,6 +8712,7 @@ export class ApiMachineClient {
     }
 
     private startChangesSyncWithRetry(opts: AccountChangesSyncDemand): void {
+        if (opts.reason !== 'live') this.maintenancePolicy = null;
         // A Restricted Machine consumes admitted work, not the custodian's Account feed.
         if (this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined) return;
         const demand = this.pendingChangesSyncDemand ?? { ...opts };

@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
   MachineMaintenanceGetResultV1Schema,
   MachineMaintenanceSetResultV1Schema,
+  MaintenanceWindowV1Schema,
   type MachineMaintenanceGrantsV1,
   type MachineMaintenanceJobKindV1,
   type MachineMaintenancePolicyModeV1,
@@ -11,13 +14,18 @@ import {
   type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { LocalTimeField, useWeekdayLabels, WeekdaysField } from '@/components/ui/dateTime/LocalScheduleFields';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import {
   SegmentedChoiceItem,
   type SegmentedChoiceOption,
 } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ScheduleTimeZoneField } from '@/components/workflows/triggers/ScheduleTimeZoneField';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -82,16 +90,87 @@ function buildWindowForChoice(
   };
 }
 
-function describeWindowSchedule(window: MaintenanceWindowV1): string {
+function describeWindowSchedule(window: MaintenanceWindowV1, weekdays: ReturnType<typeof useWeekdayLabels>): string {
   const { schedule } = window;
   const timeRange = `${schedule.startTime}–${schedule.endTime} (${schedule.timeZone})`;
   if (schedule.kind === 'weekly') {
-    return `${schedule.daysOfWeek.join(', ')} · ${timeRange}`;
+    return `${weekdays.filter(({ day }) => schedule.daysOfWeek.includes(day)).map(({ title }) => title).join(', ')} · ${timeRange}`;
   }
   if (schedule.kind === 'once') {
     return `${schedule.date} · ${timeRange}`;
   }
   return timeRange;
+}
+
+/** The days, times and time zone of the window; a draft until it is saved. */
+function MaintenanceWindowEditor(props: Readonly<{
+  initial: MaintenanceWindowV1;
+  testIDPrefix: string;
+  onSave: (window: MaintenanceWindowV1) => Promise<boolean>;
+  onCancel: () => void;
+}>): React.ReactElement {
+  const [draft, setDraft] = React.useState(props.initial.schedule);
+  const [submitted, setSubmitted] = React.useState(false);
+  const [pending, setPending] = React.useState(false);
+  const prefix = props.testIDPrefix;
+  const parsed = MaintenanceWindowV1Schema.safeParse({ v: 1, schedule: draft });
+  const invalid = (field: 'startTime' | 'endTime') =>
+    submitted && !parsed.success && parsed.error.issues.some((issue) => issue.path.at(-1) === field);
+  const save = async () => {
+    setSubmitted(true);
+    if (!parsed.success || pending) return;
+    setPending(true);
+    try { await props.onSave(parsed.data); }
+    finally { setPending(false); }
+  };
+  return (
+    <>
+      {draft.kind === 'once' ? null : (
+        <WeekdaysField
+          testID={`${prefix}-days`}
+          days={draft.kind === 'weekly' ? draft.daysOfWeek : []}
+          disabled={pending}
+          onChange={(days) => setDraft(({ startTime, endTime, timeZone }) => days.length > 0
+            ? { kind: 'weekly', daysOfWeek: days, startTime, endTime, timeZone }
+            : { kind: 'daily', startTime, endTime, timeZone })}
+        />
+      )}
+      <LocalTimeField
+        testID={`${prefix}-start`}
+        title={t('settingsNotifications.quietHours.startTime')}
+        value={draft.startTime}
+        disabled={pending}
+        invalid={invalid('startTime')}
+        onChange={(startTime) => setDraft((current) => ({ ...current, startTime }))}
+      />
+      <LocalTimeField
+        testID={`${prefix}-end`}
+        title={t('settingsNotifications.quietHours.endTime')}
+        value={draft.endTime}
+        disabled={pending}
+        invalid={invalid('endTime')}
+        onChange={(endTime) => setDraft((current) => ({ ...current, endTime }))}
+      />
+      <Item
+        title={t('workflows.triggers.popover.timezone')}
+        showChevron={false}
+        accessoryLayout="stacked"
+        rightElement={(
+          <ScheduleTimeZoneField
+            testID={`${prefix}-time-zone`}
+            value={draft.timeZone}
+            onChange={(timeZone) => setDraft((current) => ({ ...current, timeZone }))}
+          />
+        )}
+      />
+      <SectionContentRow>
+        <View style={styles.actions}>
+          <RoundButton testID={`${prefix}-save`} size="small" title={t('common.save')} disabled={pending} onPress={() => { void save(); }} />
+          <RoundButton testID={`${prefix}-cancel`} size="small" display="inverted" title={t('common.cancel')} disabled={pending} onPress={props.onCancel} />
+        </View>
+      </SectionContentRow>
+    </>
+  );
 }
 
 const GRANT_KINDS: readonly MachineMaintenanceJobKindV1[] = Object.freeze([
@@ -136,6 +215,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       ? `${scopeServerId}\u0000${scopeAccountId}\u0000${props.machineId}`
       : null;
   const [state, setState] = React.useState<MaintenanceState>(INITIAL_STATE);
+  const [editing, setEditing] = React.useState(false);
+  const weekdays = useWeekdayLabels();
   const [reloadToken, bumpReload] = React.useReducer((value: number) => value + 1, 0);
   const effectiveState = state.targetKey === targetKey ? state : INITIAL_STATE;
   const latestPolicy = React.useRef<MachineMaintenancePolicyV1 | null>(null);
@@ -236,8 +317,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   );
 
   const persist = React.useCallback(
-    (nextWindow: MaintenanceWindowV1 | null, nextGrants: MachineMaintenanceGrantsV1) => {
-      if (!binding || !binding.isCurrent() || !props.canManage || !targetKey) return;
+    async (nextWindow: MaintenanceWindowV1 | null, nextGrants: MachineMaintenanceGrantsV1): Promise<boolean> => {
+      if (!binding || !binding.isCurrent() || !props.canManage || !targetKey) return false;
       saveAbortRef.current?.abort();
       const controller = new AbortController();
       saveAbortRef.current = controller;
@@ -249,7 +330,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           : previous,
       );
 
-      void (async () => {
+      return (async () => {
         try {
           const result = await execute(
             MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
@@ -264,7 +345,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
               signal: controller.signal,
             },
           );
-          if (controller.signal.aborted || !binding.isCurrent()) return;
+          if (controller.signal.aborted || !binding.isCurrent()) return false;
           const parsed = result.ok
             ? MachineMaintenanceSetResultV1Schema.safeParse(result.result)
             : null;
@@ -284,7 +365,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
                   }
                 : previous,
             );
-            return;
+            return false;
           }
           setState({
             targetKey,
@@ -294,8 +375,9 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             loadFailed: false,
             saveError: null,
           });
+          return true;
         } catch {
-          if (controller.signal.aborted || !binding.isCurrent()) return;
+          if (controller.signal.aborted || !binding.isCurrent()) return false;
           setState((previous) =>
             previous.targetKey === targetKey
               ? {
@@ -305,6 +387,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
                 }
               : previous,
           );
+          return false;
         } finally {
           retirement.dispose();
           if (saveAbortRef.current === controller) {
@@ -320,7 +403,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     (choice: WindowKindChoice) => {
       const current = latestPolicy.current;
       if (!current || choice === readWindowKind(current.window)) return;
-      persist(buildWindowForChoice(choice, current.window), current.grants);
+      setEditing(false);
+      void persist(buildWindowForChoice(choice, current.window), current.grants);
     },
     [persist],
   );
@@ -329,7 +413,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     (kind: MachineMaintenanceJobKindV1, mode: MachineMaintenancePolicyModeV1) => {
       const current = latestPolicy.current;
       if (!current || current.grants[kind] === mode) return;
-      persist(current.window, { ...current.grants, [kind]: mode });
+      void persist(current.window, { ...current.grants, [kind]: mode });
     },
     [persist],
   );
@@ -391,12 +475,31 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         onChange={handleWindowKind}
       />
       {effectiveState.policy.window ? (
-        <Item
-          testID={`${testID}:window-schedule`}
-          title={t('machineMaintenance.windowScheduleTitle')}
-          subtitle={describeWindowSchedule(effectiveState.policy.window)}
-          showChevron={false}
-        />
+        <ExpandableItem
+          expanded={editing && !effectiveState.loading && props.canManage}
+          onExpandedChange={setEditing}
+          header={({ headerProps }) => (
+            <Item
+              {...headerProps}
+              disabled={disabled}
+              testID={`${testID}:window-schedule`}
+              title={t('machineMaintenance.windowScheduleTitle')}
+              subtitle={describeWindowSchedule(effectiveState.policy!.window!, weekdays)}
+            />
+          )}
+        >
+          <MaintenanceWindowEditor
+            key={targetKey}
+            testIDPrefix={`${testID}:window-editor`}
+            initial={effectiveState.policy.window}
+            onCancel={() => setEditing(false)}
+            onSave={async (window) => {
+              const saved = await persist(window, latestPolicy.current?.grants ?? effectiveState.policy!.grants);
+              if (saved) setEditing(false);
+              return saved;
+            }}
+          />
+        </ExpandableItem>
       ) : null}
       {GRANT_KINDS.map((kind) => (
         <SegmentedChoiceItem
@@ -421,3 +524,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     </ItemGroup>
   );
 });
+
+const styles = StyleSheet.create((theme) => ({
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, alignItems: 'center' },
+}));

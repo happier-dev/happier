@@ -1,0 +1,127 @@
+import { rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+import axios from 'axios';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { CliUpdateFacts } from '@happier-dev/protocol/machines/cliUpdateFacts';
+import type { MachineMaintenancePolicyV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+
+import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
+import { createManagedActivityInventory, type LiveWorkItemV1 } from './managedActivity';
+import { createMachineMaintenance } from './machineMaintenance';
+
+const policy = (grants: Partial<MachineMaintenancePolicyV1['grants']> = {}): MachineMaintenancePolicyV1 => ({
+  v: 1,
+  window: { v: 1, schedule: { kind: 'weekly', daysOfWeek: ['sun'], startTime: '03:00', endTime: '05:00', timeZone: 'Europe/Paris' } },
+  grants: { osUpdates: 'automatic', reboot: 'automatic', happierUpdates: 'automatic', ...grants },
+});
+/** Sunday 27 December 2026, 03:30 in Paris. */
+const IN_WINDOW = Date.UTC(2026, 11, 27, 2, 30);
+
+/**
+ * The real daemon maintenance, Machine client, live-work inventory and security-update path. Faked: the clock,
+ * the package manager and administrator process, the Home's HTTP answer, the restart, the updater and the push.
+ */
+async function server(initial: MachineMaintenancePolicyV1) {
+  const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+  const rebootFlag = join(dirname(fixture.statePath), 'reboot-required');
+  await writeFile(join(dirname(fixture.statePath), 'bin', 'test'),
+    `#!${process.execPath}\nimport { existsSync } from 'node:fs';\nprocess.exitCode = existsSync(${JSON.stringify(rebootFlag)}) ? 0 : 1;\n`, { mode: 0o755 });
+  const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+    if (!String(url).endsWith('/v1/machines/maintenance/get')) throw new Error(`Unexpected Home request ${String(url)}`);
+    return { status: 200, data: { ok: true, machineId: fixture.machine.id, policy: initial } };
+  });
+  onTestFinished(() => { post.mockRestore(); });
+  let now = IN_WINDOW;
+  let working: readonly LiveWorkItemV1[] = [];
+  let bootedAt = IN_WINDOW - 86_400_000;
+  const inventory = createManagedActivityInventory({ producers: [{
+    read: () => ({ items: working, coverage: 'complete' }), subscribe: () => () => {} }] });
+  onTestFinished(() => { inventory.dispose(); });
+  const done: string[] = [];
+  const told: Array<Readonly<{ what: string; reason: string }>> = [];
+  let facts: CliUpdateFacts = { currentVersion: '0.3.0', latestVersion: '0.3.1', channel: 'stable', installSource: 'managed',
+    updateCommand: 'happier self update', canUpdateRemotely: true, lastUpdate: null };
+  const target = { serverId: 'home', machineId: fixture.machine.id, installationId: fixture.installation.installationId, custodianAccountId: 'alice' };
+  const start = () => createMachineMaintenance({
+    getMachine: () => fixture.client, target: () => target, homeId: () => 'srv_home', installation: fixture.installation,
+    inventory, bootedAt: () => bootedAt, now: () => now, signal: new AbortController().signal,
+    reboot: async ({ input, context }) => {
+      expect(input).toEqual({ serverId: 'srv_home', machineId: target.machineId, expectedInstallationId: target.installationId });
+      expect(context.machineAdmission).toMatchObject({ actorAccountId: 'alice', custodianAccountId: 'alice', role: 'manage' });
+      done.push('restart');
+      return { kind: 'accepted', operation: { operationId: 'restart' }, bootedAt };
+    },
+    happier: { readFacts: () => facts, refreshFacts: () => { done.push('check Happier'); },
+      startUpdate: async () => { done.push('update Happier'); return { kind: 'started' }; } },
+    notifyUpdateFailed: async failure => { told.push(failure); },
+  });
+  return {
+    fixture, done, told, start, post,
+    at: (value: number) => { now = value; },
+    work: (items: readonly LiveWorkItemV1[]) => { working = items; },
+    booted: (value: number) => { bootedAt = value; },
+    happier: (value: Partial<CliUpdateFacts>) => { facts = { ...facts, ...value }; },
+    needsRestart: async (needed: boolean) => needed ? writeFile(rebootFlag, '') : rm(rebootFlag, { force: true }),
+    installed: async () => (await fixture.readInstalled()).version,
+  };
+}
+
+describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine inside its window', () => {
+  it('installs security updates, restarts when needed and updates Happier, once per window and never while work runs', async () => {
+    const machine = await server(policy());
+    await machine.needsRestart(true);
+    const daemon = machine.start();
+
+    machine.at(IN_WINDOW - 3_600_000);
+    await daemon.tick();
+    machine.at(IN_WINDOW);
+    machine.work([{ category: 'session', state: 'active', ownerRef: 'session-1' }]);
+    await daemon.tick();
+    expect(await machine.installed()).toBeNull();
+    expect(machine.done).toEqual([]);
+
+    machine.work([]);
+    await daemon.tick();
+    expect(await machine.installed()).toBe('1.0');
+    expect(machine.done).toEqual(['restart']);
+
+    // The restarted server's new daemon: this window's restart is behind it even though the system still asks for one.
+    machine.booted(IN_WINDOW + 60_000);
+    machine.at(IN_WINDOW + 120_000);
+    const restarted = machine.start();
+    await restarted.tick();
+    expect(machine.done).toEqual(['restart', 'update Happier']);
+    await restarted.tick();
+    expect(machine.done).toEqual(['restart', 'update Happier']);
+    expect(machine.told).toEqual([]);
+    // One read of the choices serves every tick until the Machine's row changes.
+    expect(machine.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does only what is set to Automatically', async () => {
+    const machine = await server(policy({ osUpdates: 'ask', reboot: 'off', happierUpdates: 'ask' }));
+    await machine.needsRestart(true);
+    await machine.start().tick();
+    expect(await machine.installed()).toBeNull();
+    expect(machine.done).toEqual([]);
+    expect(machine.told).toEqual([]);
+  });
+
+  it('tells the person once when an update fails, and leaves the restart for when no update asks for one', async () => {
+    const machine = await server(policy());
+    await machine.fixture.setInstallerFailure(true);
+    const failedAt = IN_WINDOW + 60_000;
+    machine.happier({ lastUpdate: { targetVersion: '0.3.1', outcome: 'rolledBack', at: failedAt, message: 'The new version did not start.' } });
+    machine.at(IN_WINDOW + 120_000);
+    const daemon = machine.start();
+    await daemon.tick();
+    await daemon.tick();
+    expect(await machine.installed()).toBeNull();
+    expect(machine.told).toEqual([
+      { what: 'security', reason: expect.any(String) },
+      { what: 'happier', reason: 'The new version did not start.' },
+    ]);
+    expect(machine.done).toEqual([]);
+  });
+});

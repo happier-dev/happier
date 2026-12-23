@@ -9,10 +9,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import {
-    admitMachineMaintenanceForMachineInTx,
-    eraseMachineMaintenancePoliciesForAccountInTx,
-} from '@/app/machines/machineMaintenancePolicy';
+import { eraseMachineMaintenancePoliciesForAccountInTx } from '@/app/machines/machineMaintenancePolicy';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -27,7 +24,7 @@ afterAll(async () => {
     await harness?.close();
 });
 
-it('persists maintenanceWindowV1 and standing grants on Machine, enforces access boundaries, and drives canonical occurrence admission', async () => {
+it('persists maintenanceWindowV1 and standing grants on Machine, enforces access boundaries, and tells the Machine about a change', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const machineId = randomUUID();
@@ -93,6 +90,10 @@ it('persists maintenanceWindowV1 and standing grants on Machine, enforces access
             },
         });
 
+        // The Machine's daemon carries the policy out, so its own change row moves.
+        expect(await db.accountChange.findFirst({ where: { accountId: owner.id, kind: 'machine', entityId: machineId } }))
+            .not.toBeNull();
+
         // 3. Read back persisted policy
         const readBack = await app.inject({
             method: 'POST',
@@ -145,40 +146,7 @@ it('persists maintenanceWindowV1 and standing grants on Machine, enforces access
             error: 'machine_unavailable',
         });
 
-        // 6. Server-side canonical admission helper evaluates persisted policy
-        const insideOvernightMs = Date.parse('2026-12-07T01:15:00Z'); // Monday 01:15 UTC -> Sunday 2026-12-06 occurrence
-        const admitted = await inTx(tx => admitMachineMaintenanceForMachineInTx(tx, {
-            machineId,
-            job: 'reboot',
-            atMs: insideOvernightMs,
-        }));
-        expect(admitted).toMatchObject({
-            ok: true,
-            machineId,
-            admission: {
-                admitted: true,
-                mode: 'automatic',
-                occurrenceStartDate: '2026-12-06',
-            },
-        });
-
-        const secondSameOccurrence = await inTx(tx => admitMachineMaintenanceForMachineInTx(tx, {
-            machineId,
-            job: 'reboot',
-            atMs: insideOvernightMs,
-            consumedOccurrenceStartDates: ['2026-12-06'],
-        }));
-        expect(secondSameOccurrence).toMatchObject({
-            ok: true,
-            admission: {
-                admitted: false,
-                mode: 'automatic',
-                reason: 'occurrence_already_consumed',
-                occurrenceStartDate: '2026-12-06',
-            },
-        });
-
-        // 7. Account erasure helper clears persisted maintenance policies
+        // 6. Account erasure helper clears persisted maintenance policies
         await inTx(tx => eraseMachineMaintenancePoliciesForAccountInTx(tx, owner.id));
         const afterErase = await app.inject({
             method: 'POST',

@@ -107,7 +107,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   homeDomainActionRow({
     id: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
     title: 'Set Always-On for a Machine',
-    description: 'Enable or disable Home-managed operations for this Machine. A plan lapse stops bundled monitoring and leaves Machine power unchanged.',
+    description: 'Enable or disable Home-managed operations for this Machine. To be told when it stays offline, also turn on the setting notifications.machineOffline for it. A plan lapse leaves Machine power unchanged.',
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority' },
     safety: 'safe',
@@ -116,7 +116,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/machines/always-on/enrollment/set',
     inputSchema: AlwaysOnServerEnrollmentSetInputV1Schema,
     outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema,
-    inputHints: { description: 'Enable or disable Home-managed operations for this Machine. A plan lapse stops bundled monitoring and leaves Machine power unchanged.', fields: [
+    inputHints: { description: 'Enable or disable Home-managed operations for this Machine. To be told when it stays offline, also turn on the setting notifications.machineOffline for it. A plan lapse leaves Machine power unchanged.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'enabled', title: 'Enable Always-On', widget: 'boolean', required: true },
     ] },
@@ -141,19 +141,21 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   homeDomainActionRow({
     id: MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
     title: 'Set Machine maintenance policy',
-    description: 'Set the maintenance window and standing reboot, OS update, and Happier update grants for a Machine.',
+    description: 'Set when a Machine may maintain itself (days, start, end, time zone) and whether security updates, restarts and Happier updates run automatically inside that window. "ask" and "off" never run by themselves.',
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority' },
     safety: 'safe',
     sideEffectClass: 'write', changesAccount: true,
+    mcp: true,
+    mcpToolName: 'machines_maintenance_set',
     cliPath: ['machines', 'maintenance', 'set'],
     path: '/v1/machines/maintenance/set',
     inputSchema: MachineMaintenanceSetInputV1Schema,
     outputSchema: MachineMaintenanceSetResultV1Schema,
-    inputHints: { description: 'Set the maintenance window and standing reboot, OS update, and Happier update grants for a Machine.', fields: [
+    inputHints: { description: 'Set when a Machine may maintain itself (days, start, end, time zone) and whether security updates, restarts and Happier updates run automatically inside that window. "ask" and "off" never run by themselves.', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
-      { path: 'window', title: 'Maintenance window', widget: 'text' },
-      { path: 'grants', title: 'Standing maintenance grants', widget: 'text', required: true },
+      { path: 'window', title: 'Maintenance window', widget: 'json' },
+      { path: 'grants', title: 'What runs automatically', widget: 'json', required: true },
     ] },
   }),
   homeDomainActionRow({

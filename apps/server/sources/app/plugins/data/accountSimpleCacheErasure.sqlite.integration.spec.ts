@@ -5,7 +5,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { reconcileMachineRecoveryNoticeRequestsInTx } from "@/app/activity/remoteAlerts/submitMachineRemoteAlerts";
 import type { PolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
-import { recordConsumedMaintenanceOccurrenceInTx } from "@/app/machines/machineMaintenancePolicy";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { setManagedServerEnrollmentInTx } from "@/app/plans/accountPlanEntitlement";
 import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
@@ -65,11 +64,6 @@ describe("SimpleCache entity erasure correctness (SQLite integration)", () => {
                 } as any,
             });
             await setManagedServerEnrollmentInTx(tx, accountId, { machineIds: [machineId], enabled: true });
-            await recordConsumedMaintenanceOccurrenceInTx(tx, {
-                accountId,
-                machineId,
-                occurrenceStartDate: "2026-12-11",
-            });
         });
 
         await recordDeliveredSessionRetentionNotice(
@@ -94,7 +88,6 @@ describe("SimpleCache entity erasure correctness (SQLite integration)", () => {
             providerPlanKey: `billing.provider-plan-candidates.v1:${accountId}`,
             retentionNoticeKey: `retention.session-notice.v1:${accountId}`,
             managedServerEnrollmentKey: `deployment.managed-server-enrollment.v1:${accountId}:${machineId}`,
-            maintenanceConsumedKey: `machine.maintenance.consumed.v1:${accountId}:${machineId}`,
         };
     }
 
@@ -177,27 +170,11 @@ describe("SimpleCache entity erasure correctness (SQLite integration)", () => {
             });
             await setManagedServerEnrollmentInTx(tx, accountA, { machineIds: [revokedMachineId, keptMachineId], enabled: true });
             await setManagedServerEnrollmentInTx(tx, accountB, { machineIds: [otherMachineId], enabled: true });
-            await recordConsumedMaintenanceOccurrenceInTx(tx, {
-                accountId: accountA,
-                machineId: revokedMachineId,
-                occurrenceStartDate: "2026-12-11",
-            });
-            await recordConsumedMaintenanceOccurrenceInTx(tx, {
-                accountId: accountA,
-                machineId: keptMachineId,
-                occurrenceStartDate: "2026-12-11",
-            });
-            await recordConsumedMaintenanceOccurrenceInTx(tx, {
-                accountId: accountB,
-                machineId: otherMachineId,
-                occurrenceStartDate: "2026-12-11",
-            });
         });
 
         const keysFor = (accountId: string, machineId: string) => [
             `machine-remote-alert:recovery:${JSON.stringify(accountId)}:${JSON.stringify(machineId)}`,
             `deployment.managed-server-enrollment.v1:${accountId}:${machineId}`,
-            `machine.maintenance.consumed.v1:${accountId}:${machineId}`,
         ];
 
         for (const key of [...keysFor(accountA, revokedMachineId), ...keysFor(accountA, keptMachineId), ...keysFor(accountB, otherMachineId)]) {
