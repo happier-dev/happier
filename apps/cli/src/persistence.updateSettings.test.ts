@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { ensureProtectedLocalStateFileParentDirectory, verifyProtectedLocalStatePath } from '@/utils/fs/protectedLocalState';
 
 describe('updateSettings', () => {
   const envBackup = snapshotEnvValues(['HAPPIER_HOME_DIR']);
@@ -48,8 +49,8 @@ describe('updateSettings', () => {
     expect(existsSync(configuration.settingsFile)).toBe(true);
     expect(existsSync(`${configuration.settingsFile}.lock`)).toBe(false);
     if (process.platform !== 'win32') {
-      const homeStats = await stat(configuration.happyHomeDir);
-      expect(homeStats.mode & 0o077).toBe(0);
+      await ensureProtectedLocalStateFileParentDirectory(configuration.happyHomeDir, { createIfMissing: false });
+      await verifyProtectedLocalStatePath(configuration.settingsFile, 'file');
     }
 
     const persisted = JSON.parse(await readFile(configuration.settingsFile, 'utf8')) as {
