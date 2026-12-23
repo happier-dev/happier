@@ -15,6 +15,7 @@ import { readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { HappierDataTable } from './DataRows.js';
+import { HappierScrollArea } from '../layout/Layout.js';
 import { ChartDatum, resolveChartColumnKey, useChartInteractionAvailable, type ChartControlOptions, type ChartDatumControl } from './ChartDatum.js';
 import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
@@ -38,7 +39,10 @@ export type StackedSeriesChartProps = Readonly<{
   size: 'inline' | 'tile' | 'full';
   /** The plot's own height; the axis, legend and Details lines stand under it. */
   viewportHeight?: number;
-  /** The room for the whole closed chart (a card's body): the plot takes what those lines leave. */
+  /**
+   * The room for the whole chart (a card's body): the plot takes what those lines leave. Open, the exact values take
+   * the plot's and the legend's place in the same room and scroll inside it.
+   */
   fitHeight?: number;
   width?: number;
   /**
@@ -429,7 +433,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const showLegend = props.showLegend ?? (!inline && props.series.length > 1);
   // The values toggle is quiet meta: at the legend's trailing end when there is one, else on its own line
   // at the same trailing edge. On the leading edge it sat under the first axis label and read as one more.
-  const toggleInLegend = showLegend && !props.summary;
+  const valuesFillRoom = valuesExpanded && props.fitHeight !== undefined;
+  const toggleInLegend = showLegend && !props.summary && !valuesFillRoom;
   const valuesToggle = valuesLabel ? <HappierDataValuesToggle theme={props.theme}
     testID={props.testID ? `${props.testID}-values-toggle` : undefined}
     label={valuesExpanded ? collapseLabel : valuesLabel} expanded={valuesExpanded} onPress={() => {
@@ -453,8 +458,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     ? Math.max(0, scaleLabelLine / 2 - plotTop) : 0;
   const valuesLent = useContext(HappierDataValuesMenuContext) !== null;
   const axisTop = props.showPeakValue && props.showPointLabels ? 16 : HAPPIER_DATA_METRICS.axisGapPx;
+  const toggleLinePx = valuesToggle && !toggleInLegend && !valuesLent ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0;
   const linesUnderPlot = (showAxis ? axisTop + scaleLabelLine : 0) + (showLegend ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0)
-    + (valuesToggle && !toggleInLegend && !valuesLent ? HAPPIER_DATA_METRICS.blockGapPx + scaleLabelLine : 0);
+    + toggleLinePx;
   const plotHeight = props.fitHeight === undefined ? props.viewportHeight : props.fitHeight - linesUnderPlot;
   const height = Math.max(1, (plotHeight ?? (inline ? 16 : props.size === 'tile' ? 64 : 150)) - scaleInset);
   const topInset = props.showPeakValue ? 32 : scaleInset;
@@ -1173,6 +1179,19 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   }, [showExactValues, props.series, readingBuckets]);
   const exactColumns = expandedValues?.columns ?? props.series;
   const exactBuckets = expandedValues?.buckets ?? readingBuckets;
+  const exactValues = showNativeValues ? <View testID={props.testID ? `${props.testID}-values` : undefined}>
+      {exactBuckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
+        { justifyContent: 'center', paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }, { top: 0, bottom: 0 }))}
+    </View> : valuesExpanded ? <View style={valuesFillRoom ? undefined : { marginTop: HAPPIER_DATA_METRICS.blockGapPx }}><HappierDataTable theme={props.theme} label={props.label}
+      // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
+      columns={[{ label: props.valuesCoordinateLabel ?? localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
+        ...exactColumns.map((entry) => ({ label: entry.label }))]}
+      // Format numeric cells at the table owner so alignment and numeric styling still use the raw measurement.
+      valueFormatter={exactFormat}
+      rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
+        ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
+      rowDatums={exactBuckets.map(datumOf)}
+      testID={props.testID ? `${props.testID}-values` : undefined} /></View> : null;
   return <View testID={props.testID} accessible={nativeInline && !props.decorative ? true : undefined}
     aria-hidden={props.decorative} importantForAccessibility={props.decorative ? 'no-hide-descendants' : undefined}
     role={!props.decorative && !nativeInline ? 'group' : undefined}
@@ -1184,6 +1203,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       if (visibleWidth !== null) setWidth(visibleWidth);
     // A chart still being read has no bars to size it: its plot fills its column until they land.
     }} style={props.width ? { width: props.width } : props.pending ? { alignSelf: 'stretch' } : undefined}>
+    {valuesFillRoom ? <HappierScrollArea testID={props.testID ? `${props.testID}-values-scroll` : undefined}
+      accessibilityLabel={props.label} style={{ height: Math.max(1, props.fitHeight! - toggleLinePx) }}>{exactValues}</HappierScrollArea> : <>
     {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: HAPPIER_SERIES_ANNOTATION_GAP_PX }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
     <View style={{ position: 'relative' }}>
       {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: props.scaleGutter ?? 0, top: topInset, height }}>
@@ -1262,22 +1283,11 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     </View>;
     })() : null}
     {props.summary ? <HappierText style={text.caption} tabularNumbers>{props.summary}</HappierText> : null}
+    </>}
     {valuesLabel && !toggleInLegend ? props.pending
       // The toggle's room is held, undrawn and inert, until there are values to open.
       ? <View aria-hidden pointerEvents="none" importantForAccessibility="no-hide-descendants" style={{ opacity: 0 }}>{valuesToggle}</View>
       : valuesToggle : null}
-    {showNativeValues ? <View testID={props.testID ? `${props.testID}-values` : undefined}>
-      {exactBuckets.map((bucket, index) => bucketControl(bucket, index, <HappierText style={text.caption} tabularNumbers>{describe(bucket)}</HappierText>,
-        { justifyContent: 'center', paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx }, { top: 0, bottom: 0 }))}
-    </View> : valuesExpanded ? <View style={{ marginTop: HAPPIER_DATA_METRICS.blockGapPx }}><HappierDataTable theme={props.theme} label={props.label}
-      // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
-      columns={[{ label: props.valuesCoordinateLabel ?? localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
-        ...exactColumns.map((entry) => ({ label: entry.label }))]}
-      // Format numeric cells at the table owner so alignment and numeric styling still use the raw measurement.
-      valueFormatter={exactFormat}
-      rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
-        ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
-      rowDatums={exactBuckets.map(datumOf)}
-      testID={props.testID ? `${props.testID}-values` : undefined} /></View> : null}
+    {valuesFillRoom ? null : exactValues}
   </View>;
 }

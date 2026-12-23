@@ -8,6 +8,7 @@ import { projectHappierUiEnvironment } from '../../environment/projectEnvironmen
 import { Animated, View } from 'react-native';
 import { Path, Svg } from 'react-native-svg';
 import { BurnUpChart, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataValuesMenuContext } from './ValuesToggle.js';
 import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 import { HappierDataChart } from './Chart.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
@@ -178,6 +179,24 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'controlled-details-values')).toBeNull();
       await mount.render(render(true));
       expect(find(mount.container, 'controlled-details-values')?.textContent).toContain('0.00004');
+    } finally { mount.unmount(); }
+  });
+  it("opens the exact values in the chart's place, scrolling inside the room its card holds", async () => {
+    const render = (valuesExpanded: boolean) => <StackedSeriesChart theme={theme} label="Tokens" width={320} fitHeight={88}
+      series={series} variant="bar" size="tile" testID="card" valuesLabel="Show all" valuesExpanded={valuesExpanded} />;
+    const lend = vi.fn();
+    const mount = mountThroughReactNativeWeb(<HappierDataValuesMenuContext.Provider value={lend}>{render(false)}</HappierDataValuesMenuContext.Provider>);
+    try {
+      expect(find(mount.container, 'card-values')).toBeNull();
+      expect(mount.container.querySelector('[data-testid^="card-bar-"]')).toBeTruthy();
+      await mount.render(<HappierDataValuesMenuContext.Provider value={lend}>{render(true)}</HappierDataValuesMenuContext.Provider>);
+      const room = find(mount.container, 'card-values-scroll');
+      expect(getComputedStyle(room).height).toBe('88px');
+      expect(room.contains(find(mount.container, 'card-values'))).toBe(true);
+      expect(find(mount.container, 'card-values').textContent).toContain('0.00004');
+      expect(mount.container.querySelector('[data-testid^="card-bar-"]')).toBeNull();
+      // The card's menu still holds the way back.
+      expect(lend).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ expanded: true }));
     } finally { mount.unmount(); }
   });
   it.each(['inline', 'tile'] as const)('keeps a dense %s history exact without requiring a Details toggle', size => {

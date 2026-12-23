@@ -287,6 +287,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // has no room for the two side by side) and the coverage note leave. A phone's card has no line for that note under
   // the figure, so its caption says it; a failed read keeps its own line, with its Retry.
   const figureOverChart = skyline && phone && today !== null;
+  // Open there, the exact values take the figure's room too: under it they would show one day at a time.
+  const valuesOverFigure = figureOverChart && details.valuesExpanded;
   const figurePx = useWidgetSummaryHeightPx(figureOverChart ? { unit: true, sentence: false, hairline: false } : null);
   const pageHasCoverageDetail = useUsageWidgetPageHasCoverageDetail();
   const coverageGaps = props.coveragePresentation === 'elsewhere' ? [] : readUsageCoverageGaps(props.slice, COVERAGE_SOURCES);
@@ -297,7 +299,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     coverageInCaption && usageCoverageSummary(props.slice, COVERAGE_SOURCES)));
   const compactRoomPx = compact ? presentation?.geometry?.height : undefined;
   const fitHeight = compactRoomPx === undefined ? undefined
-    : Math.max(1, compactRoomPx - (showsCoverage ? theme.space.s10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0) - (figureOverChart ? figurePx + theme.space.s8 : 0));
+    : Math.max(1, compactRoomPx - (showsCoverage ? theme.space.s10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0) - (figureOverChart && !valuesOverFigure ? figurePx + theme.space.s8 : 0));
   if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh}
@@ -366,10 +368,10 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       {skyline && today !== null ? (
         // A phone has no room for the skyline beside its figure: the figure stands over it.
         <View style={phone ? { gap: theme.space.s8 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
-          <View style={phone ? null : { flex: 1, minWidth: 0 }}>
+          {valuesOverFigure ? null : <View style={phone ? null : { flex: 1, minWidth: 0 }}>
             <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={format(today)}
               unit={metric === 'cost' ? t('usage.board.page.spentToday') : t('usage.board.page.tokensToday')} />
-          </View>
+          </View>}
           <View style={phone ? null : { flex: 2, minWidth: 0 }}>{chart}</View>
         </View>
       ) : chart}

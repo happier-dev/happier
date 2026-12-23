@@ -1,11 +1,11 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
-import { Dimensions } from 'react-native';
+import { Dimensions, StyleSheet } from 'react-native';
 import { GestureDetector } from 'react-native-gesture-handler';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
-import { HAPPIER_FRESHNESS_LINE_METRICS, StackedSeriesChart, resolveHappierWidgetSummaryHeightPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FRESHNESS_LINE_METRICS, HappierDataValuesMenuContext, StackedSeriesChart, type HappierDataValuesMenuEntry, resolveHappierWidgetSummaryHeightPx } from '@happier-dev/plugin-ui/presentation';
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
@@ -110,11 +110,14 @@ describe('Daily period chart', () => {
     vi.spyOn(Dimensions, 'get').mockReturnValue({ width: window, height: 844, scale: 1, fontScale: 1 });
     const props = fixture(Array.from({ length: 30 }, (_, index) => 100 + index), now, true, 'day', undefined, false, { relative: '30days' });
     let caption: string | null = null;
+    // The card's ⋯ menu takes the chart's "Show all", as on Home.
+    let menuEntry: HappierDataValuesMenuEntry | null = null;
+    const lend = (_key: string, entry: HappierDataValuesMenuEntry | null) => { menuEntry = entry; };
     const screen = await renderControls(
       <WidgetFrameBodyCaptionContext.Provider value={next => { caption = next; }}>
       <WidgetPresentationProvider value={{ size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'compact' },
         geometry: { width: body, height: room } }}>
-        <UsageDailyWidget {...props} />
+        <HappierDataValuesMenuContext.Provider value={lend}><UsageDailyWidget {...props} /></HappierDataValuesMenuContext.Provider>
       </WidgetPresentationProvider>
       </WidgetFrameBodyCaptionContext.Provider>,
     );
@@ -129,6 +132,14 @@ describe('Daily period chart', () => {
     expect(fit + figure + (noteLine ? 10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0)).toBeLessThanOrEqual(room);
     // …and stays a chart: at least 48 px of plot over the dates.
     expect(fit).toBeGreaterThanOrEqual(48 + 18);
+
+    // Open, the exact values stand where the chart stood, scrolling inside the same held room.
+    await act(async () => { menuEntry!.onPress(); });
+    expect(screen.findHostByTestId('daily.chart-bar-0-0-dots')).toBeNull();
+    expect(screen.findHostByTestId('daily.chart-values-row-0')).toBeTruthy();
+    const values = StyleSheet.flatten(screen.findHostByTestId('daily.chart-values-scroll')!.props.style).height as number;
+    expect(values).toBeGreaterThanOrEqual(60);
+    expect(values + (noteLine ? 10 + HAPPIER_FRESHNESS_LINE_METRICS.minHeightPx : 0)).toBeLessThanOrEqual(room);
   });
 
   it.each(['tokens', 'cost'] as const)('leaves recorded single-Agent %s bars eligible for peaks in incomplete history', async metric => {
