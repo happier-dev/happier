@@ -64,7 +64,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); transport.mockRes
 const managerSessionId = 'c123456789012345678901234';
 
 describe('signed SDK Design upload approval', () => {
-  it.each(['approve', 'approve PAT', 'approve create', 'reject', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
+  it.each(['approve', 'approve PAT', 'approve create', 'approve unsigned', 'reject', 'reject unsigned', 'invocation expiry', 'different Account', 'changed caller digest'] as const)(
     'keeps one reviewed upload with its requesting Account through %s', async decision => {
       await withConfiguredDaemonTestHome({ prefix: 'happier-design-upload-review-' }, async () => {
         const signal = new AbortController();
@@ -73,6 +73,8 @@ describe('signed SDK Design upload approval', () => {
         const installation = await readOrCreateInstallationIdentity();
         const privateKey = decodeBase64(installation.privateKey, 'base64url');
         const requester = 'requester';
+        // An Agent Session's save reaches the Artifact through an unsigned parent; the installed Account is the requester.
+        const unsigned = decision.endsWith('unsigned');
         const custodian = decision === 'approve PAT' ? requester : 'machine-owner';
         const patIds = { principalId: 'design-principal', credentialId: '11111111-1111-4111-8111-111111111111' } as const;
         const home = 'srv_design';
@@ -153,14 +155,16 @@ describe('signed SDK Design upload approval', () => {
             sourceCustody: { kind: 'account_release', pluginId: action.pluginId, version: '1.0.0',
               archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
             surface: 'cli', signal: signal.signal, isOccurrenceCurrent: () => !signal.signal.aborted,
+            // An Agent turn identifies its request by its turn correlation; only a signed parent carries its own.
+            ...(unsigned ? { correlationId: 'design-agent-turn' } : {}),
             approvalContext: { serverId: home, serverIdentityId: home, runtimeAccountId: requester,
               actionRequestId: authorization.binding.requestId, externalActionTarget: target,
-              externalActionExecutionAuthorization: authorization,
+              ...(unsigned ? {} : { externalActionExecutionAuthorization: authorization }),
               // Real ingress carries the admitted token credential beside its signed authorization.
               ...(decision === 'approve PAT' ? { externalActionCredential: { accountId: requester, ...patIds,
                 grant: API_TOKEN_FULL_GRANT_V1 } } : {}),
-              signExternalActionApprovalInput: ({ actionId, input, target }) =>
-                signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey }),
+              ...(unsigned ? {} : { signExternalActionApprovalInput: ({ actionId, input, target }: Parameters<NonNullable<import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext['signExternalActionApprovalInput']>>[0]) =>
+                signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey }) }),
             },
           },
           actionExecutor: { ...createActionExecutor(deps),
@@ -180,9 +184,9 @@ describe('signed SDK Design upload approval', () => {
         const first = await Promise.race([waiting.promise.then(() => 'waiting' as const), outcome]);
         expect(first).toBe('waiting');
         expect(stored).toMatchObject({ status: 'open', executionOriginV1: {
-          accountId: requester, target, caller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
+          accountId: requester, ...(unsigned ? {} : { target }), caller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
         } });
-        expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(stored))).toEqual({ kind: 'live_invocation', daemonMachineId: machineId });
+        if (!unsigned) expect(resolveApprovalExecutor(ApprovalRequestV2Schema.parse(stored))).toEqual({ kind: 'live_invocation', daemonMachineId: machineId });
         expect(updateAuthorizations).toEqual([]);
         // A person decides from an Inbox tab that has no access to the daemon's waiter: the
         // Inbox forwards an Approve to the daemon holding the live upload, never writing it itself.
@@ -207,15 +211,18 @@ describe('signed SDK Design upload approval', () => {
             serverId: home, serverIdentityId: home, runtimeAccountId: accountId,
           });
         };
-        if (decision === 'approve' || decision === 'approve PAT' || creates) {
+        if (decision === 'approve' || decision === 'approve PAT' || decision === 'approve unsigned' || creates) {
           expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
           const written = creates ? 1 : 2;
           expect(await outcome).toEqual({ result: { artifactId, revision: { headerVersion: written, bodyVersion: written } } });
           expect(await decide(requester, 'approve')).toMatchObject({ ok: true });
           // The signed original invocation, not the deciding person, wrote the reviewed upload.
-          expect(updateAuthorizations).toEqual([{ authorization, requester,
-            caller: expect.objectContaining({ kind: 'plugin', pluginId: action.pluginId, occurrenceId: 'active-design' }) }]);
-          expect((updateAuthorizations[0] as { authorization: unknown }).authorization).toBe(authorization);
+          // An unsigned Agent parent writes with the installed Account; only a signed one records its requester headers.
+          if (!unsigned) {
+            expect(updateAuthorizations).toEqual([{ authorization, requester,
+              caller: expect.objectContaining({ kind: 'plugin', pluginId: action.pluginId, occurrenceId: 'active-design' }) }]);
+            expect((updateAuthorizations[0] as { authorization: unknown }).authorization).toBe(authorization);
+          }
           const saved = await store.readRevisionContent(artifactId, {});
           expect(saved?.artifact.revision).toEqual({ headerVersion: written, bodyVersion: written });
           expect([...saved?.bytes ?? []]).toEqual([...binary.bytes]);

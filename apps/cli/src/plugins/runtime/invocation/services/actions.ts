@@ -910,9 +910,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // does not observe operation progress.
         // A signed installed Design save keeps its requester and one-use upload
         // reader on this invocation until its Approval settles.
-        const signedDesignUpload = Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization)
-            && Boolean(options?.artifactBinaryTransfer?.consume)
+        // Any installed Design save keeps its one-use upload reader on this invocation
+        // until its Approval settles; a signed one also keeps its admitted requester.
+        const designUpload = Boolean(options?.artifactBinaryTransfer?.consume)
             && isDesignWorkArtifactUploadV1(actionId, parsedPluginInput.data);
+        const signedDesignUpload = designUpload
+            && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
         // A Session's own private capture keeps its opened view until the parent consumes it
         // or withdraws, so Approval resumes inside this invocation.
         const browserOpen = actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && executionSurface === 'plugin'
@@ -923,7 +926,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && Boolean(source?.externalActionExecutionAuthorization ?? params.seed.externalActionContext?.externalActionExecutionAuthorization);
         const retainsInput = isScmReviewWorkspaceMaterializationActionIdV1(actionId)
             || isPluginRetainedInputActionIdV1(actionId)
-            || signedDesignUpload || retainsCapture;
+            || designUpload || retainsCapture;
         const invocationRetirement = retainsInput && !retainsCapture ? new AbortController() : null;
         const executionSignal = invocationRetirement ? AbortSignal.any([signal, invocationRetirement.signal]) : signal;
         const invocationExecutor = retainsInput
