@@ -74,7 +74,7 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
             if (row) onChange(setApiTokenGrantProfile(value, row));
         }
     });
-    const copy = (row: ReadableApprovalProfileV1) => showNewApprovalProfile({ profileRows: [], copyOf: row.profile, write,
+    const copy = (row: ReadableApprovalProfileV1) => showNewApprovalProfile({ profileRows: [row], start: 'copy', write,
         onCreated: (_profile, created) => onChange(setApiTokenGrantProfile(value, created)) });
 
     const glyph = (name: IconName) => <Icon name={name} size={16} color={theme.colors.text.secondary} />;

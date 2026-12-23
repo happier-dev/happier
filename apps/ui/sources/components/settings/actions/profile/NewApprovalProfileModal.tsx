@@ -31,8 +31,8 @@ type NewApprovalProfileProps = Readonly<{
     write?: ApprovalProfileWriter;
     /** The Account whose policy supplies the starting rules when the writer targets another Home. */
     scope?: ServerAccountScope;
-    /** Opened on another start than the empty one. */
-    start?: 'readOnly';
+    /** Opened on another start than the empty one; `copy` copies the first of `profileRows` and suggests a name for it. */
+    start?: 'readOnly' | 'copy';
     /** "Save as profile": these Actions are its start, so only its name is asked. */
     selection?: ApprovalProfileSelectedActions;
     /** What else creating it does, said before the person does it. */
@@ -63,7 +63,8 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const actionsSettings = useScopedAccountSetting(props.scope, 'actionsSettingsV1');
     const sources = React.useMemo(() => profileRows.map((row) => row.profile), [profileRows]);
-    const [name, setName] = React.useState('');
+    const [name, setName] = React.useState(props.start === 'copy' && sources[0]
+        ? t('workflows.triggers.guided.profile.startCopyOf', { name: sources[0].name }) : '');
     const [start, setStart] = React.useState<NewProfileStart>(props.start ?? 'selected');
     const [sourceId, setSourceId] = React.useState<string | null>(sources[0]?.id ?? null);
     const [creating, setCreating] = React.useState(false);
@@ -128,7 +129,7 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
                     placeholder={t('workflows.triggers.guided.profile.namePlaceholder')}
                 />
             </HappierField>
-            {props.ownerChoice ? <ArtifactCreateOwnerField serverId={props.ownerChoice.serverId}
+            {props.ownerChoice ? <ArtifactCreateOwnerField presentation="flow" serverId={props.ownerChoice.serverId}
                 owner={owner} onChange={setOwner} testID="approval-profile-create.owner" disabled={creating} /> : null}
             {selection?.wholeGroups ? <Text style={styles.note} testID="approval-profile-create.whole-groups">{t('approvalProfilePage.saveAsWholeGroups')}</Text> : null}
             {props.note ? <Text style={styles.note} testID="approval-profile-create.note">{props.note}</Text> : null}
