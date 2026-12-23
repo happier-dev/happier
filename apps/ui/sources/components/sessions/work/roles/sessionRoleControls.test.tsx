@@ -310,27 +310,44 @@ describe('Session Role and notes controls', () => {
     });
 
     it('adds a Subagent to this Session from the panel, and keeps the form when the Session refuses', async () => {
-        const { SessionCrewAddRowSheet } = await import('../SessionCrewAddRowSheet');
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
         const onClose = vi.fn();
         const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
-        const screen = await renderScreen(<SessionCrewAddRowSheet sessionId="worker" scope={scope} as="subagent" usedRoleIds={[]}
+        const screen = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as="subagent" usedRoleIds={[]}
             onClose={onClose} setChrome={() => {}} />);
-        const add = () => screen.findAll(node => node.props.testID === 'session-crew-add-row.add' && node.props.disabled !== undefined)[0]!.props;
+        const add = () => screen.findAll(node => node.props.testID === 'session-crew-row.save' && node.props.disabled !== undefined)[0]!.props;
         expect(add().disabled).toBe(true);
-        await act(async () => { screen.changeTextByTestId('session-crew-add-row.name', 'Scout'); });
-        await act(async () => { screen.changeTextByTestId('session-crew-add-row.job', 'Read the diff'); });
+        await act(async () => { screen.changeTextByTestId('session-crew-row.name', 'Scout'); });
+        await act(async () => { screen.changeTextByTestId('session-crew-row.job', 'Read the diff'); });
         expect(add().disabled).toBe(false);
 
         shared.refused.add('session.roles.add');
-        await screen.pressByTestIdAsync('session-crew-add-row.add');
+        await screen.pressByTestIdAsync('session-crew-row.save');
         await vi.waitFor(() => expect(shared.alerts).toHaveLength(1));
         expect(onClose).not.toHaveBeenCalled();
         shared.refused.clear();
-        await screen.pressByTestIdAsync('session-crew-add-row.add');
+        await screen.pressByTestIdAsync('session-crew-row.save');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         expect(shared.calls.at(-1)).toMatchObject({ method: 'session.roles.add', sessionId: 'worker',
             payload: { sessionId: 'worker', row: { as: 'subagent', label: 'Scout', job: 'Read the diff' } } });
         expect(shared.calls.at(-1)).not.toHaveProperty('payload.row.rowId');
+    });
+
+    it('changes a row that has not started, or removes it, in this Session', async () => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const onClose = vi.fn();
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const row = { rowId: 'writer', as: 'subagent' as const, roleId: 'scout', title: 'Scout', job: 'Read the diff' };
+        const screen = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as="subagent" row={row} usedRoleIds={['scout']}
+            onClose={onClose} setChrome={() => {}} />);
+        await act(async () => { screen.changeTextByTestId('session-crew-row.job', 'Read the tests'); });
+        await screen.pressByTestIdAsync('session-crew-row.save');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(shared.calls.at(-1)).toMatchObject({ method: 'session.roles.add',
+            payload: { sessionId: 'worker', row: { rowId: 'writer', as: 'subagent', roleId: 'scout', job: 'Read the tests' } } });
+        await screen.pressByTestIdAsync('session-crew-row.remove');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+        expect(shared.calls.at(-1)).toMatchObject({ method: 'session.roles.remove', payload: { sessionId: 'worker', rowId: 'writer' } });
     });
 
     it('does not offer an empty notes form for an unavailable exact-Home Session', async () => {

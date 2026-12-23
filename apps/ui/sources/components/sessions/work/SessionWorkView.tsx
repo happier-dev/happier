@@ -4,7 +4,7 @@ import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { usePageColumn } from '@/components/ui/lists/listPresentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
-import { readSessionCrewRowTitleV1, readSessionRolesV1, type SessionCrewSourceV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionCrewRowTitleV1, readSessionRolesV1, type SessionCrewRowV1, type SessionCrewSourceV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -76,7 +76,7 @@ import { SessionApprovalReviewerRow } from './roles/SessionApprovalReviewerRow';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
-import { SessionCrewAddRowSheet } from './SessionCrewAddRowSheet';
+import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
@@ -534,9 +534,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
     // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
     const crewScope = lifetime?.scope ?? null;
     const usedRoleIdsKey = JSON.stringify(roles?.crew?.rows.flatMap(row => row.roleId ? [row.roleId] : []) ?? []);
-    const addCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null : (as: 'session' | 'subagent') => {
-        Modal.show({ component: SessionCrewAddRowSheet, props: {
-            sessionId: props.sessionId, scope: crewScope, as, usedRoleIds: JSON.parse(usedRoleIdsKey) as string[],
+    const openCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null : (as: 'session' | 'subagent', row?: SessionCrewRowV1) => {
+        Modal.show({ component: SessionCrewRowSheet, props: {
+            sessionId: props.sessionId, scope: crewScope, as, row, usedRoleIds: JSON.parse(usedRoleIdsKey) as string[],
         } });
     }, [crewScope, ownerMetadata === null, props.sessionId, usedRoleIdsKey]);
     const headerAction = React.useMemo(() => stepRunId ? null : (
@@ -557,14 +557,14 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 <SessionAgentsLaunchMenu
                     launcher={launcher}
                     crew={crewLaunch}
-                    onAddRow={addCrewRow}
+                    onAddRow={openCrewRow}
                     onAddTrigger={openTriggers}
                     onKeepGoing={goalControlEntry.available ? goalControlEntry.open : null}
                     unavailableText={resolveUnavailableText(launcher, machineName)}
                 />
             </View>
         </View>
-    ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, machineName, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
+    ), [openCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, machineName, nothingYet, openMapInDetails, openTriggers, phone, selectWorkView, stepRunId, styles.headerActions, view]);
     usePaneHeaderSlotContent(React.useMemo(
         () => ({ line: headerLine, action: headerAction, menuActions }),
         [headerAction, headerLine, menuActions],
@@ -776,6 +776,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             onOpenItem={openItem}
                             renderRun={renderCrewRun}
                             renderArchivedAction={renderCrewArchivedAction}
+                            onEditRow={openCrewRow ? row => openCrewRow(row.as, row) : undefined}
                             leadAgentId={sessionAgentId}
                             leadStatus={sources?.leadStatus}
                             footer={crewOffer ? <SessionCrewLine offer={crewOffer} /> : undefined}

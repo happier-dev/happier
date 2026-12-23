@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { readSessionCrewRowTitleV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { readSessionCrewRowTitleV1, type SessionCrewRowV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { HappierWorkStatusWord, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
@@ -19,7 +21,7 @@ import { joinList } from '@/utils/text/joinList';
 import { useSessionCrewSourcePresentation } from './SessionCrewSetupRow';
 import type { SessionCrewTreeRow, SessionCrewTreeStart } from './projectSessionCrewTree';
 import type { WorkItem } from './workProjection';
-import { WorkSection } from './WorkSection';
+import { WorkFlatSheet, WorkSection } from './WorkSection';
 
 
 /** Where a row sits in the tree: its depth and the elbow guide `Item` draws in its indent (UI SYSTEM 15:38 ruling). */
@@ -57,6 +59,8 @@ type CrewTreeControls = Readonly<{
     renderArchivedAction: (item: WorkItem) => React.ReactNode;
 }>;
 
+type EditRow = (row: SessionCrewRowV1) => void;
+
 export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     inner: readonly SessionCrewTreeRow[];
     roles: SessionRolesV1;
@@ -67,6 +71,8 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     leadAgentId?: string | null;
     /** The lead's own state word, from the same Work status owner as every row. */
     leadStatus?: WorkItem['status'] | null;
+    /** Opens a row that hasn't started, to change or remove it here. Only this session's own list offers it. */
+    onEditRow?: EditRow;
     /** The tree's closing line: Update crew, when this session's rows changed (lab updateCrew:a). */
     footer?: React.ReactNode;
 }>) {
@@ -77,6 +83,7 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
     return (
         // Lab agentsPanel:a draws the Crew heading alone; the list's provenance rides with the not-started sentence.
         <WorkSection testID="session-crew-tree" title={t('sessionWork.crewSetup.crew')} count={0}>
+            <WorkFlatSheet>
             <ExpandableItem
                 testID="session-crew-lead"
                 expanded={expanded}
@@ -93,14 +100,15 @@ export function SessionCrewTree(props: CrewTreeControls & Readonly<{
                         place={childPlace(LEAD_PLACE, index, started.length)} />
                 )) : null}
             </ExpandableItem>
-            {pending.length > 0 ? <CrewPendingRows rows={pending} provenance={detail ?? undefined} place={LEAD_PLACE} /> : null}
+            {pending.length > 0 ? <CrewPendingRows rows={pending} provenance={detail ?? undefined} place={LEAD_PLACE} onEditRow={props.onEditRow} /> : null}
             {props.footer}
+            </WorkFlatSheet>
         </WorkSection>
     );
 }
 
 /** "Writer and Scout haven't started": one sentence at the tree's edge, opening to their rows. */
-function CrewPendingRows({ rows, provenance, place }: Readonly<{ rows: readonly SessionCrewTreeRow[]; provenance?: string; place: TreePlace }>) {
+function CrewPendingRows({ rows, provenance, place, onEditRow }: Readonly<{ rows: readonly SessionCrewTreeRow[]; provenance?: string; place: TreePlace; onEditRow?: EditRow }>) {
     const [expanded, setExpanded] = React.useState(false);
     const sentence = t('sessionWork.crewSetup.pending', {
         names: joinList(rows.map(({ row }) => readSessionCrewRowTitleV1(row))),
@@ -116,8 +124,9 @@ function CrewPendingRows({ rows, provenance, place }: Readonly<{ rows: readonly 
                 const own = childPlace(place, index, rows.length);
                 return (
                     <React.Fragment key={row.rowId}>
-                        <Item {...treeRowProps(own)} title={readSessionCrewRowTitleV1(row)} subtitle={row.job} density="compact" />
-                        {children.length > 0 ? <CrewPendingRows rows={children} place={childPlace(own, 0, 1)} /> : null}
+                        <Item {...treeRowProps(own)} testID={`session-crew-pending-row:${row.rowId}`} title={readSessionCrewRowTitleV1(row)} subtitle={row.job || undefined} density="compact"
+                            onPress={onEditRow ? () => onEditRow(row) : undefined} />
+                        {children.length > 0 ? <CrewPendingRows rows={children} place={childPlace(own, 0, 1)} onEditRow={onEditRow} /> : null}
                     </React.Fragment>
                 );
             }) : null}
@@ -186,7 +195,7 @@ function CrewStart(props: CrewTreeControls & Readonly<{
                             accessibilityLabel={t('common.open')}
                             onPress={() => props.onOpenItem(item)}
                         />
-                    ) : <>{status}<DisclosureCaret expanded={expanded} /></>}
+                    ) : <View style={styles.end}>{status}<DisclosureCaret expanded={expanded} /></View>}
                 />
             )}
         >
@@ -231,3 +240,7 @@ function CrewBranchActivity(props: Readonly<{
     return <>{rows}{unstarted.length > 0 ? <CrewPendingRows rows={unstarted}
         place={childPlace(props.place, count - 1, count)} /> : null}</>;
 }
+
+const styles = StyleSheet.create(theme => ({
+    end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+}));
