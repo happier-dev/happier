@@ -249,9 +249,9 @@ it("keeps session and daily caps separate from depletion through mint, completio
     registerVoiceBridgeLeaseRoutes(internalApp);
     let bridge: ReturnType<typeof createVoiceRealtimeBridgeFromEnv> | undefined;
     try {
-        let settlement: ReturnType<typeof Promise.withResolvers<number>> | undefined;
+        let settle: ((status: number) => void) | undefined;
         internalApp.addHook("onResponse", async (request, reply) => {
-            if (request.url.endsWith("/close")) settlement?.resolve(reply.statusCode);
+            if (request.url.endsWith("/close")) settle?.(reply.statusCode);
         });
         const internalUrl = await internalApp.listen({ host: "127.0.0.1", port: 0 });
         bridge = createVoiceRealtimeBridgeFromEnv({
@@ -287,7 +287,7 @@ it("keeps session and daily caps separate from depletion through mint, completio
             expect(admission.statusCode, admission.body).toBe(200);
             const { leaseId, token, expiresAtMs } = admission.json();
             expect(admission.json()).toMatchObject({ reservedSeconds: durationSeconds, deadlineCause });
-            const callback = settlement = Promise.withResolvers<number>();
+            const callback = new Promise<number>(resolve => { settle = resolve; });
             const socket = new WebSocket(endpoint, ["realtime", `openai-insecure-api-key.${token}`]);
             const created = new Promise<string>((resolve, reject) => {
                 socket.addEventListener("error", reject, { once: true });
@@ -306,7 +306,7 @@ it("keeps session and daily caps separate from depletion through mint, completio
             await vi.advanceTimersByTimeAsync(expiresAtMs - Date.now());
             expect(await closed).toEqual({ code: 4001, reason: deadlineCause });
             expect(await terminal).toMatchObject({ code: deadlineCause });
-            expect(await callback.promise).toBe(200);
+            expect(await callback).toBe(200);
             const response = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
                 payload: { leaseId, providerConversationId: sessionId } });
             expect(response.statusCode, response.body).toBe(200);

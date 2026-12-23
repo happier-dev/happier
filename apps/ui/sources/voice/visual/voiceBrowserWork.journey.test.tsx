@@ -102,7 +102,7 @@ async function shareDraft() {
         actionId: 'approval.request.decide', machineId, tokenEpoch: 0, requesterInvocation: 'none',
         async execute(input, { requestId }) {
             const settled = await daemon.execute('approval.request.decide', input, { serverId, serverIdentityId: 'srv_voice_mail',
-                runtimeAccountId: accountId, machineId, actionCaller: { kind: 'host' }, actionRequestId: requestId,
+                runtimeAccountId: accountId, actionCaller: { kind: 'host' }, actionRequestId: requestId,
                 surface: 'ui', authority: 'present_user' });
             return settled.ok ? settled.result : settled;
         },

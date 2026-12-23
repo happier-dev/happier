@@ -252,6 +252,7 @@ async function startCall({ recordingAsks = false } = {}) {
         const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
         const controller = createVoiceConversationController({
             adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'held',
+                turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false, stopSession: true, resumption: 'none', exactMessage: false },
                 decodeControl: event => [event as VoiceRealtimeCanonicalEvent],
                 prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }) },
             machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {} },
@@ -411,15 +412,16 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('finishes a send the person already approved when they stop the reply', async () => {
         const recordingId = await held.record();
-        const uploading = Promise.withResolvers<void>();
+        let uploadDone = () => {};
+        const uploading = new Promise<void>(resolve => { uploadDone = resolve; });
         const finish = upload.getMockImplementation()!;
-        upload.mockImplementation(async request => { await uploading.promise; return finish(request); });
+        upload.mockImplementation(async request => { await uploading; return finish(request); });
         const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const approving = (await held.card()).approve();
         await vi.waitFor(() => expect(upload).toHaveBeenCalled());
         reply.stop();
-        uploading.resolve();
+        uploadDone();
         await approving;
         expect(await reply.answer).toMatchObject({ status: 'success' });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });

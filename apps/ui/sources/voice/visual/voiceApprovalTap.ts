@@ -35,7 +35,7 @@ export async function settleAfterVoiceApprovalTap(input: Readonly<{
     // Without a signal: a tap can still win from the withdrawal, and what it did must be found.
     const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
     const withdraw = () => withdrawVoiceApproval(artifactId, scope);
-    let answered: (() => void) | void;
+    let answered: (() => void) | void = undefined;
     try {
         if (signal?.aborted) withdraw();
         else {
