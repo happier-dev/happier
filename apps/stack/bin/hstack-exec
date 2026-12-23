@@ -605,9 +605,68 @@ fi
 
 # A clean shared checkout sets `happier.directTests`. Its named tests run here,
 # from its own files, without routing, synchronization or an admission queue.
-# Each takes one of a few slots and may not use more memory than its cap.
+# Runs start in order of arrival, as soon as the host has memory for one more.
 # Nothing here reads a Stack configuration, so no other checkout can be chosen.
 direct_test=0
+
+# Prints the memory that is free after every running test has grown to its usual size.
+# A test needs up to 3 GB (measured: 2.3 GB) and takes seconds to get there.
+direct_test_free_kib() {
+  direct_test_free=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+  for direct_test_run in "$direct_test_state"/running/*; do
+    [ -f "$direct_test_run" ] || continue
+    # An unlocked record belongs to a run that ended.
+    if flock -n "$direct_test_run" true; then rm -f "$direct_test_run"; continue; fi
+    direct_test_used=0
+    { read -r direct_test_cgroup < "$direct_test_run" && read -r direct_test_used < "/sys/fs/cgroup$direct_test_cgroup/memory.current"; } 2>/dev/null || :
+    direct_test_growth=$((3145728 - direct_test_used / 1024))
+    [ "$direct_test_growth" -le 0 ] || direct_test_free=$((direct_test_free - direct_test_growth))
+  done
+  printf '%s\n' "$direct_test_free"
+}
+
+# Each waiter locks its own numbered record and waits for the lock of the one before it.
+# The kernel releases a record when its launcher ends, however it ends.
+wait_for_direct_test_turn() {
+  direct_test_state=$repo_root/.git/direct-tests
+  mkdir -p "$direct_test_state/waiting" "$direct_test_state/running" || return 1
+  exec 7>>"$direct_test_state/arrival.lock" && flock 7 || return 1
+  direct_test_ticket=$(date +%s%N)-$$
+  exec 8>"$direct_test_state/waiting/$direct_test_ticket" && flock 8 || return 1
+  exec 7>&-
+  direct_test_announced=
+  while :; do
+    direct_test_ahead=0
+    for direct_test_waiter in "$direct_test_state"/waiting/*; do
+      [ "${direct_test_waiter##*/}" != "$direct_test_ticket" ] || break
+      direct_test_ahead=$((direct_test_ahead + 1))
+      direct_test_previous=$direct_test_waiter
+    done
+    [ "$direct_test_ahead" != 0 ] || break
+    if [ -z "$direct_test_announced" ]; then
+      printf '[preferred-execution] waiting, %s before you. Keep this run: a second one goes to the end of the line.\n' "$direct_test_ahead" >&2
+      direct_test_announced=1
+    fi
+    flock "$direct_test_previous" rm -f "$direct_test_previous" 8>&-
+  done
+  if [ -r /proc/meminfo ]; then
+    direct_test_announced=
+    while :; do
+      direct_test_floor=$(git -C "$repo_root" config --local --int happier.directTestFreeMemory) || direct_test_floor=10
+      direct_test_free=$(direct_test_free_kib) || return 1
+      [ "$direct_test_free" -lt $(((direct_test_floor + 3) * 1048576)) ] || break
+      [ -n "$direct_test_announced" ] || printf '[preferred-execution] you are next; waiting for memory (%s GB free, this host keeps %s GB)\n' \
+        "$((direct_test_free / 1048576))" "$direct_test_floor" >&2
+      direct_test_announced=1
+      sleep 1 8>&-
+    done
+  fi
+  exec 9>"$direct_test_state/running/$direct_test_ticket" && flock 9 || return 1
+  sed -n 's/^0:://p' /proc/self/cgroup >&9 2>/dev/null
+  rm -f "$direct_test_state/waiting/$direct_test_ticket"
+  exec 8>&-
+}
+
 run_direct_test() {
   [ "$command_repo_explicit" = 0 ] && [ -z "$explicit_target$runtime_build_target${CI-}" ] \
     && [ "${HAPPIER_DEV_TARGET_EXECUTION-}" != 1 ] && [ -d "$repo_root/.git" ] \
@@ -639,25 +698,7 @@ run_direct_test() {
     exit 1
   fi
   queue_first_option=
-  if command -v flock >/dev/null 2>&1; then
-    direct_test_slots=$(git -C "$repo_root" config --local --int happier.directTestSlots) || direct_test_slots=6
-    mkdir -p "$repo_root/.git/direct-tests" || exit 1
-    direct_test_slot=1
-    direct_test_wait=-n
-    while :; do
-      exec 9>>"$repo_root/.git/direct-tests/$direct_test_slot.lock" || exit 1
-      if flock $direct_test_wait 9; then break; fi
-      if [ "$direct_test_slot" -lt "$direct_test_slots" ]; then
-        direct_test_slot=$((direct_test_slot + 1))
-        continue
-      fi
-      [ "$direct_test_wait" != -n ] \
-        || printf '[preferred-execution] all %s test slots of this checkout are in use; waiting for one\n' "$direct_test_slots" >&2
-      # The kernel wakes the waiter on the slot it watches; move on for the others.
-      direct_test_wait='-w 1'
-      direct_test_slot=1
-    done
-  fi
+  if command -v flock >/dev/null 2>&1; then wait_for_direct_test_turn || exit 1; fi
   # A configuration inherited from the caller's Stack describes another checkout.
   unset HAPPIER_EXEC_CONFIG_PATH HAPPIER_HSTACK_EXECUTION HAPPIER_HSTACK_DISPATCH_CONTROL
   # Vitest's native transformers start a thread per CPU core in several pools. On a many-core

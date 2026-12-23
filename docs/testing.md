@@ -2685,7 +2685,7 @@ Fleet rule r337 (owner-approved, 2026-12-22) sets the default route.
 
 `0.3-main` is an ordinary clone of `v0.3` that several people edit at once. Run every command from its root.
 
-**Test.** `./apps/stack/bin/hstack-exec -- pnpm --dir packages/protocol exec vitest run src/a.test.ts`. Named tests run there directly, from the files in the folder, without a queue or synchronization. A few run at once and the rest wait. Each run has a memory cap. Whole suites, browser runs, builds and type checks are refused there.
+**Test.** `./apps/stack/bin/hstack-exec -- pnpm --dir packages/protocol exec vitest run src/a.test.ts`. Named tests run there directly, from the files in the folder, without a queue or synchronization. They start in order of arrival as soon as the host has memory for one more. A run that waits says how many are before it. Keep that run: starting it again puts it at the end of the line. Each run has a memory cap. Whole suites, browser runs, builds and type checks are refused there.
 
 **Land files that hold only your edits.** Check with `git diff -- <file>`, then name each file, new files included. Every named file lands completely.
 
@@ -2716,7 +2716,8 @@ HAPPIER_EXEC_CONFIG_PATH=<stack>/dev-targets.json node scripts/workspaces/checkC
 | Setting | Meaning |
 |---|---|
 | `happier.directTests` | Run named tests in this checkout on this host |
-| `happier.directTestSlots`, `happier.directTestMemory` | Runs at once (6) and the memory cap of each (`8G`) |
+| `happier.directTestFreeMemory` | Gigabytes this host always keeps free (`10`) |
+| `happier.directTestMemory` | The memory cap of each run (`8G`) |
 | `happier.peerCheckout` | Another clone that follows origin after each landing here. Repeatable |
 | `happier.rolling` | `false` leaves the rolling checks and generated files to the other clone |
 

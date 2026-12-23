@@ -33,7 +33,7 @@ async function fixture(t, { includeLocal = false } = {}) {
     await chmod(join(bin, name), 0o755);
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !placementEnvironment.includes(key)));
-  const run = (args, extraEnv = {}, executorOptions = ['--local'], checkout = { launcher, cwd: repoRoot }) => spawnSync('/bin/sh', [checkout.launcher, ...executorOptions, ...args], {
+  const run = (args, extraEnv = {}, executorOptions = ['--local'], checkout = { launcher, cwd: repoRoot }, spawnCommand = spawnSync) => spawnCommand('/bin/sh', [checkout.launcher, ...executorOptions, ...args], {
     // No per-call ceiling: on a busy worker the local admission census alone
     // exceeded 60 s (nl1, 99 active reservations); the test runner owns timeouts.
     cwd: checkout.cwd, encoding: 'utf8',
@@ -154,12 +154,12 @@ async function directFixture(t) {
   await cp(join(repoRoot, 'scripts'), join(checkout, 'scripts'), { recursive: true });
   await cp(join(repoRoot, 'package.json'), join(checkout, 'package.json'));
   for (const name of ['apps/cli', 'packages', 'node_modules']) await symlink(join(repoRoot, name), join(checkout, name));
-  for (const args of [['init', '-q'], ['config', 'happier.directTests', 'true'], ['config', 'happier.directTestSlots', '1']])
+  for (const args of [['init', '-q'], ['config', 'happier.directTests', 'true']])
     assert.equal(spawnSync('git', args, { cwd: checkout }).status, 0);
   await writeFile(join(checkout, 'scripts/direct.test.mjs'), `import test from 'node:test';
 import { writeFileSync } from 'node:fs';
 test('direct', () => { writeFileSync(${JSON.stringify(join(root, 'ran'))}, process.cwd()); });\n`);
-  const direct = (args, extraEnv) => run(args, { HSTACK_DIRECT_TEST: '', ...extraEnv }, [], { launcher: join(checkout, 'apps/stack/bin/hstack-exec'), cwd: checkout });
+  const direct = (args, extraEnv, spawnCommand) => run(args, { HSTACK_DIRECT_TEST: '', ...extraEnv }, [], { launcher: join(checkout, 'apps/stack/bin/hstack-exec'), cwd: checkout }, spawnCommand);
   return { checkout, direct, root };
 }
 
@@ -184,14 +184,30 @@ test('a direct-test checkout refuses whole suites and type checks', { skip: proc
   await assert.rejects(access(join(root, 'ran')));
 });
 
-test('direct tests wait for a free slot', { skip: process.platform !== 'linux' }, async t => {
-  const { checkout, direct } = await directFixture(t);
-  await mkdir(join(checkout, '.git/direct-tests'));
-  const holder = spawn('flock', [join(checkout, '.git/direct-tests/1.lock'), 'sh', '-c', 'echo held; read done'], { stdio: ['pipe', 'pipe', 'inherit'] });
-  await once(holder.stdout, 'data');
-  const released = spawn('sh', ['-c', 'sleep 2; echo >&3'], { stdio: ['ignore', 'ignore', 'inherit', holder.stdin] });
-  const result = direct(['--', 'node', '--test', 'scripts/direct.test.mjs']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /all 1 test slots of this checkout are in use/);
-  released.kill();
+test('direct tests start in order of arrival once memory is free', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  const keepFree = gigabytes => assert.equal(spawnSync('git', ['config', 'happier.directTestFreeMemory', gigabytes], { cwd: checkout }).status, 0);
+  keepFree('1000000');
+  const start = () => {
+    const child = direct(['--', 'node', '--test', 'scripts/direct.test.mjs'], {}, spawn);
+    child.output = '';
+    child.exited = once(child, 'exit');
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { child.output += text; });
+    child.says = async pattern => { while (!pattern.test(child.output)) await once(child.stderr, 'data'); };
+    t.after(() => child.kill('SIGKILL'));
+    return child;
+  };
+  const first = start();
+  await first.says(/you are next; waiting for memory/);
+  const second = start();
+  await second.says(/waiting, 1 before you/);
+  const third = start();
+  await third.says(/waiting, 2 before you/);
+  await assert.rejects(access(join(root, 'ran')));
+  // A waiter that is killed gives its place to the next one.
+  first.kill('SIGKILL');
+  await second.says(/you are next; waiting for memory/);
+  assert.doesNotMatch(third.output, /you are next/);
+  keepFree('0');
+  for (const child of [second, third]) assert.deepEqual(await child.exited, [0, null], child.output);
 });
