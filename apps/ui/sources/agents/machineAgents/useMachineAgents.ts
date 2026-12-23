@@ -64,6 +64,18 @@ export function useObservedMachineAgents(target: Pick<MachineAgentsTarget, 'serv
         ? readMachineAgentsForScope(lifetime, machineId) : EMPTY_MACHINE_AGENTS, [key, lifetime, machineId]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
+/** Inventories with a check on its way, per mounted surface that asked for it. */
+const acquiringInventories = new Map<string, number>();
+function holdInventoryAcquisition(key: string): () => void {
+    acquiringInventories.set(key, (acquiringInventories.get(key) ?? 0) + 1);
+    let held = true;
+    return () => {
+        if (!held) return;
+        held = false;
+        const remaining = acquiringInventories.get(key)! - 1;
+        if (remaining) acquiringInventories.set(key, remaining); else acquiringInventories.delete(key);
+    };
+}
 const capabilitySalt = (lifetime: ServerAccountScopeLifetime, revision: number) => serverAccountScopedResourceKey(lifetime.scope, 'machine-agents-capabilities', String(revision));
 
 function useInventoryProjectionReaders(serverId: string, machineIds: readonly string[]) {
@@ -148,7 +160,9 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
         agentId: descriptor.agentId, definitionId: descriptor.definitionId, reason: 'probe_failed' as const,
         errorCode: definitionInventory.definitionCatalog?.reason,
     })) : [];
-    machineAgentInventoryStore.publish(key, { ...observation,
+    // Between two checks (a registry change renews one) nothing has answered yet: that is still loading, not idle.
+    const status = observation.status === 'idle' && acquiringInventories.has(key) ? 'loading' as const : observation.status;
+    machineAgentInventoryStore.publish(key, { ...observation, status,
         installedAgentIds: machine?.metadata?.agentInventory?.installedAgentIds,
         installedAgentsCheckedAt: machine?.metadata?.agentInventory?.checkedAt,
         ...(unavailableDefinitions.length ? { unavailable: [...('unavailable' in observation ? observation.unavailable ?? [] : []), ...unavailableDefinitions] } : {}),
@@ -325,15 +339,17 @@ function useInventoryDriver(target: MachineAgentsTarget) {
         ? observeAcpCatalog(lifetime.scope) : undefined, [agentId, definitionId, enabled, lifetime, target.load]);
     const authentication = useMachineAgentAuthentication({ lifetime, serverId, sourceMachineId: machineId,
         enabled: enabled && Object.values(projection.inputs?.pluginProjectionV2?.agentsById ?? {}).some(agent => agent.connectedAccounts?.length) });
+    const publishObservation = React.useRef(() => {});
     React.useEffect(() => {
         if (!lifetime || !key) return;
         const publish = () => observe({ lifetime, machineId, revision, projection, authentication });
+        publishObservation.current = publish;
         publish();
         const unsubscribe = subscribeMachineCapabilitiesCacheState(machineId, serverId, capabilitySalt(lifetime, revision), publish, lifetime.scope.accountId);
         return unsubscribe;
     }, [acpCatalog, authentication, installedAgentIds, key, lifetime, online, reachabilityRevision, revision, machineId, projection.inputs, projection.phase, projection.failureReason, serverId]);
     React.useEffect(() => {
-        if (!lifetime || !enabled || !online || target.load === false) return;
+        if (!lifetime || !key || !online || target.load === false) return;
         return followSignal(presentation, (presented) => {
             if (!presented) return;
             const abort = new AbortController();
@@ -341,8 +357,19 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             // its existing effect lifetime, unlike a finite Action, owns recovery.
             // Registry invalidation renews demand; publishing the projection this
             // acquisition loaded must not cancel and restart that same demand.
-            const acquire = () => refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
-                signal: abort.signal, retryWhileObserved: abort.signal });
+            let release = () => {};
+            const acquire = async () => {
+                const releaseThis = release = holdInventoryAcquisition(key);
+                if (machineAgentInventoryStore.read(key).status === 'idle') publishObservation.current();
+                try {
+                    await refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
+                        signal: abort.signal, retryWhileObserved: abort.signal });
+                } finally {
+                    releaseThis();
+                    // A check that asked nothing (an Agent this Machine doesn't know) leaves the inventory idle again.
+                    if (!abort.signal.aborted && machineAgentInventoryStore.read(key).status === 'loading') publishObservation.current();
+                }
+            };
             let acquired = acquire();
             // Changed definitions follow the check in flight: cancelling it would drop its answer and start it over.
             let definitions = getAcpCatalogSnapshot(lifetime.scope)?.data;
@@ -352,9 +379,9 @@ function useInventoryDriver(target: MachineAgentsTarget) {
                 definitions = next;
                 acquired = acquired.then(acquire, acquire);
             });
-            return () => { unsubscribe?.(); abort.abort(); };
+            return () => { unsubscribe?.(); release(); abort.abort(); };
         });
-    }, [agentId, definitionId, enabled, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
+    }, [agentId, definitionId, key, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
     const refreshAbort = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, target.load]);
     const refresh = React.useCallback(async () => {

@@ -1796,6 +1796,60 @@ describe('machine inventory lifecycle boundary', () => {
         }
     });
 
+    it('never paints a row as settled while a registry change renews its first sign-in check', async () => {
+        const accountId = 'registry-renewal-account';
+        const server = await network.addHome('https://registry-renewal-during-agent-check.example.test', accountId);
+        const scope = { serverId: server.id, accountId };
+        const machine = createMachineFixture({ id: 'registry-renewal-agent-check', active: true, activeAt: Date.now() });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [{ ...machine, metadata: { ...machine.metadata!,
+            agentInventory: { checkedAt: 10, installedAgentIds: ['codex'] },
+        } }]);
+        applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
+        const probe = createDeferred<void>();
+        const describe = createDeferred<void>();
+        let describes = 0;
+        const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { codex: {
+            id: 'codex', title: 'Codex', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } } });
+        rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { requests?: { id: string }[] } }) => {
+            if (method.includes('contributionRegistryProjection.describe')) {
+                if (++describes > 1) await describe.promise;
+                return { protocolVersion: 1, projection };
+            }
+            if (method === 'capabilities.detect') {
+                await probe.promise;
+                return { protocolVersion: 1, results: Object.fromEntries((payload?.requests ?? []).map(request => [request.id,
+                    { ok: true, checkedAt: 12, data: { ...item, agentId: 'codex', title: 'Codex',
+                        authStatus: { state: 'logged_out', checkedAt: 12 },
+                        signIn: { status: 'signedOut', required: true, loginSupport: 'login_terminal' } } }])) };
+            }
+            return { jobs: [] };
+        });
+        const painted: string[] = [];
+        const hook = await renderHook(() => {
+            const inventory = useMachineAgents({ serverId: server.id, machineId: machine.id });
+            const agent = inventory.agents.find(candidate => candidate.agentId === 'codex');
+            useLayoutEffect(() => { painted.push(resolveMachineAgentStatus(agent ?? null, undefined, inventory.status).kind); });
+            return inventory;
+        });
+        try {
+            await vi.waitFor(() => expect(network.requests.some(request => request.method === 'capabilities.detect')).toBe(true));
+            await vi.waitFor(() => expect(painted.at(-1)).toBe('checking'));
+            painted.length = 0;
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId: server.id }, 'authority'));
+            await vi.waitFor(() => expect(describes).toBeGreaterThan(1));
+            await act(async () => describe.resolve());
+            await act(async () => probe.resolve());
+            await vi.waitFor(() => expect(hook.getCurrent().agents[0]?.state).toBe('needsSignIn'));
+            expect(new Set(painted)).toEqual(new Set(['checking', 'needsSignIn']));
+        } finally {
+            describe.resolve();
+            probe.resolve();
+            await hook.unmount();
+        }
+    });
+
     it.each(['inventory', 'fleet', 'withdrawn'] as const)('loads native %s Agent readiness while the Account definition catalog is pending', async surface => {
         const server = await network.addHome(`https://${surface}-cold-catalog.example.test`, 'cold-catalog-account');
         const scope = { serverId: server.id, accountId: 'cold-catalog-account' };
