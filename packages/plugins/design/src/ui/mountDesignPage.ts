@@ -402,9 +402,9 @@ export async function mountDesignPage(context: RenderContext) {
         const { artifactId, revision, title } = source;
         const copyOptions = { signal: copySignal };
         const result = await duplicateDesignArtifact(executeAction, {
-            ref: { serverId, artifactId }, revision, title: title ? `${title} copy` : 'Design copy', destination: 'personal',
-        }, copyOptions);
-        if (copySignal.aborted) return;
+            ref: { serverId, artifactId }, revision, title: title ? `${title} copy` : 'Design copy',
+        }, { ...copyOptions, host: hostApi });
+        if (copySignal.aborted || result.kind === 'cancelled') return;
         if (result.kind === 'approval') {
             showStatus('Approve the request to finish duplicating this design.');
             return;

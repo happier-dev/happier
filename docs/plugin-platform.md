@@ -16115,6 +16115,15 @@ launch's Session MCP context to the isolation guard. OpenCode's managed server
 uses this path. The qualifier is process-local and grants no additional Project
 permission; this changes no serialized contract or wire epoch.
 
+### Artifact destination selection (unreleased 0.3)
+
+The `selectActionInput` host picker accepts an `artifactOwner` projection for
+`artifact.create`. The App offers Yours and Teams the current Account manages.
+The picker returns the selected owner and its display label, or cancellation.
+The plugin sends its existing create operation, which applies the Home's
+ordinary Artifact authorization. The selection conveys no grant and stores no
+new state. Design uses this picker for New and Copy to.
+
 ### Theme-selected typography (unreleased 0.3)
 
 The app's bundled-font catalog owns the families loaded at boot and the face selected

@@ -2550,7 +2550,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Duplicate Work: one `work/duplicate` after this Work's pending writes, then the copy opens. */
   async function duplicateWork() {
     await pending;
-    const result = await duplicateDesignArtifact(input.executeAction, { ref: artifactBasis().ref, title: `${title} copy` }, options);
+    const result = await duplicateDesignArtifact(input.executeAction, { ref: artifactBasis().ref, title: `${title} copy` }, { ...options, host: input.hostApi });
+    if (result.kind === 'cancelled') return;
     if (result.kind === 'approval') {
       input.onStatus('Approve the request to finish duplicating this design.');
       return;

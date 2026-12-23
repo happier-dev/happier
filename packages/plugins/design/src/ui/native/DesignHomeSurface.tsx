@@ -34,8 +34,11 @@ import {
   Text,
   TextField,
   Tree,
+  artifactOwnerGroupId,
   defineUiSurface,
+  groupArtifactsByOwner,
   projectPluginActionRejectionV1,
+  resolveArtifactOwnerGroupFilter,
   useHappierCollection,
   useHappierCollectionLayout,
   usePluginTranslation,
@@ -43,6 +46,7 @@ import {
   type CollectionAnatomy,
   type CollectionProps,
   type CollectionRowActions,
+  type HappierCollectionGrouping,
   type IconName,
   type MenuGroup,
   type PluginActionExecution,
@@ -129,6 +133,7 @@ const KIND_TITLE: Readonly<Record<DesignCatalogKind, string>> = {
 /** A listed design with its cover, once that is read. */
 type HomeRow = DesignCatalogRow & Readonly<{ cover?: DesignCover }>;
 const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
+const groupOfDesign = (row: DesignCatalogRow) => artifactOwnerGroupId(row.ownership);
 /** The library lab's cover band: width ÷ height of a card's picture. */
 const COVER_ASPECT = 1.25;
 /** The toolbar's sort, as the radio group that ends its folded ⋯. */
@@ -751,6 +756,7 @@ export function DesignHomePage({
   const systems = useCatalog(hostApi, 'system');
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<DesignCatalogScope>('all');
+  const [chosenOwner, setChosenOwner] = useState('all');
   const [sort, setSort] = useState<DesignCatalogSort>('recent');
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [busy, setBusy] = useState(false);
@@ -763,6 +769,31 @@ export function DesignHomePage({
     () => [...works.catalog.rows, ...systems.catalog.rows],
     [works.catalog.rows, systems.catalog.rows],
   );
+  const ownerGroups = useMemo(
+    () => groupArtifactsByOwner(rows, (row) => row.ownership, {
+      yours: translate('plugins.design.owner.yours', 'Yours'),
+      shared: translate('plugins.design.owner.shared', 'Shared with you'),
+      team: (name) => name
+        ? translate('plugins.design.owner.fromTeam', `From ${name}`, { name })
+        : translate('plugins.design.owner.fromYourTeam', 'From your Team'),
+    }),
+    [rows, translate],
+  );
+  const ownerGrouping = useMemo<HappierCollectionGrouping<HomeRow> | undefined>(
+    () => ownerGroups.length > 1 || ownerGroups[0]?.key.startsWith('team:')
+      ? { axis: ownerGroups, groupOf: groupOfDesign }
+      : undefined,
+    [ownerGroups],
+  );
+  const ownerFilter = resolveArtifactOwnerGroupFilter(ownerGroups, chosenOwner);
+  const ownerOptions = useMemo(
+    () => ownerGroups.length > 1
+      ? [{ value: 'all', label: translate('plugins.design.owner.all', 'All owners') },
+        ...ownerGroups.map(({ key, title }) => ({ value: key, label: title }))]
+      : [],
+    [ownerGroups, translate],
+  );
+  const ownerLabel = translate('plugins.design.owner.label', 'Owner');
   const labels = useProjectLabels(
     hostApi,
     serverId,
@@ -810,9 +841,10 @@ export function DesignHomePage({
   const visibleRows = useMemo(
     () =>
       searched.filter(
-        (row) => inOpenFolder(row) && inDesignCatalogScope(row, scope),
+        (row) => inOpenFolder(row) && inDesignCatalogScope(row, scope)
+          && (!ownerFilter || groupOfDesign(row) === ownerFilter.key),
       ),
-    [inOpenFolder, scope, searched],
+    [inOpenFolder, ownerFilter, scope, searched],
   );
   const covers = useDesignCovers(hostApi, rows);
   const useRowItem = useCallback(
@@ -887,7 +919,7 @@ export function DesignHomePage({
   const rowActions = (row: DesignCatalogRow): CollectionRowActions => ({
     secondaryActions: [
       { id: 'open', label: 'Open in Studio', disabled: busy },
-      ...(serverId ? [{ id: 'duplicate', label: 'Duplicate', disabled: busy }] : []),
+      ...(serverId ? [{ id: 'duplicate', label: 'Copy to', disabled: busy }] : []),
     ],
     secondaryActionAccessibilityLabel: `${row.title} actions`,
     onSecondaryAction(id) {
@@ -897,7 +929,8 @@ export function DesignHomePage({
           const outcome = await duplicateDesignArtifact(designExecute(hostApi), {
             ref: { serverId, artifactId: row.id },
             title: `${row.title} copy`,
-          }, { signal: new AbortController().signal });
+          }, { signal: new AbortController().signal, host: hostApi });
+          if (outcome.kind === 'cancelled') return;
           if (outcome.kind === 'approval') {
             setNotice({ kind: 'waiting', text: 'Approve the request to finish duplicating this design.' });
             return;
@@ -956,6 +989,7 @@ export function DesignHomePage({
   const model = useHappierCollection<HomeRow>({
     items: visibleRows,
     keyOf,
+    groups: ownerGrouping,
     order: compareDesignCatalogRows(sort),
     openKey: null,
     onOpenChange: (key) => {
@@ -1155,7 +1189,19 @@ export function DesignHomePage({
             slots={slots}
             sectionSwitch={<>{slots.title}</>}
             refine={{
-              label: 'Sort designs',
+              label: ownerOptions.length > 0 ? translate('plugins.design.owner.filter', 'Filter by owner') : 'Sort designs',
+              ...(ownerOptions.length > 0 ? {
+                activeCount: ownerFilter ? 1 : 0,
+                sheet: { render: ({ close }) => (
+                  <Select label={ownerLabel} value={ownerFilter?.key ?? 'all'} options={ownerOptions}
+                    onChange={(value) => {
+                      if (typeof value !== 'string') return;
+                      setChosenOwner(value);
+                      close();
+                    }}
+                    testID="design.home.ownerFilter" />
+                ) },
+              } : {}),
               foldedChoices: {
                 groups: [
                   {
@@ -1207,7 +1253,7 @@ export function DesignHomePage({
             canCollapse={!search && visibleRows.length > 0}
             expanded={expandedFolder === openFolder}
             onExpandedChange={(expanded) => setExpandedFolder(expanded ? openFolder : undefined)} />
-          {visibleRows.length > 0 ? (
+          {!ownerGrouping && visibleRows.length > 0 ? (
             <ContentInset>
               <NavigationList.Group title="Designs" presentation="section" count={visibleRows.length} />
             </ContentInset>

@@ -2590,9 +2590,9 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
 
 describe('Duplicate a read-only Work', () => {
   const duplicateButton = (container: HTMLElement) =>
-    [...container.querySelectorAll<HTMLButtonElement>('.dce-band button')].find(button => button.textContent?.includes('Duplicate'));
+    [...container.querySelectorAll<HTMLButtonElement>('.dce-band button')].find(button => button.textContent === 'Copy to');
 
-  it('offers Duplicate to my Works in the band only when the host gives the duplicate callback', async () => {
+  it('offers Copy to in the band only when the host gives the duplicate callback', async () => {
     const without = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: false });
     try { expect(duplicateButton(without.container)).toBeUndefined(); } finally { await without.unmount(); }
     let finish: () => void = () => undefined;
@@ -2600,7 +2600,7 @@ describe('Duplicate a read-only Work', () => {
     const viewer = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: false, onDuplicate });
     try {
       const button = duplicateButton(viewer.container)!;
-      expect(button.textContent).toBe('Duplicate to my Works');
+      expect(button.textContent).toBe('Copy to');
       await act(async () => button.click());
       expect(onDuplicate).toHaveBeenCalledTimes(1);
       expect(duplicateButton(viewer.container)!.disabled).toBe(true);
@@ -2617,7 +2617,7 @@ describe('Duplicate a read-only Work', () => {
     const onDuplicate = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
     const viewer = await mount({ work: createPricingWork(), chrome: 'touch', canEdit: false, onDuplicate });
     const inSheet = () => [...viewer.container.querySelectorAll<HTMLButtonElement>('button')]
-      .find(button => button.textContent === 'Duplicate to my Works');
+      .find(button => button.textContent === 'Copy to');
     try {
       expect(inSheet()).toBeUndefined();
       await act(async () => viewer.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="More"]')!.click());

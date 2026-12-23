@@ -38,20 +38,61 @@ function writeTarGzipEntries(entries: readonly Readonly<{ path: string; bytes: U
 }
 
 describe('Design media mutation', () => {
-    it.each(['design_work.v1', 'design_system.v1'] as const)('copies a viewer’s pinned %s and its media into their own Account', async (kind) => {
+    const teamOwner = { kind: 'team', teamId: 'design-team' } as const;
+
+    it.each(['work', 'images'] as const)('creates a Team Design from %s with one write to the selected owner', async (source) => {
+        const title = 'Team Design';
+        const image = new TextEncoder().encode('GIF89a');
+        const execute = vi.fn(async (action: string, value: unknown, options?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions) => {
+            if (action !== 'artifact.create') throw new Error(`Unexpected Action: ${action}`);
+            const created = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+            expect(created.owner).toEqual(teamOwner);
+            expect(created.header).toEqual({ kind: 'design_work.v1', title });
+            if (source === 'work') {
+                if (!('body' in created)) throw new Error('Missing Design snapshot');
+                expect(JSON.parse(created.body)).toEqual(emptyWork);
+            } else {
+                if (!('uploadHandle' in created)) throw new Error('Missing Design upload');
+                const uploaded = options?.artifactBinaryTransfer?.consume?.({ ...created, expectedRevision: undefined });
+                if (!uploaded) throw new Error('Missing staged Design bytes');
+                const design = decodeDesignPackageV1(uploaded.bytes);
+                const imageId = createDesignPackageAssetV1('image/gif', image).assetId;
+                expect(JSON.parse(design.snapshot)).toMatchObject({ assets: [imageId] });
+                expect(design.assets.get(imageId)?.bytes).toEqual(image);
+            }
+            return { artifactId: created.artifactId ?? 'new-design', revision: { headerVersion: 1, bodyVersion: 1 } };
+        });
+        const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'designer' },
+            services: { actions: { execute } } } as unknown as PluginAccountActionContext;
+        const input = source === 'work' ? { work: emptyWork } : { images: [{ data: btoa('GIF89a'), mime: 'image/gif', label: 'Logo' }] };
+        await expect(designActions[DESIGN_ACTION_IDS.create].run({ title, owner: teamOwner, ...input }, context))
+            .resolves.toMatchObject({ artifactId: expect.any(String), revision: { headerVersion: 1, bodyVersion: 1 } });
+        expect(execute.mock.calls.map(([id]) => id)).toEqual(['artifact.create']);
+    });
+
+    it.each([
+        { kind: 'design_work.v1', target: 'personal', access: 'view' },
+        { kind: 'design_system.v1', target: 'personal', access: 'view' },
+        { kind: 'design_work.v1', target: 'personal', access: 'owner' },
+        { kind: 'design_work.v1', target: 'team', access: 'owner' },
+        { kind: 'design_system.v1', target: 'team', access: 'owner' },
+        { kind: 'design_work.v1', target: 'default', access: 'owner' },
+    ] as const)('copies a pinned $kind and its media to $target with $access source access', async ({ kind, target, access }) => {
         const artifactId = 'original';
         const revision = { headerVersion: 3, bodyVersion: 4 };
         const asset = createDesignPackageAssetV1('image/gif', new TextEncoder().encode('GIF89a'));
         const system = { v: 1, kind, designMarkdown: '# Shared Design System', tokenModes: [], provenance: [], specimens: [], assets: [asset.assetId] };
         const snapshot = kind === 'design_work.v1' ? { ...emptyWork, assets: [asset.assetId] } : system;
-        const header = { kind, title: 'Shared', projectKey: 'owners-project', projectSourceId: 'owners-source' };
+        const project = { projectKey: 'owners-project', projectSourceId: 'owners-source' };
+        const header = { kind, title: 'Shared', ...project };
+        const title = 'Design copy';
         const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [asset] });
         const execute = vi.fn(async (action: string, value: unknown, options?: { artifactBinaryTransfer?:
             NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) => {
             if (action === 'artifact.get') {
                 expect(value).toEqual({ artifactId, revision });
                 options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
-                return { artifact: { artifactId, header, revision, access: 'view', body: {
+                return { artifact: { artifactId, header, revision, access, body: {
                     mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
                     sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes),
                 } } };
@@ -60,7 +101,8 @@ describe('Design media mutation', () => {
                 const destination = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
                 if (!('uploadHandle' in destination) || !destination.uploadHandle || !destination.artifactId) throw new Error('Missing copy upload');
                 expect(destination.artifactId).not.toBe(artifactId);
-                expect(destination.header).toEqual({ kind, title: 'Personal copy' });
+                expect(destination.owner).toEqual(target === 'team' ? teamOwner : undefined);
+                expect(destination.header).toEqual({ kind, title, ...(target === 'default' ? project : {}) });
                 const copied = options?.artifactBinaryTransfer?.consume?.({ artifactId: destination.artifactId,
                     uploadHandle: destination.uploadHandle, expectedRevision: undefined });
                 const opened = decodeDesignPackageV1(copied!.bytes);
@@ -73,7 +115,8 @@ describe('Design media mutation', () => {
         const context = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'viewer' },
             services: { actions: { execute } } } as unknown as PluginAccountActionContext;
         const action = designActions[DESIGN_ACTION_IDS.duplicate];
-        const input = { ref: { serverId: 'home', artifactId }, revision, title: 'Personal copy', destination: 'personal' };
+        const input = { ref: { serverId: 'home', artifactId }, revision, title,
+            ...(target === 'team' ? { owner: teamOwner } : target === 'personal' ? { destination: 'personal' } : {}) };
         await expect(action.run({ ...input, ref: { ...input.ref, serverId: 'other-home' } }, context))
             .rejects.toMatchObject({ code: 'design_content_unavailable' });
         expect(execute).not.toHaveBeenCalled();

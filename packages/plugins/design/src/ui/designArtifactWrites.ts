@@ -1,7 +1,7 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionOutputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { HostedWebArtifactBinaryClient, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import type { DesignParameterMedia } from '../artifacts/designParameters.js';
@@ -10,17 +10,32 @@ import { designWorkDocument, type DesignWorkCreation } from '../artifacts/design
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import type { DesignArtifactExecute } from './designArtifactReads.js';
 
+export type DesignTeamOwner = Extract<NonNullable<ReturnType<typeof ArtifactActionInputSchemasV1['artifact.create']['parse']>['owner']>, { kind: 'team' }>;
+
+export async function chooseDesignArtifactOwner(host: Partial<Pick<PluginUiHostApi, 'selectActionInput'>> | undefined,
+    purpose: 'create' | 'copy', signal: AbortSignal, owner?: DesignTeamOwner) {
+    if (!host?.selectActionInput) return { owner: null, label: 'Yours' } as const;
+    const selected = await host.selectActionInput({ hostAction: { action: 'artifact.create', projection: 'artifactOwner' },
+        purpose, ...(owner ? { owner } : {}) }, { signal });
+    if (selected.kind === 'cancelled' || signal.aborted) return null;
+    if (selected.kind !== 'artifactOwner') throw new Error('The owner picker could not open.');
+    return { owner: selected.owner?.kind === 'team' ? selected.owner : null, label: selected.label };
+}
+
 export async function duplicateDesignArtifact(
     execute: DesignArtifactExecute,
     input: Readonly<{
         ref: Readonly<{ serverId: string; artifactId: string }>;
         title: string;
         revision?: ArtifactRevisionV1;
-        destination?: 'personal';
     }>,
-    options: Readonly<{ signal: AbortSignal }>,
-): Promise<Readonly<{ kind: 'approval' }> | Readonly<{ kind: 'copied'; artifactId: string }>> {
-    const result = await execute(DESIGN_ACTION_IDS.duplicate, input, options);
+    options: Readonly<{ signal: AbortSignal; host?: Partial<Pick<PluginUiHostApi, 'selectActionInput'>> }>,
+): Promise<{ kind: 'approval' } | { kind: 'cancelled' } | { kind: 'copied'; artifactId: string }> {
+    const choice = await chooseDesignArtifactOwner(options.host, 'copy', options.signal);
+    if (!choice) return { kind: 'cancelled' };
+    const result = await execute(DESIGN_ACTION_IDS.duplicate, {
+        ...input, ...(choice.owner ? { owner: choice.owner } : { destination: 'personal' }),
+    }, { signal: options.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'approval' };
     if (!isRecord(result) || typeof result.artifactId !== 'string' || !result.artifactId) {
         throw new Error('The copy could not be opened.');

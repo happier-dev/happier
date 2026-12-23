@@ -15,6 +15,7 @@ import { emptyWork } from '../../artifacts/designWorkCreation.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { fileDesignArtifact } from '../designArtifactFolder.js';
+import type { DesignTeamOwner } from '../designArtifactWrites.js';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { readDesignHandoff, readableDesignMessage, type DesignHandoff } from '../designMessages.js';
 import {
@@ -65,7 +66,7 @@ export type CreatedDesignWork =
   | Readonly<{ kind: 'approval' }>;
 
 export type DesignFramePresetId = (typeof DESIGN_FRAME_PRESETS)[number]['id'];
-export type DesignCreateWorkOptions = Readonly<{ presetId?: DesignFramePresetId; folderId?: string }>;
+export type DesignCreateWorkOptions = Readonly<{ presetId?: DesignFramePresetId; folderId?: string; owner?: DesignTeamOwner }>;
 
 export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignWorkV1 {
   const preset = DESIGN_FRAME_PRESETS.find((candidate) => candidate.id === presetId);
@@ -109,6 +110,7 @@ export async function createAndOpenDesignWork(
         }
       : {}),
     ...(work ? { work } : {}),
+    ...(options?.owner ? { owner: options.owner } : {}),
   });
   if (isPluginActionApprovalRequestCreated(created))
     return { kind: 'approval' };

@@ -1683,7 +1683,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       void props.onDuplicate!()
         .catch(error => props.onEditError?.(errorMessage(error, 'This design could not be duplicated.')))
         .finally(() => { setDuplicating(false); close?.(); });
-    }}><DesignIcon name="copy" />Duplicate to my Works</button>
+    }}><DesignIcon name="copy" />Copy to</button>
   ) : null;
   const variantNumber = (frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index ?? null;
   // What floats over the canvas (Details drawers, unpinned panels): frames fit, and the selection pans, clear of it.

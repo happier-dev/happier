@@ -7,7 +7,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, RegistryCopyLineageV1Schema, RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, FileUploadSourceV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { designActionJsonSchema } from './designActionJsonSchema.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -60,6 +60,8 @@ export type DesignWorkRefV1 = z.infer<typeof designWorkRef>;
 const ref = designWorkRef;
 const revision = designArtifactRevision;
 const artifactMutation = { ref: designArtifactRef, expectedRevision: revision };
+const artifactOwner = ArtifactActionInputSchemasV1['artifact.create'].def.options[0].shape.owner;
+type ArtifactOwner = z.output<typeof artifactOwner>;
 const storeDesign = { kind: z.enum(['designTemplate', 'designSystem']), source: RegistryItemPointerV1Schema };
 export const designWorkMutation = { ref, expectedRevision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(),
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
@@ -516,27 +518,29 @@ export const designAccountStorageAccess = {
 } as const;
 
 
-export function createDesignWork(context: PluginAccountActionContext, input: DesignWorkCreation & { media?: DesignParameterMedia }) {
+export function createDesignWork(context: PluginAccountActionContext, input: DesignWorkCreation & { media?: DesignParameterMedia; owner?: ArtifactOwner }) {
     const { header, snapshot } = designWorkDocument(input);
-    return createDesignSnapshotArtifact(context, header, snapshot, input.media);
+    return createDesignSnapshotArtifact(context, header, snapshot, input.media, undefined, input.owner);
 }
 
 
 export function createDesignSnapshotArtifact(context: PluginAccountActionContext, header: Record<string, unknown>,
-    snapshot: string, media?: DesignParameterMedia, id?: string) {
+    snapshot: string, media?: DesignParameterMedia, id?: string, owner?: ArtifactOwner) {
+    const metadata = { header, ...(owner ? { owner } : {}) };
     if (media) {
         const artifactId = id ?? globalThis.crypto.randomUUID();
         const bytes = encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces });
         const { uploadHandle, options } = designPackageUpload(context, artifactId, bytes);
-        return context.services.actions.execute('artifact.create', { artifactId, header, uploadHandle }, options).then(completed);
+        return context.services.actions.execute('artifact.create', { artifactId, ...metadata, uploadHandle }, options).then(completed);
     }
-    return context.services.actions.execute('artifact.create', { ...(id ? { artifactId: id } : {}), header, body: snapshot },
+    return context.services.actions.execute('artifact.create', { ...(id ? { artifactId: id } : {}), ...metadata, body: snapshot },
         { signal: context.signal }).then(result => completed(result,
         // Approving this request creates the design itself, so a second call would create a second one.
         'The request to create this design is waiting for approval. Approving it saves the design, so do not send it again.'));
 }
 
-const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId) };
+const workCreation = { title: z.string().min(1), projectKey: z.optional(designId), projectSourceId: z.optional(designId), owner: artifactOwner };
+const duplicateSource = { ref: designArtifactRef, title: z.string().min(1), revision: revision.optional() };
 const imageUpload = DesignUploadedImageV1Schema.extend({ label: z.string().min(1) });
 
 const putDesignFrameInput = z.strictObject({
@@ -767,18 +771,21 @@ export const designActions = {
         }));
         return { works: settled.flatMap(row => row.work ? [row.work] : []), outcomes: settled.map(row => row.outcome) };
     }, { invokingUi: true }),
-    [ids.duplicate]: action(ids.duplicate, { key: 'plugins.design.actions.work.duplicate', fallback: 'Duplicate Design work' }, z.strictObject({
-        ref: designArtifactRef, title: z.string().min(1), revision: revision.optional(), destination: z.literal('personal').optional(),
-    }), true, async (input, context) => {
-        const { artifact, bytes } = await openDesignArtifactRef(context, input.ref, input.revision);
+    [ids.duplicate]: action(ids.duplicate, { key: 'plugins.design.actions.work.duplicate', fallback: 'Duplicate Design work' }, z.union([
+        z.strictObject({ ...duplicateSource, destination: z.literal('personal') }),
+        z.strictObject({ ...duplicateSource, owner: artifactOwner }),
+    ]), true, async (input, context) => {
+        const { ref, title, revision } = input;
+        const owner = 'owner' in input ? input.owner : undefined;
+        const { artifact, bytes } = await openDesignArtifactRef(context, ref, revision);
         if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
             const { system, media } = openDesignSystemSnapshot(artifact.body, bytes);
-            return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: input.title }, JSON.stringify(system), media);
+            return createDesignSnapshotArtifact(context, { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title }, JSON.stringify(system), media, undefined, owner);
         }
         const { work, media } = decodeDesignWorkContent(artifact, bytes);
-        if (input.destination === 'personal' || artifact.access === 'view') return createDesignWork(context, { title: input.title, work, media });
+        if ('destination' in input || owner || artifact.access === 'view') return createDesignWork(context, { title, work, media, owner });
         const { projectKey, projectSourceId } = artifact.header;
-        return createDesignWork(context, { title: input.title, work, media,
+        return createDesignWork(context, { title, work, media,
             ...(typeof projectKey === 'string' ? { projectKey } : {}),
             ...(typeof projectSourceId === 'string' ? { projectSourceId } : {}) });
     }, { invokingUi: true }),

@@ -5,6 +5,7 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { ArtifactDocumentV1Schema, hasResourceAccessLevelV1 } from '@happier-dev/plugin-sdk/resources';
 import { parseThemeColorValue } from '@happier-dev/plugin-sdk/ui';
+import type { ArtifactOwnerGroupFacts } from '@happier-dev/plugin-ui';
 import { formatDesignMonthDay } from '../designIntlCache.js';
 
 import { isPersonalDesignLibraryHeader, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
@@ -19,6 +20,7 @@ export type DesignCatalogRow = Readonly<{
   id: string;
   title: string;
   projectKey?: string;
+  ownership: ArtifactOwnerGroupFacts;
   team: boolean;
   writable?: true;
   personalLibrary?: true;
@@ -65,6 +67,8 @@ export function readDesignCatalogPage(
   for (const item of result.items) {
     if (!isRecord(item) || typeof item.artifactId !== 'string' || !isRecord(item.header) || typeof item.header.title !== 'string') continue;
     const access = ArtifactDocumentV1Schema.shape.access.safeParse(item.access);
+    const owner = ArtifactDocumentV1Schema.shape.owner.safeParse(item.owner).data;
+    const teamId = owner?.kind === 'team' ? owner.teamId : null;
     const seq = ArtifactDocumentV1Schema.shape.seq.safeParse(item.seq);
     const binary = ArtifactDocumentV1Schema.shape.hasBinaryBody.safeParse(item.hasBinaryBody);
     const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
@@ -75,9 +79,14 @@ export function readDesignCatalogPage(
       id: item.artifactId,
       title: item.header.title,
       ...(projectKey === undefined ? {} : { projectKey }),
+      ownership: {
+        teamId,
+        teamName: ArtifactDocumentV1Schema.shape.ownerDisplayName.safeParse(item.ownerDisplayName).data,
+        yours: access.data === 'owner',
+      },
       team: teamShared,
       ...(access.success && hasResourceAccessLevelV1(access.data, 'edit') ? { writable: true as const } : {}),
-      ...(kind === 'system' && access.data === 'owner' && !teamShared && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
+      ...(kind === 'system' && access.data === 'owner' && teamId === null && !teamShared && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
         ? { personalLibrary: true as const }
         : {}),
       ...(seq.success ? { seq: seq.data } : {}),

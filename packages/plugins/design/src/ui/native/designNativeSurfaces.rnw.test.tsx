@@ -418,6 +418,38 @@ describe('Design Home (native)', () => {
     ],
   };
 
+  it('groups designs by the listed owner and filters them without requesting another listing', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id !== 'artifact.list') return catalog(id, input);
+      if (input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
+        return list([{ ...header('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar'),
+          owner: { kind: 'team', teamId: 'design-team' }, ownerDisplayName: 'Studio', access: 'view' }]);
+      }
+      return list([
+        { ...header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing'),
+          owner: { kind: 'account', accountId: 'person' }, access: 'owner' },
+        { ...header('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch'),
+          owner: { kind: 'account', accountId: 'designer' }, access: 'view', sharedWithTeamScope: 'team' },
+      ]);
+    });
+    expect(view.text()).toMatch(/Yours.*Pricing.*From Studio.*Northstar.*Shared with you.*Scratch/s);
+    const listingCalls = () => view.calls.filter((call) => call.id === 'artifact.list');
+    expect(listingCalls()).toHaveLength(2);
+    await view.pressStarting('Filter by owner');
+    await view.pressStarting('From Studio', 'radio');
+    expect(view.text()).toContain('Northstar');
+    expect(view.text()).not.toContain('Pricing');
+    expect(view.text()).not.toContain('Scratch');
+    await view.type('design.home.search', 'pricing');
+    expect(view.text()).toContain('No matching designs');
+    await view.type('design.home.search', '');
+    expect(view.text()).toContain('Northstar');
+    await view.pressStarting('Filter by owner');
+    await view.pressStarting('All owners', 'radio');
+    expect(view.text()).toMatch(/Yours.*Pricing.*From Studio.*Northstar.*Shared with you.*Scratch/s);
+    expect(listingCalls()).toHaveLength(2);
+  });
+
   it('draws each Work cover from its stored frames and each system specimen from its stored tokens, reading each record once', async () => {
     const view = await mount(renderHome, catalog);
     // The Work's first three frames, at their viewports, with "{Project} · {n} frames" under its name.
@@ -720,16 +752,39 @@ describe('Design Home (native)', () => {
         return { artifactId: input.title === 'Pricing copy' ? 'pricing-copy' : 'northstar-copy' };
       }
       return catalog(id, input);
-    });
+    }, {}, undefined, () => ({ kind: 'artifactOwner', owner: null, label: 'Yours' }));
     await view.press('Pricing actions');
-    await view.pressStarting('Duplicate', 'menuitem');
+    await view.pressStarting('Copy to', 'menuitem');
     await view.press('Northstar actions');
-    await view.pressStarting('Duplicate', 'menuitem');
+    await view.pressStarting('Copy to', 'menuitem');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.duplicate).map((call) => call.input)).toEqual([
-      { ref: { serverId: 'home', artifactId: 'pricing' }, title: 'Pricing copy' },
-      { ref: { serverId: 'home', artifactId: 'northstar' }, title: 'Northstar copy' },
+      { ref: { serverId: 'home', artifactId: 'pricing' }, title: 'Pricing copy', destination: 'personal' },
+      { ref: { serverId: 'home', artifactId: 'northstar' }, title: 'Northstar copy', destination: 'personal' },
     ]);
     expect(view.opened).toEqual([studio('work/pricing-copy'), studio('system/northstar-copy')]);
+  });
+
+  it('creates a Work for the selected Team and copies there through one existing Design Action', async () => {
+    const owner = { kind: 'team' as const, teamId: 'launch-team' };
+    const view = await mount(renderHome, (id, input) => {
+      if (id === DESIGN_ACTION_IDS.duplicate) return { artifactId: 'pricing-copy' };
+      return catalog(id, input);
+    }, {}, undefined, ({ request }) => {
+      expect(request).toMatchObject({ hostAction: { action: 'artifact.create', projection: 'artifactOwner' } });
+      return { kind: 'artifactOwner', owner, label: 'Launch Team' };
+    });
+    await view.press('New design');
+    await view.pressStarting('Blank', 'menuitem');
+    await view.press('Choose owner');
+    expect(view.text()).toContain('Owner: Launch Team');
+    await view.press('Create design');
+    await view.press('Pricing actions');
+    await view.pressStarting('Copy to', 'menuitem');
+    expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create || call.id === DESIGN_ACTION_IDS.duplicate)).toMatchObject([
+      { id: DESIGN_ACTION_IDS.create, input: { owner } },
+      { id: DESIGN_ACTION_IDS.duplicate, input: { ref: { serverId: 'home', artifactId: 'pricing' }, owner } },
+    ]);
+    expect(view.opened).toEqual([studio('work/untitled'), studio('work/pricing-copy')]);
   });
 
   it('carries the post text from Social’s Design visual into the Studio, whichever design it opens', async () => {

@@ -191,7 +191,7 @@ export function DesignWorkTitle({
                   <button type="button" role="menuitem" className="dce-mi2"
                     onClick={() => { close(); place.onDuplicate?.(); }}>
                     <DesignIcon name="copy" size={14} />
-                    <span className="t">Duplicate Work</span>
+                    <span className="t">Copy to</span>
                   </button>
                 ) : null}
                 {place.onAddDarkMode ? (

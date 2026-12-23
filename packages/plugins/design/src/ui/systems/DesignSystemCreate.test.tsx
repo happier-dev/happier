@@ -383,7 +383,7 @@ describe('Design system sources and the run', () => {
 });
 
 describe('Duplicate a read-only Design System', () => {
-    it('offers Duplicate to my Systems only with the duplicate callback, stays busy while it runs and shows a failure', async () => {
+    it('offers Copy to only with the duplicate callback, stays busy while it runs and shows a failure', async () => {
         const evidence = [repoEvidence];
         const result = readBlendResult(blendDesignSystem({ evidence }));
         const outcome: DesignBlendOutcome = { result, evidence, references: [repoReference('happier-web')], evidenceOf: { 'repo-happier-web': repoEvidence.id } };
@@ -391,14 +391,14 @@ describe('Duplicate a read-only Design System', () => {
             phone: false, initialMode: 'light' as const, saveLabel: 'Save', onBack: () => undefined };
         const plain = render(<DesignSoulPreview {...props} />);
         await plain.render();
-        expect([...plain.container.querySelectorAll('button')].some(button => button.textContent?.includes('Duplicate'))).toBe(false);
+        expect([...plain.container.querySelectorAll('button')].some(button => button.textContent === 'Copy to')).toBe(false);
         await plain.unmount();
 
         let fail: (error: Error) => void = () => undefined;
         const onDuplicate = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
         const view = render(<DesignSoulPreview {...props} onDuplicate={onDuplicate} />);
         await view.render();
-        const duplicate = () => view.button('Duplicate to my Systems') as HTMLButtonElement;
+        const duplicate = () => view.button('Copy to') as HTMLButtonElement;
         await act(async () => duplicate().click());
         expect(onDuplicate).toHaveBeenCalledTimes(1);
         expect(duplicate().disabled).toBe(true);

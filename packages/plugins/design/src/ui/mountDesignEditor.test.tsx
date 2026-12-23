@@ -2928,9 +2928,9 @@ describe('Studio tools on a brand-new Work', () => {
             return { artifactId: 'copy', revision: { headerVersion: 1, bodyVersion: 1 } };
         });
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());
-        await act(async () => studio.button('Duplicate Work').click());
+        await act(async () => studio.button('Copy to').click());
         await studio.settle();
-        expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.duplicate, { ref: { serverId: 'home', artifactId: 'work' }, title: 'Untitled design copy' }]]);
+        expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.duplicate, { ref: { serverId: 'home', artifactId: 'work' }, title: 'Untitled design copy', destination: 'personal' }]]);
         expect(openWork).toHaveBeenCalledExactlyOnceWith('copy');
     });
 

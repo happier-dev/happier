@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, FlowSheet, ModalCardFooterActions, Select, Text } from '@happier-dev/plugin-ui';
 
 import { chooseDesignArtifactFolder, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
+import { chooseDesignArtifactOwner, type DesignTeamOwner } from '../designArtifactWrites.js';
 
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import { errorText, type DesignCreateWorkOptions, type DesignFramePresetId } from './designNativeActions.js';
@@ -22,20 +23,30 @@ export function DesignCreateWorkSheet({ hostApi, onClose, onCreate }: Readonly<{
 }>) {
   const [presetId, setPresetId] = useState<DesignFramePresetId>();
   const [folderId, setFolderId] = useState<string | null>(null);
-  const [folderError, setFolderError] = useState<string>();
+  const [errorTextValue, setErrorText] = useState<string>();
+  const [owner, setOwner] = useState<DesignTeamOwner>();
+  const [ownerLabel, setOwnerLabel] = useState<string>();
   const choosing = useRef<AbortController | null>(null);
   useEffect(() => () => choosing.current?.abort(), []);
 
-  const chooseFolder = async () => {
+  const choose = async (target: 'owner' | 'folder') => {
     if (choosing.current) return;
     const request = new AbortController();
     choosing.current = request;
-    setFolderError(undefined);
+    setErrorText(undefined);
     try {
-      const selected = await chooseDesignArtifactFolder(hostApi, request.signal, folderId);
-      if (!request.signal.aborted && selected !== undefined) setFolderId(selected);
+      if (target === 'owner') {
+        const selected = await chooseDesignArtifactOwner(hostApi, 'create', request.signal, owner);
+        if (selected && !request.signal.aborted) {
+          setOwner(selected.owner ?? undefined);
+          setOwnerLabel(selected.label);
+        }
+      } else {
+        const selected = await chooseDesignArtifactFolder(hostApi, request.signal, folderId);
+        if (!request.signal.aborted && selected !== undefined) setFolderId(selected);
+      }
     } catch (error) {
-      if (!request.signal.aborted) setFolderError(errorText(error, 'The folder picker could not open.'));
+      if (!request.signal.aborted) setErrorText(errorText(error, `The ${target} picker could not open.`));
     } finally {
       choosing.current = null;
     }
@@ -48,7 +59,7 @@ export function DesignCreateWorkSheet({ hostApi, onClose, onCreate }: Readonly<{
       footer={(
         <ModalCardFooterActions cancel={{ onPress: onClose }}>
           <Button title="Create design" variant="primary" onPress={() => {
-            if (!choosing.current) onCreate({ ...(presetId ? { presetId } : {}), ...(folderId ? { folderId } : {}) });
+            if (!choosing.current) onCreate({ ...(presetId ? { presetId } : {}), ...(owner ? { owner } : folderId ? { folderId } : {}) });
           }} />
         </ModalCardFooterActions>
       )}
@@ -59,8 +70,9 @@ export function DesignCreateWorkSheet({ hostApi, onClose, onCreate }: Readonly<{
         value={presetId ?? 'default'}
         onChange={(value) => setPresetId(DESIGN_FRAME_PRESETS.find(({ id }) => id === value)?.id)}
       />
-      <Button title={folderId === null ? 'Choose folder' : 'Change folder'} variant="secondary" onPress={() => void chooseFolder()} />
-      {folderError ? <Text tone="danger" value={folderError} /> : null}
+      <Button title={ownerLabel ? `Owner: ${ownerLabel}` : 'Choose owner'} variant="secondary" onPress={() => void choose('owner')} />
+      {owner ? null : <Button title={folderId === null ? 'Choose folder' : 'Change folder'} variant="secondary" onPress={() => void choose('folder')} />}
+      {errorTextValue ? <Text tone="danger" value={errorTextValue} /> : null}
     </FlowSheet>
   );
 }

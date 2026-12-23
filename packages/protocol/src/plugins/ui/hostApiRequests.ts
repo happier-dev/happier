@@ -17,6 +17,8 @@ import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.
 import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
+import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
+import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
 import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '../../actions/actionPolicyActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
@@ -1087,6 +1089,11 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     folderId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   }),
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(ARTIFACT_CREATE_ACTION_ID_V1), projection: z.literal('artifactOwner') }),
+    purpose: z.enum(['create', 'copy']),
+    owner: z.optional(ArtifactOwnerV1Schema),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal('externalActionTarget'), projection: z.literal('projectCheckout') }),
     projectQuery: PluginUiSessionPlacementProjectQueryV1Schema,
   }),
@@ -1206,6 +1213,7 @@ export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ kind: z.literal('notificationDestination'), channel: HealthCheckAlertChannelV1Schema }),
   z.strictObject({ kind: z.literal('workflowPlacement'), project: WorkflowProjectTargetV1Schema }),
   z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
+  z.strictObject({ kind: z.literal('artifactOwner'), owner: z.nullable(ArtifactOwnerV1Schema), label: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
   z.strictObject({ kind: z.literal('projectCheckout'), checkout: WorkspaceAddressV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),

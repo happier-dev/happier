@@ -246,6 +246,17 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                             signal?.removeEventListener('abort', presentation.close);
                         }
                     }
+                    if (parsed.data.hostAction.projection === 'artifactOwner' && 'purpose' in parsed.data) {
+                        const lifetime = input.host.accountLifetime;
+                        const serverId = resolveServerProfileScopeIdForIdentifier(input.host.serverId);
+                        if (!lifetime || !serverId || serverId !== resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId)) {
+                            return errorPayload('unavailable', 'host_unavailable');
+                        }
+                        const { selectArtifactDestination } = await import('@/components/artifacts/owner/ArtifactCopyDestinationSheet');
+                        const selected = await selectArtifactDestination({ lifetime, purpose: parsed.data.purpose,
+                            initialOwner: parsed.data.owner, isCurrent: input.isCurrent, signal, anchor: input.anchor });
+                        return readBoundedSelectionResult(selected);
+                    }
                     if (parsed.data.hostAction.projection === 'artifactFolder') {
                         const { presentArtifactFolderSelection } = await import('@/components/artifacts/presentArtifactFolderSelection');
                         const selected = await presentArtifactFolderSelection({ host: input.host, signal,
