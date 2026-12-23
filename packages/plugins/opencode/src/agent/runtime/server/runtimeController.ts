@@ -1967,17 +1967,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     childSessionId: string,
     status: Exclude<OpenCodeNativeChildStatus, 'running'>,
   ): Promise<void> => {
-    const launch = [...nativeToolParts.values()].findLast((part) => (
+    const launch = [...nativeToolParts.values()].filter((part) => (
       isOpenCodeBackgroundLaunchAcknowledgement(part) && readOpenCodeNativeChildSessionId(part) === childSessionId
-    ));
+    )).at(-1);
     if (!launch || state.currentTurnPublishedToolResultKeys.has(readOpenCodeToolCallKey(launch))) return;
     const messages = await client.sessionMessages({ sessionId: childSessionId }).catch((error: unknown) => {
       params.ctx.logger.debug('[OpenCodeServer] failed to read the background child result (non-fatal)', { error });
       return [];
     });
-    const error = messages.map(message => asRecord(asRecord(message)?.info)?.error).findLast(value => value !== undefined);
+    const error = messages.map(message => asRecord(asRecord(message)?.info)?.error).filter(value => value !== undefined).at(-1);
     const text = messages.filter(message => classifyOpenCodeMessageForProjection(message).kind === 'assistant_transcript')
-      .map(readProjectedTranscriptText).findLast(value => value.length > 0);
+      .map(readProjectedTranscriptText).filter(value => value.length > 0).at(-1);
     const part: OpenCodeToolPart = { ...launch, state: {
       status: status === 'failed' ? 'error' : status,
       input: launch.state.input,
