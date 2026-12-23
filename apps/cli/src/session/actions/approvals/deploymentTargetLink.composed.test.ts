@@ -126,14 +126,14 @@ it.each(['ready', 'cloudflare-existing-content', 'partial-inventory', 'invalid-i
         app.get(`/v1/machines/${machineId}`, async () => ({ machine }));
         const artifactCreates: unknown[] = [];
         const http: string[] = [];
-        let postPersistArtifactReads = 0;
+        const postPersistArtifactReads: string[] = [];
         app.addHook('preHandler', async (request, reply) => {
             http.push(`${request.method} ${request.url}`);
             // A successful association is durable; an unnecessary content read must not turn it into failure.
             if (persistedLink && request.method === 'GET'
                 && (request.url === `/v1/artifacts/${environment.environment.contentArtifactId}`
                     || request.url === `/v1/artifacts/${persistedLink.contentArtifactId}`)) {
-                postPersistArtifactReads++;
+                postPersistArtifactReads.push(request.url);
                 return reply.code(401).send({ error: 'private-post-persist-read-refusal' });
             }
             if (request.method === 'POST' && request.url === '/v1/artifacts') {
@@ -264,8 +264,7 @@ it.each(['ready', 'cloudflare-existing-content', 'partial-inventory', 'invalid-i
                     : scenario === 'validation-inventory' || scenario === 'validation-environment' ? 'deployment_invalid'
                         // Malformed Home JSON projects through the deployment Zod owner (38cddb70537).
                         : scenario === 'invalid-inventory' ? 'invalid_action_output' : 'deployment_content_unavailable';
-                const expectedError = scenario === 'validation-environment' ? errorCode
-                    : `${errorCode}${scenario === 'content-publish-refused' ? ' (home_deployment_http_forbidden)' : ''} (target_link.${step}: ${reason})`;
+                const expectedError = `${errorCode}${scenario === 'content-publish-refused' ? ' (home_deployment_http_forbidden)' : ''} (target_link.${step}: ${reason})`;
                 expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false,
                     errorCode, error: expectedError } } });
                 expect(JSON.stringify(result)).not.toMatch(/private-response-must-not-escape|private-provider-payload/);
@@ -289,7 +288,8 @@ it.each(['ready', 'cloudflare-existing-content', 'partial-inventory', 'invalid-i
             expect(persistedLink).toMatchObject({ id: 'linked-runtime', environmentId: input.environmentId });
             expect(environment.environment).toMatchObject({ revision: input.expectedRevision + 1, runtimeTargetLinkId: 'linked-runtime' });
             // Both installed targets enroll the bundled receipt observer; its refused read leaves the Link persisted.
-            expect(postPersistArtifactReads).toBe(1);
+            expect(postPersistArtifactReads.toSorted()).toEqual([environment.environment.contentArtifactId, (persistedLink as ReturnType<typeof createDeploymentTargetLinkHeaderV1> | null)!.contentArtifactId]
+                .map(id => `/v1/artifacts/${id}`).toSorted());
             if (pages) expect(http).toContain(`GET /v1/artifacts/${existingLink.contentArtifactId}`);
             expect(result).toMatchObject({ result: { execution: { result: {
                 ok: true, targetLinkId: 'linked-runtime', failureObserver: { status: 'unavailable',

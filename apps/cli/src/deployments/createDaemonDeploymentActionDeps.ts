@@ -436,7 +436,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         }, context);
         if ('ok' in loaded && !loaded.ok && 'errorCode' in loaded) return refuse(loaded);
         const detail = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
-        if (!detail.ok) return refuse(detail.error);
+        if (!detail.ok) return refuse({ ok: false, errorCode: detail.error, error: detail.error, details: detail });
         return detail;
     };
     const readRetainedBackupOperations: typeof host.readBackupOperations = host.readBackupOperations
@@ -3051,7 +3051,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     const refused = failure(context.signal?.aborted ? 'cancelled'
                         : cause instanceof ArtifactEncryptionMaterialUnavailableError ? 'client_required' : errorCode(cause), cause);
                     const httpStatus = readHttpStatus(cause);
-                    const invalid = DeploymentInvalidV1Schema.safeParse(cause instanceof Error && 'details' in cause ? cause.details : undefined);
+                    // A Home read refused before this Link carries its typed failure as the cause.
+                    const readDetails = (value: unknown) => value !== null && typeof value === 'object' && 'details' in value ? value.details : undefined;
+                    const invalid = DeploymentInvalidV1Schema.safeParse(readDetails(cause) ?? (cause instanceof Error ? readDetails(cause.cause) : undefined));
                     const preparedFailure = error instanceof TargetLinkPreparationError
                         ? { ...refused, ...(invalid.success && invalid.data.error === refused.errorCode ? { details: invalid.data } : {}),
                             error: `${refused.error} (target_link.${error.step}: ${error.reason}${httpStatus === null ? '' : `, http_status=${httpStatus}`})` } : refused;
