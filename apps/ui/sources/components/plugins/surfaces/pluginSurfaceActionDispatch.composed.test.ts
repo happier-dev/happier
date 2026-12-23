@@ -4620,7 +4620,8 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { controller.abort(); release(); accountBrowserRelay.enabled = false; }
     });
 
-    it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
+    it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
+        'account-projection-chosen', 'account-projection-chosen-unavailable'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createMachineFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -4635,7 +4636,10 @@ describe('Account Action placement through the executable dispatcher', () => {
         const identity = { pluginId: 'acme.placement', localId: 'read' };
         const action = createClientTargetAction({ identity, accountPlacement: true });
         const guest = state === 'guest-read' || state === 'guest-explicit-read' || state === 'guest-write';
-        const accountProjection = state === 'account-projection' || state === 'account-projection-explicit';
+        // The mounted pane runs on a chosen Machine: a read stays there while that Machine offers the Action.
+        const chosenMachineId = state === 'account-projection-chosen' ? 'usable'
+            : state === 'account-projection-chosen-unavailable' ? 'fixture' : undefined;
+        const accountProjection = state === 'account-projection' || state === 'account-projection-explicit' || chosenMachineId !== undefined;
         const receiverOccurrence = 'happier.scm.forge.github:79';
         const accountCustody = JSON.stringify(['fixture-package', identity.pluginId, '1.2.3']);
         const artifactFailure = { errorCode: 'artifact_source_unavailable', error: 'artifact_source_unavailable' };
@@ -4664,8 +4668,8 @@ describe('Account Action placement through the executable dispatcher', () => {
             const usable = request.machineId === 'usable' && state !== 'none';
             const snapshot = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: (usable ? 'a' : 'b').repeat(64), projection: {
                 v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
-                actionsById: usable || state === 'unavailable' || state === 'offline' || guest
-                    ? { 'acme.placement/read': { ...action, available: usable || state === 'offline',
+                actionsById: usable || state === 'unavailable' || state === 'offline' || state === 'account-projection-chosen' || guest
+                    ? { 'acme.placement/read': { ...action, available: usable || state === 'offline' || state === 'account-projection-chosen',
                         ...(accountProjection ? { occurrenceId: receiverOccurrence } : {}),
                         ...(guest ? { occurrenceId: `placement-${request.machineId}`, readOnly: state !== 'guest-write' } : {}) } } : {},
             } });
@@ -4708,6 +4712,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                     action: identity, input: { sessionIds: ['session-1'] }, clientAction: {},
                     resolveContributedAction: resolveExactClientAction(accountActivation.action),
                     pluginUiProjection: accountActivation.projection,
+                    ...(chosenMachineId ? { contributedAction: { machineId: chosenMachineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime } } : {}),
                     hostAction: { execute: async () => { throw new Error('No local Action effect'); }, context: {
                         serverId: lifetime.scope.serverId,
                         ...(state === 'account-projection-explicit'

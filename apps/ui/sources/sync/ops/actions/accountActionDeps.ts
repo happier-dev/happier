@@ -109,7 +109,9 @@ export function resolveCurrentUiActionMachineId(account: Pick<ActionAccountConte
 
 /** Shared placement for whole Account Actions and declaration-backed options. */
 export async function resolveUiAccountActionReceiverMachineId(account: LazyActionAccountContext,
-    args: Parameters<UiAccountActionExecute>[0]) {
+    args: Parameters<UiAccountActionExecute>[0],
+    /** The Machine the caller's surface runs on. It serves the Action while it offers it; it never excludes the others. */
+    preferredMachineId?: string) {
     const target = args.context.externalActionTarget;
     if (target?.kind === 'machine' && target.machineId.trim()) {
         return resolveCurrentUiActionMachineId(account, target.machineId.trim());
@@ -122,12 +124,19 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     const optionsRequest = request && ((type && 'pluginId' in type) || parseQualifiedPluginActionId(request.actionId)) ? request : undefined;
     if (!action && !optionsRequest) return resolveUiAccountActionFallbackMachineId(account) ?? actionTargetUnavailable('own_reachable_machine_absent');
     const relayOptions = { action, optionsRequest, accountLifetime: account.accountLifetime };
-    const heldReceiver = resolveUiAccountActionFallbackMachineId(account, relayOptions);
-    if (heldReceiver) return heldReceiver;
     // Reuse the registry owner's current answers and demand path. No liveness probe,
     // activation, operation attempt, polling or fallback execution is added.
     const sections = receiverProjectionSections(relayOptions);
     const reachable = ownMachines(account).filter(machine => isMachineReachable(account, machine));
+    const serves = (projection: PluginProjectionV2 | null | undefined) => optionsRequest ? receiverDeclaresOptions(projection, optionsRequest)
+        : readReceiverAccountAction(projection, action!)?.available === true;
+    if (preferredMachineId && reachable.some(machine => machine.id === preferredMachineId)) {
+        const answer = await loadDaemonMergedProjectionCacheEntry({ machineId: preferredMachineId, serverId: account.serverId,
+            accountLifetime: account.accountLifetime, sections, reuseFreshReady: true, signal: args.signal ?? args.context.signal });
+        if (answer?.kind === 'ready' && serves(answer.inputs.pluginProjectionV2)) return preferredMachineId;
+    }
+    const heldReceiver = resolveUiAccountActionFallbackMachineId(account, relayOptions);
+    if (heldReceiver) return heldReceiver;
     const uncachedDemands = reachable.flatMap((machine) => {
         const demand = { machineId: machine.id, serverId: account.serverId, accountLifetime: account.accountLifetime,
             sections, reuseFreshReady: true, signal: args.signal ?? args.context.signal };
@@ -147,9 +156,7 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
             if (answer?.kind === 'error' || answer === null) sawProjectionError = true;
             continue;
         }
-        const projection = answer.inputs.pluginProjectionV2;
-        if (optionsRequest ? receiverDeclaresOptions(projection, optionsRequest)
-            : readReceiverAccountAction(projection, action!)?.available === true) return machine.id;
+        if (serves(answer.inputs.pluginProjectionV2)) return machine.id;
     }
     if (reachable.length > 0 && sawProjectionError) {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: undefined } as const;

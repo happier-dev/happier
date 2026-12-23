@@ -3240,7 +3240,9 @@ parsers or observation metadata. The captured Account lifetime owns cleanup.
 Mounted renderers and daemon background services retain their own demand.
 
 For finite Account reads supplied by a mounted Machine declaration, automatic
-placement uses the Account's existing reachable receiver lookup. An explicit
+placement uses the Account's existing reachable receiver lookup. That lookup prefers
+the Machine the calling surface runs on while it offers the Action, so a pane set to
+one Machine reads through it; another Machine serves only when it can't. An explicit
 execution target remains exact. A different receiver admits the Action by its
 qualified identity and resolves the Connected Account purpose on that runtime.
 

@@ -27,6 +27,8 @@ type ContributedActionRuntimePlacement = Readonly<{
     input: unknown;
     /** Machine that supplied the mounted declaration. */
     sourceMachineId?: string;
+    /** Machine the calling surface runs on; serves the Action while it offers it. */
+    preferredMachineId?: string;
     context: ActionExecutorContext;
 }>;
 
@@ -79,7 +81,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 ?? (params.sourceMachineId && !params.readOnly ? { kind: 'machine' as const, machineId: params.sourceMachineId } : undefined);
             const receiver = pinnedTarget && pinnedTarget.kind !== 'machine' ? null
                 : await resolveUiAccountActionReceiverMachineId(account, { actionId: ACTION_INVOKE_ACTION_ID_V1, input: actionInput,
-                    context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal });
+                    context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal }, params.preferredMachineId);
             if (receiver && typeof receiver === 'object') {
                 throw new PluginError({ code: receiver.errorCode, message: receiver.error, details: receiver.details });
             }

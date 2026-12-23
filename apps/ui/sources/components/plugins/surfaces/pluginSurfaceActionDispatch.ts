@@ -3115,7 +3115,7 @@ async function executeContributedAction(
             try {
                 input.onInvocationAdmitted?.();
                 const result = await executeContributedActionAtRuntimeHost({ accountScope, action: identity, execution,
-                    input: value, sourceMachineId, readOnly,
+                    input: value, sourceMachineId, readOnly, preferredMachineId: input.contributedAction?.machineId,
                     activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
