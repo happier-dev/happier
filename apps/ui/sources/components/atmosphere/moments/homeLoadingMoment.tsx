@@ -320,6 +320,8 @@ export function LoadingMarkSlot(props: Readonly<{ fallbackSize: number; style?: 
   const size = useLoadingMarkSize(props.fallbackSize);
   const place = slot?.place;
   const onLayout = React.useCallback(() => place?.(ref.current), [place]);
+  // Copy that changes around the slot moves it without changing its own layout.
+  React.useEffect(onLayout);
   return (
     <View
       ref={ref}

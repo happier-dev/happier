@@ -219,12 +219,15 @@ describe('createLocalPersonalHome production adapter', () => {
       const state: RuntimeState = { installed: false, healthy: false, dataPresent: false, anonymousSignupEnabled: null };
       const mutations: string[] = [];
       const start = installRunner({ homeDir, state, mutations });
-      boundaries.fetchFeatures.mockImplementation(async () => {
+      boundaries.fetchFeatures.mockImplementation(async ({ token }: Readonly<{ token?: string }>) => {
         const snapshot = readyFeatures(state);
+        // A Home without relays shows its connection descriptor only to a signed-in reader.
+        const { homeConnectionDescriptor, ...publicFeatures } = snapshot.features;
         return {
           ...snapshot,
           features: {
-            ...snapshot.features,
+            ...publicFeatures,
+            ...(token === legacyAccountToken ? { homeConnectionDescriptor } : {}),
             capabilities: {
               ...snapshot.features.capabilities,
               auth: { ...snapshot.features.capabilities.auth, keyChallenge: { v2: issuedProof } },
@@ -281,8 +284,9 @@ describe('createLocalPersonalHome production adapter', () => {
       await expect(readStoredCredentialCustodyForServerId(preexisting.profile.id))
         .resolves.toMatchObject({ token: legacyAccountToken, encryption: null });
       await expect(readStoredCredentialCustodyForServerId(serverIdentityId)).resolves.toBeNull();
+      // The person who creates the Home on this computer is signed in on it.
       await expect(readStoredCredentialsForServerId(preexisting.profile.id))
-        .rejects.toMatchObject({ code: 'cli_relogin_required' });
+        .resolves.toMatchObject({ token: legacyAccountToken });
       await expect(readdir(join(homeDir, 'personal-home-bootstrap'))).resolves.toEqual([]);
 
       const repeated = await createInitialPersonalHome({ channel: 'dev', mode: 'user' });

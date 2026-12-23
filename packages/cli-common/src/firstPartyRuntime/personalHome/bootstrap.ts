@@ -87,7 +87,10 @@ export type PersonalHomeBootstrapDeps = Readonly<{
     probeAnonymousSignupRefused: () => Promise<boolean>;
     readListenerOrigin: () => Promise<string>;
     /** Caller-owned completion/adoption persistence (profile upsert seam). Called only after all invariants hold. */
-    persistCompletionReceipt: (receipt: PersonalHomeBootstrapReceipt) => Promise<void | Readonly<{ profileId?: string }>>;
+    persistCompletionReceipt: (
+        receipt: PersonalHomeBootstrapReceipt,
+        credentials: PersonalHomeAccountCredentials,
+    ) => Promise<void | Readonly<{ profileId?: string }>>;
 }>;
 
 /**
@@ -163,7 +166,7 @@ export async function runPersonalHomeBootstrap(deps: PersonalHomeBootstrapDeps):
         accountCreated,
         completedAtMs: Date.now(),
     });
-    const persistedReceipt = await deps.persistCompletionReceipt(receipt);
+    const persistedReceipt = await deps.persistCompletionReceipt(receipt, credentials);
 
     return {
         canonicalServerUrl,

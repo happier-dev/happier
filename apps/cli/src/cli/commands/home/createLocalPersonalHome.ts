@@ -109,8 +109,8 @@ async function requestToken(endpoint: string, secret: Uint8Array, home: {
   return token;
 }
 
-async function probeEndpoint(endpoint: string) {
-  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: endpoint });
+async function probeEndpoint(endpoint: string, token?: string) {
+  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: endpoint, ...(token ? { token } : {}) });
   if (snapshot.status !== 'ready') return { status: snapshot.status === 'error' ? 'unreachable' as const : 'unsupported' as const };
   const serverIdentityId = String(snapshot.features.capabilities.serverIdentity.serverIdentityId ?? '').trim();
   if (!serverIdentityId) return { status: 'unsupported' as const };
@@ -176,8 +176,8 @@ export async function createLocalPersonalHome(
           } as SystemTaskSpec,
           signal: options.signal,
         }),
-        probeEndpoint: async (endpoint) => {
-          const snapshot = await probeEndpoint(endpoint);
+        probeEndpoint: async (endpoint, token) => {
+          const snapshot = await probeEndpoint(endpoint, token);
           if (snapshot.status === 'ready') {
             observedServerIdentityId = snapshot.serverIdentityId;
             proofTarget = {

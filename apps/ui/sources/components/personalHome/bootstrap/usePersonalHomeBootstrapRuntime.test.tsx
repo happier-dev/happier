@@ -236,10 +236,6 @@ vi.mock('expo-router', async () => {
     };
 });
 
-vi.mock('@tauri-apps/api/window', () => ({
-    getCurrentWindow: () => ({ label: harness.currentWindowLabel() }),
-}));
-
 vi.mock('@/components/systemTasks/createSystemTaskBridge', () => ({
     createSystemTaskBridge: () => harness.bridge,
 }));
@@ -278,6 +274,7 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         network = await installPersonalHomeBootstrapNetworkBoundary({
             serverUrl: harness.canonicalServerUrl,
             serverIdentityId: 'srv_home_b_identity',
+            windowLabel: harness.currentWindowLabel,
             readFeatures: async () => !harness.endpoint.reachable || !harness.runtime.installed || !harness.runtime.healthy
                 ? { status: 'error', reason: 'network' }
                 : {

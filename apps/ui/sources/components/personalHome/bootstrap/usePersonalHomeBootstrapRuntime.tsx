@@ -28,6 +28,7 @@ import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/
 import { useLocalRelayRuntimeControl } from '@/components/settings/server/localControl/useLocalRelayRuntimeControl';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
+    observeAuthenticatedServerFeaturesFresh,
     probeServerFeaturesAtUrl,
     type ServerFeaturesSnapshot,
 } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -161,11 +162,15 @@ function readAnonymousSignup(features: ServerFeaturesSnapshot): 'enabled' | 'dis
     return anonymous ? (anonymous.enabled ? 'enabled' : 'disabled') : 'unknown';
 }
 
-async function probePersonalHomeEndpoint(endpoint: string): Promise<PersonalHomeEndpointSnapshot> {
-    const features = await probeServerFeaturesAtUrl({
-        endpointUrl: endpoint,
-        force: true,
-    });
+async function probePersonalHomeEndpoint(endpoint: string, token?: string): Promise<PersonalHomeEndpointSnapshot> {
+    const features = token
+        ? await observeAuthenticatedServerFeaturesFresh({
+            request: createServerFetchAtEndpoint({ endpointUrl: endpoint, credentials: { token } }),
+        })
+        : await probeServerFeaturesAtUrl({
+            endpointUrl: endpoint,
+            force: true,
+        });
     if (features.status !== 'ready') {
         return {
             status: features.status === 'error' ? 'unreachable' : 'unsupported',
@@ -177,7 +182,7 @@ async function probePersonalHomeEndpoint(endpoint: string): Promise<PersonalHome
         ?? '',
     ).trim();
     if (!serverIdentityId) return { status: 'unsupported' };
-    // Fail closed: a /v1/features descriptor is carried only when its Home
+    // Fail closed: a descriptor is carried only when its Home
     // identity agrees with the independently observed server identity.
     const descriptor = features.features.homeConnectionDescriptor;
     const homeConnectionDescriptor = descriptor?.homeServerIdentityId === serverIdentityId

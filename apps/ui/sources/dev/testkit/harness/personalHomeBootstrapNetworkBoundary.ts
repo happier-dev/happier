@@ -30,6 +30,8 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
         secret?: Uint8Array;
     }>) => Promise<Readonly<{ token: string }>>;
     authPing: (params: Readonly<{ endpoint: string; token: string }>) => Promise<Readonly<{ status: string }>>;
+    /** Label of the desktop window this renderer runs in; the main window unless a test says otherwise. */
+    windowLabel?: () => string;
     request?: (params: Readonly<{ endpointUrl: string; serverId: string; path: string; authorization: string | null }>) => Promise<Response>;
     credentialPersisted?: (url: string, scope: ServerCredentialLookupOptions, credential: Readonly<{ token: string }>) => Promise<unknown>;
     seedWriteFails?: () => boolean;
@@ -39,6 +41,7 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
     const browser = await installBrowserRuntimeForTests({ url: 'http://tauri.localhost/' });
     const secureStorage = new Map<string, string>();
     const nativeBridge = {
+        metadata: { currentWindow: { get label() { return options.windowLabel?.() ?? 'main'; } } },
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
             const key = String(args.key);
             const pendingSeed = key.startsWith('pending_personal_home_bootstrap_seed');
@@ -90,13 +93,21 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
         if (url.origin !== new URL(options.serverUrl).origin) return new Response(null, { status: 503 });
         const path = url.pathname;
         if (path === '/health') return Response.json({ status: 'ok' });
-        if (path === '/v1/features') {
+        const authorization = new Headers(init?.headers).get('Authorization');
+        const authenticatedFeatures = path === '/v1/features/authenticated';
+        if (path === '/v1/features' || authenticatedFeatures) {
             const probe = await options.readFeatures();
             if (probe.status !== 'ready') return new Response(null, { status: 503 });
+            if (authenticatedFeatures && (await options.authPing({
+                endpoint: options.serverUrl, token: authorization?.replace(/^Bearer /u, '') ?? '',
+            })).status !== 'ready') return new Response(null, { status: 401 });
+            const { homeConnectionDescriptor, ...features } = probe.features;
             const base = createRootLayoutFeaturesResponse();
             return Response.json({
                 ...base,
-                ...probe.features,
+                ...features,
+                // A Home without relays shows its connection descriptor only to a signed-in reader.
+                ...(authenticatedFeatures && homeConnectionDescriptor ? { homeConnectionDescriptor } : {}),
                 capabilities: {
                     ...base.capabilities,
                     ...probe.features.capabilities,
@@ -156,7 +167,6 @@ export async function installPersonalHomeBootstrapNetworkBoundary(options: Reado
                 throw error;
             }
         }
-        const authorization = new Headers(init?.headers).get('Authorization');
         if (path === '/v1/auth/ping') {
             const result = await options.authPing({ endpoint: options.serverUrl, token: authorization?.replace(/^Bearer /u, '') ?? '' });
             return Response.json({}, { status: result.status === 'ready' ? 200 : 401 });

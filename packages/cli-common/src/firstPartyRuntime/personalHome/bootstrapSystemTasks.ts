@@ -37,7 +37,8 @@ export type PersonalHomeEndpointSnapshot =
         storagePolicy: 'required_e2ee' | 'optional' | 'plaintext_only';
         anonymousSignup: 'enabled' | 'disabled' | 'unknown';
         /**
-         * Canonical Home descriptor observed at /v1/features. The probe owner
+         * Canonical Home descriptor. A Home without relays or a public address
+         * shows it only to a signed-in reader. The probe owner
          * already fail-closes on a descriptor whose homeServerIdentityId
          * disagrees with the independently observed server identity.
          */
@@ -59,7 +60,8 @@ export type PersonalHomeBootstrapSystemTaskDeps = Readonly<{
         kind: PersonalHomeBootstrapTaskKind,
         options: PersonalHomeBootstrapTaskOptions,
     ) => Promise<SystemTaskResult | null>;
-    probeEndpoint: (endpoint: string) => Promise<PersonalHomeEndpointSnapshot>;
+    /** With a token this is the signed-in answer. */
+    probeEndpoint: (endpoint: string, token?: string) => Promise<PersonalHomeEndpointSnapshot>;
     readCredentials: (input: Readonly<{
         serverUrl: string;
         serverIdentityId: string;
@@ -102,7 +104,7 @@ export type PersonalHomeBootstrapSystemTaskDeps = Readonly<{
         canonicalServerUrl: string;
         localServerUrl: string;
         serverIdentityId: string;
-        /** Canonical descriptor from /v1/features; present only when identity-verified at completion. */
+        /** Canonical descriptor; present only when identity-verified at completion. */
         connectionDescriptor?: HomeConnectionDescriptorV1;
     }>) => Promise<Readonly<{ id: string }>>;
 }>;
@@ -204,8 +206,9 @@ function normalizeTokenOnlyCredentials(value: Readonly<{ token: string; secret?:
 async function requirePlainEndpoint(
     deps: PersonalHomeBootstrapSystemTaskDeps,
     endpoint: string,
+    token?: string,
 ): Promise<Extract<PersonalHomeEndpointSnapshot, { status: 'ready' }>> {
-    const snapshot = await deps.probeEndpoint(endpoint);
+    const snapshot = await deps.probeEndpoint(endpoint, token);
     if (snapshot.status !== 'ready') {
         if (snapshot.status === 'unsupported') {
             throw new PersonalHomeSystemTaskError(
@@ -591,8 +594,8 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
             }
             return status.relayUrl;
         },
-        persistCompletionReceipt: async (receipt) => {
-            const endpoint = await requirePlainEndpoint(input.deps, receipt.localServerUrl);
+        persistCompletionReceipt: async (receipt, credentials) => {
+            const endpoint = await requirePlainEndpoint(input.deps, receipt.localServerUrl, credentials.token);
             const serverIdentityId = observedIdentityId ?? endpoint.serverIdentityId;
             if (serverIdentityId !== endpoint.serverIdentityId) {
                 throw new Error('Personal Home identity changed during bootstrap.');
