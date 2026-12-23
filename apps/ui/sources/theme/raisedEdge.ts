@@ -29,7 +29,7 @@ const SOFT_SURFACE_ALPHA = { light: 0.024, dark: 0.025 } as const;
 /**
  * Light layers that stand in or over the page (cards, controls, menus) are paper: the page lifted this far toward
  * white, so a tinted page (the default light's off-white) carries white cards and a white-paged profile stays white.
- * Owner 2026-12-10, measured against Linear and Capy, replacing the card's former 0.4% ink trace on the page.
+ * Owner 2026-12-10, replacing the card's former 0.4% ink trace on the page.
  */
 const PAPER_LIFT_LIGHT = 0.8;
 

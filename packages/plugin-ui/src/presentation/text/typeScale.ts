@@ -17,7 +17,7 @@ export const HAPPIER_TYPE_SCALE = Object.freeze({
   // `reading`, so it reads as the headline's sentence rather than as fine print under it.
   lead: { fontSize: 16, lineHeight: 24, weight: 'regular', letterSpacing: -0.16, ios: { fontSize: 17, lineHeight: 24 } },
   heading: { fontSize: 15, lineHeight: 20, weight: 'semiBold', letterSpacing: -0.15, ios: { fontSize: 16, lineHeight: 21 } },
-  // Interface text at 13–14px tracks in by 1% (−0.01em, as Capy sets it): Inter at 450 and its optical sizes read
+  // Interface text at 13–14px tracks in by 1% (−0.01em): Inter at 450 and its optical sizes read
   // a touch wide at these sizes without it.
   label: { fontSize: 14, lineHeight: 20, weight: 'medium', letterSpacing: -0.14, ios: { fontSize: 15, lineHeight: 20 } },
   reading: { fontSize: 14, lineHeight: 21, weight: 'regular', letterSpacing: -0.14, ios: { fontSize: 15, lineHeight: 22 } },
