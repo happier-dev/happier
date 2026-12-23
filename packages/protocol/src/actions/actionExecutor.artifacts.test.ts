@@ -767,6 +767,7 @@ describe('documents that can start work, saved by an Agent or an external MCP cl
     ['role.v1', 'roles.create', 'roles.update'],
     ['launch-profile.v1', 'launch_profiles.create', 'launch_profiles.save'],
     ['crew.v1', 'crews.create', 'crews.update'],
+    ['prompt_bundle.v2', 'skills.create', 'prompt_bundle.update'],
   ] as const;
 
   /** The keyholding Artifact store is the boundary: it opens the stored document and records each write. */

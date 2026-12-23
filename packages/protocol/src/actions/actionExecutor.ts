@@ -3756,8 +3756,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const spec = getActionSpec(actionId);
     if (!options?.sessionTargetLeaf && !existingAdmission) {
       // Decided before anything is prepared or anyone is asked, also for an Ask an Agent files itself.
-      const requestedEffect = actionId === 'approval.request.create' ? ActionIdSchema.safeParse(readRecord(input).actionId).data : actionId;
-      const accountChangeRefusal = requestedEffect && getActionSpec(requestedEffect).changesAccount ? readAccountChangeRefusalV1(ctx) : null;
+      const asks = actionId === 'approval.request.create';
+      const requestedEffect = asks ? ActionIdSchema.safeParse(readRecord(input).actionId).data : actionId;
+      const changesAccount = requestedEffect && getActionSpec(requestedEffect).changesAccount;
+      const accountChangeRefusal = (typeof changesAccount === 'function' ? changesAccount(asks ? readRecord(input).actionArgs : input) : changesAccount)
+        ? readAccountChangeRefusalV1(ctx) : null;
       if (accountChangeRefusal) return accountChangeRefusal;
       const authorityFailure = requiredAuthorityFailure(spec, ctx, input);
       if (authorityFailure) {

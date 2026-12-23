@@ -291,7 +291,9 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       rpc: true,
     },
     sideEffectClass,
-    changesAccount: isTriggerWrite || actionId === 'workflow.trigger.remove',
+    // A trigger runs the saved text as the Account, so changing a saved Workflow changes that work too. Creating one starts nothing.
+    changesAccount: isTriggerWrite || actionId === 'workflow.trigger.remove' || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1
+      || actionId === 'workflow.definition.edit' || actionId === 'workflow.definition.delete' || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply,
     inputSchema: WorkflowActionInputSchemasV1[actionId],
     outputSchema: WorkflowActionOutputSchemasV1[actionId],
     ...(actionId === 'workflow.definition.import' ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),

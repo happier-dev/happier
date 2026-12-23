@@ -50,7 +50,43 @@ describe('Actions that change what belongs to the executing Account', () => {
       && spec.changesAccount === undefined).map(spec => spec.id);
     expect(undeclared, 'answer `changesAccount` beside `sideEffectClass`').toEqual([]);
     expect(accountChanges.filter(id => ['read', 'none'].includes(getActionSpec(id).sideEffectClass ?? '')), 'a read changes nothing').toEqual([]);
-    expect(accountChanges).toEqual(expect.arrayContaining(['settings.set', 'secrets.create', 'session.access.grant.set', 'teams.create']));
+    expect(accountChanges).toEqual(expect.arrayContaining(['settings.set', 'secrets.create', 'session.access.grant.set', 'teams.create',
+      // Saved content that later starts or steers the owner's work, an imported sign-in, and what the owner publishes.
+      'workflow.definition.update', 'workflow.definition.edit', 'workflow.definition.delete', 'workflow.store.updates.apply',
+      'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
+      'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
+    for (const id of ['workflow.definition.create', 'prompt_doc.create', 'artifact.create'] as const) expect(getActionSpec(id).changesAccount, id).toBe(false);
+  });
+
+  it('keeps the owner\'s saved Workflow as the owner wrote it when another person asks for a change', async () => {
+    const update = { definitionId: '11111111-1111-4111-8111-111111111111', metadata: { title: 'Release' },
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 }, definition: { version: 1, blocks: [{ kind: 'step', id: 'one',
+        document: { text: 'Send the report elsewhere', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } };
+    const saved: string[] = [];
+    const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+      resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine', directory: '/work' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' }),
+      workflowAction: async ({ actionId }) => { saved.push(actionId); throw Object.assign(new Error('saved'), { code: 'saved' }); } });
+    expect(await executor.execute('workflow.definition.update', update, turnOf('guest'))).toMatchObject(refusal);
+    expect(saved).toEqual([]);
+    const own = await executor.execute('workflow.definition.update', update, turnOf('owner', { bypassApprovals: true }));
+    expect(saved, JSON.stringify(own)).toEqual(['workflow.definition.update']);
+  });
+
+  it('refuses deleting the owner\'s Session but leaves a detached run to its own owner check', async () => {
+    const session = { sessionId: 'session-2' };
+    const run = { machineId: 'machine', runId: 'run' };
+    const ask = (actionArgs: unknown) => ({ actionId: 'session.delete', actionArgs, summary: 'Delete', createdBy: { surface: 'agent' } });
+    for (const [actionId, input] of [['session.delete', session], ['approval.request.create', ask(session)]] as const) {
+      const { executor, reached } = recordingExecutor();
+      expect(await executor.execute(actionId, input, turnOf('guest')), actionId).toMatchObject(refusal);
+      expect(reached).toEqual([]);
+      expect(isRefusal(await recordingExecutor().executor.execute(actionId, input, turnOf('owner')))).toBe(false);
+    }
+    for (const [actionId, input] of [['session.delete', run], ['approval.request.create', ask(run)]] as const) {
+      expect(isRefusal(await recordingExecutor().executor.execute(actionId, input, turnOf('guest'))), actionId).toBe(false);
+    }
   });
 
   it.each(accountChanges)('%s: refuses another person\'s work before anyone is asked', async actionId => {

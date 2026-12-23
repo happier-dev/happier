@@ -509,7 +509,9 @@ function createSessionStateActionSpecs() {
     titleKey: "sessionInfo.deleteSession",
     title: 'Delete Session',
     description: 'Permanently delete a session or stopped detached conversation history. Session deletion removes managed folders through the durable lifecycle; detached deletion removes Happier history and leaves provider history untouched.',
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, executionPlacement: 'account', placements: [],
+    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
+    // A Session belongs to its Account. A detached run is deleted only by whoever it ran for; its Machine host checks that.
+    changesAccount: (input: unknown) => !('runId' in readRecord(input)),
     executionPlacements: ['account', 'machine'],
     // The app delivers detached deletes as a native RPC after its own admission.
     // External invocations must enter the exact Machine before creating the Ask.

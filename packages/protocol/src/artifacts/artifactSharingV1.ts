@@ -167,7 +167,7 @@ export type ArtifactKindPolicyV1 = Readonly<{
   registryKind?: RegistryKindV1;
   storePublishAllowed: boolean;
   /**
-   * This content can start work, so its own Actions check what it may allow. An Agent or external MCP
+   * This content can start or steer work, so its own Actions check what it may allow. An Agent or external MCP
    * client writes it only through them; the generic document Actions refuse and name the one to use.
    */
   typedWrite?: Readonly<{ create: ActionId; update: ActionId }>;
@@ -306,7 +306,8 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
       registryKind: 'prompt' as const, storePublishAllowed: true },
     { adapter: memoryDocArtifactSharingAdapterV1, useKind: 'memory' as const },
     { adapter: promptBundleArtifactSharingAdapterV1, useKind: 'prompt_bundle' as const,
-      registryKind: 'promptBundle' as const, storePublishAllowed: true },
+      registryKind: 'promptBundle' as const, storePublishAllowed: true,
+      typedWrite: { create: 'skills.create', update: 'prompt_bundle.update' } as const },
     { adapter: workBoardArtifactSharingAdapterV1, useKind: 'board' as const,
       registryKind: 'board' as const, storePublishAllowed: true },
     { adapter: widgetDefinitionArtifactSharingAdapterV1, useKind: 'widget' as const,

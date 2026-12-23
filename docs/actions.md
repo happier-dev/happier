@@ -6326,7 +6326,7 @@ from these same catalog rows; the canonical schemas and generated SDK types
 come from [`artifactActionsV1.ts`](../packages/protocol/src/artifacts/artifactActionsV1.ts).
 
 A Workflow, Role, Preset or Crew can start work with its own permission,
-approval profile and automations. An Agent or external MCP client therefore
+approval profile and automations, and a skill bundle steers the owner's later work. An Agent or external MCP client therefore
 saves one only through its own Actions, which check those fields. For these
 callers `artifact.create`, `artifact.update` and `artifact.publish_from_file`
 refuse with `artifact_typed_action_required` before anybody is asked, also after
@@ -9998,13 +9998,17 @@ in a replacement Account's screen.
 
 **`changesAccount`** — whether the effect changes, or gives access to, what belongs to the executing
 Account: settings, profile, saved secrets, connected accounts, Provider connections, sharing, friends,
-Teams and Home roles, Machines, plugins, triggers, notifications, MCP servers and webhooks. Every effect
+Teams and Home roles, Machines, plugins, triggers, notifications, MCP servers and webhooks. It also covers
+changing a saved Workflow, prompt or skill, importing browser sign-ins, publishing a preview, setting
+deployment values, and adding or removing a Domain. Every effect
 an Agent, MCP client or plugin can call answers it beside `sideEffectClass`; the inventory test in
 `actionExecutor.accountChanges.test.ts` fails without an answer. When it is `true`, the core executor
 refuses work that names another person with `permission_denied` before it prepares anything or asks
 anyone, also when the owner waived the Ask, for a host child, and for an Ask the Agent files itself. The
 Account owner's own work, work that names nobody, and an Action the owner approved are unchanged.
-Answer `false` for work inside the Session or its Project: commands, files, tasks, documents, boards.
+Answer `false` for work inside the Session or its Project: commands, files, tasks, documents, boards, and
+creating a Workflow or document. A function answers per input: `session.delete` is `true` for a Session and
+`false` for a detached run, because the run's Machine host deletes it only for the person it ran for.
 
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent
 of transport: a Personal Access Token and a trusted plugin both carry automation authority, while

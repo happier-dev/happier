@@ -390,7 +390,10 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       ]),
     ] } as const;
   return {
-    id, title, safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', changesAccount: false,
+    id, title, safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
+    // Values and secrets, and the addresses the Account's Domains answer on. Other deployment work stays inside its Project.
+    changesAccount: id === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1
+      || id === deploymentActionIds.DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 || isDeploymentDomainRemoveActionIdV1(id),
     description: description ?? ('description' in inputHints ? inputHints.description : undefined),
     ...(previewForInput ? { safetyForInput: (input: unknown): 'safe' | 'danger' => previewForInput(input) ? 'safe' : 'danger' } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 ? { permissionChangingForInput: (input: unknown): boolean => {

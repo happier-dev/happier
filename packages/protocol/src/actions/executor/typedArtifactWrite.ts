@@ -7,7 +7,7 @@ import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } 
 
 const restoreActionId = 'artifact.revisions.restore';
 
-/** A Workflow, Role, Preset or Crew can start work, so automation saves it only through its own Action. */
+/** A Workflow, Role, Preset, Crew or skill bundle can start or steer work, so automation saves it only through its own Action. */
 export function refuseGenericTypedArtifactWriteV1(actionId: string, kind: unknown, ctx: ActionExecutorContext): ActionExecuteFailure | null {
   if (!isAgentCaller(ctx) && ctx.surface !== 'mcp') return null;
   const typedWrite = getArtifactKindPolicyV1(kind).typedWrite;

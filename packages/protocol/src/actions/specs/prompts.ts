@@ -244,7 +244,7 @@ function createPromptLibraryActionSpecs() {
     title: 'Update prompt document',
     description: 'Update a prompt document. Supply the reviewed Artifact revision to refuse changed content without rebasing the edit.',
     safety: 'danger',
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     placements: [],
     bindings: { mcpToolName: 'prompt_doc_update', voiceClientToolName: 'updatePromptDoc' },
     surfaces: {
@@ -285,7 +285,7 @@ function createPromptLibraryActionSpecs() {
     hostReviewedChildren: reviewedPromptFolder,
     title: 'Update prompt bundle',
     description: 'Update a skill bundle stored in the Happier prompt library.',
-    safety: 'danger', sideEffectClass: 'write', changesAccount: false,
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     placements: [],
     bindings: { mcpToolName: 'prompt_bundle_update', voiceClientToolName: 'updatePromptBundle' },
     surfaces: {

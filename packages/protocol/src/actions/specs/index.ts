@@ -205,7 +205,8 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
-    changesAccount: false,
+    // Imported sign-ins stay in the owner's browser profile, and a public preview is published as the owner.
+    changesAccount: actionId === 'browser.profile.logins.import' || actionId === 'localServices.publicPreview.create',
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     ...(agentMachineReach ? { agentMachineReach } : {}),
     outputSchema: params.outputSchema,
