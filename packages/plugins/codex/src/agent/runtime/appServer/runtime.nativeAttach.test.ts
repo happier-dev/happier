@@ -1409,7 +1409,11 @@ describe('native Codex attachment preparation', () => {
               localId: 'different-model-route', pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' },
               meta: withSessionMessageModelSelectionV1(meta, { v: 2, updatedAt: 43, ref: changedRoute }),
             });
-            expect(state.messageQueue.size()).toBe(1);
+            // The running turn keeps its model, so the person reads on the row that this one was not sent.
+            await vi.waitFor(() => expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(
+              expect.objectContaining({ localIds: ['different-model-route'], reason: 'steering_unavailable' }),
+            ));
+            expect(state.messageQueue.size()).toBe(0);
             expect(requests.filter(request => request.method === 'turn/steer')).toHaveLength(1);
           }
 
