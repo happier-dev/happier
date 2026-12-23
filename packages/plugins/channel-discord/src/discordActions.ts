@@ -1,9 +1,8 @@
-import type { NotificationSendRequest, NotificationSendResult } from '@happier-dev/plugin-sdk/notifications';
 import {
-  ConversationNotificationDestinationV1Schema, ConversationNotificationDestinationSetupInputV1Schema,
+  readConversationNotificationConnectionV1,
+  ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1, type ConversationProviderConnectionInputV1,
 } from '@happier-dev/channels-protocol/v1';
-import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, ConversationProviderConnectionsSnapshotV1Schema, hasCurrentConversationProviderConnectionV1 } from '@happier-dev/channels-protocol/v1';
 import {
   assertConversationChannelsCoreCallerV1,
   ConversationAttachmentFetchInputV1Schema,
@@ -689,21 +688,9 @@ export async function fetchDiscordAttachment(input: unknown, context: PluginInvo
   return ConversationAttachmentFetchResultV1Schema.parse({ kind: 'fetched', attachments });
 }
 
-/** Reads the exact selected connection through the Channels-owned current connection boundary. */
-async function readDiscordNotificationConnection(connectionId: string, context: PluginInvocationContext): Promise<ConversationProviderConnectionInputV1 | null> {
-  const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
-    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
-    { connectionId }, { signal: context.signal }));
-  const current = connections[connectionId];
-  if (!current || !hasCurrentConversationProviderConnectionV1({ connections: { [connectionId]: current },
-    providerConnectionKey: current.providerConnectionKey, credentialRef: current.credentialRef })) return null;
-  return { v: current.v, connectionId: current.connectionId, providerConnectionKey: current.providerConnectionKey,
-    providerConfigVersion: current.providerConfigVersion, providerConfig: current.providerConfig, credentialRef: current.credentialRef };
-}
-
 export async function setupDiscordNotificationDestination(input: unknown, context: PluginInvocationContext): Promise<ConversationNotificationDestinationSetupResultV1> {
   const request = ConversationNotificationDestinationSetupInputV1Schema.parse(input);
-  const connection = await readDiscordNotificationConnection('destination' in request ? request.destination.connectionId : request.connectionId, context);
+  const connection = await readConversationNotificationConnectionV1('destination' in request ? request.destination.connectionId : request.connectionId, context);
   if (!connection) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
   const config = readDiscordConnectionConfiguration(connection);
   if ('kind' in config) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
@@ -715,21 +702,4 @@ export async function setupDiscordNotificationDestination(input: unknown, contex
   return result.kind === 'resolved'
     ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
     : { kind: 'unavailable', reason: result.reason };
-}
-
-/** Host notification effect uses the same provider transport after Channels admits current custody. */
-export async function sendDiscordNotification(request: NotificationSendRequest, context: PluginInvocationContext): Promise<NotificationSendResult> {
-  const selected = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
-  const identity = { deliveryId: request.deliveryId, channelId: request.channelId };
-  if (!selected.success) return { ...identity, status: 'failed', code: 'notification_destination_unavailable' };
-  const connection = await readDiscordNotificationConnection(selected.data.connectionId, context);
-  if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
-  const result = await deliverDiscordHostMessage({ ...connection, endpoint: selected.data.endpoint,
-    ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
-    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
-  request.attachments);
-  if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
-  if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
-  return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',
-    retryable: result.kind === 'notDelivered' && result.retry !== 'never' };
 }

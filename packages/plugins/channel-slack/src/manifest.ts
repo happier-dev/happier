@@ -1,4 +1,4 @@
-import { setupSlackNotificationDestination, sendSlackNotification } from './slackActions.js';
+import { setupSlackNotificationDestination } from './slackActions.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -6,6 +6,8 @@ import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
+  createConversationNotificationDeliveryV1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
   ConversationProviderConnectionsInvalidatedV1Schema,
   ConversationProvidersContributionProtocolV1,
@@ -15,7 +17,7 @@ import {
 import { slackAccountAuthentication } from './auth/account.js';
 import { slackConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
-  setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackMessage, fetchSlackAttachments, updateSlackSessionStatus,
+  setupSlackChannels, testSlackConnection, resolveSlackEndpoint, resolveSlackPrincipal, deliverSlackHostMessage, deliverSlackMessage, fetchSlackAttachments, updateSlackSessionStatus,
   SLACK_SETUP_INPUT_PROTOCOL_SCHEMA,
 } from './slackActions.js';
 import { createSlackSocketSupervisor } from './slackSocketSupervisor.js';
@@ -44,6 +46,14 @@ const webAccess = ['slack-web-api', SLACK_CREDENTIAL_PURPOSE];
 const socketAccess = [...webAccess, 'slack-socket-mode'];
 const credentialBindings = [{ path: 'credentialRef', purpose: SLACK_CREDENTIAL_PURPOSE }];
 type Supervisor = ReturnType<typeof createSlackSocketSupervisor>;
+
+const notifications = createConversationNotificationDeliveryV1({
+  pluginId: SLACK_PLUGIN_ID,
+  channelContributionId: 'alerts',
+  credentialPurpose: SLACK_CREDENTIAL_PURPOSE,
+  hostAccess: webAccess,
+  deliver: deliverSlackHostMessage,
+});
 
 function createSlackPlugin() {
   let supervisor: Supervisor | null = null;
@@ -123,7 +133,7 @@ function createSlackPlugin() {
         accountRuntime: slackAccountAuthentication,
       },
     },
-    notificationChannels: { alerts: { declaration: { title: 'Slack', kind: 'plugin', metadata: { destinationSetup: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendSlackNotification } },
+    notificationChannels: { alerts: { declaration: { title: 'Slack', kind: 'plugin', metadata: { destinationSetup: { pluginId: SLACK_PLUGIN_ID, localId: SLACK_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: notifications.sender } },
     webhooks: {
       [SLACK_EVENTS_WEBHOOK_ID]: {
         title: 'Slack Events API', verifier: { kind: SLACK_EVENTS_WEBHOOK_VERIFIER, routing: 'providerInstallation' },
@@ -156,6 +166,7 @@ function createSlackPlugin() {
         inputSchema: roles.automationEventAdmit.declaration.input.schema.jsonSchema,
         resultSchema: roles.automationEventAdmit.declaration.resultSchema.jsonSchema, run: admitSlackAutomationEvent,
       },
+      [CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1]: notifications.action,
       [SLACK_CHANNEL_ACTION_IDS.notificationSetup]: {
         title: { key: 'plugins.channel.slack.actions.notifications.setup', fallback: 'Choose Slack notification destination' },
         surfaces: roles.notificationDestinationSetup.declaration.surfaces,

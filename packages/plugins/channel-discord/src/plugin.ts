@@ -1,4 +1,4 @@
-import { setupDiscordNotificationDestination, sendDiscordNotification } from './discordActions.js';
+import { setupDiscordNotificationDestination } from './discordActions.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
@@ -7,6 +7,8 @@ import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
+  createConversationNotificationDeliveryV1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
   ConversationProviderConnectionReconciliationSnapshotV1JsonSchema,
   ConversationProviderConnectionReconciliationSnapshotV1Schema,
@@ -28,6 +30,7 @@ import {
   DISCORD_PLUGIN_ID,
 } from './discordPluginConstants.js';
 import {
+  deliverDiscordHostMessage,
   deliverDiscordMessage,
   fetchDiscordAttachment,
   resolveDiscordEndpoint,
@@ -65,6 +68,14 @@ const discordProviderOperations = discordProviderProtocol.operations;
 const connectionTestOperation = discordProviderOperations.connectionTest;
 const endpointResolveOperation = discordProviderOperations.endpointResolve;
 const principalResolveOperation = discordProviderOperations.principalResolve;
+const notifications = createConversationNotificationDeliveryV1({
+  pluginId: DISCORD_PLUGIN_ID,
+  channelContributionId: 'alerts',
+  credentialPurpose: DISCORD_BOT_CREDENTIAL_PURPOSE,
+  hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
+  deliver: deliverDiscordHostMessage,
+});
+
 const messageDeliverOperation = discordProviderOperations.messageDeliver;
 const attachmentFetchOperation = discordProviderOperations.attachmentFetch;
 const automationEventAdmitOperation = discordProviderOperations.automationEventAdmit;
@@ -275,7 +286,7 @@ function createDiscordPlugin() {
       accountRuntime: discordAccountAuthentication,
     },
   },
-  notificationChannels: { alerts: { declaration: { title: 'Discord', kind: 'plugin', metadata: { destinationSetup: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendDiscordNotification } },
+  notificationChannels: { alerts: { declaration: { title: 'Discord', kind: 'plugin', metadata: { destinationSetup: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: notifications.sender } },
   webhooks: {
     [DISCORD_HOME_GATEWAY_WEBHOOK_ID]: {
       title: 'Home Discord Gateway',
@@ -292,6 +303,7 @@ function createDiscordPlugin() {
       resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       run: receiveDiscordHomeGatewayDelivery,
     },
+    [CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1]: notifications.action,
     [DISCORD_CHANNEL_ACTION_IDS.notificationSetup]: {
       title: { key: 'plugins.channel.discord.actions.notifications.setup', fallback: 'Choose Discord notification destination' },
       surfaces: discordProviderOperations.notificationDestinationSetup.declaration.surfaces,

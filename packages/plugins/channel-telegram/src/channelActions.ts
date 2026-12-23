@@ -1,6 +1,6 @@
-import type { NotificationSendRequest, NotificationSendResult } from '@happier-dev/plugin-sdk/notifications';
 import {
-  ConversationNotificationDestinationV1Schema, ConversationNotificationDestinationSetupInputV1Schema,
+  readConversationNotificationConnectionV1,
+  ConversationNotificationDestinationSetupInputV1Schema,
   type ConversationNotificationDestinationSetupResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
@@ -27,7 +27,6 @@ import {
   ConversationProvidersContributionProtocolV1,
   ConversationProviderConnectionsSnapshotV1Schema,
   findCurrentConversationProviderConnectionV1,
-  hasCurrentConversationProviderConnectionV1,
   type ConversationConnectionTestResultV1,
   type ConversationAttachmentFetchResultV1,
   type ConversationAuthenticatedObservationShellV1,
@@ -1117,7 +1116,7 @@ export function deliverLeasedTelegramMessage(input: unknown, context: TelegramBo
 type TelegramNotificationAttachment = Readonly<{ filename: string; mime: string; bytes: Uint8Array }>;
 
 /** Shared transport for deliveries already admitted by their caller. */
-async function deliverTelegramHostMessage(input: unknown, context: TelegramBotInvocationContext,
+export async function deliverTelegramHostMessage(input: unknown, context: TelegramBotInvocationContext,
   attachments?: readonly TelegramNotificationAttachment[],
   hosted?: Readonly<{ report?: TelegramNotificationAttachment }>,
 ): Promise<ConversationDeliveryResultV1> {
@@ -1223,21 +1222,9 @@ async function sendTelegramNotificationAttachments(input: Readonly<{
   return { kind: 'delivered', providerMessageIds };
 }
 
-/** Reads the exact selected connection through the Channels-owned current connection boundary. */
-async function readTelegramNotificationConnection(connectionId: string, context: PluginInvocationContext): Promise<ConversationProviderConnectionInputV1 | null> {
-  const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
-    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
-    { connectionId }, { signal: context.signal }));
-  const current = connections[connectionId];
-  if (!current || !hasCurrentConversationProviderConnectionV1({ connections: { [connectionId]: current },
-    providerConnectionKey: current.providerConnectionKey, credentialRef: current.credentialRef })) return null;
-  return { v: current.v, connectionId: current.connectionId, providerConnectionKey: current.providerConnectionKey,
-    providerConfigVersion: current.providerConfigVersion, providerConfig: current.providerConfig, credentialRef: current.credentialRef };
-}
-
 export async function setupTelegramNotificationDestination(input: unknown, context: PluginInvocationContext): Promise<ConversationNotificationDestinationSetupResultV1> {
   const request = ConversationNotificationDestinationSetupInputV1Schema.parse(input);
-  const connection = await readTelegramNotificationConnection('destination' in request ? request.destination.connectionId : request.connectionId, context);
+  const connection = await readConversationNotificationConnectionV1('destination' in request ? request.destination.connectionId : request.connectionId, context);
   if (!connection) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
   const config = readConnectionConfig(connection);
   if (config !== null) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
@@ -1249,21 +1236,4 @@ export async function setupTelegramNotificationDestination(input: unknown, conte
   return result.kind === 'resolved'
     ? { kind: 'resolved', destinations: result.candidates.map(endpoint => ({ connectionId: connection.connectionId, endpoint })) }
     : { kind: 'unavailable', reason: result.reason };
-}
-
-/** Host notification effect uses the same provider transport after Channels admits current custody. */
-export async function sendTelegramNotification(request: NotificationSendRequest, context: PluginInvocationContext): Promise<NotificationSendResult> {
-  const selected = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
-  const identity = { deliveryId: request.deliveryId, channelId: request.channelId };
-  if (!selected.success) return { ...identity, status: 'failed', code: 'notification_destination_unavailable' };
-  const connection = await readTelegramNotificationConnection(selected.data.connectionId, context);
-  if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
-  const result = await deliverTelegramHostMessage({ ...connection, endpoint: selected.data.endpoint,
-    ...(selected.data.newThread ? { newThread: selected.data.newThread } : {}), deliveryKey: request.deliveryId,
-    content: { text: [request.title, request.body].filter(Boolean).join('\n') }, linkPreviewPolicy: 'suppress' }, context,
-  request.attachments);
-  if (result.kind === 'delivered') return { ...identity, status: 'accepted', evidence: 'provider' };
-  if (result.kind === 'outcomeUnknown' || result.kind === 'partial') return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
-  return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',
-    retryable: result.kind === 'notDelivered' && result.retry !== 'never' };
 }

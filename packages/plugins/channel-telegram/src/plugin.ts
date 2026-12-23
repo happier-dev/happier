@@ -1,7 +1,9 @@
-import { setupTelegramNotificationDestination, sendTelegramNotification } from './channelActions.js';
+import { setupTelegramNotificationDestination } from './channelActions.js';
 import {
   ConversationProvidersContributionProtocolV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
+  createConversationNotificationDeliveryV1,
 } from '@happier-dev/channels-protocol/v1';
 import { definePlugin, type PluginApi } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -33,6 +35,7 @@ import {
   TELEGRAM_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
 } from './automationEvents.js';
 import {
+  deliverTelegramHostMessage,
   deliverTelegramMessage,
   fetchTelegramAttachments,
   createTelegramObservationPoller,
@@ -47,6 +50,14 @@ import {
 
 
 const providers = ConversationProvidersContributionProtocolV1;
+
+const notifications = createConversationNotificationDeliveryV1({
+  pluginId: TELEGRAM_CHANNEL_PLUGIN_ID,
+  channelContributionId: 'alerts',
+  credentialPurpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
+  hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+  deliver: deliverTelegramHostMessage,
+});
 
 function createTelegramPluginDefinition() {
   const poller = createTelegramObservationPoller();
@@ -155,7 +166,7 @@ function createTelegramPluginDefinition() {
       accountRuntime: telegramAccountAuthentication,
     },
   },
-  notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendTelegramNotification } },
+  notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: notifications.sender } },
   webhooks: {
     [TELEGRAM_UPDATES_WEBHOOK_ID]: {
       title: 'Telegram updates',
@@ -184,6 +195,7 @@ function createTelegramPluginDefinition() {
       resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       run: receiveTelegramWebhook,
     },
+    [CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1]: notifications.action,
     [TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup]: {
       title: { key: 'plugins.channel.telegram.actions.notifications.setup', fallback: 'Choose Telegram notification destination' },
       surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,

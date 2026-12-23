@@ -8,7 +8,7 @@ import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
   assertConversationChannelsCoreCallerV1, rethrowConversationProviderLifecycleFailureV1,
-  hasCurrentConversationProviderConnectionV1,
+  hasCurrentConversationProviderConnectionV1, readConversationNotificationConnectionV1,
   CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   ConversationConnectionTestInputV1Schema, ConversationDeliveryInputV1Schema,
   ConversationAttachmentFetchInputV1Schema,
@@ -424,21 +424,9 @@ export async function fetchEmailAttachment(input: unknown, context: PluginInvoca
   }) };
 }
 
-/** Reads the exact selected connection through the Channels-owned current connection boundary. */
-async function readEmailNotificationConnection(connectionId: string, context: PluginInvocationContext): Promise<ConversationProviderConnectionInputV1 | null> {
-  const connections = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
-    { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
-    { connectionId }, { signal: context.signal }));
-  const current = connections[connectionId];
-  if (!current || !hasCurrentConversationProviderConnectionV1({ connections: { [connectionId]: current },
-    providerConnectionKey: current.providerConnectionKey, credentialRef: current.credentialRef })) return null;
-  return { v: current.v, connectionId: current.connectionId, providerConnectionKey: current.providerConnectionKey,
-    providerConfigVersion: current.providerConfigVersion, providerConfig: current.providerConfig, credentialRef: current.credentialRef };
-}
-
 export async function setupEmailNotificationDestination(input: unknown, context: PluginInvocationContext): Promise<ConversationNotificationDestinationSetupResultV1> {
   const request = ConversationNotificationDestinationSetupInputV1Schema.parse(input);
-  const connection = await readEmailNotificationConnection('destination' in request ? request.destination.connectionId : request.connectionId, context);
+  const connection = await readConversationNotificationConnectionV1('destination' in request ? request.destination.connectionId : request.connectionId, context);
   if (!connection) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
   const config = readEmailConnectionConfig(connection);
   if ('kind' in config) return { kind: 'unavailable', reason: 'notification_connection_unavailable' };
@@ -467,7 +455,7 @@ export async function sendEmailNotification(request: NotificationSendRequest, co
   const selected = ConversationNotificationDestinationV1Schema.safeParse(request.destination);
   const identity = { deliveryId: request.deliveryId, channelId: request.channelId };
   if (!selected.success) return { ...identity, status: 'failed', code: 'notification_destination_unavailable' };
-  const connection = await readEmailNotificationConnection(selected.data.connectionId, context);
+  const connection = await readConversationNotificationConnectionV1(selected.data.connectionId, context);
   if (!connection) return { ...identity, status: 'failed', code: 'notification_connection_unavailable' };
   const result = await deliverEmailHostMessage({ ...connection, endpoint: selected.data.endpoint,
     // The mail is about this notification; the saved subject only stands in when it has no title.

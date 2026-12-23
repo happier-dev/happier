@@ -207,3 +207,9 @@ export type {
     ConversationNotificationDestinationSetupInputV1,
     ConversationNotificationDestinationSetupResultV1,
 } from './notifications.js';
+
+export {
+    CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
+    createConversationNotificationDeliveryV1,
+    readConversationNotificationConnectionV1,
+} from './notificationDelivery.js';

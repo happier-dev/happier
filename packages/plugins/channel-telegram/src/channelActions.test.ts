@@ -14,6 +14,7 @@ type TelegramHttpRequestInput =
   Parameters<PluginInvocationContext['services']['http']['request']>[0];
 
 import {
+  deliverTelegramHostMessage,
   deliverTelegramMessage,
   fetchTelegramAttachments,
   pollTelegramObservations,
@@ -311,38 +312,37 @@ describe('Telegram Channel provider actions', () => {
     }
   });
 
-  it('delivers a registered host notification through the saved connection without a Channels Action caller', async () => {
-    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
-    try {
-      const sender = kit.registration('notificationChannels', 'alerts');
-      expect(sender).toBeTypeOf('function');
-      const effects: unknown[] = [];
-      const photos: string[] = [];
-      const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
-        if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
-        if (input.url.endsWith('/sendMessage')) { effects.push(JSON.parse(new TextDecoder().decode(input.body))); return response({ ok: true, result: { message_id: 88 } }); }
-        if (input.url.endsWith('/sendPhoto')) { photos.push(new TextDecoder().decode(input.body)); return response({ ok: true, result: { message_id: 89 } }); }
-        throw new Error('Unexpected Telegram notification request');
-      }) };
-      const context = coreContext(http, { executeAction: vi.fn(async () => ({ [connection.connectionId]: { ...connection,
-        authorityEpoch: 1, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false } })) });
-      const request = { clientRequestId: 'health-test', deliveryId: 'health-test', channelId: 'happier.channel.telegram/alerts',
-        title: 'App needs attention', body: 'A saved health check failed.', destination: { connectionId: 'connection-1',
-          endpoint: { kind: 'direct', audience: 'direct', id: '456' } } };
-      expect(await sender!(request, { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
-      expect(effects).toMatchObject([{ chat_id: '456', text: 'App needs attention\nA saved health check failed.' }]);
-      expect(effects[0]).not.toHaveProperty('reply_parameters');
-      expect(await sender!({ ...request, deliveryId: 'report-1', title: 'Report', body: 'Plain report',
-        attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] },
-      { ...context, caller: undefined })).toMatchObject({ status: 'accepted' });
-      expect(photos).toHaveLength(1);
-      expect(photos[0]).toContain('name="photo"; filename="chart.png"');
-      const requestCount = http.request.mock.calls.length;
-      await expect(sender!({ ...request, deliveryId: 'report-unsupported', title: 'Report',
-        attachments: [{ filename: 'report.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }] },
-      { ...context, caller: undefined })).resolves.toMatchObject({ status: 'failed', code: 'notification_delivery_unavailable' });
-      expect(http.request).toHaveBeenCalledTimes(requestCount);
-    } finally { await kit.dispose(); }
+  it('delivers Telegram notification text and photos, and refuses unsupported files before sending', async () => {
+    const effects: unknown[] = [];
+    const photos: string[] = [];
+    const http = { request: vi.fn(async (input: TelegramHttpRequestInput) => {
+      if (input.url.endsWith('/getChat')) return response({ ok: true, result: { id: 456, type: 'private' } });
+      if (input.url.endsWith('/sendMessage')) {
+        effects.push(JSON.parse(new TextDecoder().decode(input.body)));
+        return response({ ok: true, result: { message_id: 88 } });
+      }
+      if (input.url.endsWith('/sendPhoto')) {
+        photos.push(new TextDecoder().decode(input.body));
+        return response({ ok: true, result: { message_id: 89 } });
+      }
+      throw new Error('Unexpected Telegram notification request');
+    }) };
+    const context = coreContext(http);
+    const delivery = { ...connection, deliveryKey: 'health-test', linkPreviewPolicy: 'suppress',
+      content: { text: 'App needs attention\nA saved health check failed.' },
+      endpoint: { kind: 'direct', audience: 'direct', id: '456' } };
+    expect(await deliverTelegramHostMessage(delivery, context)).toMatchObject({ kind: 'delivered' });
+    expect(effects).toMatchObject([{ chat_id: '456', text: 'App needs attention\nA saved health check failed.' }]);
+    expect(effects[0]).not.toHaveProperty('reply_parameters');
+    const report = { ...delivery, deliveryKey: 'report-1', content: { text: 'Report\nPlain report' } };
+    expect(await deliverTelegramHostMessage(report, context,
+      [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }])).toMatchObject({ kind: 'delivered' });
+    expect(photos).toHaveLength(1);
+    expect(photos[0]).toContain('name="photo"; filename="chart.png"');
+    const requestCount = http.request.mock.calls.length;
+    expect(await deliverTelegramHostMessage(report, context,
+      [{ filename: 'report.pdf', mime: 'application/pdf', bytes: Uint8Array.from([1, 2, 3]) }])).toMatchObject({ kind: 'notReady' });
+    expect(http.request).toHaveBeenCalledTimes(requestCount);
   });
   it.each([
     { botId: 123, cancelDuringIdentity: false },
