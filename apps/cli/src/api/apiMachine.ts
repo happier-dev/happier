@@ -357,6 +357,7 @@ import {
     runWithServerHttpBaseUrl,
 } from './client/serverHttpBaseUrl';
 import { createAuthenticationHttpStatusError, isAuthenticationError, isAuthenticationStatus, readHttpStatus } from './client/httpStatusError';
+import { MachineKeyUnconfirmedError } from './machine/installedMachineKey';
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from './client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
 import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupervision/reportRequestOutcomeToSupervisor';
@@ -640,6 +641,8 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     directPeerServerLifecycle?: DirectTransferServerLifecycle;
     /** The authenticated ApiClient owns published-key resolution and decoding. */
     loadMachine?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<Machine | null>;
+    /** The supplied Machine row's key is not the one on this computer's record; content opens after a confirmed read. */
+    machineKeyUnconfirmed?: true;
     /** Invalidate demanded consumers after opened metadata changes or its context retires. */
     onMachineMetadataChanged?: (change: MachineMetadataChange) => void;
     /** Authorized finite-operation inspection reevaluates the incumbent admission queue. */
@@ -1218,6 +1221,7 @@ export class ApiMachineClient {
     private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal) => Promise<void>;
     private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
     private machineContentContext: Readonly<{ codec: MachineContentCodec; ready: boolean }>;
+    private machineKeyUnconfirmed = false;
     private get machineContentCodec(): MachineContentCodec { return this.machineContentContext.codec; }
     private get machineContentReady(): boolean { return this.machineContentContext.ready; }
     /**
@@ -2172,6 +2176,9 @@ export class ApiMachineClient {
                 });
             },
         });
+        if (this.lifecycleDependencies.machineKeyUnconfirmed) {
+            this.retireMachineContent(undefined, new MachineKeyUnconfirmedError());
+        }
         registerMachineLiveStreamSourceAdmissionHandler(this.rpcHandlerManager, {
             machineId: this.machine.id,
             resolveComputer: () => this.devicesRoleRoutes?.resolveComputer?.() ?? null,
@@ -6938,7 +6945,7 @@ export class ApiMachineClient {
                     if (!isReconnect && this.machine.operationProtocolCapabilities?.enrollmentRecovery === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
                         this.publishEnrollmentRecovery(null);
                     }
-                    if (isReconnect && this.lifecycleDependencies.loadMachine) {
+                    if ((isReconnect || !this.machineContentReady) && this.lifecycleDependencies.loadMachine) {
                         this.retireMachineContent();
                         const failure = await timeWebLatencyPhase('machine.startup.refreshContent', () => this.refreshMachineFromServer());
                         if (
@@ -6946,7 +6953,8 @@ export class ApiMachineClient {
                             || this.activeTransportGeneration !== transportGeneration
                         ) return;
                         for (const listener of this.tailnetReconnectListeners) listener();
-                        if (!this.machineContentReady && failure?.retryable !== true) return;
+                        // An unconfirmed key still registers, so callers get its own refusal instead of a missing computer.
+                        if (!this.machineContentReady && failure?.retryable !== true && !this.machineKeyUnconfirmed) return;
                         // A transient snapshot failure leaves RPC content locked.
                         // Registration can proceed and the readiness owner will recover content.
                     } else if (isReconnect) {
@@ -7770,11 +7778,12 @@ export class ApiMachineClient {
         this.enrollmentRecoveryPublication = { recovery, generation, completion };
     }
 
-    private retireMachineContent(refusal?: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED): void {
+    private retireMachineContent(refusal?: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, keyRefusal?: MachineKeyUnconfirmedError): void {
         const contentWasReady = this.machineContentReady;
         this.heldOwnMachineChangeCursor = undefined;
         this.machineContentContext = { codec: this.machineContentCodec, ready: false };
-        this.rpcHandlerManager.retireEncryptionContext(refusal);
+        this.machineKeyUnconfirmed = keyRefusal !== undefined;
+        this.rpcHandlerManager.retireEncryptionContext(refusal, keyRefusal ? { error: keyRefusal.message, errorCode: keyRefusal.code } : null);
         if (refusal) this.publishEnrollmentRecovery(refusal);
         this.notifyMachineMetadataChanged({ serviceWatchesChanged: contentWasReady, finitePolicyChanged: contentWasReady });
     }
@@ -7834,7 +7843,8 @@ export class ApiMachineClient {
             if (!failure.retryable
                 && previousContext === this.machineContentContext
                 && transportGeneration === this.activeTransportGeneration) {
-                this.retireMachineContent(isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : undefined);
+                this.retireMachineContent(isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : undefined,
+                    error instanceof MachineKeyUnconfirmedError ? error : undefined);
             }
             logger.debug('[API MACHINE] Failed to refresh machine snapshot', {
                 error: serializeAxiosErrorForLog(error),

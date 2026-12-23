@@ -261,6 +261,7 @@ export class RpcHandlerManager {
     private readonly scopeKind: RpcHandlerConfig['scopeKind'];
     private readonly localMachineId: string | null;
     private rpcContent: SocketRpcContent | typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null;
+    private contentRefusal: Readonly<{ error: string; errorCode: string }> | null = null;
     private readonly authorizeRequest: RpcHandlerConfig['authorizeRequest'];
     private readonly resolveSessionDecisionContext: RpcHandlerConfig['resolveSessionDecisionContext'];
     private readonly resolveSessionBrowserContent: RpcHandlerConfig['resolveSessionBrowserContent'];
@@ -335,10 +336,14 @@ export class RpcHandlerManager {
 
     adoptEncryptionContext(context: Pick<RpcHandlerConfig, 'encryptionMode' | 'encryptionKey' | 'encryptionVariant'>): void {
         this.rpcContent = this.createEncryptionContent(context);
+        this.contentRefusal = null;
     }
 
-    retireEncryptionContext(refusal: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null = null): void {
+    /** `contentRefusal` is the typed cause and sentence callers get while no content can open. */
+    retireEncryptionContext(refusal: typeof ACCOUNT_MODE_DOWNGRADE_UNVERIFIED | null = null,
+        contentRefusal: Readonly<{ error: string; errorCode: string }> | null = null): void {
         this.rpcContent = refusal;
+        this.contentRefusal = contentRefusal;
     }
 
     private createEncryptionContent(context: Pick<RpcHandlerConfig, 'encryptionMode' | 'encryptionKey' | 'encryptionVariant'>): SocketRpcContent {
@@ -541,6 +546,10 @@ export class RpcHandlerManager {
         // Admission captures its reply codec; later key adoption only affects new requests.
         const admittedContent = this.rpcContent;
         if (!admittedContent || admittedContent === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
+            if (source === 'authenticated_home_socket' && this.contentRefusal) {
+                diagnostic.outcomeCode = this.contentRefusal.errorCode;
+                return { ...this.contentRefusal, effectAttempted: false };
+            }
             // Only the current authenticated Home carrier receives the content-free custody refusal.
             const errorCode = source === 'authenticated_home_socket' && admittedContent === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
                 ? admittedContent : RPC_ERROR_CODES.UPDATE_REQUIRED;

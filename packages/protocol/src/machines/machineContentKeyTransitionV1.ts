@@ -145,6 +145,8 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   accountRecipient?: Readonly<{ homeId: string; read: (signal?: AbortSignal) => Promise<ResourceCurrentAccountRecipientV1 | null> }>;
   /** Content-root custody corroborates the recipient when the PQ writers are on. */
   material: AccountScopedContentCryptoMaterial | null;
+  /** Always move the content to a new key, also when the current key could be shared as it is. */
+  replaceKey?: true;
   dataKeyPublicKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   observe: (signal?: AbortSignal) => Promise<MachinePublishedRowV1>;
@@ -182,7 +184,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
   const transferable = (row: MachinePublishedRowV1, opened: T) => isMachineDataEncryptionKeyTransferableV1({
     publishedDataEncryptionKey: row.dataEncryptionKey, openedDataEncryptionKey: opened.encryptionKey ?? null, accountScopedMaterial: material });
   const toPlain = params.targetMode === 'plain';
-  if (!toPlain && !machine.historical && transferable(raw, machine)) return machine;
+  if (!toPlain && !params.replaceKey && !machine.historical && transferable(raw, machine)) return machine;
   let proposed: ReturnType<typeof createMachineDataEncryptionKeyV1> | null = null;
   let recipientContentPublicKeyFingerprint: string | undefined;
   if (!toPlain) {
@@ -242,6 +244,7 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
     return await open(result.machine);
   }
   if (result.kind === 'conflict') {
+    if (params.replaceKey) throw unavailable();
     const current = await observe(params.signal);
     const winner = await open(current);
     if (winner.encryptionMode !== 'plain' && (toPlain || winner.historical || !transferable(current, winner))) throw unavailable();

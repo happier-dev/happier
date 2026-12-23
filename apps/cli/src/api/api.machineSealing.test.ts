@@ -17,6 +17,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from './api';
+import { createInstalledMachineKeyAdmission } from './machine/installedMachineKey';
 import { readHttpStatus } from './client/httpStatusError';
 import { consumeMachineReplacementCandidateAfterRegistration, readMachineReplacementCandidateForActiveServer,
   recordMachineReplacementCandidateForActiveServer } from '@/daemon/machineIdentity/machineReplacementCandidates';
@@ -25,6 +26,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
@@ -91,7 +93,8 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
       row.contentPublicKeyFingerprint = contentPublicKeyFingerprint ?? null;
       registered = true;
     }
-    return { machine: row, ...(machineReplacement === undefined ? {} : { machineReplacement }) };
+    return { machine: row, ...((request.body as { rePairSignIn?: unknown }).rePairSignIn === true ? { machineSignInRePair: true } : {}),
+      ...(machineReplacement === undefined ? {} : { machineReplacement }) };
   });
   // An encrypted transition seals to the Account's own signed X-Wing recipient.
   const accountRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
@@ -406,4 +409,29 @@ it('preserves a sign-in conflict as a terminal typed re-pair refusal', async () 
   expect(projectSafeAuthError(error)).toMatchObject({ code: 'machine_registration_sign_in_conflict' });
   expect(readMachineRegistrationTerminalFailure(error)).not.toBeNull();
   expect(f.counts().writes).toBe(1);
+});
+
+it('puts a new Machine\'s key on this computer\'s record at registration and keeps it when the sign-in is paired again', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.enroll();
+  f.markUnregistered();
+  await f.run(async () => {
+    const registered = await f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata });
+    if (registered.encryptionMode !== 'e2ee') throw new Error('Expected an encrypted Machine');
+    const replaceKey = vi.fn(async () => registered);
+    const admit = (machine: typeof registered) => createInstalledMachineKeyAdmission({ activeServerDir: configuration.activeServerDir,
+      accountId: f.accountId, machineId: 'machine', replaceKey }).admit(machine);
+    // Pairing again gives this computer a new sign-in of the same Account.
+    const pairedToken = `header.${Buffer.from(JSON.stringify({ sub: f.accountId, sid: 'home-device-sign-in' })).toString('base64url')}.signature`;
+    const pairedApi = await ApiClient.create({ token: pairedToken, encryption: { type: 'legacy', secret: f.secret } });
+    const paired = await pairedApi.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata, rePairInstallation: await readOrCreateInstallationIdentity() });
+    if (paired.encryptionMode !== 'e2ee') throw new Error('Expected an encrypted Machine');
+    expect(f.registration()).toMatchObject({ rePairSignIn: true });
+    await admit(paired as typeof registered);
+    expect(replaceKey).not.toHaveBeenCalled();
+    // The record holds the registered key, so any other key is replaced.
+    await admit({ ...registered, encryptionKey: new Uint8Array(32).fill(3) });
+    expect(replaceKey).toHaveBeenCalledTimes(1);
+  });
 });

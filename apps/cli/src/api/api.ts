@@ -19,6 +19,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableError } from './machine/machineDataEncryptionKey';
+import { createInstalledMachineKeyAdmission, recordInstalledMachineKey } from './machine/installedMachineKey';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import { readRestrictedMachineStartup } from './machine/readRestrictedMachineStartup';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
@@ -1333,6 +1334,8 @@ export class ApiClient {
     serverHttpBaseUrl?: string;
     /** The first authenticated observation from this same preparation pass. */
     initialMachineRow?: PublishedMachineRow;
+    /** Move the content to a new key made here, whatever the current key is. */
+    replaceKey?: true;
     isCurrent?: () => boolean | Promise<boolean>;
     /** The caller's recovery history for this same pass; the caller disposes it. */
     history?: ResourceDataKeyHistory;
@@ -1428,7 +1431,7 @@ export class ApiClient {
           const snapshot = MachineContentKeyTransitionSnapshotV1Schema.safeParse(response.data);
           return response.status === 200 && snapshot.success ? snapshot.data.accountRecipient ?? null : null;
         } } } : {}),
-        custodianAccountId, targetMode: accountMode, material,
+        custodianAccountId, targetMode: accountMode, material, ...(options?.replaceKey ? { replaceKey: true as const } : {}),
         ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,
         open: async raw => {
@@ -1734,6 +1737,7 @@ export class ApiClient {
     if (accountMode === 'unknown') throw new MachineContentKeyUnavailableError(opts.machineId);
     const machineStorageMode = accountMode === 'plain' ? 'plain' : 'e2ee';
     const registrationServerId = configuration.activeServerId;
+    const registrationServerDir = configuration.activeServerDir;
     const registrationServerUrl = resolveServerHttpBaseUrl();
     const registrationCredentials = accountMode === 'e2ee'
       ? await readCurrentMachineContentRootCredential(registrationServerId, this.credential) : this.credential;
@@ -1819,6 +1823,10 @@ export class ApiClient {
       && (configuration.activeServerId !== registrationServerId || resolveServerHttpBaseUrl() !== registrationServerUrl)) {
       throw new MachineContentKeyUnavailableError(opts.machineId);
     }
+
+    const ownAccountId = readAccountIdFromToken(registrationCredentials.token);
+    if (encryptionContext && ownAccountId) await recordInstalledMachineKey({ activeServerDir: registrationServerDir,
+      accountId: ownAccountId, machineId: opts.machineId, key: encryptionContext.encryptionKey });
 
     // Create machine
     try {
@@ -2202,12 +2210,24 @@ export class ApiClient {
       logger.warn('Action operation receipt storage is unavailable; new Open and recovery operations will be refused before execution');
       return null;
     }) : null;
+    const loadMachine = lifecycleDependencies?.loadMachine
+      ?? ((options?: Readonly<{ signal?: AbortSignal }>) => this.getOwnMachine(machine.id, options, serverId));
+    // A Restricted computer's key comes with its enrollment, not from this Account's custody.
+    const keyAdmission = accountId && readRestrictedMachineCredentialScope(this.credential.token) === undefined
+      ? createInstalledMachineKeyAdmission({ activeServerDir: configuration.activeServerDir, accountId, machineId: machine.id,
+        replaceKey: () => this.prepareMachineContentKey(machine.id, { replaceKey: true }) }) : null;
+    const admittedMachine = keyAdmission ? await keyAdmission.admit(machine).catch((error: unknown) => {
+      logger.warnLocalFile('[API] The Machine key is not confirmed; remote calls stay closed until it is', {
+        code: error instanceof Error && 'code' in error ? String(error.code) : 'unknown', machineId: machine.id });
+      return null;
+    }) : machine;
     return new ApiMachineClient(
       this.credential.token,
-      machine,
+      admittedMachine ?? machine,
       ownershipMetadata,
       {
         ...lifecycleDependencies,
+        ...(admittedMachine ? {} : { machineKeyUnconfirmed: true as const }),
         projectOpenReceiptPersistence,
         installedCredentials: this.credential,
         getServerFeaturesSnapshot: lifecycleDependencies?.getServerFeaturesSnapshot
@@ -2215,7 +2235,7 @@ export class ApiClient {
         resolveCurrentServerIdentityId: lifecycleDependencies?.resolveCurrentServerIdentityId ?? (() => {
           return readServerIdentityIdFromFeaturesSnapshot(this.getCachedServerFeaturesSnapshot?.()) ?? null;
         }),
-        loadMachine: lifecycleDependencies?.loadMachine ?? ((options) => this.getOwnMachine(machine.id, options, serverId)),
+        loadMachine: keyAdmission ? keyAdmission.admitLoaded(loadMachine) : loadMachine,
         readWorkspaceSyncParentMachine: async (credentials, machineId, options) =>
           (await this.forCredentials(credentials)).getMachine(machineId, options),
         createCapabilitiesApiClient:
