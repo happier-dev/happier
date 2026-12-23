@@ -150,7 +150,7 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
             return {
                 kind: 'failed',
                 title: t('terminalWorkspace.states.failedTitle', { title: props.title }),
-                reason: copy ? t(copy.bodyKey) : t('errors.tryAgain'),
+                reason: copy ? t(copy.bodyKey) : controller.errorReason ?? t('errors.tryAgain'),
                 code: controller.error,
             };
         }

@@ -1,4 +1,4 @@
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, type DaemonTerminalEnsureRequest, type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
@@ -29,7 +29,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 /** The mounted controller consumes the original Action result, never replays an approved open. */
 export type MachineTerminalAdmissionResult = Extract<DaemonTerminalEnsureResponse, { ok: true }>
-    | Readonly<{ ok: false; errorCode: string; error: string; cancelled?: true }>;
+    | Readonly<{ ok: false; errorCode: string; error: string; cancelled?: true;
+        /** The Action's own failure, so the pane can say why it was refused. */
+        failure?: ActionExecuteFailure }>;
 export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey: string; workspace?: WorkspaceAddressV2;
     serverId?: string | null; machineId?: string | null; scopeId?: string; memberId?: string }>) {
     const router = useRouter();
@@ -86,13 +88,14 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
             || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, workspace.serverId))) {
             return { ok: false, errorCode: 'terminal_access_denied', error: 'terminal_access_denied' };
         }
-        const fail = (code: string, failure?: Readonly<{ error: string }>): MachineTerminalAdmissionResult => {
+        const fail = (code: string, failure?: ActionExecuteFailure): MachineTerminalAdmissionResult => {
             const cancelled = isActionApprovalDeclinedErrorCode(code);
             // Declining a restart does not mean its existing PTY was never opened.
             if (cancelled && !restart && input.scopeId && input.memberId && accountContext.current?.accountLifetime.isCurrent()) {
                 dispatchSessionTerminalWorkspaceCommand(input.scopeId, { type: 'openCancelled', terminalId: input.memberId, cancelled: true });
             }
-            return { ok: false, errorCode: code, error: failure?.error ?? code, ...(cancelled ? { cancelled: true as const } : {}) };
+            return { ok: false, errorCode: code, error: failure?.error ?? code,
+                ...(failure ? { failure } : {}), ...(cancelled ? { cancelled: true as const } : {}) };
         };
         await capture(signal);
         const capturedAuthority = accountContext.current!;

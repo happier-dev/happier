@@ -16,6 +16,8 @@ export type EmbeddedTerminalPaneController = Readonly<{
     /** A borrowed view of a process another lifecycle owns: it reads output, it never types, resets or restarts. */
     readOnly?: boolean;
     error: string | null;
+    /** What a refused start says when its code has no sentence of the terminal's own. */
+    errorReason?: string;
     /** Native exit observed from the terminal's retained stream. */
     exitCode?: number | null;
     /** Native termination signal; zero means the process was not signalled. */

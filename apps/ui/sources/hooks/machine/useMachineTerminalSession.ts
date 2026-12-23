@@ -7,7 +7,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/dom
 import type { EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
 
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, type TerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
-import { resolveTerminalAdmissionErrorCode } from '@/components/sessions/terminal/terminalErrorCopy';
+import { resolveTerminalAdmissionErrorCode, resolveTerminalFailureMessage } from '@/components/sessions/terminal/terminalErrorCopy';
 import {
     isRecoverableTerminalRpcError,
     isRecoverableTerminalSessionErrorCode,
@@ -131,6 +131,7 @@ export function useMachineTerminalSession(params: Readonly<{
     const [status, setStatus] = React.useState<TerminalStatus>(() => retainedExit ? 'exited'
         : params.attachedTerminalId !== undefined || initialSurfaceState.terminalId ? 'connecting' : 'not-open');
     const [error, setError] = React.useState<string | null>(null);
+    const [refusal, setRefusal] = React.useState<Readonly<{ code: string; reason: string }> | null>(null);
     const [exitCode, setExitCode] = React.useState<number | null>(retainedExit?.exitCode ?? null);
     const [exitSignal, setExitSignal] = React.useState<number | null>(retainedExit?.signal ?? null);
     const operationLifetime = admission.lifetime;
@@ -671,6 +672,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 }
                 setStatus('error');
                 setError(errorCode);
+                setRefusal(ensured.failure ? { code: errorCode, reason: resolveTerminalFailureMessage(ensured.failure) } : null);
                 return;
             }
             const replayPlan = resolveTerminalReplayPlan({
@@ -1234,6 +1236,7 @@ export function useMachineTerminalSession(params: Readonly<{
         terminalId: terminalIdRef.current,
         closeForDismissal,
         error,
+        errorReason: refusal !== null && refusal.code === error ? refusal.reason : undefined,
         exitCode,
         exitSignal,
         outputRetention: admission.lifetime?.isCurrent()

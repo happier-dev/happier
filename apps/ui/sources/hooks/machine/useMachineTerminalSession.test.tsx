@@ -75,6 +75,7 @@ const streamReadSignals = vi.hoisted(() => [] as (AbortSignal | undefined)[]);
 let servedHomes: Awaited<ReturnType<typeof serveActionHomes>>;
 let homeIds: Readonly<{ primary: string; cancel: string; attach: string }>;
 let byteStreamEnabled = true;
+let refusedTerminalOpen: Readonly<Record<string, unknown>> | null = null;
 let workerWorkspaceRefs: readonly WorkspaceRefV1[] = [];
 const queuedWriteResult = { status: 'queued' } satisfies EmbeddedTerminalWriteBytesResult;
 const clipboardState = vi.hoisted(() => ({
@@ -252,6 +253,7 @@ describe('useMachineTerminalSession', () => {
     beforeEach(async () => {
         rendererBoundaryState.parsed = false;
         byteStreamEnabled = true;
+        refusedTerminalOpen = null;
         workerWorkspaceRefs = [];
         const settings = {
             featureToggles: { 'terminal.embeddedPty': true },
@@ -275,7 +277,8 @@ describe('useMachineTerminalSession', () => {
         let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>> | null = null;
         servedHomes = await serveActionHomes({
             homes: [...homeSpecs],
-            route: async request => (relay && await relay.handle(request)) || (request.path === '/v1/machines'
+            route: async request => (refusedTerminalOpen && request.path === '/v1/actions/machines.terminal.open'
+                ? Response.json(refusedTerminalOpen, { status: 400 }) : relay && await relay.handle(request)) || (request.path === '/v1/machines'
                 ? Response.json(machineIds.map(machineRow))
                 // Account Machine Actions resolve their target through the batched Machine row read.
                 : request.path === '/v1/machines/read-batch' && request.method === 'POST'
@@ -1222,6 +1225,27 @@ describe('useMachineTerminalSession', () => {
         await flushHookEffects();
         expect(hook.getCurrent()).toMatchObject({ status: 'connecting', connectionRetryAvailable: false });
         expect(terminalOps.restart).toHaveBeenCalledOnce();
+        await hook.unmount();
+    });
+
+    it('names the step the Machine refused opening at, through the real pane frame', async () => {
+        // The receiving daemon's pre-open refusal (refuseExternalActionEnvelope), as the Home relays it.
+        refusedTerminalOpen = { error: 'invalid_request', code: 'invalid_encrypted_envelope', failureCause: {
+            phase: 'external_action.envelope_admission', errorClass: 'Error', errorCode: 'invalid_encrypted_envelope',
+            httpStatus: null, nativeErrorReason: 'requester_prepare_refused' } };
+        const [React, { useMachineTerminalSession }, { EmbeddedTerminalPaneFrame }] = await Promise.all([import('react'),
+            import('./useMachineTerminalSession'), import('@/components/terminal/embedded/EmbeddedTerminalPaneFrame')]);
+        const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } satisfies EmbeddedTerminalRendererHandle };
+        const hook = await renderHook(() => useMachineTerminalSession({
+            machineId: 'machine', serverId: homeIds.primary, cwd: '/repo', terminalKey: 'refused-open', terminalRef,
+        }));
+        await act(async () => hook.getCurrent().onReady(80, 24));
+        await flushHookEffects();
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+        const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, { title: 'Shell', chrome: 'none',
+            controller: hook.getCurrent(), surface: null, testIdPrefix: 'refused', platformOS: 'web' }));
+        const { t } = await import('@/text');
+        expect(JSON.stringify(screen.tree.toJSON())).toContain(t('errors.envelopeRefusal.requester'));
         await hook.unmount();
     });
 
