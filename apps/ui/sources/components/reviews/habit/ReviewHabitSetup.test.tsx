@@ -54,6 +54,7 @@ it('saves a Preset as who reviews each turn, on the Session\'s own Machine and f
 
   const request = WorkflowTriggerAddRequestV1Schema.parse(
     buildReviewHabitTriggerRequest({ kind: 'session', homeId: home, sessionId: 'habit-session' }, chosen));
+  if ('observationOnly' in request) throw new Error('The habit runs a Workflow; it never only observes');
   expect(readReviewHabitReviewers({ context: { inputs: request.inputs } } as never)).toEqual(chosen);
   await screen.unmount();
   await scope.unmount();

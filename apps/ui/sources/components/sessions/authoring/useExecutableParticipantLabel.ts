@@ -31,8 +31,10 @@ export function resolveExecutableModelParticipantDisplay(
     ?? (modelId && modelId !== 'default' ? modelId : t('agentInput.model.useCliSettings'));
   const machine = machines.find(entry => entry.id === launch.executionTarget.machineId);
   const machineLabel = getMachineDisplayName(machine ?? { id: launch.executionTarget.machineId, absence: 'unlisted' }, machines);
-  return { agentId, agentLabel, modelLabel, machineLabel,
-    displayLabel: [agentLabel, modelLabel, machineLabel].filter(Boolean).join(' · ') };
+  // A participant started from a saved Preset or Role carries that name in its launch.
+  const name = launch.title?.trim() || null;
+  return { agentId, agentLabel, modelLabel, machineLabel, name,
+    displayLabel: [name, agentLabel, name ? null : modelLabel, machineLabel].filter(Boolean).join(' · ') };
 }
 
 function readSelections(

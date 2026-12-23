@@ -208,6 +208,12 @@ it('names a saved model choice without treating an unwitnessed null binding as s
     expect(Reflect.get(f.hook.getCurrent(), 'modelParticipants')).toMatchObject([
         { display: { displayLabel: expect.stringContaining('QA workstation') } },
     ]);
+    // Started from a saved Preset or Role, it goes by that name instead of its model.
+    f.setParticipants([{ ...model, launch: { ...model.launch, title: 'Harbor reader' } }]);
+    await act(async () => { await f.hook.getCurrent().refresh(); });
+    const [saved] = Reflect.get(f.hook.getCurrent(), 'modelParticipants');
+    expect(saved.display).toMatchObject({ name: 'Harbor reader', displayLabel: expect.stringContaining('Harbor reader') });
+    expect(saved.display.displayLabel).not.toContain(modelLabel);
     expect(homes.requests.filter(request => /models|capabilities|machine.*detect/.test(request.path))).toEqual([]);
     await f.hook.unmount();
 });

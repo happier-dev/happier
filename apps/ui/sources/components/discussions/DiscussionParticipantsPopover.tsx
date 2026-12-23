@@ -668,7 +668,7 @@ function useDiscussionRosterAgentSections(
           : getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' });
         // A model left at its agent's own settings is named by its agent (lab T2-S names the model).
         const namedModel = view !== null && view.display.modelLabel !== t('agentInput.model.useCliSettings');
-        const name = namedModel ? view?.display.modelLabel : view?.display.agentLabel;
+        const name = view?.display.name ?? (namedModel ? view?.display.modelLabel : view?.display.agentLabel);
         const birth = sessionId ? 'started' : view?.birth.kind ?? 'unknown';
         const state =
           birth === 'started'
@@ -692,7 +692,7 @@ function useDiscussionRosterAgentSections(
           label: privateSession ? t('session.collaboration.discussion.participants.session')
             : name ?? agentTitles[index] ?? t('session.collaboration.discussion.participants.model'),
           subtitle: [privateSession ? t('session.collaboration.discussion.participants.session')
-            : namedModel ? view?.display.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
+            : view?.display.name || namedModel ? view?.display.agentLabel : t('session.collaboration.discussion.participants.model'), privateSession ? null : state, manager ? null : policy]
             .filter(Boolean).join(' · '),
           loading: birth === 'starting',
           icon: () => <ParticipantAgentMark
