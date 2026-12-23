@@ -55,7 +55,10 @@ test('every EAS build profile blanks the source Runner key', () => {
   const profiles = Object.keys(JSON.parse(readFileSync(easJsonPath, 'utf8')).build);
   assert.ok(profiles.length > 0);
   for (const profileId of profiles) {
-    assert.equal(resolveEasBuildProfileEnv({ easJsonPath, profileId })[NAME], '', profileId);
+    // EAS refuses an empty value, so the profiles set a space. It must be set, to override an inherited key.
+    const value = resolveEasBuildProfileEnv({ easJsonPath, profileId })[NAME];
+    assert.equal(typeof value, 'string', profileId);
+    assert.equal(value.trim(), '', profileId);
   }
 });
 
