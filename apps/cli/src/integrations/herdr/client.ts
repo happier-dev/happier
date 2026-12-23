@@ -183,8 +183,11 @@ function retireSpawnedServer(server: ReturnType<typeof spawn>): void {
   server.kill();
 }
 
+/** Recovery adapters find the installed Herdr only when a step needs its command. */
+export type HerdrBinary = string | (() => Promise<string | null>);
+
 export function createHerdrClient(params: Readonly<{
-  binary: string;
+  binary: HerdrBinary;
   sessionName: string;
   socketPath?: string;
   actionTimeoutMs: number;
@@ -193,10 +196,16 @@ export function createHerdrClient(params: Readonly<{
 }>) {
   let socketPath: string | null = params.socketPath ?? null;
 
+  async function resolveBinary(): Promise<string> {
+    const binary = typeof params.binary === 'string' ? params.binary : await params.binary();
+    if (!binary) throw new HerdrApiError('installation_required', 'A supported Herdr installation is required.');
+    return binary;
+  }
+
   type StartupContext = Readonly<{ env: NodeJS.ProcessEnv; socketPath: string; sessionDir: string }>;
 
   async function listSessions(env?: NodeJS.ProcessEnv): Promise<readonly Readonly<{ name: string; socketPath: string; sessionDir: string | null; running: boolean }>[]> {
-    const { stdout } = await execFileAsync(params.binary, ['session', 'list', '--json'], {
+    const { stdout } = await execFileAsync(await resolveBinary(), ['session', 'list', '--json'], {
       timeout: params.actionTimeoutMs,
       windowsHide: true,
       ...((env ?? params.processEnv) ? { env: env ?? params.processEnv } : {}),
@@ -251,7 +260,7 @@ export function createHerdrClient(params: Readonly<{
     const args = context || params.sessionName === 'default'
       ? ['server']
       : ['--session', params.sessionName, 'server'];
-    const server = spawn(params.binary, args, {
+    const server = spawn(await resolveBinary(), args, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,

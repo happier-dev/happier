@@ -24,7 +24,7 @@ import { delay } from '@/utils/time';
 import { logger } from '@/ui/logger';
 import { TerminalHostCreationError, TerminalHostStartupError } from '@/integrations/terminal/host/errors';
 
-import { createHerdrClient, HerdrApiError, HerdrPaneCreationError, type HerdrClient } from './client';
+import { createHerdrClient, HerdrApiError, HerdrPaneCreationError, type HerdrBinary, type HerdrClient } from './client';
 import { createHerdrLaunchSpec } from './launchSpec';
 
 const SPECIAL_KEYS: Readonly<Record<TerminalSpecialKey, string>> = {
@@ -72,7 +72,7 @@ function failedInjection(
 }
 
 export function createHerdrTerminalHostAdapter(params: Readonly<{
-  binary: string;
+  binary: HerdrBinary;
   actionTimeoutMs: number;
   startupTimeoutMs: number;
   sessionName?: string;

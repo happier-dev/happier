@@ -4,6 +4,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import type { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
+
 import type { TerminalHostAdapter } from './_types';
 import { createDefaultTerminalHostAdapterInventory } from './defaultAdapters';
 
@@ -40,6 +42,30 @@ describe('default terminal host adapter inventory', () => {
     });
     expect(result.adapters.herdr).toBe(herdr);
     expect(createHerdr).toHaveBeenCalledWith(expect.objectContaining({ binary: '/managed/herdr' }));
+  });
+
+  it('recovers an existing Herdr attachment with a binary that is looked up when needed', async () => {
+    const resolveHerdrRuntimeBinary = vi.fn(async () => '/managed/herdr');
+    const createHerdr = vi.fn<typeof createHerdrTerminalHostAdapter>(() => adapter('herdr'));
+    await createDefaultTerminalHostAdapterInventory({
+      happyHomeDir: '/tmp/happier',
+      platform: 'linux',
+      preference: 'herdr',
+      forExistingAttachments: true,
+      dependencies: {
+        isTmuxAvailable: async () => false,
+        resolveZellijRuntimeBinary: async () => null,
+        prepareZellijSocketDir: async () => undefined,
+        resolveZellijSocketDir: () => '/tmp/happier/zellij',
+        createTmuxTerminalHostAdapter: vi.fn(() => adapter('tmux')),
+        createZellijTerminalHostAdapter: vi.fn(() => adapter('zellij')),
+        createPtyTerminalHostAdapter: vi.fn(() => adapter('pty')),
+        resolveHerdrRuntimeBinary,
+        createHerdrTerminalHostAdapter: createHerdr,
+      },
+    });
+    const binary = createHerdr.mock.calls[0]?.[0].binary;
+    await expect(typeof binary === 'function' ? binary() : binary).resolves.toBe('/managed/herdr');
   });
 
   it('builds one shared Unix inventory for plugin selection and daemon recovery', async () => {

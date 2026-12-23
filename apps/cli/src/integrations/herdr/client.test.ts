@@ -35,6 +35,13 @@ const clientFor = (socketPath: string) => {
 };
 
 describe('Herdr client workspace placement', () => {
+  it('names a missing installation instead of running an absent command', async () => {
+    const client = createHerdrClient({
+      binary: async () => null, sessionName: 'work', actionTimeoutMs: 100, startupTimeoutMs: 100,
+    });
+    await expect(client.ensureServer()).rejects.toMatchObject({ code: 'installation_required' });
+  });
+
   it('opens a Windows marker file on the named pipe Herdr actually listens on', () => {
     const marker = 'C:\\Users\\a\\AppData\\Roaming\\herdr\\herdr.sock';
     expect(resolveHerdrSocketEndpoint(marker, 'win32')).toBe(`\\\\.\\pipe\\${marker}`);

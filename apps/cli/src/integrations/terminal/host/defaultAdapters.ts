@@ -127,7 +127,8 @@ export async function createDefaultTerminalHostAdapterInventory(params: Readonly
       : await dependencies.resolveHerdrRuntimeBinary({ actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS });
     if (herdrBinary || params.forExistingAttachments) {
       adapters.push(dependencies.createHerdrTerminalHostAdapter({
-        binary: herdrBinary,
+        binary: herdrBinary
+          ?? (() => dependencies.resolveHerdrRuntimeBinary({ actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS })),
         ...(params.herdrSessionName ? { sessionName: params.herdrSessionName } : {}),
         ...(params.herdrSocketPath ? { socketPath: params.herdrSocketPath } : {}),
         actionTimeoutMs: HERDR_ACTION_TIMEOUT_MS,
