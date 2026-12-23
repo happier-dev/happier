@@ -389,6 +389,12 @@ function projectionReadAdmission(
         getMachineContributionRegistryProjectionRevision(scope), payload]);
 }
 
+/** A daemon from before the field refuses the closed request, and its validation text names the field it doesn't know. */
+function refusesActionSecretInputPaths(response: unknown): boolean {
+    return response !== null && typeof response === 'object' && 'error' in response
+        && typeof response.error === 'string' && response.error.includes('actionSecretInputPaths');
+}
+
 /**
  * The machine-wide projection transport uses the RPC owner's connection/setup
  * budget without imposing an operation deadline on daemon projection work.
@@ -526,7 +532,11 @@ export async function machineContributionRegistryProjectionDescribe(
         if (opts?.reuseManifest && opts.deferredProjection) {
             return await hydrateResult(opts.deferredProjection.manifest);
         }
-        const response = await invokeDescribe(payload);
+        let response = await invokeDescribe(payload);
+        if (payload.selection === 'mountedActions' && refusesActionSecretInputPaths(response)) {
+            const { actionSecretInputPaths: _unknownToThisDaemon, ...plainRequest } = payload;
+            response = await invokeDescribe(plainRequest);
+        }
         if (isRpcMethodNotFoundResult(response)) {
             return { supported: false, reason: 'not-supported' };
         }

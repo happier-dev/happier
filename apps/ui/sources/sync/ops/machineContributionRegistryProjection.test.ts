@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import '@happier-dev/protocol';
 
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -403,6 +404,29 @@ describe('machine contribution registry projection ops', () => {
 
         await expect(machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId }))
             .resolves.toEqual({ supported: false, reason });
+    });
+
+    it.each(['current', 'older', 'failing'] as const)('gives a mounted page its Actions from a %s daemon', async (daemon) => {
+        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
+        // The closed mountedActions request of a daemon from before `actionSecretInputPaths`.
+        const olderRequest = z.strictObject({ machineId: z.string(), selection: z.literal('mountedActions'), locale: z.optional(z.string()),
+            callers: z.array(z.unknown()), actions: z.array(z.unknown()) });
+        machineRpcWithServerScopeMock.mockImplementation(async ({ payload }: Readonly<{ payload: unknown }>) => {
+            // The daemon's RPC owner answers a thrown handler error with its text and no code.
+            if (daemon === 'failing') return { error: 'The plugin registry could not be read' };
+            const parsed = daemon === 'older' ? olderRequest.safeParse(payload) : { success: true as const };
+            return parsed.success ? { protocolVersion: 1, projection: v2Projection() } : { error: parsed.error.message };
+        });
+        const result = await machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId, selection: 'mountedActions',
+            callers: [targetedSnapshot().target], actions: [] });
+        const asked = machineRpcWithServerScopeMock.mock.calls.map(([request]) => request.payload.actionSecretInputPaths);
+        if (daemon === 'failing') {
+            expect(result).toMatchObject({ supported: false });
+            expect(asked).toEqual([true]);
+            return;
+        }
+        expect(result).toMatchObject({ supported: true, projection: { v: 2 } });
+        expect(asked).toEqual(daemon === 'older' ? [true, undefined] : [true]);
     });
 
     it('preserves the Home Machine availability reason on a refused projection read', async () => {

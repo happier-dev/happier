@@ -350,6 +350,8 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
     callers: z.array(asProtocolZod(PluginUiTargetedContributionTargetV1Schema)).check(z.minLength(1)),
     /** Qualified callees; their current execution placement and form hints are projected in place. */
     actions: z.array(PluginContributionIdentityV1Schema),
+    /** As below. This request is closed, so a daemon from before the field refuses it and the reader asks again without. */
+    actionSecretInputPaths: z.optional(z.literal(true)),
   }).check(z.superRefine(rejectMismatchedClientPlatforms)),
   z.strictObject({
     ...DaemonContributionRegistryProjectionClientContextV1Shape,

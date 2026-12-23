@@ -13631,6 +13631,8 @@ projection is closed, and an App from before the field refuses a whole reply
 that carries it. A daemon therefore sends it only when the describe request
 asks with `actionSecretInputPaths: true`. An older daemon ignores that request
 field, and its Actions keep a confirmation that hides only secret form fields.
+The `mountedActions` request is closed, so a daemon from before the field refuses
+it by name. The App then repeats that request once without the field.
 No stored data or released 0.2 contract changes.
 
 In unreleased 0.3, a mounted page's closed `openSurface` request also accepts the

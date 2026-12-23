@@ -2113,6 +2113,7 @@ async function describeProjection(
             return { protocolVersion: 1, projection: buildPluginMountedActionsProjectionV2({
                 registry: lease.registry, generation, actions: request.actions,
                 requestedLocale: request.locale,
+                actionSecretInputPaths: request.actionSecretInputPaths === true,
                 callerPluginIds: request.callers.map(caller => caller.pluginId),
                 pluginExecutionOriginsByPluginId,
                 pluginUiHostRuntime,

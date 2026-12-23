@@ -965,6 +965,7 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
     Parameters<typeof buildPluginProjectionV2>[0],
     'registry' | 'generation' | 'pluginExecutionOriginsByPluginId' | 'resolveActionPresentUserGatePolicy'
     | 'pluginFinalPolicyCurrentRuntimesById' | 'introspectionRuntimeSnapshot' | 'requestedLocale' | 'pluginUiHostRuntime'
+    | 'actionSecretInputPaths'
 > & Readonly<{ actions: readonly PluginContributionIdentityV1[]; callerPluginIds?: readonly string[] }>): PluginProjectionV2 {
     const callerPluginIds = new Set(params.callerPluginIds);
     const actions = readMountedActionContributions(params.registry, params.actions, params.callerPluginIds ?? []);
@@ -1018,7 +1019,7 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
                 validatedExecutionOrigins,
                 purposeScopesByKey,
                 parsedActionExecutions,
-            }),
+            }, params.actionSecretInputPaths),
     };
 }
 
