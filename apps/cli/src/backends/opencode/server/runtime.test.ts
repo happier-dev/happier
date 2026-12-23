@@ -235,6 +235,10 @@ function createFakeClient(opts: Readonly<{
     __emit: async (evt: OpenCodeGlobalEvent, delivery: OpenCodeGlobalEventDelivery = { provenance: 'accepted-live', connectionGeneration: 1 }) => {
       onEvent?.(evt, delivery);
     },
+    // Use the subscriber's completion only when a test needs to assert what it did not publish.
+    __emitAndWait: async (evt: OpenCodeGlobalEvent) => {
+      await onEvent?.(evt, { provenance: 'accepted-live', connectionGeneration: 1 });
+    },
     // Released V2 serves every durable and ephemeral frame on one authoritative stream.
     __emitLive: async (evt: OpenCodeGlobalEvent) => {
       onEvent?.(evt, { provenance: 'accepted-live', connectionGeneration: 1 });
@@ -251,6 +255,7 @@ function createFakeClient(opts: Readonly<{
     sessionMessagesListRaw: vi.fn(async (params: { sessionId: string }) => await clientBase.sessionMessagesList(params)),
   }) satisfies OpenCodeServerRuntimeClient & {
     __emit: (evt: OpenCodeGlobalEvent, delivery?: OpenCodeGlobalEventDelivery) => Promise<void>;
+    __emitAndWait: (evt: OpenCodeGlobalEvent) => Promise<void>;
     __emitLive: (evt: OpenCodeGlobalEvent) => Promise<void>;
     __setStatusType: (next: string) => void;
     __getDirectoryOverride: () => string | null;
@@ -11030,7 +11035,10 @@ describe('createOpenCodeServerRuntime', () => {
       && (value as { sidechainId?: string }).sidechainId === 'native-subagent-call')).toBe(true);
     if (terminalBeforeAcknowledgement) {
       await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-native-message', ordinal: 0, delta: 'NATIVE_CHILD' });
-      await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
+      await client.__emitAndWait({
+        directory: '/tmp',
+        payload: normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: 'ses_child' }),
+      });
       expect(sentAgentMessagesOfType(session, 'tool-result')).not.toEqual(expect.arrayContaining([
         expect.objectContaining({ callId: 'native-subagent-call' }),
       ]));
