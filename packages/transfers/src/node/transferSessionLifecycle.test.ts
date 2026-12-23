@@ -1,6 +1,6 @@
 import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createTransferSessionLifecycle } from './transferSessionLifecycle.js';
 import { TransferSessionStore } from './transferSessionStore.js';
@@ -30,6 +30,25 @@ it('writes binary chunks through the same receiver with its size and order check
       success: true,
       finalized: { sizeBytes: bytes.length, result: Buffer.from(bytes) },
     });
+  } finally {
+    await store.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('accepts an upload after the system cleaned its temp folder', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-transfer-cleaned-'));
+  const store = new TransferSessionStore({ ttlMs: 30_000, tempRoot: directory });
+  const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: 8 });
+  const target = { destPath: join(directory, 'dest.bin'), destDisplayPath: 'dest.bin', expectedSizeBytes: 1, overwrite: false,
+    finalizeUpload: async () => ({ success: true as const, path: 'dest.bin', sizeBytes: 1 }) };
+  try {
+    const first = await lifecycle.openUploadTransferSession({ target });
+    await lifecycle.abortUploadTransferSession({ uploadId: first.uploadId });
+    await rm(dirname(first.tempPath), { recursive: true, force: true });
+    const next = await lifecycle.openUploadTransferSession({ target });
+    expect(await lifecycle.writeUploadTransferChunk({ uploadId: next.uploadId, index: 0, contentBytes: Uint8Array.of(1) }))
+      .toEqual({ success: true });
   } finally {
     await store.dispose();
     await rm(directory, { recursive: true, force: true });

@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { existsSync } from 'fs';
 import { open, rm, stat } from 'fs/promises';
 import { join, relative, isAbsolute, sep, posix } from 'path';
 
@@ -281,7 +282,10 @@ export class TransferSessionStore {
     hash: UploadSession['hash'];
   }>): Promise<UploadSession> {
     this.assertOpen();
-    this.tempRoot ??= createHappierTempDir({ purpose: 'file-transfers', root: this.tempParent, lifetime: 'process' });
+    // The operating system may clean a temp folder that a long-running process hasn't used for days.
+    if (!this.tempRoot || !existsSync(this.tempRoot)) {
+      this.tempRoot = createHappierTempDir({ purpose: 'file-transfers', root: this.tempParent, lifetime: 'process' });
+    }
     const uploadId = randomUUID();
     const tempPath = join(this.tempRoot, `${uploadId}.upload`);
     const file = await open(tempPath, 'w');
