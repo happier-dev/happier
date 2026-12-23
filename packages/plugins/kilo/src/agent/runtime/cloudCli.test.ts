@@ -142,10 +142,11 @@ describe('Kilo Cloud 7.8.40 Exec boundary', () => {
         emitStderr(' additional balance\n');
         exited.resolve({ observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } });
 
-        await expect(starting).resolves.toEqual({
+        await expect(starting).resolves.toMatchObject({
             receipt: null,
             observation: 'lost',
-            diagnostic: { code: 'insufficient_balance', message: 'Cloud Agent requires additional balance' },
+            diagnostic: { code: 'insufficient_balance', message: 'Cloud Agent requires additional balance',
+                details: { usageLimit: { limitCategory: 'plan_invalid', resetAtMs: null } } },
         });
         expect(onReceipt).not.toHaveBeenCalled();
         expect(exec.spawn).toHaveBeenCalledTimes(1);

@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 
+import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 
 export type KiloCloudReceipt = Readonly<{ cloudAgentSessionId: string; messageId: string }>;
@@ -34,7 +35,13 @@ const diagnosticCodes = {
 export function readKiloCloudCliDiagnostic(line: string) {
     const message = stripVTControlCharacters(line).trim().replace(/^Error: /, '');
     if (Object.hasOwn(diagnosticCodes, message)) {
-        return { code: diagnosticCodes[message as keyof typeof diagnosticCodes], message };
+        const code = diagnosticCodes[message as keyof typeof diagnosticCodes];
+        return {
+            code, message,
+            ...(code === 'insufficient_balance' ? {
+                details: buildAgentProviderLimitDiagnostic({ limitCategory: 'plan_invalid', message }).details,
+            } : {}),
+        };
     }
     if (/^Cloud Agent rejected the request with status [45]\d{2}$/.test(message)) {
         return { code: 'agent_request_rejected' as const, message };

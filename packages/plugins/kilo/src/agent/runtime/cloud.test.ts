@@ -67,6 +67,24 @@ function cliOutput(value: unknown, exitCode = 0): PluginProcessResult {
 }
 
 describe('Kilo hosted Session through the registered runtime factory', () => {
+  it('reports the native Cloud balance refusal without a reset or ambiguous submission', async () => {
+    const { activation, sessions, context, run } = await fixture();
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    run.mockResolvedValueOnce({ ...cliOutput({}, 1),
+      stderr: new TextEncoder().encode('Error: Cloud Agent requires additional balance\n') });
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    try {
+      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: {
+        code: 'insufficient_balance', message: 'Cloud Agent requires additional balance',
+        details: { usageLimit: { limitCategory: 'plan_invalid', quotaScope: 'unknown', resetAtMs: null, retryAfterMs: null } },
+      } });
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
+  });
+
   it('uses the admitted Kilo Cloud key for a retained task instead of the native profile', async () => {
     const { activation, sessions, context, run, materialize, selectCloudKey } = await fixture();
     selectCloudKey();
