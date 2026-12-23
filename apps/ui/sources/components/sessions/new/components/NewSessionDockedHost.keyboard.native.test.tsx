@@ -106,9 +106,10 @@ function readTranslateY(style: unknown): number | undefined {
 }
 
 describe('native Docked composer keyboard seat', () => {
+  // Loading the whole New Session screen takes about a minute here, a hook's usual limit.
   beforeAll(async () => {
     await import('../NewSessionScreen');
-  });
+  }, 240_000);
   afterEach(async () => {
     standardCleanup();
     await account.reset();

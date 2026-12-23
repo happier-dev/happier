@@ -128,6 +128,31 @@ function Journey(props: Readonly<{ route?: React.ReactNode }> = {}) {
   );
 }
 
+// First in the file: the curtain starts once per page, and any earlier mount without one ends it.
+it('queues the composer preload only after the launch curtain leaves', async () => {
+  const { startTestLaunchCurtain } = await import('@/dev/testkit/harness/launchCurtainHarness');
+  const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
+  const curtain = startTestLaunchCurtain();
+  const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockImplementation(() => {});
+  const queueIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
+  vi.stubGlobal('requestIdleCallback', queueIdle);
+  vi.stubGlobal('cancelIdleCallback', () => {});
+  const screen = await renderScreen(<NewSessionDockedHost />);
+  try {
+    expect(queueIdle).not.toHaveBeenCalled();
+    await act(async () => { curtain.finish(); });
+    expect(queueIdle).toHaveBeenCalledTimes(1);
+    expect(preload).not.toHaveBeenCalled();
+    queueIdle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
+    expect(preload).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    curtain.dispose();
+    preload.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('focuses the presented Home composer for an ordinary entry but docks a seeded entry', async () => {
   // Load the Home focus producer alongside the shell entry it feeds.
   await import('@/components/hub/composer/HubComposerSection');
@@ -189,9 +214,10 @@ const iconButton = (
   );
 
 describe('web shell Docked composer', () => {
+  // Loading the whole New Session screen takes just over a minute here, longer than a hook's usual limit.
   beforeAll(async () => {
     await import('../NewSessionScreen');
-  });
+  }, 240_000);
   afterEach(async () => {
     standardCleanup();
     await account.reset();
@@ -254,30 +280,6 @@ describe('web shell Docked composer', () => {
     }
   });
 
-  it('queues the composer preload only after the launch curtain leaves', async () => {
-    const { startTestLaunchCurtain } = await import('@/dev/testkit/harness/launchCurtainHarness');
-    const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
-    const curtain = startTestLaunchCurtain();
-    const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockImplementation(() => {});
-    const queueIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
-    vi.stubGlobal('requestIdleCallback', queueIdle);
-    vi.stubGlobal('cancelIdleCallback', () => {});
-    const screen = await renderScreen(<NewSessionDockedHost />);
-    try {
-      expect(queueIdle).not.toHaveBeenCalled();
-      await act(async () => { curtain.finish(); });
-      expect(queueIdle).toHaveBeenCalledTimes(1);
-      expect(preload).not.toHaveBeenCalled();
-      queueIdle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
-      expect(preload).toHaveBeenCalledTimes(1);
-    } finally {
-      await screen.unmount();
-      curtain.dispose();
-      preload.mockRestore();
-      vi.unstubAllGlobals();
-    }
-  });
-
   it('keeps the route mounted and delays composer work until signed in', async () => {
     const { startTestLaunchCurtain } = await import('@/dev/testkit/harness/launchCurtainHarness');
     const curtain = startTestLaunchCurtain();
@@ -325,16 +327,18 @@ describe('web shell Docked composer', () => {
     await screen.unmount();
   });
 
-  it('carries its draft actions and its way out as quiet icon buttons on the status row', async () => {
+  it('carries its draft actions and its way out quietly on the status row', async () => {
+    const { t } = await import('@/text');
     const { screen } = await openDockedDraft('Refactor the billing retry loop');
     await vi.waitFor(async () => {
       await act(async () => {});
-      expect(
-        iconButton(screen, 'new-session-draft-start-another'),
-      ).toHaveLength(1);
+      expect(iconButton(screen, 'new-session-draft-delete')).toHaveLength(1);
     });
+    // On a wide card "Start another" keeps its label (628a55bdf58); the rest are icons.
+    const [startAnother] = screen.findAllHostsByTestId('new-session-draft-start-another');
+    expect(startAnother?.props.accessibilityLabel).toBe(t('sessionDrafts.startAnother'));
+    expect(iconButton(screen, 'new-session-draft-start-another')).toHaveLength(0);
     for (const testID of [
-      'new-session-draft-start-another',
       'new-session-draft-delete',
       'new-session-docked-collapse',
       'new-session-composer-close',
