@@ -222,6 +222,8 @@ it('runs the SDK finite and retained conversation contract through Muse MSP', as
 it('admits a selected native-file Account for Sessions as well as detached Runs', async () => {
   const home = await mkdtemp(join(tmpdir(), 'muse-selected-native-account-'));
   const environment = { XDG_CONFIG_HOME: home };
+  // No native sign-in here, so only the admitted Account binding can make the Session ready.
+  const signedOut = { XDG_CONFIG_HOME: join(home, 'signed-out') };
   try {
     // Substitute the credential-storage/materialization boundary, never the
     // purpose projection, readiness decision, or Run host. No vendor sign-in.
@@ -238,7 +240,7 @@ it('admits a selected native-file Account for Sessions as well as detached Runs'
         options: { directory: home, connectedServices: bindings }, resolvedAgentId: 'muse',
         pluginRuntimeRegistry: registry, profileEnvironmentVariables: {}, daemonSpawnHooks: null,
         processEnv: { HOME: home, USERPROFILE: home, PATH: '', HAPPIER_MUSE_PATH: process.execPath },
-        connectedServiceAuth: { env: environment, qualifiedPurposeBindingSnapshot,
+        connectedServiceAuth: { env: signedOut, qualifiedPurposeBindingSnapshot,
           cleanupOnFailure: null, cleanupOnExit: null },
         logDebug() {}, logInfo() {}, logWarn() {},
       });
@@ -247,7 +249,7 @@ it('admits a selected native-file Account for Sessions as well as detached Runs'
       await host.waitForTurnCompletion?.();
       expect(messages.some(message => message.type === 'model-output')).toBe(true);
       const session = await prepare(snapshot);
-      expect(session).toMatchObject({ ok: true, extraEnvForChild: environment });
+      expect(session).toMatchObject({ ok: true, extraEnvForChild: signedOut });
     }, threeTurns, {}, home, environment);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
@@ -271,16 +273,18 @@ it.each(['default', 'read_only'] as const)('returns finite Muse output with %s p
   }, threeTurns, { permissionMode });
 });
 
+const measuredEchoTokens = { input: 0, output: 0, reasoning: 0, total: 0, cacheRead: null, cacheWrite: null };
+
 it('preserves the native finite usage observation through the existing host workflow observer', async () => {
   await withDetachedRun('finite', async ({ host, usage }) => {
     await host.provisionRuntime({ initialPrompt: 'Reply with exactly PEBBLE. Do not use tools.' });
     await host.waitForTurnCompletion?.();
-    // The native echo row omits cache-read/write counters and context usage.
-    // Its accounting observation must survive without inventing measurements.
+    // The native echo row measures zero tokens and omits cache-read/write counters
+    // and context usage. Unreported counters must stay unknown.
     expect(usage).toEqual([
       expect.objectContaining({ observation: expect.objectContaining({
-        provider: 'muse', scope: 'turn_delta', tokens: null,
-        availability: { inputTokens: false, outputTokens: false, reportedCostUsd: false },
+        provider: 'muse', scope: 'turn_delta', tokens: measuredEchoTokens,
+        availability: { inputTokens: true, outputTokens: true, reportedCostUsd: false },
       }) }),
     ]);
     expect(usage[0]!.observation.contextSnapshot).toBeUndefined();
@@ -342,8 +346,8 @@ it('opens no input, watches before sends, and keeps three retained host turns in
     ]);
     expect(usage).toHaveLength(3);
     for (const value of usage) {
-      expect(value.observation).toMatchObject({ provider: 'muse', scope: 'turn_delta', tokens: null,
-        availability: { inputTokens: false, outputTokens: false, reportedCostUsd: false } });
+      expect(value.observation).toMatchObject({ provider: 'muse', scope: 'turn_delta', tokens: measuredEchoTokens,
+        availability: { inputTokens: true, outputTokens: true, reportedCostUsd: false } });
       expect(value.observation.contextSnapshot).toBeUndefined();
     }
     await close();
