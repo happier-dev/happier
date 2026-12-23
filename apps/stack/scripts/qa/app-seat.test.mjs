@@ -9,6 +9,21 @@ import test from 'node:test';
 const launcher = new URL('./app-seat.sh', import.meta.url).pathname;
 const worker = new URL('./app-seat-worker.sh', import.meta.url).pathname;
 
+test('Home seat settings accept hostname and URL values but refuse shell syntax', () => {
+  const parse = setting => spawnSync('bash', [launcher, 'start', `--home-env=${setting}`], { encoding: 'utf8' });
+  for (const value of ['d-preview.leecloud.ch', 'https://viewer.test:10004/path']) {
+    const accepted = parse(`HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN=${value}`);
+    assert.notEqual(accepted.status, 0);
+    assert.doesNotMatch(accepted.stderr, /Use --home-env/u, value);
+    assert.match(accepted.stderr, /Use start --owner=LANE LABEL/u, value);
+  }
+  for (const value of ['a;b', 'a b', '$(id)', "a'b", 'a\nb', '']) {
+    const refused = parse(`HAPPIER_FEATURE_EXAMPLE=${value}`);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /Use --home-env/u, JSON.stringify(value));
+  }
+});
+
 test('App seat placement prefers a roomy worker and preserves explicit targeting', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-placement-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

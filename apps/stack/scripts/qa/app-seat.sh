@@ -59,7 +59,8 @@ while (($#)); do
       if [[ $setting == HAPPIER_PUBLIC_SERVER_URL=* ]]; then
         [[ ${setting#*=} =~ ^${http_origin}$ ]] || fail 'Pass the HTTP(S) public Home origin without a path'
       else
-        [[ $setting =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL'
+        # Hostnames and URLs are allowed; quotes, whitespace and shell syntax are not.
+        [[ $setting =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_.:/-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL'
       fi
       home_env+=("$setting")
       ;;
