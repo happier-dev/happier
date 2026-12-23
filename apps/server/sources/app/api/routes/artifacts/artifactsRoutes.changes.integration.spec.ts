@@ -294,6 +294,33 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
     });
 
+    it('keeps an approval request with one Account: a Team can neither create nor turn an item into one', async () => {
+        const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Release team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: 'admin' } });
+        const headers = { 'x-test-user-id': manager.id, ...currentStoredContentHeaders };
+        const ask = encodePlainArtifactStoredContent({ v: 1, kind: 'approval_request.v1', title: 'Delete the release', approvalStatus: 'open' });
+        const body = encodePlainArtifactStoredContent({ body: 'Delete the release' });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const create = async (header: string, owner?: Readonly<{ kind: 'team'; teamId: string }>) => {
+                const id = crypto.randomUUID();
+                return { id, response: await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+                    payload: { id, ...(owner && { owner }), header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER } }) };
+            };
+            const owner = { kind: 'team' as const, teamId: team.id };
+            expect((await create(ask)).response.statusCode).toBe(200);
+            const refused = await create(ask, owner);
+            expect(refused.response.statusCode, refused.response.body).toBe(403);
+            expect(await db.artifact.findUnique({ where: { id: refused.id } })).toBeNull();
+            const note = await create(encodePlainArtifactStoredContent({ title: 'Team note' }), owner);
+            expect(note.response.statusCode, note.response.body).toBe(200);
+            const turned = await app.inject({ method: 'POST', url: `/v1/artifacts/${note.id}`, headers,
+                payload: { header: ask, expectedHeaderVersion: 1 } });
+            expect(turned.statusCode, turned.body).toBe(403);
+            expect((await db.artifact.findUniqueOrThrow({ where: { id: note.id } })).headerVersion).toBe(1);
+        });
+    });
+
     it('preserves exact-read refusal status and retry classification for owners and granted callers', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
