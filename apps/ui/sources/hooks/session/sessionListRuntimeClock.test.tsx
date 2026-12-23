@@ -427,6 +427,21 @@ describe('sessionListRuntimeClock', () => {
         await second.unmount();
     });
 
+    it('leaves the idle refresh to the next subscriber when a switched-off reader mounts first', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const clock = createSessionListRuntimeClock();
+        const off = await renderHook(() => useSessionListRuntimeDeadlineNowMs(() => null, false, clock));
+        expect(off.getCurrent()).toBe(1_000);
+
+        vi.setSystemTime(50_000);
+        const next = await renderHook(() => useSessionListRuntimeNowMs(true, clock));
+        expect(next.getCurrent()).toBe(50_000);
+
+        await next.unmount();
+        await off.unmount();
+    });
+
     it('fires immediately for wake requests already in the past', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(9_500);
