@@ -10,11 +10,12 @@ import {
     machineStoredContentMatchesAccountMode,
 } from '@happier-dev/protocol';
 import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { deriveAccountEncryptionCurrentnessFromRow, readAccountResourceRecipientAdmissionsInTx,
+import { deriveAccountEncryptionCurrentnessFromRow, projectResourceBirthRecipientState, readAccountResourceRecipientAdmissionsInTx,
     type AccountResourceRecipientAdmission } from '@/app/encryption/accountContentKeyAdmission';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
@@ -567,11 +568,14 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     } else {
         const admission = accountRecipientAdmission ??
             (await readAccountResourceRecipientAdmissionsInTx(tx, [job.requesterAccountId])).get(job.requesterAccountId);
-        const classical = account && admission?.status === 'unavailable' && admission.reason === 'encryption_setup_required'
+        const format = resolveResourceBirthEnvelopeV1({
+            mode, accountRecipient: projectResourceBirthRecipientState(admission), custody: 'public-recipient',
+        });
+        const classical = account && format.kind === 'legacy' && !verifiedRestricted
             ? deriveAccountRecipientEnvelopeReadinessFromRow(account, currentness) : null;
-        const recipient = admission?.status === 'available' ? { kind: 'other' as const, recipient: admission.value.recipient }
+        const recipient = format.kind === 'other' && admission?.status === 'available' ? { kind: 'other' as const, recipient: admission.value.recipient }
             : classical?.status === 'available' ? { kind: 'legacy' as const, binding: classical.binding } : null;
-        if (!recipient || (verifiedRestricted && recipient.kind !== 'other')) {
+        if (!recipient) {
             throw new ManagedMachineError('admission_unavailable');
         }
         if (input.encryptedMetadata !== undefined) {
