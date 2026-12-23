@@ -145,6 +145,18 @@ it('names an Account without a name by its whole ID when its role changes', asyn
     } finally { await screen.unmount(); }
 });
 
+it('labels the person of a deletion in the App language', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const home = await harness.addHome({ name: 'Managed Home', serverUrl: 'https://governance-review.test', accountId: 'reviewer' });
+    harness.answer(home, 'POST /v1/home/accounts/get', { body: homeAccount });
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId="home.accounts.delete"
+        actionArgs={{ accountId: person.accountId }} preview={null} serverId={home} testID="governance-review" />);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Konto ${person.name}`), { timeout: 5_000 });
+    } finally { await screen.unmount(); }
+});
+
 it('keeps the unreadable primary Team identity in Technical details', async () => {
     const home = await harness.addHome({ name: 'Review Home', serverUrl: 'https://governance-review.test', accountId: 'reviewer' });
     harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [] } });

@@ -841,6 +841,8 @@ function nameApprovalReferenceLabel(label: string, reference: ApprovalReference 
     if (!reference || reference.kind === 'setting' || !handle.test(label)) return label;
     const stem = label.replace(handle, '');
     if (!stem) return label;
+    // The Account a person's page is about reads in the App's own word for it, not the Action's English title.
+    if ((reference.kind === 'homeAccount' || reference.kind === 'account') && /^account$/i.test(stem)) return t('homeGovernance.accountSection');
     return reference.kind === 'home' && /^server$/i.test(stem) ? t('common.home') : stem;
 }
 
