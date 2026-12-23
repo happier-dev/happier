@@ -9,13 +9,16 @@ import { PluginAgentContributionV2Schema, PluginManifestV2Schema, type PluginAge
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentLaunchObserver, createPluginTestkit, runAgentSkillDeliveryContract, type AgentLaunchObserverBoundaries } from '@happier-dev/plugin-sdk/testing';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
+import { CODEBUDDY_PLUGIN } from '@happier-dev/plugins-codebuddy/manifest';
 import { COPILOT_PLUGIN } from '@happier-dev/plugins-copilot/manifest';
+import { activate as activateQwen } from '@happier-dev/plugins-qwen/manifest';
 
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { normalizePluginDeclarativeAcpRuntime } from '@/agent/acp/runtime/definition/plugin';
 import { readBundledPluginManifest } from '@/plugins/projection/registry/builtIn/locators';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createPublicAcpSession, createPublicAcpExecutionRunConversation, type PublicAcpComposerDependencies } from './createPublicAcpSession';
@@ -274,7 +277,8 @@ for (const knob of knobs) {
   }, observeLaunch: () => observer.observeLaunch() });
 }
 
-for (const agentId of ['copilot', 'qwen', 'codebuddy', 'devin']) {
+const nativeActivations = { copilot: COPILOT_PLUGIN.activate, qwen: activateQwen, codebuddy: CODEBUDDY_PLUGIN.activate, devin: null } as const;
+for (const agentId of ['copilot', 'qwen', 'codebuddy', 'devin'] as const) {
   const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === `happier.agent.${agentId}`);
   if (!locator) throw new Error('Expected a bundled Agent locator');
   const manifest = PluginManifestV2Schema.parse(readBundledPluginManifest(locator));
@@ -288,7 +292,10 @@ for (const agentId of ['copilot', 'qwen', 'codebuddy', 'devin']) {
     expect('skills' in agent.capabilities ? agent.capabilities.skills?.delivery : undefined).toBe('session_dir');
     if ('runtime' in agent && agent.runtime.kind === 'acp') expect(agent.runtime.definition?.skills?.sessionDelivery).toBeDefined();
   });
-  runAgentSkillDeliveryContract({ agent, async openSession(request) {
+  // Qwen's native factory owns its defaults-file knob, which its manifest no longer states. Name it so the
+  // contract opens the real file; the launch below still goes through Qwen's own factory.
+  const observedAgent = agentId === 'qwen' ? { ...agent, runtime: declaredAgent(knobs[2]!).runtime } : agent;
+  runAgentSkillDeliveryContract({ agent: observedAgent, async openSession(request) {
     const boundaries = observer.boundaries as AgentLaunchObserverBoundaries; boundaries.reset();
     const f = fixture(dir, { HOME: join(dir, 'native-home') });
     let runtime: AgentSessionRuntime;
@@ -297,13 +304,17 @@ for (const agentId of ['copilot', 'qwen', 'codebuddy', 'devin']) {
     } else {
       const parsed = parsePluginManifest(manifest);
       if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
-      const host = await createPluginTestkit({ manifest: parsed.manifest, module: { activate: COPILOT_PLUGIN.activate } });
+      const activate = nativeActivations[agentId];
+      if (!activate) throw new Error('Expected a native activation');
+      const host = await createPluginTestkit({ manifest: parsed.manifest, module: { activate } });
       const factory = host.registration('agents', agentId)?.factory;
       if (!factory) throw new Error('Expected the registered native ACP factory');
       const native = await factory({ plugin: { id: manifest.id, version: manifest.version }, agent: { id: agentId }, signal: f.dependencies.signal });
       if (!native.sessions) throw new Error('Expected a Session factory');
+      const services = createUnavailablePluginServices();
       const contextFixture = createAcpSessionRuntimeContextFixture({ agent, pluginId: manifest.id,
         pluginVersion: manifest.version, sessionId: request.sessionId, directory: request.cwd, signal: f.dependencies.signal,
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
         protocols: { acp: {
           open: (r, o) => createPublicAcpSession(r, o, f.dependencies),
           openExecutionRunConversationV1: (r, o) => createPublicAcpExecutionRunConversation(r, o, f.dependencies),

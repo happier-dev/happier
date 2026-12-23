@@ -1988,7 +1988,7 @@ function createHistoryDefinition(): AgentAcpRuntimeDefinition {
 
 describe('createPublicAcpSession', () => {
   it.skipIf(process.platform !== 'linux').each(['create', 'resume', 'executionRun'] as const)(
-    'refuses a host-private Oh My Pi provider extension through the real %s ACP launch', async kind => {
+    'refuses a missing Oh My Pi provider extension before starting the real %s ACP launch', async kind => {
       await withTempDir('omp-member-provider-', async dir => {
         const fixture = createFixture(dir, 'default');
         const resolved = await fixture.resolve();
@@ -2022,7 +2022,7 @@ describe('createPublicAcpSession', () => {
           normalizedUrl: 'http://127.0.0.1:7777/v1', credential: 'apiKey' as const },
           model: { id: 'selected-model', name: 'Selected' }, materialization: { v: 1 as const, kind: 'configFile' as const,
             rootPath: dir, relativePaths: ['provider.mjs'] } };
-        await writeFile(path.join(dir, 'provider.mjs'), 'export default function() {}', { mode: 0o600 });
+        // `provider.mjs` is declared but never written: a readable one is copied into the isolated launch.
         try {
           if (!runtime.sessions) throw new Error('ACP runtime has no Session surface');
           const opening = kind === 'executionRun'
@@ -4021,6 +4021,7 @@ describe('createPublicAcpSession', () => {
         expect(fixture.readModels()).toEqual({
           observedAt: expect.any(Number),
           currentModelId: 'provider-current',
+          currentModelEvidence: 'provider_observed',
           models: [
             {
               id: 'provider-current',
@@ -4056,6 +4057,7 @@ describe('createPublicAcpSession', () => {
         expect(fixture.readModels()).toEqual({
           observedAt: expect.any(Number),
           currentModelId: 'provider-current',
+          currentModelEvidence: 'provider_observed',
           models: [
             {
               id: 'provider-current',
@@ -4253,6 +4255,7 @@ describe('createPublicAcpSession', () => {
         expect(fixture.readModels()).toEqual({
           observedAt: expect.any(Number),
           currentModelId: 'provider-current',
+          currentModelEvidence: 'provider_observed',
           models: [
             {
               id: 'provider-current',
@@ -5973,8 +5976,9 @@ describe('createPublicAcpSession', () => {
           },
         } });
         for (const event of events) await project(event);
-        expect(history).toMatchObject([{ body: { type: 'message', message: expect.stringContaining('prompt rejected before effect') },
+        expect(history).toMatchObject([{ body: { type: 'message', message: 'Test Agent input rejected: Provider session failed' },
           meta: { runtimeIssueCode: 'acp_input_rejected_before_effect', runtimeIssueRequestErrorCode: -32602 } }]);
+        expect(JSON.stringify(history)).not.toContain('prompt rejected before effect');
         expect(history.some(row => row.body.type === 'turn_failed')).toBe(false);
       } finally {
         subscription.dispose();
@@ -6073,7 +6077,8 @@ describe('createPublicAcpSession', () => {
           },
         } });
         for (const event of events) await project(event);
-        expect(history).toContainEqual({ type: 'message', message: expect.stringContaining('prompt response lost after output') });
+        expect(history).toContainEqual({ type: 'message', message: 'Test Agent turn failed: Provider session failed' });
+        expect(JSON.stringify(history)).not.toContain('prompt response lost after output');
         expect(history).toContainEqual({ type: 'turn_failed', id: 'turn-prompt-ambiguous' });
       } finally {
         subscription.dispose();
