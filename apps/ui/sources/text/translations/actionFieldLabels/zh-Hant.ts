@@ -11,6 +11,8 @@ export const actionFieldLabelsZhHant = {
     "Approval profile id": "核准設定檔 ID",
     "Artifact id": "成品 ID",
     "Attested context": "已證明的內容脈絡",
+    "Audience": "使用方",
+    "Audience policy": "規則",
     "Authoring origin": "建立來源",
     "Backend id": "後端 ID",
     "Backend preference": "偏好後端",

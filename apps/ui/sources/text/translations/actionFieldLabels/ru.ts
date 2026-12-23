@@ -11,6 +11,8 @@ export const actionFieldLabelsRu = {
     "Approval profile id": "Идентификатор профиля одобрения",
     "Artifact id": "Идентификатор артефакта",
     "Attested context": "Подтверждённый контекст",
+    "Audience": "Кто использует",
+    "Audience policy": "Правило",
     "Authoring origin": "Источник создания",
     "Backend id": "Идентификатор бэкенда",
     "Backend preference": "Предпочтительный бэкенд",

@@ -11,6 +11,8 @@ export const actionFieldLabelsJa = {
     "Approval profile id": "承認プロファイル ID",
     "Artifact id": "成果物 ID",
     "Attested context": "確認済みコンテキスト",
+    "Audience": "使用元",
+    "Audience policy": "ルール",
     "Authoring origin": "作成元",
     "Backend id": "バックエンド ID",
     "Backend preference": "優先バックエンド",

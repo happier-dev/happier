@@ -11,6 +11,8 @@ export const actionFieldLabelsCa = {
     "Approval profile id": "ID del perfil d'aprovació",
     "Artifact id": "ID de l'artefacte",
     "Attested context": "Context acreditat",
+    "Audience": "La fa servir",
+    "Audience policy": "Regla",
     "Authoring origin": "Origen de creació",
     "Backend id": "ID del backend",
     "Backend preference": "Backend preferit",

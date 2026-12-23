@@ -9,6 +9,8 @@ export const actionFieldLabelsEn = {
     "Approval profile id": "Approval profile id",
     "Artifact id": "Artifact id",
     "Attested context": "Attested context",
+    "Audience": "Used by",
+    "Audience policy": "Rule",
     "Authoring origin": "Authoring origin",
     "Backend id": "Backend id",
     "Backend preference": "Backend preference",

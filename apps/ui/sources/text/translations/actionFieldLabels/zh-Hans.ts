@@ -11,6 +11,8 @@ export const actionFieldLabelsZhHans = {
     "Approval profile id": "审批配置 ID",
     "Artifact id": "工件 ID",
     "Attested context": "已证明的上下文",
+    "Audience": "使用方",
+    "Audience policy": "规则",
     "Authoring origin": "创建来源",
     "Backend id": "后端 ID",
     "Backend preference": "首选后端",

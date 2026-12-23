@@ -11,6 +11,8 @@ export const actionFieldLabelsPt = {
     "Approval profile id": "ID do perfil de aprovação",
     "Artifact id": "ID do artefato",
     "Attested context": "Contexto atestado",
+    "Audience": "Usada por",
+    "Audience policy": "Regra",
     "Authoring origin": "Origem da criação",
     "Backend id": "ID do backend",
     "Backend preference": "Backend preferido",

@@ -11,6 +11,8 @@ export const actionFieldLabelsPl = {
     "Approval profile id": "Identyfikator profilu zatwierdzania",
     "Artifact id": "Identyfikator artefaktu",
     "Attested context": "Potwierdzony kontekst",
+    "Audience": "Używa jej",
+    "Audience policy": "Reguła",
     "Authoring origin": "Źródło utworzenia",
     "Backend id": "Identyfikator backendu",
     "Backend preference": "Preferowany backend",

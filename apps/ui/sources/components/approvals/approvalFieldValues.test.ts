@@ -10,6 +10,21 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { t } from '@/text';
+import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
+
+it('names the Action, who uses it and the answer when a rule change asks for approval', () => {
+    const rows = (actionArgs: Record<string, unknown>) => describeApprovalActionFields({ actionId: 'actions.policy.set', actionArgs }).rows
+        .map(row => row.kind === 'value' ? [row.path, row.title, row.value] : [row.path]);
+    expect(rows({ actionId: 'review.start', audience: 'cli', mode: 'ask_first' })).toEqual([
+        ['actionId', t('actionPicker.actionId'), t(resolveActionTitleKey('review.start')!)],
+        ['audience', 'Used by', t('settingsActions.targets.cli.title')],
+        ['mode', 'Rule', t('settingsActions.modes.askFirst')],
+    ]);
+    // An installed plugin's Action has no host title: its exact id stays.
+    expect(rows({ actionId: 'acme.tools/deploy', audience: 'agent', mode: 'allowed' })[0]).toEqual(
+        ['actionId', t('actionPicker.actionId'), 'acme.tools/deploy']);
+});
 
 it('names the plugin Event and its check in approval details and the generated Inbox title', () => {
     const actionId = WORKFLOW_TRIGGER_ADD_ACTION_ID;

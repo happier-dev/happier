@@ -10,6 +10,7 @@ import {
     type ApprovalActionFieldsPresentation,
 } from '@happier-dev/protocol/actions';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
+import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -21,8 +22,10 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { readActionPolicyAudienceTitleKey } from '@/components/settings/actions/actionSettingsTargetDefinitions';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { getTranslationValue, t } from '@/text';
+import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
@@ -108,7 +111,28 @@ export function presentTriggerUpdateAutomationName(
     ] };
 }
 
-/** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles. */
+const ACTION_POLICY_MODE_KEYS = {
+    allowed: 'settingsActions.modes.allowed',
+    ask_first: 'settingsActions.modes.askFirst',
+    off: 'settingsActions.modes.off',
+    default: 'settingsActions.modes.useDefault',
+} as const;
+
+/** An Action rule reads as Settings shows it: the Action, who uses it and the answer. A value Settings has no name for stays as written. */
+function readActionPolicyFieldValue(path: string, value: string): string {
+    if (path === 'actionId') {
+        const key = resolveActionTitleKey(value);
+        return key ? t(key) : value;
+    }
+    if (path === 'audience') {
+        const key = readActionPolicyAudienceTitleKey(value);
+        return key ? t(key) : value;
+    }
+    return path === 'mode' && Object.hasOwn(ACTION_POLICY_MODE_KEYS, value)
+        ? t(ACTION_POLICY_MODE_KEYS[value as keyof typeof ACTION_POLICY_MODE_KEYS]) : value;
+}
+
+/** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles and an Action rule's values. */
 function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
     const fields = findActionSpec(actionId)?.inputHints?.fields;
@@ -117,6 +141,8 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const rows = presentation.rows.map(row => {
         if (byPath.get(row.path) !== row.title) return row;
         const title = localizeBuiltinInputFieldTitle(row.title);
+        const value = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
+        if (value !== null && row.kind === 'value' && value !== row.value) return { ...row, title, value };
         return title === row.title ? row : { ...row, title };
     });
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
