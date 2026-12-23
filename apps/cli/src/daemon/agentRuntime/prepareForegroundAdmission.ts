@@ -373,7 +373,6 @@ export async function resolveForegroundFinalPluginPrerequisites(params: Readonly
   directory: string;
   backendTarget: ForegroundAgentRuntimeAdmissionOwnerRequestV1['backendTarget'];
   environment: Readonly<Record<string, string>>;
-  processEnv: NodeJS.ProcessEnv;
 }>): Promise<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>> {
   return await resolveSpawnChildEnvironment({
     agentIsolation: params.agentIsolation,
