@@ -11,6 +11,7 @@ function writeFakePermissionAgentScript(params: { dir: string }): string {
     const decoder = new TextDecoder();
     let buf = '';
     let permissionRequestId = null;
+    let promptId = null;
 
     function send(obj) {
       process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -46,7 +47,8 @@ function writeFakePermissionAgentScript(params: { dir: string }): string {
         }
 
         if (method === 'session/prompt') {
-          ok(id, {});
+          // The turn stays open until the permission is answered.
+          promptId = id;
           send({
             jsonrpc: '2.0',
             method: 'session/update',
@@ -95,8 +97,7 @@ function writeFakePermissionAgentScript(params: { dir: string }): string {
 
         if (!method && id === permissionRequestId) {
           // Only the Agent's own one-time approval lets the tool run.
-          if (msg.result?.outcome?.optionId !== 'allow_once') continue;
-          send({
+          if (msg.result?.outcome?.optionId === 'allow_once') send({
             jsonrpc: '2.0',
             method: 'session/update',
             params: {
@@ -119,6 +120,7 @@ function writeFakePermissionAgentScript(params: { dir: string }): string {
               },
             },
           });
+          ok(promptId, { stopReason: 'end_turn' });
           continue;
         }
 
@@ -137,7 +139,11 @@ function writeFakePermissionAgentScript(params: { dir: string }): string {
 }
 
 describe('AcpBackend auto-approved permission requests', () => {
-  it('runs the tool without asking anyone when the Run policy approves it', async () => {
+  it.each([
+    { name: 'runs an unlisted tool', policy: {}, runs: true },
+    { name: 'runs a tool on the Run\'s own list', policy: { allowedTools: ['Bash'] }, runs: true },
+    { name: 'refuses a tool outside a closed list', policy: { allowedTools: ['Read'], unlistedTools: 'deny' as const }, runs: false },
+  ])('$name without asking anyone in a full-auto Run', async ({ policy, runs }) => {
     await withTempDir('happier-acp-perm-auto-approve-', async (dir) => {
       const scriptPath = writeFakePermissionAgentScript({ dir });
       let backendForCleanup: AcpBackend | undefined;
@@ -151,7 +157,7 @@ describe('AcpBackend auto-approved permission requests', () => {
           command: process.execPath,
           args: [scriptPath],
           permissionHandler: createExecutionRunPermissionHandler({
-            permissionMode: 'yolo', backendId: 'test', publishPendingRequest: ask,
+            permissionMode: 'yolo', ...policy, backendId: 'test', publishPendingRequest: ask,
           }),
           transportHandler: createAcpTestTransportHandler({
             initTimeoutMs: 1_000,
@@ -163,20 +169,15 @@ describe('AcpBackend auto-approved permission requests', () => {
 
         const started = await backend.startSession();
         await backend.sendPrompt(started.sessionId, 'rename the session');
-        const startMs = Date.now();
-        while (!emitted.some((msg) => msg.type === 'tool-result') && Date.now() - startMs < 5_000) {
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
+        const result = await vi.waitFor(() => {
+          expect(ask).not.toHaveBeenCalled();
+          const found = emitted.find((msg) => msg.type === 'tool-result');
+          expect(found).toMatchObject({ result: expect.any(Object) });
+          return found;
+        }, { timeout: 5_000 });
 
         expect(ask).not.toHaveBeenCalled();
-        expect(
-          emitted.some(
-            (msg) =>
-              msg.type === 'tool-result'
-              && typeof msg.result === 'object'
-              && msg.result !== null,
-          ),
-        ).toBe(true);
+        expect(result.isError !== true).toBe(runs);
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }

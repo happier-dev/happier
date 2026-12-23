@@ -189,6 +189,8 @@ export function resolveImmediateToolPermission(input: Readonly<{
     }
     return session?.isAlwaysAutoApproved() ? native({ decision: 'approved' }) : null;
   }
+  // Being listed never makes full auto ask: every tool takes the Agent's one-time choice.
+  if (mode === 'yolo' && context?.nativeChoices) return native({ decision: 'approved' }, 'execution_run');
   if (isSharedPermissionSafeToolName(toolName)) return native({ decision: listed && context?.runToolPolicy ? 'approved_for_session' : 'approved' });
   const shell = lower === 'bash' || lower === 'shell' || lower === 'execute';
   if (mode === 'read-only' || mode === 'plan') {

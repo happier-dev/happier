@@ -24,13 +24,13 @@ it('applies the Happier Action owner decision through the exact native offer wit
   expect(f.handler.getImmediateDecision('shell', 'Bash', { command: 'pwd' }, context)).toBeNull();
 });
 
-function fixture(permissionMode = 'default') {
+function fixture(permissionMode = 'default', allowedTools?: string[]) {
   let state: AgentState = {};
   const store = new AgentStateRequestStore({ logPrefix: '[Run native permission test]', target: {
     scopeId: 'detached-run-native', readState: () => state,
     updateState: async update => { state = update(state); },
   } });
-  const handler = createExecutionRunPermissionHandler({ backendId: 'fixture-agent', permissionMode,
+  const handler = createExecutionRunPermissionHandler({ backendId: 'fixture-agent', permissionMode, allowedTools,
     getPermissionRequestStore: () => store,
     publishPendingRequest: async request => { await store.publishRequestAndWait({ ...request, createdAt: 1 }); },
   });
@@ -176,6 +176,22 @@ it.each(['yolo', 'safe-yolo'])('uses the offered native choice when %s automatic
       nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id },
     });
   expect(f.state().requests?.['native-offer']).toBeUndefined();
+});
+
+it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
+  'approves %s once in a full-auto Run that lists it, whether or not the Agent also offers a lasting choice', (tool, input) => {
+  const once = { decision: 'approved',
+    nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'one-native-choice' } };
+  const lasting: NativePermissionChoicesV1 = { ...nativeChoices, choices: [...nativeChoices.choices,
+    { id: 'session-choice', label: 'Native session', decision: 'approved_for_session', scope: 'session',
+      response: { approved: true, decision: 'approved_for_session' } }] };
+  const decide = (mode: string, offered: NativePermissionChoicesV1) => fixture(mode, [tool]).handler
+    .getImmediateDecision('listed', tool, input, { nativeChoices: offered, source: 'native_tool_approval_once' });
+  expect(decide('yolo', nativeChoices)).toEqual(once);
+  expect(decide('yolo', lasting)).toEqual(once);
+  // Stricter modes still ask.
+  expect(decide('safe-yolo', nativeChoices)).toBeNull();
+  expect(decide('default', nativeChoices)).toBeNull();
 });
 
 it('keeps native questions pending for an actual structured answer under automatic tool mode', async () => {
