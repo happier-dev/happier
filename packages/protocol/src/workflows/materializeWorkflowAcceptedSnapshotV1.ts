@@ -1008,7 +1008,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                   selection: { conversation: { kind: 'existing_session', sessionId: target.address.sessionId, machineId: target.machineId } },
                   executionTarget: { kind: 'session' } });
               } else {
-                const placement = value.kind === 'agent' ? value.placement : value.launch;
+                // A saved choice without a folder of its own works in the step's workspace.
+                const placement = value.kind !== 'agent' ? value.launch : value.placement.directory.kind === 'path' ? value.placement
+                  : { ...value.placement, directory: { kind: 'path' as const, path: input.context.workspaceTarget.project.directory } };
                 if (placement.executionTarget.machineId !== input.context.machineId || placement.directory.kind !== 'path'
                   || value.kind === 'model' && value.launch.checkoutCreationDraft != null) return unavailable(leaf.id);
                 const chosenLaunch = value.kind === 'model' ? value.launch : undefined;
@@ -1303,7 +1305,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               bound.initialTriggers = portable.initialTriggers;
             }
           } else if (!frozen && startsStandingSession(bound.selection, bound.executionTarget)) {
-            bound.initialTriggers = mergeSessionStartAutomationsV1(undefined, undefined, bound.role?.automations);
+            const roleAutomations = mergeSessionStartAutomationsV1(undefined, undefined, bound.role?.automations);
+            if (roleAutomations?.length) bound.initialTriggers = roleAutomations;
           }
           const parsed = WorkflowStepExecutionSelectionSchema.safeParse(bound.selection);
           if (!parsed.success) return invalidInput(leaf.id);

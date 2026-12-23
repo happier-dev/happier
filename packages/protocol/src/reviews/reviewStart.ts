@@ -140,7 +140,7 @@ export function reviewReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'revie
 export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
   readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,
   readSessionIdentity?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'session' }>) => Readonly<{ displayName?: string; agentId?: string }> | undefined,
-  readModelLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'model' }>) => string | undefined,
+  readStartedLabel?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'model' | 'agent' }>) => string | undefined,
 ): Readonly<{
   reviewerDisplayNames: Readonly<Record<string, string>>;
   reviewerAgentIds: Readonly<Record<string, string>>;
@@ -160,10 +160,9 @@ export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput,
       : undefined;
     const agentId = agentTarget ? buildQualifiedPluginContributionKey(agentTarget.identity) : sessionIdentity?.agentId;
     const name = reviewer.kind === 'engine' ? readEngineLabel?.(reviewer, id)
-      : reviewer.kind === 'model' ? readModelLabel?.(reviewer)
+      : reviewer.kind === 'model' ? readStartedLabel?.(reviewer)
       : reviewer.kind === 'session' ? sessionIdentity?.displayName
-      : reviewer.choice.kind === 'preset' ? reviewer.choice.presetName
-      : undefined;
+      : reviewer.choice.kind === 'preset' ? reviewer.choice.presetName : readStartedLabel?.(reviewer);
     if (name) reviewerDisplayNames[id] = name;
     if (agentId) reviewerAgentIds[id] = agentId;
     if (reviewer.kind === 'engine') reviewerEngineIds[id] = reviewer.engineId;
